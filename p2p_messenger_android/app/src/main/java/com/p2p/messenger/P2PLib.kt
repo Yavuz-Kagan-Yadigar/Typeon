@@ -222,6 +222,12 @@ object P2PLib {
     external fun listReactions(targetMessageId: String): String
     /** Who has seen a message and when: [{"identity_id":"...","seen_at_ms":123}, ...], first viewer first. */
     external fun listSeenBy(messageId: String): String
+    /** "Delivery info" of my sent bubble: [{"identity_id","state":"read"|"delivered"|"waiting","at_ms"}], one row per recipient person.
+     *  `groupId` empty = 1:1 with `peerFingerprint`. */
+    external fun deliveryInfo(groupId: String, peerFingerprint: String, messageId: String): String
+    /** "Resend" for one recipient (`identityId`), or for all when empty: queued copies retry now, failed group copies go again.
+     *  Returns how many copies it touched; 0 = nothing on record. */
+    external fun resendCopies(groupId: String, messageId: String, identityId: String): Int
     /** My 5 most used reaction emojis, for the double-tap quick-reaction bar. JSON string array, padded with defaults. */
     external fun topReactions(): String
     /** Group counterpart of `editMessage` and `deleteMessage`: it is sent to ALL reachable other members (the same fan-out pattern as `sendGroupMessage`).

@@ -233,6 +233,11 @@
     <string name="action_resume_download">जारी रखें</string>
     <string name="action_retry_message">फिर कोशिश करें</string>
     <string name="action_resend_message">फिर भेजें</string>
+    <string name="action_delivery_info">डिलीवरी जानकारी</string>
+    <string name="lbl_delivery_read">पढ़ लिया</string>
+    <string name="lbl_delivery_delivered">पहुँच गया</string>
+    <string name="lbl_delivery_waiting">अभी तक नहीं पहुँचा</string>
+    <string name="action_resend_all">सभी को फिर से भेजें</string>
     <string name="msg_resend_nothing">पहले ही पहुँच चुका है, फिर से भेजने को कुछ नहीं</string>
     <string name="msg_retrying_message">फिर कोशिश हो रही है…</string>
     <string name="confirm_delete_message">क्या आप यह संदेश हटाना चाहते हैं?</string>

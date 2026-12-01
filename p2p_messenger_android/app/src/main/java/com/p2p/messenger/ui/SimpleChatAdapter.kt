@@ -201,14 +201,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     /** Called on long press of one of my own messages. The Edit / Delete menu is shown by
      *  ChatActivity / GroupChatActivity; the adapter only passes the item. */
-    var onItemLongPress: ((Item) -> Unit)? = null
+    /** The bubble view comes along: the menu opens next to it. */
+    var onItemLongPress: ((Item, View) -> Unit)? = null
     /** Called on double tap of a text message (not while selecting). The view is the bubble, to anchor the quick-reaction bar. */
     var onItemDoubleTap: ((Item, View) -> Unit)? = null
     /** Called when the "Download" button of an attachment bubble, or a completed attachment, is tapped. */
     var onAttachmentClick: ((Item) -> Unit)? = null
     /** Called on long press of a completed attachment bubble (for example to open the
      *  "save to Downloads/P2P" menu). Enabled only when `AttachmentStatus.COMPLETE`. */
-    var onAttachmentLongClick: ((Item) -> Unit)? = null
+    var onAttachmentLongClick: ((Item, View) -> Unit)? = null
     /** Called when the play / pause button of a voice bubble is tapped. ChatActivity runs the
      *  real playback with one shared MediaPlayer; the adapter only passes the item. */
     var onVoicePlayClick: ((Item) -> Unit)? = null
@@ -1129,7 +1130,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             // caller (ChatActivity / GroupChatActivity) shows only "Copy" for received messages and the
             // full menu for my own.
             if (!item.isDeleted && item.attachment == null) {
-                longPress(item, onItemLongPress)
+                longPress(item) { onItemLongPress?.invoke(it, holder.bubble) }
                 true
             } else {
                 false
@@ -1288,7 +1289,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.layoutAttachment.setOnClickListener(clickListener)
         holder.layoutAttachment.setOnLongClickListener {
             if (attachment.status == AttachmentStatus.COMPLETE) {
-                longPress(item, onAttachmentLongClick)
+                longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
                 true
             } else {
                 false
@@ -1331,7 +1332,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
         holder.layoutAttachment.setOnClickListener { onAttachmentClick?.invoke(item) }
         holder.layoutAttachment.setOnLongClickListener {
-            longPress(item, onAttachmentLongClick)
+            longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
             true
         }
     }
@@ -1366,7 +1367,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.btnVoicePlayPause.setOnClickListener { onVoicePlayClick?.invoke(item) }
             holder.btnVoiceSpeed.setOnClickListener { onVoiceSpeedClick?.invoke(item) }
             holder.layoutVoiceMessage.setOnLongClickListener {
-                longPress(item, onAttachmentLongClick)
+                longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
                 true
             }
             slider.clearOnSliderTouchListeners()

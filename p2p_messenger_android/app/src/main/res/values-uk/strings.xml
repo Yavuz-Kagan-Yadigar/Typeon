@@ -259,6 +259,11 @@
     <string name="action_resume_download">Продовжити</string>
     <string name="action_retry_message">Повторити</string>
     <string name="action_resend_message">Надіслати знову</string>
+    <string name="action_delivery_info">Відомості про доставку</string>
+    <string name="lbl_delivery_read">Прочитано</string>
+    <string name="lbl_delivery_delivered">Доставлено</string>
+    <string name="lbl_delivery_waiting">Ще не доставлено</string>
+    <string name="action_resend_all">Надіслати всім повторно</string>
     <string name="msg_resend_nothing">Вже доставлено, надсилати нічого</string>
     <string name="msg_retrying_message">Повторна спроба…</string>
     <string name="confirm_delete_message">Ви впевнені, що хочете видалити це повідомлення?</string>

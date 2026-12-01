@@ -234,6 +234,11 @@
     <string name="action_resume_download">继续</string>
     <string name="action_retry_message">重试</string>
     <string name="action_resend_message">重新发送</string>
+    <string name="action_delivery_info">送达详情</string>
+    <string name="lbl_delivery_read">已读</string>
+    <string name="lbl_delivery_delivered">已送达</string>
+    <string name="lbl_delivery_waiting">尚未送达</string>
+    <string name="action_resend_all">全部重新发送</string>
     <string name="msg_resend_nothing">已送达，无需重新发送</string>
     <string name="msg_retrying_message">重试中…</string>
     <string name="confirm_delete_message">确定要删除此消息吗？</string>

@@ -1216,6 +1216,21 @@ pub fn list_seen_by(message_id: &str) -> String {
     json_list(catch_panic(move || crate::core_lock_read().seen_by_json(&id)))
 }
 
+/// See `delivery_info_json`. `group_id` empty = 1:1 with `peer_fp`.
+pub fn delivery_info(group_id: &str, peer_fp: &str, message_id: &str) -> String {
+    let (g, p, id) = (group_id.to_string(), peer_fp.to_string(), message_id.to_string());
+    json_list(catch_panic(move || crate::core_lock_read().delivery_info_json(&g, &p, &id)))
+}
+
+/// See `resend_copies`. -1 = panicked.
+pub fn resend_copies(group_id: &str, message_id: &str, identity_id: &str) -> i32 {
+    let (g, id, who) = (group_id.to_string(), message_id.to_string(), identity_id.to_string());
+    catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().resend_copies(&g, &id, &who) as i32
+    }).unwrap_or(-1)
+}
+
 /// The panic path for calls that return a JSON array: `"[]"`, the same as the `unwrap_or_else(|_| "[]")` pattern on the JNI side.
 fn json_list(result: Result<String, String>) -> String {
     result.unwrap_or_else(|_| "[]".to_string())

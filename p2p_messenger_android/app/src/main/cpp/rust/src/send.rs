@@ -589,6 +589,81 @@ impl P2PCore {
         serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
     }
 
+    /// See the `message_delivered` table. Our own siblings are not recipients.
+    fn note_delivered(&self, bubble_id: &str, peer_fp: &str) {
+        let Some(who) = self.identity_id_for_device(peer_fp) else { return };
+        if self.my_identity_id().as_deref() == Some(who.as_str()) { return }
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO message_delivered (message_id, recipient_identity_id, delivered_at_ms) VALUES (?1, ?2, ?3)",
+                params![bubble_id, who, current_time_ms() as i64],
+            );
+        }
+    }
+
+    /// The queued copies (`awaiting_confirmation` id, last attempt) of my bubble `bubble_id`, only those to `who`'s devices when set.
+    fn copies_of(&self, bubble_id: &str, who: Option<&str>) -> Vec<(String, u64)> {
+        self.awaiting_confirmation.iter().filter(|(id, p)| {
+            let bubble = match &p.regen_content {
+                Some(MessageContent::Text { group_message_local_id, .. }) => group_message_local_id.as_deref().unwrap_or(id.as_str()),
+                Some(MessageContent::FileOffer { file_id, .. }) => file_id.as_str(),
+                _ => return false,
+            };
+            bubble == bubble_id
+                && who.map_or(true, |w| self.identity_id_for_device(&p.peer_device_fingerprint).as_deref() == Some(w))
+        }).map(|(id, p)| (id.clone(), p.last_attempt_at)).collect()
+    }
+
+    /// "Delivery info" of my sent bubble: one row per recipient person (1:1: the contact of `peer_fp`; group: the other members),
+    /// `[{"identity_id","state","at_ms"}]`. state: "read" (seen receipt), "delivered" (first Ack), else "waiting" (`at_ms` = last
+    /// attempt of a queued copy, 0 = none queued).
+    pub(crate) fn delivery_info_json(&self, group_id: &str, peer_fp: &str, message_id: &str) -> String {
+        let Some(own) = self.my_identity_id() else { return "[]".to_string() };
+        let recipients: Vec<String> = if group_id.is_empty() {
+            self.identity_id_for_device(peer_fp).into_iter().collect()
+        } else {
+            self.groups.get(group_id).map(|g| g.other_members(&own)).unwrap_or_default()
+        };
+        let stamp = |sql: &str, who: &str| -> Option<i64> {
+            self.db.as_ref()?.query_row(sql, params![message_id, who], |r| r.get(0)).ok()
+        };
+        let out: Vec<serde_json::Value> = recipients.iter().map(|who| {
+            let (state, at) = if let Some(at) = stamp("SELECT seen_at_ms FROM message_seen WHERE message_id = ?1 AND viewer_identity_id = ?2", who) {
+                ("read", at)
+            } else if let Some(at) = stamp("SELECT delivered_at_ms FROM message_delivered WHERE message_id = ?1 AND recipient_identity_id = ?2", who) {
+                ("delivered", at)
+            } else {
+                ("waiting", self.copies_of(message_id, Some(who.as_str())).iter().map(|c| c.1 as i64).max().unwrap_or(0))
+            };
+            serde_json::json!({ "identity_id": who, "state": state, "at_ms": at })
+        }).collect();
+        serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// "Resend" in delivery info, for `who` (every recipient when empty): queued copies are retried on the next poll turn, failed group
+    /// copies are sent again. Returns how many copies it touched; 0 = nothing on record (the caller resends a failed bubble as new).
+    pub(crate) fn resend_copies(&mut self, group_id: &str, message_id: &str, who: &str) -> usize {
+        let who = Some(who).filter(|w| !w.is_empty());
+        let now = current_time_ms();
+        let queued = self.copies_of(message_id, who);
+        for (id, _) in &queued {
+            if let Some(p) = self.awaiting_confirmation.get_mut(id) { p.next_retry_at = now; }
+        }
+        let mut touched = queued.len();
+        if group_id.is_empty() { return touched }
+        let Some((content, devices)) = self.group_failed_copies.remove(message_id) else { return touched };
+        let (mine, rest): (Vec<String>, Vec<String>) = devices.into_iter()
+            .partition(|d| who.map_or(true, |w| self.identity_id_for_device(d).as_deref() == Some(w)));
+        if !mine.is_empty() {
+            self.group_failed_copies.insert(message_id.to_string(), (content.clone(), mine.clone()));
+            if let Ok(true) = self.retry_group_message_copies(group_id, message_id) { touched += mine.len() }
+        }
+        if !rest.is_empty() {
+            self.group_failed_copies.entry(message_id.to_string()).or_insert_with(|| (content, Vec::new())).1.extend(rest);
+        }
+        touched
+    }
+
     /// Puts a reaction on a message in a 1:1 chat (empty `emoji` = remove my own reaction). Same four-step pattern as `edit_message`: send to the peer,
     /// fan out to the contact's other devices, apply to the local archive, echo to my own siblings.
     pub(crate) fn react_to_message(&mut self, peer_device_fingerprint: String, target_message_id: String, emoji: String) -> Result<String, String> {
@@ -824,6 +899,13 @@ impl P2PCore {
                     "status": MessageSendStatus::Delivered.as_str(),
                 }).to_string());
             }
+        }
+        // Delivery info: when this person first got it.
+        match &regen_content {
+            Some(MessageContent::Text { group_message_local_id, .. }) =>
+                self.note_delivered(group_message_local_id.as_deref().unwrap_or(target_message_id), peer_fp),
+            Some(MessageContent::FileOffer { file_id, .. }) => self.note_delivered(file_id, peer_fp),
+            _ => {}
         }
         // A text acked by a device of the peer (not one of our siblings) counts as delivered. The bubble id is the conversation-wide id shared by the
         // copies to every device.

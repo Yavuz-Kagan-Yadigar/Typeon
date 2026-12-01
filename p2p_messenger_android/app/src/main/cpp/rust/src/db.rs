@@ -238,6 +238,14 @@ impl P2PCore {
                 seen_at_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (message_id, viewer_identity_id)
              );
+             -- Delivery info: when each recipient PERSON first acked my sent message (any of
+             -- their devices). Same shape as `message_seen`; see `note_delivered`.
+             CREATE TABLE IF NOT EXISTS message_delivered (
+                message_id TEXT NOT NULL,
+                recipient_identity_id TEXT NOT NULL,
+                delivered_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (message_id, recipient_identity_id)
+             );
 
              CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

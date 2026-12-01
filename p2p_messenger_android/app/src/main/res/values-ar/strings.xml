@@ -238,6 +238,11 @@
     <string name="action_resume_download">متابعة</string>
     <string name="action_retry_message">إعادة المحاولة</string>
     <string name="action_resend_message">إعادة الإرسال</string>
+    <string name="action_delivery_info">معلومات التسليم</string>
+    <string name="lbl_delivery_read">قرأها</string>
+    <string name="lbl_delivery_delivered">تم التسليم</string>
+    <string name="lbl_delivery_waiting">لم يُسلَّم بعد</string>
+    <string name="action_resend_all">إعادة الإرسال للجميع</string>
     <string name="msg_resend_nothing">تم التسليم بالفعل، لا شيء لإعادة إرساله</string>
     <string name="msg_retrying_message">جارٍ إعادة المحاولة…</string>
     <string name="confirm_delete_message">هل أنت متأكد من حذف هذه الرسالة؟</string>

@@ -130,6 +130,25 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_listSeenBy<'local>(mut env:
     safe_new_jstring(&mut env, json)
 }
 
+/// See `delivery_info_json`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_deliveryInfo<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, peer_fp: JString<'local>, message_id: JString<'local>) -> jstring {
+    let g: String = jstr(&mut env, &group_id).unwrap_or_default();
+    let p: String = jstr(&mut env, &peer_fp).unwrap_or_default();
+    let id: String = jstr(&mut env, &message_id).unwrap_or_default();
+    let json = crate::api::delivery_info(&g, &p, &id);
+    safe_new_jstring(&mut env, json)
+}
+
+/// See `resend_copies`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_resendCopies<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, message_id: JString<'local>, identity_id: JString<'local>) -> jni::sys::jint {
+    let g: String = jstr(&mut env, &group_id).unwrap_or_default();
+    let id: String = jstr(&mut env, &message_id).unwrap_or_default();
+    let who: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    crate::api::resend_copies(&g, &id, &who)
+}
+
 /// See `reactToMessage`: group counterpart.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_reactToGroupMessage<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, target_message_id: JString<'local>, emoji: JString<'local>) -> jstring {

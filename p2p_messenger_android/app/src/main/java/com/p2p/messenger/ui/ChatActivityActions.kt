@@ -112,55 +112,26 @@ internal fun ChatActivity.showContactInfoDialog() {
 // Edit / delete / copy / reply
 // ---------------------------------------------------------------
 
-internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item) {
-    if (!item.isMine) {
-        // We cannot edit or delete the other side's message (the other side would reject it anyway; see Rust `message_owned_by_sender`), but we can leave a reaction.
-        val theirOptions = listOfNotNull(
-            getString(R.string.action_react),
-            getString(R.string.lbl_copy).takeIf { !Disappear.locked(item) },
-            getString(R.string.action_forward).takeIf { com.p2p.messenger.util.Forward.canForward(item) },
-            getString(R.string.action_select).takeIf { !Disappear.locked(item) },
-        )
-        AlertDialog.Builder(this)
-            .setItems(theirOptions.toTypedArray()) { _, which ->
-                when (theirOptions[which]) {
-                    getString(R.string.action_react) -> showReactionPicker(item)
-                    getString(R.string.lbl_copy) -> copyMessageText(item)
-                    getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                    getString(R.string.action_select) -> selection.start(item)
-                }
-            }
-            .show()
-        return
+internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bubble: android.view.View) {
+    val locked = Disappear.locked(item)
+    val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
+    fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
+    // Our own message: Retry when sending failed, else who got it. Other people's messages: no edit, delete or delivery info
+    // (the other side would reject an edit anyway; see Rust `message_owned_by_sender`).
+    if (item.isMine) {
+        if (item.status == SimpleChatAdapter.Status.ERROR) add(R.drawable.ic_tor_reconnect, R.string.action_retry_message) { retryFailedMessage(item) }
+        if (!item.isDeleted) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item) { retryFailedMessage(item) } }
     }
-    val showRetry = item.status == SimpleChatAdapter.Status.ERROR
-    val options = mutableListOf<String>().apply {
-        if (showRetry) add(getString(R.string.action_retry_message))
-        else if (!item.isDeleted) add(getString(R.string.action_resend_message))
-        add(getString(R.string.action_react))
-        add(getString(R.string.action_edit_message))
-        add(getString(R.string.action_delete_message))
-        // A disappearing message: nothing that copies it out.
-        if (!Disappear.locked(item)) {
-            add(getString(R.string.lbl_copy))
-            add(getString(R.string.action_forward))
-            add(getString(R.string.action_select))
-        }
+    add(R.drawable.ic_menu_react, R.string.action_react) { showReactionPicker(item, bubble) }
+    if (item.isMine) {
+        add(R.drawable.ic_menu_edit, R.string.action_edit_message) { showEditMessageDialog(item) }
+        add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteMessage(item) }
     }
-    AlertDialog.Builder(this)
-        .setItems(options.toTypedArray()) { _, which ->
-            when (options[which]) {
-                getString(R.string.action_resend_message) -> resendNow(item)
-                getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                getString(R.string.action_select) -> selection.start(item)
-                getString(R.string.action_retry_message) -> retryFailedMessage(item)
-                getString(R.string.action_react) -> showReactionPicker(item)
-                getString(R.string.action_edit_message) -> showEditMessageDialog(item)
-                getString(R.string.action_delete_message) -> confirmDeleteMessage(item)
-                getString(R.string.lbl_copy) -> copyMessageText(item)
-            }
-        }
-        .show()
+    // A disappearing message: nothing that copies it out.
+    if (!locked) add(R.drawable.ic_menu_copy, R.string.lbl_copy) { copyMessageText(item) }
+    if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
+    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }
 
 /**
@@ -403,17 +374,6 @@ internal fun ChatActivity.scrollToMessage(targetMessageId: String) {
     adapter.setHighlighted(targetMessageId)
     replyHighlightHandler.removeCallbacksAndMessages(null)
     replyHighlightHandler.postDelayed({ adapter.setHighlighted(null) }, REPLY_HIGHLIGHT_DURATION_MS)
-}
-
-/** "Resend" on a message still waiting for its Ack: the next retry happens now (one poll turn), not after its backoff.
- *  Nothing is queued for a message the peer already acknowledged. */
-internal fun ChatActivity.resendNow(item: SimpleChatAdapter.Item) {
-    lifecycleScope.launch {
-        val queued = withContext(Dispatchers.IO) {
-            try { P2PLib.retryPendingMessageNow(item.messageId) } catch (e: Throwable) { false }
-        }
-        Toast.makeText(this@resendNow, if (queued) R.string.msg_retrying_message else R.string.msg_resend_nothing, Toast.LENGTH_SHORT).show()
-    }
 }
 
 /** Resends a FAILED message in the SAME bubble. It does not create a second bubble (see SimpleChatAdapter.retryMessage). */

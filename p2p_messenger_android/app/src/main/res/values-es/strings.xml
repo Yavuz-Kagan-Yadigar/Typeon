@@ -253,6 +253,11 @@
     <string name="action_resume_download">Reanudar</string>
     <string name="action_retry_message">Reintentar</string>
     <string name="action_resend_message">Reenviar</string>
+    <string name="action_delivery_info">Información de entrega</string>
+    <string name="lbl_delivery_read">Leído</string>
+    <string name="lbl_delivery_delivered">Entregado</string>
+    <string name="lbl_delivery_waiting">Aún no entregado</string>
+    <string name="action_resend_all">Reenviar a todos</string>
     <string name="msg_resend_nothing">Ya entregado, no hay nada que reenviar</string>
     <string name="msg_retrying_message">Reintentando…</string>
     <string name="confirm_delete_message">¿Seguro que quieres eliminar este mensaje?</string>

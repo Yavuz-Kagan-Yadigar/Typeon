@@ -199,41 +199,26 @@ internal fun ChatActivity.saveToPublicDownloads(source: File, displayName: Strin
  * Saving does not ask the sender. The file is already downloaded and encrypted on the device, and a sender approval round trip
  * added nothing (it could never arrive while the sender was offline). This applies to incoming and own attachments alike (`item.isMine` is not checked).
  */
-internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item) {
+internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, bubble: android.view.View) {
     val attachment = item.attachment ?: return
-    // 'Open with another app' is available. A tap (photo and video in the in-app MediaViewerActivity, others in the system default) is unchanged.
-    // This option always shows the app chooser (`Intent.createChooser`).
-    val options = mutableListOf<String>().apply {
-        // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
-        val locked = Disappear.locked(item)
-        if (!locked) {
-            add(getString(R.string.action_open_with))
-            add(getString(R.string.action_save_to_downloads))
-            // Save to Downloads hands out a JPEG XL as PNG/GIF; this keeps the original.
-            if (attachment.fileName.endsWith(".jxl", true) || attachment.mimeType == "image/jxl") add(getString(R.string.action_save_as_jxl))
-            if (attachment.mimeType.startsWith("image/")) add(getString(R.string.action_copy_image))
-            if (attachment.isSticker && !item.isMine) add(getString(R.string.action_add_to_my_stickers))
-        }
-        if (com.p2p.messenger.util.Forward.canForward(item)) add(getString(R.string.action_forward))
-        if (item.isMine && item.status != SimpleChatAdapter.Status.SENT) add(getString(R.string.action_resend_message))
-        if (item.isMine) add(getString(R.string.action_delete_message))
-        if (!locked) add(getString(R.string.action_select))
+    val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
+    fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
+    // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
+    val locked = Disappear.locked(item)
+    if (item.isMine) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item) {} }
+    if (!locked) {
+        // Always the app chooser (`Intent.createChooser`); a tap still opens in the app.
+        add(R.drawable.ic_attachment_file, R.string.action_open_with) { openAttachmentWithChooser(attachment) }
+        add(R.drawable.ic_expand_more, R.string.action_save_to_downloads) { saveAttachmentToDownloads(attachment) }
+        // Save to Downloads hands out a JPEG XL as PNG/GIF; this keeps the original.
+        if (attachment.fileName.endsWith(".jxl", true) || attachment.mimeType == "image/jxl") add(R.drawable.ic_expand_more, R.string.action_save_as_jxl) { saveAttachmentToDownloads(attachment, original = true) }
+        if (attachment.mimeType.startsWith("image/")) add(R.drawable.ic_menu_copy, R.string.action_copy_image) { OutgoingMedia.copyImage(this, attachment.fileId) }
+        if (attachment.isSticker && !item.isMine) add(R.drawable.ic_sticker, R.string.action_add_to_my_stickers) { stickerPicker.saveReceived(attachment.fileId) }
     }
-    AlertDialog.Builder(this)
-        .setItems(options.toTypedArray()) { _, which ->
-            when (options[which]) {
-                getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                getString(R.string.action_select) -> selection.start(item)
-                getString(R.string.action_resend_message) -> resendNow(item)
-                getString(R.string.action_open_with) -> openAttachmentWithChooser(attachment)
-                getString(R.string.action_save_to_downloads) -> saveAttachmentToDownloads(attachment)
-                getString(R.string.action_save_as_jxl) -> saveAttachmentToDownloads(attachment, original = true)
-                getString(R.string.action_copy_image) -> OutgoingMedia.copyImage(this, attachment.fileId)
-                getString(R.string.action_add_to_my_stickers) -> stickerPicker.saveReceived(attachment.fileId)
-                getString(R.string.action_delete_message) -> confirmDeleteMessage(item)
-            }
-        }
-        .show()
+    if (com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (item.isMine) add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteMessage(item) }
+    if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
+    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }
 
 internal fun ChatActivity.openAttachmentWithChooser(attachment: SimpleChatAdapter.AttachmentInfo) {

@@ -449,7 +449,7 @@ class ChatActivity : AppCompatActivity() {
         setupMessageSearch()
 
         adapter = SimpleChatAdapter(localMessages)
-        adapter.onItemLongPress = { item -> showEditDeleteDialog(item) }
+        adapter.onItemLongPress = { item, bubble -> showEditDeleteDialog(item, bubble) }
         adapter.onDisappearStarted = {
             val peer = peerDeviceFingerprint
             Thread { try { P2PLib.startDisappearCountdown(peer, "") } catch (e: Throwable) { } }.start()
@@ -461,7 +461,7 @@ class ChatActivity : AppCompatActivity() {
         }
         selection = MessageSelection(this, adapter, { saveAttachmentToDownloads(it) }) { P2PLib.deleteMessage(peerDeviceFingerprint, it) }
         adapter.onAttachmentClick = { item -> onAttachmentClicked(item) }
-        adapter.onAttachmentLongClick = { item -> onAttachmentLongClicked(item) }
+        adapter.onAttachmentLongClick = { item, bubble -> onAttachmentLongClicked(item, bubble) }
         adapter.onReactionsClick = { item -> showReactionsDialog(item) }
         adapter.onItemDoubleTap = { item, bubble -> showReactionPicker(item, bubble) }
         adapter.onSeenByClick = { item -> showSeenByDialog(item.messageId) }

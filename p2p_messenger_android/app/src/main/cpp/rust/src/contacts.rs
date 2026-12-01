@@ -832,6 +832,7 @@ impl P2PCore {
                     // Their reaction and seen rows hold the peer's identity id.
                     "DELETE FROM message_reactions WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
                     "DELETE FROM message_seen WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
+                    "DELETE FROM message_delivered WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
                     "DELETE FROM messages WHERE peer_device_fingerprint = ?1",
                     "DELETE FROM files WHERE peer_device_fingerprint = ?1 AND group_id IS NULL",
                 ] {
@@ -860,9 +861,11 @@ impl P2PCore {
             for sql in [
                 "DELETE FROM message_reactions WHERE message_id IN (SELECT message_id FROM messages WHERE group_id = ?1)",
                 "DELETE FROM message_seen WHERE message_id IN (SELECT message_id FROM messages WHERE group_id = ?1)",
+                "DELETE FROM message_delivered WHERE message_id IN (SELECT message_id FROM messages WHERE group_id = ?1)",
                 // Reactions and seen marks on attachments, before their rows go.
                 "DELETE FROM message_reactions WHERE message_id IN (SELECT file_id FROM files WHERE group_id = ?1)",
                 "DELETE FROM message_seen WHERE message_id IN (SELECT file_id FROM files WHERE group_id = ?1)",
+                "DELETE FROM message_delivered WHERE message_id IN (SELECT file_id FROM files WHERE group_id = ?1)",
                 "DELETE FROM messages WHERE group_id = ?1",
             ] {
                 tx.execute(sql, params![group_id]).map_err(|e| e.to_string())?;
@@ -909,6 +912,7 @@ impl P2PCore {
             if let Some(conn) = &self.db {
                 let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![file_id]);
                 let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![file_id]);
+                let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![file_id]);
             }
             self.delete_attachment_file(file_id);
         }
@@ -965,6 +969,7 @@ impl P2PCore {
                 for sql in [
                     "DELETE FROM message_reactions WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
                     "DELETE FROM message_seen WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
+                    "DELETE FROM message_delivered WHERE message_id IN (SELECT message_id FROM messages WHERE peer_device_fingerprint = ?1)",
                     "DELETE FROM messages WHERE peer_device_fingerprint = ?1",
                     "DELETE FROM files WHERE peer_device_fingerprint = ?1 AND group_id IS NULL",
                     "DELETE FROM ratchet_states WHERE peer_device_fingerprint = ?1",
@@ -1245,7 +1250,7 @@ impl P2PCore {
                 "blocked_identities", "deleted_identities", "removed_contacts", "removed_groups",
                 "wb_strokes", "wb_tombstones", "wb_page_sigs", "own_prekeys", "peer_prekeys",
                 // They hold other people's identity ids (who reacted, who saw).
-                "message_reactions", "message_seen", "stickers", "sibling_journal",
+                "message_reactions", "message_seen", "message_delivered", "stickers", "sibling_journal",
                 // Folder names are the user's own words.
                 "sticker_folders", "sticker_folder_items",
             ] {

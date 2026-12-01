@@ -467,7 +467,7 @@ class GroupChatActivity : AppCompatActivity() {
         fetchHistoryButton = FetchHistoryButton(findViewById(R.id.btnFetchHistory), recycler, true,
             { groupId }, { localMessages.minOfOrNull { it.orderKey } ?: 0L })
         // Group messages also get Edit and Delete (plus Resend if sending failed). See ChatActivity.showEditDeleteDialog, same pattern.
-        adapter.onItemLongPress = { item -> showGroupEditDeleteDialog(item) }
+        adapter.onItemLongPress = { item, bubble -> showGroupEditDeleteDialog(item, bubble) }
         adapter.onDisappearStarted = {
             val gid = groupId
             Thread { try { P2PLib.startDisappearCountdown("", gid) } catch (e: Throwable) { } }.start()
@@ -481,7 +481,7 @@ class GroupChatActivity : AppCompatActivity() {
         adapter.onAttachmentClick = { item -> onGroupAttachmentClicked(item) }
         // Long press on an attachment bubble opens 'Save to Downloads' and 'Open with another app'. This was not wired on this screen before
         // (see ChatActivity.onAttachmentLongClicked, same pattern).
-        adapter.onAttachmentLongClick = { item -> onGroupAttachmentLongClicked(item) }
+        adapter.onAttachmentLongClick = { item, bubble -> onGroupAttachmentLongClicked(item, bubble) }
         adapter.onReactionsClick = { item -> showReactionsDialog(item) }
         adapter.onItemDoubleTap = { item, bubble -> showReactionPicker(item, bubble) }
         adapter.onSeenByClick = { item -> showSeenByDialog(item.messageId) }

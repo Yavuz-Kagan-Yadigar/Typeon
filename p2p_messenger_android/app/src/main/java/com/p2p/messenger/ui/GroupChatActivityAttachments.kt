@@ -388,40 +388,26 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
 }
 
 /** Same pattern as ChatActivity.onAttachmentLongClicked. This screen never wired it before, so a long press on a group attachment did nothing. */
-internal fun GroupChatActivity.onGroupAttachmentLongClicked(item: SimpleChatAdapter.Item) {
+internal fun GroupChatActivity.onGroupAttachmentLongClicked(item: SimpleChatAdapter.Item, bubble: android.view.View) {
     val attachment = item.attachment ?: return
-    // Same pattern as ChatActivity.onAttachmentLongClicked: only attachments we sent ourselves can be deleted.
-    val options = mutableListOf<String>().apply {
-        // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
-        val locked = Disappear.locked(item)
-        if (!locked) {
-            add(getString(R.string.action_open_with))
-            add(getString(R.string.action_save_to_downloads))
-            // Save to Downloads hands out a JPEG XL as PNG/GIF; this keeps the original.
-            if (attachment.fileName.endsWith(".jxl", true) || attachment.mimeType == "image/jxl") add(getString(R.string.action_save_as_jxl))
-            if (attachment.mimeType.startsWith("image/")) add(getString(R.string.action_copy_image))
-            if (attachment.isSticker && !item.isMine) add(getString(R.string.action_add_to_my_stickers))
-        }
-        if (com.p2p.messenger.util.Forward.canForward(item)) add(getString(R.string.action_forward))
-        if (item.isMine && item.status != SimpleChatAdapter.Status.SENT) add(getString(R.string.action_resend_message))
-        if (item.isMine) add(getString(R.string.action_delete_message))
-        if (!locked) add(getString(R.string.action_select))
+    val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
+    fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
+    // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
+    val locked = Disappear.locked(item)
+    if (item.isMine) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo(groupId, "", item) {} }
+    if (!locked) {
+        // Always the app chooser (`Intent.createChooser`); a tap still opens in the app.
+        add(R.drawable.ic_attachment_file, R.string.action_open_with) { openGroupAttachmentWithChooser(attachment) }
+        add(R.drawable.ic_expand_more, R.string.action_save_to_downloads) { saveGroupAttachmentToDownloads(attachment) }
+        // Save to Downloads hands out a JPEG XL as PNG/GIF; this keeps the original.
+        if (attachment.fileName.endsWith(".jxl", true) || attachment.mimeType == "image/jxl") add(R.drawable.ic_expand_more, R.string.action_save_as_jxl) { saveGroupAttachmentToDownloads(attachment, original = true) }
+        if (attachment.mimeType.startsWith("image/")) add(R.drawable.ic_menu_copy, R.string.action_copy_image) { OutgoingMedia.copyImage(this, attachment.fileId) }
+        if (attachment.isSticker && !item.isMine) add(R.drawable.ic_sticker, R.string.action_add_to_my_stickers) { stickerPicker.saveReceived(attachment.fileId) }
     }
-    AlertDialog.Builder(this)
-        .setItems(options.toTypedArray()) { _, which ->
-            when (options[which]) {
-                getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                getString(R.string.action_select) -> selection.start(item)
-                getString(R.string.action_resend_message) -> resendGroupNow()
-                getString(R.string.action_open_with) -> openGroupAttachmentWithChooser(attachment)
-                getString(R.string.action_save_to_downloads) -> saveGroupAttachmentToDownloads(attachment)
-                getString(R.string.action_save_as_jxl) -> saveGroupAttachmentToDownloads(attachment, original = true)
-                getString(R.string.action_copy_image) -> OutgoingMedia.copyImage(this, attachment.fileId)
-                getString(R.string.action_add_to_my_stickers) -> stickerPicker.saveReceived(attachment.fileId)
-                getString(R.string.action_delete_message) -> confirmDeleteGroupMessage(item)
-            }
-        }
-        .show()
+    if (com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (item.isMine) add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteGroupMessage(item) }
+    if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
+    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }
 
 /** Same pattern as ChatActivity.openAttachmentWithChooser. */

@@ -245,6 +245,11 @@
     <string name="action_delete_message">Sil</string>
     <string name="action_retry_message">Yeniden dene</string>
     <string name="action_resend_message">Yeniden gönder</string>
+    <string name="action_delivery_info">Teslim bilgisi</string>
+    <string name="lbl_delivery_read">Okudu</string>
+    <string name="lbl_delivery_delivered">İletildi</string>
+    <string name="lbl_delivery_waiting">Henüz iletilmedi</string>
+    <string name="action_resend_all">Tümünü yeniden gönder</string>
     <string name="msg_resend_nothing">Zaten iletildi, yeniden gönderilecek bir şey yok</string>
     <string name="msg_retrying_message">Yeniden deneniyor…</string>
     <string name="confirm_delete_message">Bu mesajı silmek istediğinizden emin misiniz?</string>

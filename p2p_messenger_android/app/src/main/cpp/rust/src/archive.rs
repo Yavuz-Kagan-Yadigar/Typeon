@@ -502,6 +502,7 @@ impl P2PCore {
                 );
                 let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![mid]);
                 let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![mid]);
+                let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![mid]);
             }
         }
         self.expire_due_files();
@@ -541,6 +542,7 @@ impl P2PCore {
             };
             let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![file_id]);
             let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![file_id]);
+            let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![file_id]);
         }
     }
 

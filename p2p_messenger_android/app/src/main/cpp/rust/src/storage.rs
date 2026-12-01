@@ -781,6 +781,7 @@ impl P2PCore {
         for file_id in &old_files {
             tx.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![file_id]).map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM message_seen WHERE message_id = ?1", params![file_id]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![file_id]).map_err(|e| e.to_string())?;
         }
         let (cond, keys): (&str, Vec<&String>) = match &group {
             Some(g) => ("group_id = ?1", vec![g]),
@@ -798,6 +799,7 @@ impl P2PCore {
             for sql in [
                 format!("DELETE FROM message_reactions WHERE message_id IN (SELECT message_id FROM messages WHERE {old})"),
                 format!("DELETE FROM message_seen WHERE message_id IN (SELECT message_id FROM messages WHERE {old})"),
+                format!("DELETE FROM message_delivered WHERE message_id IN (SELECT message_id FROM messages WHERE {old})"),
                 format!("DELETE FROM messages WHERE {old}"),
             ] {
                 tx.execute(&sql, params![k, before_ms]).map_err(|e| e.to_string())?;

@@ -90,13 +90,6 @@ import com.p2p.messenger.ui.GroupChatActivity.ContactLookup
 
 // GroupChatActivity: per-message actions (edit, delete, reactions, reply, copy, retry).
 
-/** "Resend" on a group message: its member copies are queued under per-member ids, so every pending retry is pulled to now
- *  (same as opening the app). Copies already acknowledged are not sent again. */
-internal fun GroupChatActivity.resendGroupNow() {
-    lifecycleScope.launch(Dispatchers.IO) { try { P2PLib.retryAllPendingNow() } catch (e: Throwable) {} }
-    Toast.makeText(this, R.string.msg_retrying_message, Toast.LENGTH_SHORT).show()
-}
-
 /**
  * Resends a failed (ERROR) group message. It keeps the SAME bubble (see `SimpleChatAdapter.retryMessage`) and adds no second copy.
  * It fans out again with a new `group_message_local_id` (same mechanism as `sendNewMessage`).
@@ -135,55 +128,26 @@ internal fun GroupChatActivity.retryFailedGroupMessage(item: SimpleChatAdapter.I
  * Attachment bubbles are not supported (see the SimpleChatAdapter long-press guard, `item.attachment == null`), so this fires only for plain text messages.
  * Messages from others also react to a long press, but for them only React, Copy, Forward and Select are shown. Edit, Delete and Resend are for our own messages only.
  */
-internal fun GroupChatActivity.showGroupEditDeleteDialog(item: SimpleChatAdapter.Item) {
-    if (!item.isMine) {
-        // Same pattern as ChatActivity: we cannot edit someone else's message, but we can leave a reaction.
-        val theirOptions = listOfNotNull(
-            getString(R.string.action_react),
-            getString(R.string.lbl_copy).takeIf { !Disappear.locked(item) },
-            getString(R.string.action_forward).takeIf { com.p2p.messenger.util.Forward.canForward(item) },
-            getString(R.string.action_select).takeIf { !Disappear.locked(item) },
-        )
-        AlertDialog.Builder(this)
-            .setItems(theirOptions.toTypedArray()) { _, which ->
-                when (theirOptions[which]) {
-                    getString(R.string.action_react) -> showReactionPicker(item)
-                    getString(R.string.lbl_copy) -> copyMessageText(item)
-                    getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                    getString(R.string.action_select) -> selection.start(item)
-                }
-            }
-            .show()
-        return
+internal fun GroupChatActivity.showGroupEditDeleteDialog(item: SimpleChatAdapter.Item, bubble: android.view.View) {
+    val locked = Disappear.locked(item)
+    val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
+    fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
+    // Our own message: Retry when sending failed, else who got it. Other people's messages: no edit, delete or delivery info
+    // (the other side would reject an edit anyway; see Rust `message_owned_by_sender`).
+    if (item.isMine) {
+        if (item.status == SimpleChatAdapter.Status.ERROR) add(R.drawable.ic_tor_reconnect, R.string.action_retry_message) { retryFailedGroupMessage(item) }
+        if (!item.isDeleted) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo(groupId, "", item) { retryFailedGroupMessage(item) } }
     }
-    val showRetry = item.status == SimpleChatAdapter.Status.ERROR
-    val options = mutableListOf<String>().apply {
-        if (showRetry) add(getString(R.string.action_retry_message))
-        else if (!item.isDeleted) add(getString(R.string.action_resend_message))
-        add(getString(R.string.action_react))
-        add(getString(R.string.action_edit_message))
-        add(getString(R.string.action_delete_message))
-        // A disappearing message: nothing that copies it out.
-        if (!Disappear.locked(item)) {
-            add(getString(R.string.lbl_copy))
-            if (com.p2p.messenger.util.Forward.canForward(item)) add(getString(R.string.action_forward))
-            add(getString(R.string.action_select))
-        }
+    add(R.drawable.ic_menu_react, R.string.action_react) { showReactionPicker(item, bubble) }
+    if (item.isMine) {
+        add(R.drawable.ic_menu_edit, R.string.action_edit_message) { showEditGroupMessageDialog(item) }
+        add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteGroupMessage(item) }
     }
-    AlertDialog.Builder(this)
-        .setItems(options.toTypedArray()) { _, which ->
-            when (options[which]) {
-                getString(R.string.action_resend_message) -> resendGroupNow()
-                getString(R.string.action_forward) -> com.p2p.messenger.util.Forward.start(this, item)
-                getString(R.string.action_select) -> selection.start(item)
-                getString(R.string.action_retry_message) -> retryFailedGroupMessage(item)
-                getString(R.string.action_react) -> showReactionPicker(item)
-                getString(R.string.action_edit_message) -> showEditGroupMessageDialog(item)
-                getString(R.string.action_delete_message) -> confirmDeleteGroupMessage(item)
-                getString(R.string.lbl_copy) -> copyMessageText(item)
-            }
-        }
-        .show()
+    // A disappearing message: nothing that copies it out.
+    if (!locked) add(R.drawable.ic_menu_copy, R.string.lbl_copy) { copyMessageText(item) }
+    if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
+    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }
 
 /**
