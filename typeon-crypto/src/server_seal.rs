@@ -175,6 +175,10 @@ pub fn deposit_secret(box_secret: &[u8], mailbox: &str) -> Result<[u8; 32], Stri
 
 /// The cancel secret of one deposit (`ServerRequest::Cancel`), from the box's deposit
 /// secret and a per-message key, so the sender recomputes it and stores nothing new.
+/// Unforgeable only while `key` stays unknown to the server and to the other holders
+/// of the deposit secret (the server sees the deposit secret with every `Deposit`):
+/// the core passes `mailbox|message_id` or a hash of the plaintext envelope, both
+/// inside the sealed deposit. Never pass a value the server or the box can see.
 pub fn cancel_secret(deposit_secret: &[u8], key: &str) -> Result<[u8; 32], String> {
     derive(deposit_secret, &[&b"p2pmsg-v9-cancel:"[..], key.as_bytes()].concat())
 }

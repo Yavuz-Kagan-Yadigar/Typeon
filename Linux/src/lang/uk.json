@@ -633,5 +633,17 @@
  "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "По одному мосту в рядку. Для порожнього поля використовуються вбудовані мости Tor. Власні мости можна отримати на <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.",
  "Snowflake bridges": "Мости Snowflake",
  "obfs4 bridges": "Мости obfs4",
- "Not available in this build": "Недоступно в цій збірці"
+ "Not available in this build": "Недоступно в цій збірці",
+ "The passphrase needs at least 8 characters.": "Парольна фраза має містити щонайменше 8 символів.",
+ "Add a lowercase letter.": "Додайте малу літеру.",
+ "Add an uppercase letter.": "Додайте велику літеру.",
+ "Add a symbol (a character that is not a letter or digit, for example ! or #).": "Додайте символ (знак, що не є літерою чи цифрою, наприклад ! або #).",
+ "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "Надто легко вгадати: уникайте рядів клавіатури (qwerty, asdf), послідовностей (1234, abcd), повторів і поширених слів.",
+ "At least 8 characters, with lowercase and uppercase letters and a symbol.": "Щонайменше 8 символів, малі й великі літери та один символ.",
+ "Very weak": "Дуже слабка",
+ "Weak": "Слабка",
+ "Fair": "Середня",
+ "Good": "Добра",
+ "Strong": "Надійна",
+ "Strength: {}": "Надійність: {}"
 }

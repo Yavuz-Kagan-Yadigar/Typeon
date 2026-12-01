@@ -633,5 +633,17 @@
  "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "Her satıra bir köprü. Boş bırakılan kutu için Tor'un yerleşik köprüleri kullanılır. Kendi köprülerinizi <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a> adresinden alın.",
  "Snowflake bridges": "Snowflake köprüleri",
  "obfs4 bridges": "obfs4 köprüleri",
- "Not available in this build": "Bu sürümde kullanılamıyor"
+ "Not available in this build": "Bu sürümde kullanılamıyor",
+ "The passphrase needs at least 8 characters.": "Parola en az 8 karakter olmalı.",
+ "Add a lowercase letter.": "Bir küçük harf ekleyin.",
+ "Add an uppercase letter.": "Bir büyük harf ekleyin.",
+ "Add a symbol (a character that is not a letter or digit, for example ! or #).": "Bir sembol ekleyin (harf ya da rakam olmayan bir karakter, örneğin ! veya #).",
+ "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "Tahmin etmesi çok kolay: klavye sıralarından (qwerty, asdf), dizilerden (1234, abcd), tekrarlardan ve yaygın kelimelerden kaçının.",
+ "At least 8 characters, with lowercase and uppercase letters and a symbol.": "En az 8 karakter; küçük harf, büyük harf ve bir sembol içermeli.",
+ "Very weak": "Çok zayıf",
+ "Weak": "Zayıf",
+ "Fair": "Orta",
+ "Good": "İyi",
+ "Strong": "Güçlü",
+ "Strength: {}": "Güç: {}"
 }

@@ -490,6 +490,17 @@
     <string name="msg_open_link_warning">%1$s\n\nЭта ссылка откроется в браузере, вне Tor. Сайт увидит ваш реальный IP-адрес.</string>
     <string name="confirm_send_shared">Отправить файлов (%1$d) в чат «%2$s»?</string>
     <string name="error_app_lock_short">Пароль должен содержать не менее %1$d символов.</string>
+    <string name="error_app_lock_lower">Добавьте строчную букву.</string>
+    <string name="error_app_lock_upper">Добавьте заглавную букву.</string>
+    <string name="error_app_lock_special">Добавьте символ (знак, который не является буквой или цифрой, например ! или #).</string>
+    <string name="error_app_lock_predictable">Слишком легко угадать: избегайте рядов клавиатуры (qwerty, asdf), последовательностей (1234, abcd), повторов и распространённых слов.</string>
+    <string name="pw_rules_hint">Не менее 8 символов, строчные и заглавные буквы и один символ.</string>
+    <string name="pw_strength_label">Надёжность: %1$s</string>
+    <string name="pw_strength_0">Очень слабый</string>
+    <string name="pw_strength_1">Слабый</string>
+    <string name="pw_strength_2">Средний</string>
+    <string name="pw_strength_3">Хороший</string>
+    <string name="pw_strength_4">Надёжный</string>
     <string name="channel_unlock">Разблокировка</string>
     <string name="title_overlay_permission">Запрашивать пароль сразу</string>
     <string name="msg_overlay_permission">После перезапуска Typeon не может получать сообщения, пока вы не введёте пароль. Разрешите «Показ поверх других приложений», чтобы экран пароля открывался сам, а не ждал в уведомлении.</string>

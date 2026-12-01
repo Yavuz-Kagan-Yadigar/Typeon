@@ -633,5 +633,17 @@
  "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "हर पंक्ति में एक ब्रिज। खाली छोड़े गए बॉक्स के लिए Tor के अंतर्निहित ब्रिज इस्तेमाल होते हैं। अपने ब्रिज <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a> से पाएँ।",
  "Snowflake bridges": "Snowflake ब्रिज",
  "obfs4 bridges": "obfs4 ब्रिज",
- "Not available in this build": "इस बिल्ड में उपलब्ध नहीं"
+ "Not available in this build": "इस बिल्ड में उपलब्ध नहीं",
+ "The passphrase needs at least 8 characters.": "पासफ़्रेज़ में कम से कम 8 वर्ण होने चाहिए।",
+ "Add a lowercase letter.": "एक छोटा अक्षर (lowercase) जोड़ें।",
+ "Add an uppercase letter.": "एक बड़ा अक्षर (uppercase) जोड़ें।",
+ "Add a symbol (a character that is not a letter or digit, for example ! or #).": "एक चिह्न जोड़ें (ऐसा वर्ण जो अक्षर या अंक न हो, जैसे ! या #)।",
+ "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "अनुमान लगाना बहुत आसान है: कीबोर्ड की पंक्तियों (qwerty, asdf), क्रमों (1234, abcd), दोहराव और आम शब्दों से बचें।",
+ "At least 8 characters, with lowercase and uppercase letters and a symbol.": "कम से कम 8 वर्ण, छोटे और बड़े अक्षर और एक चिह्न के साथ।",
+ "Very weak": "बहुत कमज़ोर",
+ "Weak": "कमज़ोर",
+ "Fair": "ठीक-ठाक",
+ "Good": "अच्छा",
+ "Strong": "मज़बूत",
+ "Strength: {}": "मज़बूती: {}"
 }

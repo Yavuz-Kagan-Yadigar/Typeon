@@ -10,7 +10,7 @@ Every number in this file was checked against the code. Anything not checked is 
 
 1. **Do NOT build.** Do not run `gradlew`, `cargo build`, `cargo check`, `cargo test` or `flatpak-builder`. Build only if the owner says "derle" (build), and only for that job.
 2. **Do NOT use git commands to undo.** `git checkout`, `git restore`, `git stash` and `git reset --hard` are forbidden. The working tree holds uncommitted work, and these commands delete it. To undo, reverse the edit by hand. Copy the file to another folder before a big edit.
-3. **Do NOT commit or push** unless the owner asks. Local branch: `master`. The remote `origin` is the owner's **public** GitHub repo (`Yavuz-Kagan-Yadigar/Typeon`, default branch `main`). Never commit or push private paths: `.claude/`, `reviews/`, `trafficvis/`, `inspection-*/`, the `Mesaj`/`Pil`/`Test-Bulgulari` notes, `HANDOFF.local.md` (all gitignored). Never rewrite or force-push history without being asked.
+3. **Do NOT commit or push** unless the owner asks. Local branch: `main` (tracks `origin/main`). The remote `origin` is the owner's **public** GitHub repo (`Yavuz-Kagan-Yadigar/Typeon`, default branch `main`). Never commit or push private paths: `.claude/`, `reviews/`, `trafficvis/`, `inspection-*/`, the `Mesaj`/`Pil`/`Test-Bulgulari` notes, `HANDOFF.local.md` (all gitignored). Never rewrite or force-push history without being asked.
 4. **Compatibility with old versions does NOT matter.** You may break the protocol. Do not write compatibility code. Only note "protocol broken, version must be bumped".
 5. **Do not trust comments.** A code comment can be wrong. Look at what the code actually does. (If you write a new comment, follow the style of the comments around it.)
 6. **Make small changes.** First use `grep` to find every caller of the function. Fix the root cause in one place. Do not add new libraries.
@@ -36,7 +36,7 @@ Four products:
 
 Features: 1:1 messages, groups, edit, delete, reactions (double-tap quick bar), read state and seen-by, files/media, stickers (with local folders and favorites), disappearing messages, voice and video calls (1:1 and group), whiteboard, multi-device, app lock (AppLock), recovery file, signed self-update.
 
-Current version: **8.0.0** (client versionCode 68, server app versionCode 59, Linux/Windows 8.0.0, server protocol 8). Work after 8.0.0 is on `master` and not yet released.
+Current version: **8.0.0** (client versionCode 68, server app versionCode 59, Linux/Windows 8.0.0, server protocol 8). Work after 8.0.0 is on `main` and not yet released.
 
 ---
 
@@ -239,4 +239,4 @@ Device serials and which phone is the owner's daily one: `HANDOFF.local.md` (loc
 - `SECURITY.md` and `Description.md` are behind the code in places. If they conflict, the code is right.
 - Every function name in this file exists in the code, but read the function before changing its behaviour.
 - Update signing (`tools/sign-update.sh`, offline Ed25519 key): the owner runs it. Give the owner the command with `!` (e.g. `! cd <repo> && echo y | tools/sign-update.sh vX`), then refresh `dist/SHA256SUMS`. Never put the private key in the repo.
-- Last checked against code: 2026-11-22, HEAD `09ad037`, released version 8.0.0 (tag `v8.0.0` = 1e6f4df; later commits are on `master` only). Newest rounds: TECHNICAL_HANDOFF §21–§23. Commits since 8.0.0 up to 3ea296c (sticker folders, Padmé, quick reactions, disappearing messages) were built and device-tested on 2026-11-21/22 (two chat-open crashes were found and fixed that way); the commits after it (cbea2c9, e3a1d2f, 3d7b80f, 09ad037, ad52a7c) are not confirmed compiled. Ask the owner before assuming they build.
+- Last checked against code: 2026-11-22, HEAD `09ad037`, released version 8.0.0 (tag `v8.0.0` = 1e6f4df; later commits are on `main` only). Newest rounds: TECHNICAL_HANDOFF §21–§23. Commits since 8.0.0 up to 3ea296c (sticker folders, Padmé, quick reactions, disappearing messages) were built and device-tested on 2026-11-21/22 (two chat-open crashes were found and fixed that way); the commits after it (cbea2c9, e3a1d2f, 3d7b80f, 09ad037, ad52a7c) are not confirmed compiled. Ask the owner before assuming they build.

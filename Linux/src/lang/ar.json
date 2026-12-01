@@ -633,5 +633,17 @@
   "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "جسر واحد في كل سطر. يستخدم المربع الفارغ جسور Tor المدمجة. احصل على جسورك من <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.",
   "Snowflake bridges": "جسور Snowflake",
   "obfs4 bridges": "جسور obfs4",
-  "Not available in this build": "غير متاح في هذا الإصدار"
+  "Not available in this build": "غير متاح في هذا الإصدار",
+  "The passphrase needs at least 8 characters.": "يجب أن تتكون عبارة المرور من 8 أحرف على الأقل.",
+  "Add a lowercase letter.": "أضف حرفًا صغيرًا.",
+  "Add an uppercase letter.": "أضف حرفًا كبيرًا.",
+  "Add a symbol (a character that is not a letter or digit, for example ! or #).": "أضف رمزًا (حرفًا ليس حرفًا أبجديًا ولا رقمًا، مثل ! أو #).",
+  "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "سهلة التخمين جدًا: تجنّب صفوف لوحة المفاتيح (qwerty وasdf) والتسلسلات (1234 وabcd) والتكرار والكلمات الشائعة.",
+  "At least 8 characters, with lowercase and uppercase letters and a symbol.": "8 أحرف على الأقل، مع أحرف صغيرة وكبيرة ورمز.",
+  "Very weak": "ضعيفة جدًا",
+  "Weak": "ضعيفة",
+  "Fair": "مقبولة",
+  "Good": "جيدة",
+  "Strong": "قوية",
+  "Strength: {}": "القوة: {}"
 }

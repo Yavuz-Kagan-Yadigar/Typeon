@@ -4,6 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import com.p2p.messenger.P2PLib
+import com.p2p.messenger.R
 import com.p2p.messenger.ui.AppLockActivity
 
 /**
@@ -54,9 +63,48 @@ object AppLock {
 
     fun hasPassword(context: Context): Boolean = Vault.exists(context)
 
-    /** First password, or a new one for the open vault. Returns `false` and writes NOTHING if the password is empty or short. */
+    /** Why [password] is refused (first missed rule of api `password_check`), or null when it is accepted. */
+    fun passwordProblem(context: Context, password: String): String? {
+        val flags = P2PLib.passwordCheck(password) and 0xff
+        return when {
+            password.isBlank() -> context.getString(R.string.error_app_lock_empty)
+            flags and 1 != 0 -> context.getString(R.string.error_app_lock_short, MIN_PASSWORD_LENGTH)
+            flags and 2 != 0 -> context.getString(R.string.error_app_lock_lower)
+            flags and 4 != 0 -> context.getString(R.string.error_app_lock_upper)
+            flags and 8 != 0 -> context.getString(R.string.error_app_lock_special)
+            flags and 16 != 0 -> context.getString(R.string.error_app_lock_predictable)
+            else -> null
+        }
+    }
+
+    /** A bar + label under [field] that shows the strength while the password is typed. Returns the view to add. */
+    fun strengthMeter(context: Context, field: EditText): View {
+        val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply { max = 4 }
+        val label = TextView(context).apply { textSize = 13f; setText(R.string.pw_rules_hint) }
+        val names = intArrayOf(R.string.pw_strength_0, R.string.pw_strength_1, R.string.pw_strength_2, R.string.pw_strength_3, R.string.pw_strength_4)
+        field.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val pw = s?.toString().orEmpty()
+                if (pw.isEmpty()) { bar.progress = 0; label.setText(R.string.pw_rules_hint); return }
+                val strength = (P2PLib.passwordCheck(pw) shr 8).coerceIn(0, 4)
+                bar.progress = strength
+                val problem = passwordProblem(context, pw)
+                label.text = context.getString(R.string.pw_strength_label, context.getString(names[strength])) +
+                    (problem?.let { "\n$it" } ?: "")
+            }
+        })
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (6 * resources.displayMetrics.density).toInt(), 0, 0)
+            addView(bar); addView(label)
+        }
+    }
+
+    /** First password, or a new one for the open vault. Returns `false` and writes NOTHING if the password breaks a rule. */
     fun setPassword(context: Context, password: String): Boolean {
-        if (password.isBlank() || password.length < MIN_PASSWORD_LENGTH) return false
+        if (passwordProblem(context, password) != null) return false
         return if (Vault.exists(context)) Vault.changePassword(context, password) else Vault.create(context, password)
     }
 

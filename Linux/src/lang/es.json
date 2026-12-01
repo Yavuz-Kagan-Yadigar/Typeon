@@ -633,5 +633,17 @@
  "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "Un puente por línea. Un cuadro vacío usa los puentes integrados de Tor. Consigue los tuyos en <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.",
  "Snowflake bridges": "Puentes Snowflake",
  "obfs4 bridges": "Puentes obfs4",
- "Not available in this build": "No disponible en esta versión"
+ "Not available in this build": "No disponible en esta versión",
+ "The passphrase needs at least 8 characters.": "La frase de contraseña necesita al menos 8 caracteres.",
+ "Add a lowercase letter.": "Añade una letra minúscula.",
+ "Add an uppercase letter.": "Añade una letra mayúscula.",
+ "Add a symbol (a character that is not a letter or digit, for example ! or #).": "Añade un símbolo (un carácter que no sea letra ni dígito, por ejemplo ! o #).",
+ "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "Demasiado fácil de adivinar: evita filas del teclado (qwerty, asdf), secuencias (1234, abcd), repeticiones y palabras comunes.",
+ "At least 8 characters, with lowercase and uppercase letters and a symbol.": "Al menos 8 caracteres, con minúsculas, mayúsculas y un símbolo.",
+ "Very weak": "Muy débil",
+ "Weak": "Débil",
+ "Fair": "Aceptable",
+ "Good": "Buena",
+ "Strong": "Fuerte",
+ "Strength: {}": "Seguridad: {}"
 }

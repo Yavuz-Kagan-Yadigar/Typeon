@@ -515,6 +515,17 @@
     <string name="msg_open_link_warning">%1$s\n\nيُفتح هذا الرابط في متصفحك، خارج Tor. يرى الموقع عنوان IP الحقيقي الخاص بك.</string>
     <string name="confirm_send_shared">هل تريد إرسال %1$d ملف إلى %2$s؟</string>
     <string name="error_app_lock_short">يجب أن تحتوي كلمة المرور على %1$d أحرف على الأقل.</string>
+    <string name="error_app_lock_lower">أضف حرفًا صغيرًا.</string>
+    <string name="error_app_lock_upper">أضف حرفًا كبيرًا.</string>
+    <string name="error_app_lock_special">أضف رمزًا (حرفًا ليس حرفًا أبجديًا ولا رقمًا، مثل ! أو #).</string>
+    <string name="error_app_lock_predictable">سهلة التخمين جدًا: تجنّب صفوف لوحة المفاتيح (qwerty وasdf) والتسلسلات (1234 وabcd) والتكرار والكلمات الشائعة.</string>
+    <string name="pw_rules_hint">8 أحرف على الأقل، مع أحرف صغيرة وكبيرة ورمز.</string>
+    <string name="pw_strength_label">القوة: %1$s</string>
+    <string name="pw_strength_0">ضعيفة جدًا</string>
+    <string name="pw_strength_1">ضعيفة</string>
+    <string name="pw_strength_2">مقبولة</string>
+    <string name="pw_strength_3">جيدة</string>
+    <string name="pw_strength_4">قوية</string>
     <string name="channel_unlock">فتح القفل</string>
     <string name="title_overlay_permission">اطلب كلمة المرور فورًا</string>
     <string name="msg_overlay_permission">بعد إعادة التشغيل لا يستطيع Typeon استقبال الرسائل حتى تُدخل كلمة مروره. اسمح بخيار «العرض فوق التطبيقات الأخرى» لتُفتح شاشة كلمة المرور تلقائيًا بدلًا من انتظارها كإشعار.</string>

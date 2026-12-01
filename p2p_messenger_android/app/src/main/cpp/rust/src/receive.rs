@@ -289,9 +289,10 @@ impl P2PCore {
         let now = current_time_ms();
         if self.unproven_fails.len() >= UNPROVEN_FAIL_PEERS && !self.unproven_fails.contains_key(&pid) {
             self.unproven_fails.retain(|_, (since, _)| now.saturating_sub(*since) < UNPROVEN_FAIL_WINDOW_MS);
-            // ponytail: full of live entries (many throw-away PeerIds) clears the map; per-PeerId limits cannot stop a Sybil flood anyway.
+            // Full of live entries (many throw-away PeerIds): the new one is not tracked. Clearing the map would also
+            // unblock the PeerIds already over the limit. Per-PeerId limits cannot stop a Sybil flood anyway.
             if self.unproven_fails.len() >= UNPROVEN_FAIL_PEERS {
-                self.unproven_fails.clear();
+                return;
             }
         }
         let e = self.unproven_fails.entry(pid).or_insert((now, 0));

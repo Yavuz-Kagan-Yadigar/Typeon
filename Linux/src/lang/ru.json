@@ -633,5 +633,17 @@
   "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "По одному мосту в строке. Для пустого поля используются встроенные мосты Tor. Свои мосты можно получить на <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.",
   "Snowflake bridges": "Мосты Snowflake",
   "obfs4 bridges": "Мосты obfs4",
-  "Not available in this build": "Недоступно в этой сборке"
+  "Not available in this build": "Недоступно в этой сборке",
+  "The passphrase needs at least 8 characters.": "Парольная фраза должна содержать не менее 8 символов.",
+  "Add a lowercase letter.": "Добавьте строчную букву.",
+  "Add an uppercase letter.": "Добавьте заглавную букву.",
+  "Add a symbol (a character that is not a letter or digit, for example ! or #).": "Добавьте символ (знак, который не является буквой или цифрой, например ! или #).",
+  "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "Слишком легко угадать: избегайте рядов клавиатуры (qwerty, asdf), последовательностей (1234, abcd), повторов и распространённых слов.",
+  "At least 8 characters, with lowercase and uppercase letters and a symbol.": "Не менее 8 символов, строчные и заглавные буквы и один символ.",
+  "Very weak": "Очень слабая",
+  "Weak": "Слабая",
+  "Fair": "Средняя",
+  "Good": "Хорошая",
+  "Strong": "Надёжная",
+  "Strength: {}": "Надёжность: {}"
 }

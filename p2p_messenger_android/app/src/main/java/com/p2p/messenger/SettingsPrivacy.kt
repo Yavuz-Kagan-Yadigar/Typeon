@@ -100,6 +100,7 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
         val confirmField = passwordField(R.string.hint_app_lock_password_confirm)
         if (hasExisting) container.addView(currentField)
         container.addView(newField)
+        container.addView(AppLock.strengthMeter(context, newField))
         container.addView(confirmField)
 
         AlertDialog.Builder(context)
@@ -111,8 +112,8 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
                     Toast.makeText(context, R.string.error_app_lock_empty, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                if (newPassword.length < AppLock.MIN_PASSWORD_LENGTH) {
-                    Toast.makeText(context, getString(R.string.error_app_lock_short, AppLock.MIN_PASSWORD_LENGTH), Toast.LENGTH_LONG).show()
+                AppLock.passwordProblem(context, newPassword)?.let {
+                    Toast.makeText(context, it, Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
                 if (newPassword != confirmField.text.toString()) {

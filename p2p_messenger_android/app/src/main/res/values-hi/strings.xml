@@ -488,6 +488,17 @@
     <string name="msg_open_link_warning">%1$s\n\nयह लिंक आपके ब्राउज़र में खुलेगा, Tor के बाहर। साइट आपका असली IP पता देखेगी।</string>
     <string name="confirm_send_shared">क्या %2$s को %1$d फ़ाइल(ें) भेजनी हैं?</string>
     <string name="error_app_lock_short">पासवर्ड में कम से कम %1$d अक्षर होने चाहिए।</string>
+    <string name="error_app_lock_lower">एक छोटा अक्षर (lowercase) जोड़ें।</string>
+    <string name="error_app_lock_upper">एक बड़ा अक्षर (uppercase) जोड़ें।</string>
+    <string name="error_app_lock_special">एक चिह्न जोड़ें (ऐसा वर्ण जो अक्षर या अंक न हो, जैसे ! या #)।</string>
+    <string name="error_app_lock_predictable">अनुमान लगाना बहुत आसान है: कीबोर्ड की पंक्तियों (qwerty, asdf), क्रमों (1234, abcd), दोहराव और आम शब्दों से बचें।</string>
+    <string name="pw_rules_hint">कम से कम 8 वर्ण, छोटे और बड़े अक्षर और एक चिह्न के साथ।</string>
+    <string name="pw_strength_label">मज़बूती: %1$s</string>
+    <string name="pw_strength_0">बहुत कमज़ोर</string>
+    <string name="pw_strength_1">कमज़ोर</string>
+    <string name="pw_strength_2">ठीक-ठाक</string>
+    <string name="pw_strength_3">अच्छा</string>
+    <string name="pw_strength_4">मज़बूत</string>
     <string name="channel_unlock">अनलॉक</string>
     <string name="title_overlay_permission">पासवर्ड तुरंत पूछें</string>
     <string name="msg_overlay_permission">ऐप के दोबारा शुरू होने के बाद, पासवर्ड डाले बिना Typeon संदेश नहीं पा सकता। \"अन्य ऐप्स के ऊपर दिखाएँ\" की अनुमति दें, ताकि पासवर्ड स्क्रीन सूचना में इंतज़ार करने के बजाय अपने-आप खुल जाए।</string>

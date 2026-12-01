@@ -1487,6 +1487,7 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
         fields.append(&current);
     }
     fields.append(&next);
+    fields.append(&crate::ui::widgets::password_meter(&next));
 
     let dialog = adw::MessageDialog::new(
         Some(&window),
@@ -1519,6 +1520,10 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
         let data_dir = app.data_dir.clone();
         let new = Zeroizing::new(next.text().to_string());
         let removing = new.is_empty();
+        if let Some(problem) = (!removing).then(|| crate::ui::widgets::password_problem(&new)).flatten() {
+            app.toast(problem);
+            return;
+        }
         let app = app.clone();
         app::run_in_background(
             move || onboarding::reseal_vault(&data_dir, &old, &new),

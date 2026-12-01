@@ -52,6 +52,8 @@ class AppLockActivity : AppCompatActivity() {
             desc.setText(R.string.msg_app_lock_create)
             confirm.visibility = View.VISIBLE
             submit.setText(R.string.action_app_lock_save)
+            val parent = password.parent as android.view.ViewGroup
+            parent.addView(AppLock.strengthMeter(this, password), parent.indexOfChild(password) + 1)
         } else {
             title.setText(R.string.title_app_lock_unlock)
             desc.setText(R.string.msg_app_lock_unlock)
@@ -71,8 +73,9 @@ class AppLockActivity : AppCompatActivity() {
                 showError(error, getString(R.string.error_app_lock_wait, wait))
                 return@setOnClickListener
             }
-            if (createMode && entered.length < AppLock.MIN_PASSWORD_LENGTH) {
-                showError(error, getString(R.string.error_app_lock_short, AppLock.MIN_PASSWORD_LENGTH))
+            val problem = if (createMode) AppLock.passwordProblem(this, entered) else null
+            if (problem != null) {
+                showError(error, problem)
                 return@setOnClickListener
             }
             if (createMode && entered != confirm.text.toString()) {

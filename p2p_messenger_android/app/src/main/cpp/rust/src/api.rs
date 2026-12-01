@@ -163,6 +163,100 @@ pub fn validate_bridge_lines(text: &str, transport: &str) -> String {
     ok_result(catch_panic(move || crate::tor::parse_bridge_lines(text, transport).map(|_| ())))
 }
 
+/// `password_check` flags: the rule the password misses. 0 = accepted.
+pub const PW_TOO_SHORT: i32 = 1;
+pub const PW_NO_LOWER: i32 = 2;
+pub const PW_NO_UPPER: i32 = 4;
+pub const PW_NO_SPECIAL: i32 = 8;
+/// Long enough on paper, but mostly a keyboard run, a sequence, a repeat or a common word.
+pub const PW_PREDICTABLE: i32 = 16;
+pub const PW_MIN_CHARS: usize = 8;
+
+/// Rules for the app / vault password: at least 8 characters, lower and upper case, one character that is
+/// not a letter or digit, and not mostly predictable. Returns `strength << 8 | flags`: `flags` (low byte) is 0
+/// when the password is accepted, `strength` 0..=4 (very weak .. strong) drives the meter on the set screen.
+///
+/// Strength: every run of 4+ characters that follows a keyboard row or column, the alphabet or the digits
+/// (either direction), every 3+ repeat of one character and every common word counts as ONE character. The
+/// rest count in full. Bits = counted characters * log2(size of the character classes used).
+pub fn password_check(password: &str) -> i32 {
+    const RUNS: &[&str] = &[
+        "1234567890", "abcdefghijklmnopqrstuvwxyz", "qwertyuiop", "asdfghjkl", "zxcvbnm",
+        "qwertyuıopğü", "asdfghjklşi", "zxcvbnmöç", "azertyuiop", "qsdfghjklm", "wxcvbn", "qwertzuiop", "yxcvbnm",
+        "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p", "qazwsxedcrfvtgbyhnujmikolp", "!@#$%^&*()",
+    ];
+    const WORDS: &[&str] = &[
+        "password", "passw0rd", "parola", "sifre", "şifre", "typeon", "admin", "letmein", "welcome", "iloveyou",
+        "dragon", "monkey", "football", "qwerty", "123456",
+    ];
+    let lower: Vec<char> = password.chars().flat_map(char::to_lowercase).collect();
+    let n = lower.len();
+    let mut covered = vec![false; n];
+    let text: String = lower.iter().collect();
+    let in_run = |s: &str| RUNS.iter().any(|r| r.contains(s) || r.chars().rev().collect::<String>().contains(s));
+    for i in 0..n {
+        // Longest pattern starting at i.
+        for j in (i + 3..=n).rev() {
+            let s: String = lower[i..j].iter().collect();
+            let repeat = lower[i..j].iter().all(|c| *c == lower[i]);
+            if (j - i >= 4 && in_run(&s)) || repeat {
+                covered[i..j].iter_mut().for_each(|c| *c = true);
+                break;
+            }
+        }
+    }
+    for w in WORDS {
+        let mut from = 0;
+        while let Some(pos) = text[from..].find(w) {
+            let start = text[..from + pos].chars().count();
+            let len = w.chars().count();
+            covered[start..start + len].iter_mut().for_each(|c| *c = true);
+            from += pos + w.len();
+        }
+    }
+    // A covered stretch counts as one character.
+    let counted = (0..n).filter(|&i| !covered[i] || (i > 0 && !covered[i - 1]) || i == 0).count();
+    let (has_lower, has_upper) = (password.chars().any(char::is_lowercase), password.chars().any(char::is_uppercase));
+    let has_digit = password.chars().any(|c| c.is_ascii_digit());
+    let has_special = password.chars().any(|c| !c.is_alphanumeric());
+    let pool = 26 * has_lower as u32 + 26 * has_upper as u32 + 10 * has_digit as u32 + 33 * has_special as u32;
+    let bits = counted as f64 * (pool.max(1) as f64).log2();
+    let strength = match bits {
+        b if b < 28.0 => 0,
+        b if b < 40.0 => 1,
+        b if b < 55.0 => 2,
+        b if b < 70.0 => 3,
+        _ => 4,
+    };
+    let mut flags = 0;
+    if password.chars().count() < PW_MIN_CHARS { flags |= PW_TOO_SHORT; }
+    if !has_lower { flags |= PW_NO_LOWER; }
+    if !has_upper { flags |= PW_NO_UPPER; }
+    if !has_special { flags |= PW_NO_SPECIAL; }
+    if bits < 40.0 { flags |= PW_PREDICTABLE; }
+    strength << 8 | flags
+}
+
+#[cfg(test)]
+mod password_check_tests {
+    use super::*;
+    fn flags(p: &str) -> i32 { password_check(p) & 0xff }
+    #[test]
+    fn rules() {
+        assert_eq!(flags("Ab!"), PW_TOO_SHORT | PW_PREDICTABLE);
+        assert_eq!(flags("abcd!xyz9") & PW_NO_UPPER, PW_NO_UPPER);
+        assert_eq!(flags("ABCD!XYZ9") & PW_NO_LOWER, PW_NO_LOWER);
+        assert_eq!(flags("Hx9mR2kLp") & PW_NO_SPECIAL, PW_NO_SPECIAL);
+        for weak in ["Qwerty!1", "Asdfgh!jk", "Qazwsx!12", "Zxcv!1234", "12345Ab!", "Password1!", "Aaaaaaa!a", "Abcdefg!h", "Şifre!123", "Poiuyt!Q"] {
+            assert_ne!(flags(weak) & PW_PREDICTABLE, 0, "{weak}");
+        }
+        for ok in ["Hx9!mR2k", "Kagan.2026", "tR8#vLq2Wz", "Gül-Bahçe7"] {
+            assert_eq!(flags(ok), 0, "{ok}");
+        }
+        assert_eq!(password_check("tR8#vLq2Wz.Ke4") >> 8, 4);
+    }
+}
+
 /// The PT binary is shipped in this build (see `set_tor_transport` for `pt_dir`).
 pub fn tor_transport_available(pt_dir: &str) -> bool {
     crate::tor::pt_available(pt_dir)

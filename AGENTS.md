@@ -12,7 +12,7 @@ install, so this file is the shared copy for opencode, and for Claude on Windows
 - `Linux/` — GTK4 + libadwaita desktop client (`typeon-linux`). **The same crate builds the Windows client**: platform code sits behind `#[cfg(windows)]` / `#[cfg(unix)]`, plus `src/*_win.rs` and `src/win.rs`.
 - `tools/` — `bump-version.sh` (version bump in every manifest and lock file), `sign-update.sh` (owner's offline update signing; the owner runs it).
 - `dist/` — release artifacts + `SHA256SUMS` (ignored by git).
-- Current release: **8.0.0** (client, server app, Linux, Windows; tag `v8.0.0`). `master` carries later unreleased work. Per-area detail: `HANDOFF.md` (rules, file map), `TECHNICAL_HANDOFF.md` (algorithms), `SECURITY.md`, `Description.md` (protocol spec).
+- Current release: **8.0.0** (client, server app, Linux, Windows; tag `v8.0.0`). `main` carries later unreleased work. Per-area detail: `HANDOFF.md` (rules, file map), `TECHNICAL_HANDOFF.md` (algorithms), `SECURITY.md`, `Description.md` (protocol spec).
 
 ## Owner rules
 - Desktop clients (Linux, Windows) are **secondary devices only**: they link to the phone by QR. Never add account creation, pairing authority or device-authority roles to them. Unreachable desktops would break the other devices.

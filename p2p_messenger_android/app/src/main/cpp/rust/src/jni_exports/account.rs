@@ -88,6 +88,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_argon2idKey<'local>(mut env
     bytes_to_jbytearray(&mut env, &out[..])
 }
 
+/// See api `password_check`. Pure, no core lock: the password screen calls it on every keystroke.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_passwordCheck<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, password: JString<'local>) -> jni::sys::jint {
+    let pw = zeroize::Zeroizing::new(jstr(&mut env, &password).unwrap_or_default());
+    crate::api::password_check(&pw)
+}
+
 /// See `Java_com_p2p_messenger_P2PLib_argon2idKey`. `None` for an empty password or salt (an argument that failed to
 /// copy arrives empty) or out-of-range costs.
 pub(crate) fn app_password_key(password: &[u8], salt: &[u8], m_kib: i32, t: i32) -> Option<zeroize::Zeroizing<Vec<u8>>> {

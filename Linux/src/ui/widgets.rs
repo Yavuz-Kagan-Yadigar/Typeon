@@ -57,3 +57,58 @@ pub fn dialog_field(child: &impl IsA<gtk::Widget>) -> gtk::Box {
     holder.append(child);
     holder
 }
+
+/// Why a passphrase is refused (the first rule of core `password_check` it
+/// misses), or `None` when it is accepted.
+pub fn password_problem(passphrase: &str) -> Option<&'static str> {
+    use p2p_messenger::api::*;
+    let flags = password_check(passphrase) & 0xff;
+    [
+        (PW_TOO_SHORT, "The passphrase needs at least 8 characters."),
+        (PW_NO_LOWER, "Add a lowercase letter."),
+        (PW_NO_UPPER, "Add an uppercase letter."),
+        (PW_NO_SPECIAL, "Add a symbol (a character that is not a letter or digit, for example ! or #)."),
+        (PW_PREDICTABLE, "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words."),
+    ]
+    .into_iter()
+    .find(|(flag, _)| flags & flag != 0)
+    .map(|(_, text)| crate::i18n::t(text))
+}
+
+/// A level bar and a label that follow `entry` and show the strength of the
+/// passphrase being typed. An empty entry shows the rules.
+pub fn password_meter(entry: &impl IsA<gtk::Editable>) -> gtk::Box {
+    use crate::i18n::t;
+    let bar = gtk::LevelBar::builder().min_value(0.0).max_value(4.0).build();
+    let rules = t("At least 8 characters, with lowercase and uppercase letters and a symbol.");
+    let label = gtk::Label::builder().label(rules).xalign(0.0).wrap(true).build();
+    label.add_css_class("dim-label");
+    label.add_css_class("caption");
+    {
+        let (bar, label) = (bar.clone(), label.clone());
+        entry.connect_changed(move |entry| {
+            let text = zeroize::Zeroizing::new(entry.text().to_string());
+            if text.is_empty() {
+                bar.set_value(0.0);
+                label.set_label(rules);
+                return;
+            }
+            let strength = (p2p_messenger::api::password_check(&text) >> 8).clamp(0, 4) as usize;
+            let names = [t("Very weak"), t("Weak"), t("Fair"), t("Good"), t("Strong")];
+            let mut line = tf!("Strength: {}", names[strength]);
+            if let Some(problem) = password_problem(&text) {
+                line = format!("{line}\n{problem}");
+            }
+            bar.set_value(strength as f64);
+            label.set_label(&line);
+        });
+    }
+    let holder = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(6)
+        .build();
+    holder.append(&bar);
+    holder.append(&label);
+    holder
+}

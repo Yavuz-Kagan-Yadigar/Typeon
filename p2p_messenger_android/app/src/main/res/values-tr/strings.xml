@@ -527,6 +527,17 @@
     <string name="msg_open_link_warning">%1$s\n\nBu bağlantı tarayıcınızda, Tor dışında açılır. Site gerçek IP adresinizi görür.</string>
     <string name="confirm_send_shared">%1$d dosya %2$s sohbetine gönderilsin mi?</string>
     <string name="error_app_lock_short">Şifre en az %1$d karakter olmalı.</string>
+    <string name="error_app_lock_lower">Bir küçük harf ekleyin.</string>
+    <string name="error_app_lock_upper">Bir büyük harf ekleyin.</string>
+    <string name="error_app_lock_special">Bir sembol ekleyin (harf ya da rakam olmayan bir karakter, örneğin ! veya #).</string>
+    <string name="error_app_lock_predictable">Tahmin etmesi çok kolay: klavye sıralarından (qwerty, asdf), dizilerden (1234, abcd), tekrarlardan ve yaygın kelimelerden kaçının.</string>
+    <string name="pw_rules_hint">En az 8 karakter; küçük harf, büyük harf ve bir sembol içermeli.</string>
+    <string name="pw_strength_label">Güç: %1$s</string>
+    <string name="pw_strength_0">Çok zayıf</string>
+    <string name="pw_strength_1">Zayıf</string>
+    <string name="pw_strength_2">Orta</string>
+    <string name="pw_strength_3">İyi</string>
+    <string name="pw_strength_4">Güçlü</string>
     <string name="channel_unlock">Kilit açma</string>
     <string name="title_overlay_permission">Şifreyi hemen sor</string>
     <string name="msg_overlay_permission">Yeniden başlatmadan sonra Typeon, şifresi girilene kadar mesaj alamaz. Şifre ekranının bildirimde beklemek yerine kendiliğinden açılması için \"Diğer uygulamaların üzerinde göster\" iznini verin.</string>

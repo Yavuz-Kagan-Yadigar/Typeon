@@ -2,7 +2,7 @@
 
 This document is the technical companion to `HANDOFF.md` (working rules, file map). Every claim below was verified against the source code; file/function names are given. In case of conflict, the **code** is right (`SECURITY.md` and `Description.md` are partly out of date).
 
-**Last updated: 2026-11-22 (HEAD `09ad037`).** The core (`p2p_messenger_core`) is no longer a single `lib.rs`: it has been split into 24 topic modules (§1.1). In this document code locations are given as `file.rs function_name` (core files: `p2p_messenger_android/app/src/main/cpp/rust/src/`); line numbers are not given because they drift. To find them: `grep -n "fn name" p2p_messenger_android/app/src/main/cpp/rust/src/*.rs`. Released versions (tag `v8.0.0`): client 8.0.0 (code 68), server app 8.0.0 (code 59), Linux/Windows desktop 8.0.0, server protocol 8, server DB schema 6. `master` is ahead of 8.0.0 by the commits in §23. Sections 19–20 are history; §21 is the self-update/gossipsub-removal round, §22 the 7.5.0/8.0.0 round and §23 the newest.
+**Last updated: 2026-11-22 (HEAD `09ad037`).** The core (`p2p_messenger_core`) is no longer a single `lib.rs`: it has been split into 24 topic modules (§1.1). In this document code locations are given as `file.rs function_name` (core files: `p2p_messenger_android/app/src/main/cpp/rust/src/`); line numbers are not given because they drift. To find them: `grep -n "fn name" p2p_messenger_android/app/src/main/cpp/rust/src/*.rs`. Released versions (tag `v8.0.0`): client 8.0.0 (code 68), server app 8.0.0 (code 59), Linux/Windows desktop 8.0.0, server protocol 8, server DB schema 6. `main` is ahead of 8.0.0 by the commits in §23. Sections 19–20 are history; §21 is the self-update/gossipsub-removal round, §22 the 7.5.0/8.0.0 round and §23 the newest.
 
 Contents: 1 Layers (1.1 module map, 1.2 desktop client) · 2 Crypto primitives · 3 Identity and trust · 4 Session setup (handshake) · 5 Ratchet · 6 Message packet · 7 Send path · 8 Receive path · 9 Delivery/retry · 10 Multi-device · 11 Group · 12 Network layer · 13 Server · 14 Local storage · 15 Files/media · 16 Calls · 17 Threat model · 18 Constants table · 19 2026-10-20/21 fix round · 20 2026-11-05..11 changes · 21 2026-11-12..15 (self-update, gossipsub removed) · 22 2026-11-15..18 (7.5.0, 8.0.0, inspection fix pass) · 23 2026-11-21..22 (Padmé, stickers, quick reactions, disappearing messages)
 
@@ -710,7 +710,7 @@ Source: `git log 77b1719^..1e6f4df`, commit messages and code read on 2026-11-22
 
 ---
 
-## 23. 2026-11-21..22 changes (after 8.0.0, on `master`, unreleased)
+## 23. 2026-11-21..22 changes (after 8.0.0, on `main`, unreleased)
 
 Source: `git log 1e6f4df..HEAD` (13 commits), code read on 2026-11-22. Built and device-tested up to 3ea296c; cbea2c9, e3a1d2f, 3d7b80f, 09ad037, ad52a7c are not confirmed compiled.
 

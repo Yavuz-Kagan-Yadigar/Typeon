@@ -159,6 +159,7 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         .build();
     options.add(&name_row);
     options.add(&passphrase_row);
+    options.add(&crate::ui::widgets::password_meter(&passphrase_row));
 
     // Desktops are secondary devices only (owner decision): no new account and
     // no recovery-file restore here, both would make this computer a primary
@@ -221,6 +222,11 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         let host = host.clone();
         link.connect_clicked(move |button| {
             let (name, passphrase) = read_fields();
+            // Empty = no passphrase (keyring only); a set one must pass the rules.
+            if let Some(problem) = (!passphrase.is_empty()).then(|| crate::ui::widgets::password_problem(&passphrase)).flatten() {
+                host.add_toast(adw::Toast::new(problem));
+                return;
+            }
             start_fresh_identity(&app, &host, button, &name, &passphrase);
         });
     }

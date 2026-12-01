@@ -633,5 +633,17 @@
   "One bridge per line. A box left empty uses Tor's built-in bridges. Get your own at <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a>.": "每行一个网桥。留空的输入框使用 Tor 内置网桥。可在 <a href=\"https://bridges.torproject.org/options\">bridges.torproject.org</a> 获取你自己的网桥。",
   "Snowflake bridges": "Snowflake 网桥",
   "obfs4 bridges": "obfs4 网桥",
-  "Not available in this build": "此版本不可用"
+  "Not available in this build": "此版本不可用",
+  "The passphrase needs at least 8 characters.": "密码短语至少需要 8 个字符。",
+  "Add a lowercase letter.": "请添加一个小写字母。",
+  "Add an uppercase letter.": "请添加一个大写字母。",
+  "Add a symbol (a character that is not a letter or digit, for example ! or #).": "请添加一个符号（非字母、非数字的字符，例如 ! 或 #）。",
+  "Too easy to guess: avoid keyboard rows (qwerty, asdf), sequences (1234, abcd), repeats and common words.": "太容易被猜到：请避免键盘连键（qwerty、asdf）、连续序列（1234、abcd）、重复字符和常见单词。",
+  "At least 8 characters, with lowercase and uppercase letters and a symbol.": "至少 8 个字符，包含小写字母、大写字母和一个符号。",
+  "Very weak": "非常弱",
+  "Weak": "弱",
+  "Fair": "一般",
+  "Good": "良好",
+  "Strong": "强",
+  "Strength: {}": "强度：{}"
 }
