@@ -103,22 +103,26 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
         container.addView(AppLock.strengthMeter(context, newField))
         container.addView(confirmField)
 
-        AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(context)
             .setTitle(R.string.action_change_app_password)
             .setView(container)
-            .setPositiveButton(R.string.action_app_lock_save) { _, _ ->
+            .setPositiveButton(R.string.action_app_lock_save, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+        // Our own click handler: a refused password keeps the dialog (and what was typed) open.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val newPassword = newField.text.toString()
                 if (newPassword.isBlank()) {
                     Toast.makeText(context, R.string.error_app_lock_empty, Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+                    return@setOnClickListener
                 }
                 AppLock.passwordProblem(context, newPassword)?.let {
                     Toast.makeText(context, it, Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+                    return@setOnClickListener
                 }
                 if (newPassword != confirmField.text.toString()) {
                     Toast.makeText(context, R.string.error_app_lock_mismatch, Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+                    return@setOnClickListener
                 }
                 val current = currentField.text.toString()
                 lifecycleScope.launch(Dispatchers.IO) {
@@ -136,10 +140,9 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
                             R.string.error_app_lock_wrong
                         }
                         Toast.makeText(context, messageRes, Toast.LENGTH_LONG).show()
+                        if (currentOk) dialog.dismiss()
                     }
                 }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
     }
 }
