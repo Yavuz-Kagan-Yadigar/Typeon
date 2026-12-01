@@ -1504,6 +1504,17 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
     dialog.set_default_response(Some("apply"));
     dialog.set_close_response("cancel");
     dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+    // A response closes the dialog: a refused passphrase greys out Apply
+    // instead, so the typed text is not lost.
+    let refresh = {
+        let dialog = dialog.clone();
+        move |entry: &gtk::PasswordEntry| {
+            let text = entry.text();
+            dialog.set_response_enabled("apply", text.is_empty() || crate::ui::widgets::password_problem(&text).is_none());
+        }
+    };
+    refresh(&next);
+    next.connect_changed(refresh);
 
     let app = app.clone();
     dialog.connect_response(None, move |_, response| {
