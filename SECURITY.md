@@ -193,13 +193,22 @@ Once two devices have paired, messages between them use a **Double Ratchet**
 - Every message gets a fresh symmetric key derived from a constantly
   advancing hash chain, so compromising one message's key doesn't expose any
   other message (forward secrecy within a session).
-- **Every 30 minutes**, instead of just ratcheting the existing chain
+- **Every 5 minutes at most** (on this side's turn), instead of just ratcheting the existing chain
   forward, the app re-runs a **full hybrid key exchange** — a brand new
   X25519 + ML-KEM-1024 handshake — and rotates onto the result. Standard
   Double Ratchet implementations only do a classical Diffie-Hellman step on
   rotation; doing a full PQ exchange on every rotation means an attacker
-  would need to break the PQ scheme *repeatedly, at 30-minute intervals*, not
+  would need to break the PQ scheme *repeatedly, at 5-minute intervals*, not
   just once at the start of a conversation, to read anything.
+- **Healing after a state compromise.** A stolen copy of one device's
+  ratchet state is healed only by that device's own next rotation (fresh
+  keys the thief never saw). Rotations take turns, and a side rotates on
+  any outgoing ratchet packet, Acks included; a device that only reads and
+  acks over a live connection sends one Ack as a ratchet packet when its turn
+  is due, so it heals too. Known limit: while the peer is offline the turn
+  does not come back, so the sender keeps its keys until the peer answers.
+  Someone holding the stolen state and the server's stored envelopes can read
+  what was sent in that time.
 - Message payloads are encrypted with ChaCha20-Poly1305 (authenticated
   encryption) using the ratchet-derived key. The raw message header is the
   associated data, so the tag covers every header field.
@@ -357,7 +366,7 @@ topic name derived from that session's `root_key` via HKDF
 computable by the two parties who share that ratchet's secret; an outside
 observer sees traffic on a topic that looks like random noise and cannot tie
 it back to either party's fingerprint. Because `root_key` changes on every
-30-minute hybrid rekey (section 4), **the topic itself rotates automatically
+hybrid rekey (section 4), **the topic itself rotates automatically
 on the same schedule** — even an observer who somehow linked one topic to a
 person loses that link at the next rotation.
 
@@ -826,7 +835,7 @@ anything, so the honest reading is "we asked", not "it is gone".
 | Device revocation flag existed but was never enforced | **Fixed** — real revocation + enforcement added |
 | IdentityExchange skipped the TOFU decision tree | **Fixed** — now runs `evaluate_sender_device` |
 | Category 3 PQ parameters (ML-KEM-768/ML-DSA-65) | **Upgraded** to Category 5 (ML-KEM-1024/ML-DSA-87) |
-| Gossipsub topic-per-fingerprint metadata leakage | **Fixed** — topic now derived from ratchet `root_key`, rotates every 30 min (the server mailbox id is separate and stable per device pair, see §5); first-contact pairing still uses fingerprint (unavoidable bootstrap) |
+| Gossipsub topic-per-fingerprint metadata leakage | **Fixed** — topic now derived from ratchet `root_key`, rotates on every rekey (the server mailbox id is separate and stable per device pair, see §5); first-contact pairing still uses fingerprint (unavoidable bootstrap) |
 | `zeroize` dependency unused (in-memory key erasure) | **Fixed** — upstream crate features + explicit zeroize-on-drop for ratchet/session/message keys and the JNI secret-key bundle |
 | No cross-network (NAT) connectivity — spec called for it, never implemented | **Fixed** — Circuit Relay v2 (open, Node-mode devices) + DCUtR hole-punching + organic/QR/manual relay discovery |
 | Cross-network pairing required someone to operate a relay/VPS | **Superseded** — UPnP was tried and removed (M-201); reachability is Tor onion services only |

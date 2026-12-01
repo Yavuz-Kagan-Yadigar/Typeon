@@ -825,7 +825,7 @@ impl P2PCore {
     }
 
     /// Called before entering an active chat and when sending a message. `should_rotate()` implements Signal's real model (see ratchet.rs): we trigger the
-    /// rotation ourselves only if 30 minutes have passed AND we have not yet answered the other side's current public key (`has_responded_to_peer_key == false`).
+    /// rotation ourselves only if `RATCHET_ROTATION_MS` has passed AND we have not yet answered the other side's current public key (`has_responded_to_peer_key == false`).
     /// Otherwise (we already answered, so the next rotation right belongs to the other side) nothing is done. A deterministic "smaller fingerprint triggers"
     /// rule is not needed, because the `has_responded_to_peer_key` flag already decides naturally whose turn it is.
     pub(crate) fn maybe_rotate_ratchet(&mut self, peer_device_fingerprint: &str) -> Result<Option<Vec<u8>>, String> {

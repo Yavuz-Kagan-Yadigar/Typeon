@@ -164,8 +164,8 @@ Because the responder is deterministic, it **always rotates before its first sen
 
 **Symmetric step** (`chain_step`): `message_key = HKDF(ck, "p2pmsg-v0.1-msgkey")`, `next_ck = HKDF(ck, "p2pmsg-v0.1-chainkey")`. Nonce = 12 bytes, the last 4 bytes are `message_number` (safe because the chain key is single-use). If the counter overflows, "Chain exhausted".
 
-**DH/KEM rotation** (`perform_dh_ratchet`, 30 min = `RATCHET_ROTATION_MS`):
-- Only the side that has **not yet answered the peer's current key** (`!has_responded_to_peer_key`) triggers it; after 30 min, or if fresh responder, `should_rotate()` is true. There is no deterministic "who starts" rule (Signal model).
+**DH/KEM rotation** (`perform_dh_ratchet`, 5 min = `RATCHET_ROTATION_MS`):
+- Only the side that has **not yet answered the peer's current key** (`!has_responded_to_peer_key`) triggers it; after `RATCHET_ROTATION_MS`, or if fresh responder, `should_rotate()` is true. There is no deterministic "who starts" rule (Signal model).
 - Generates a fresh X25519 + ML-KEM pair; agrees against the peer's **current** public keys; `ikm = root_key ‖ dh ‖ ss`; new root/chains are derived; counters reset; the old root is kept as `prev_root_key` for **one generation**; the old receive chain is kept as `old_recv` (with its skipped keys).
 - The rotation announcement (`rotation_kyber_ciphertext` + new `ratchet_pubkey`) is **added to every outgoing packet** (`pending_rotation_ct`) until the peer proves that it decrypted a packet in the new chain.
 
@@ -511,12 +511,12 @@ Kotlin does the coding (Opus audio; video H.264/HEVC — flag bit; on Linux/Wind
 
 | Constant | Value | Location |
 |---|---|---|
-| `RATCHET_ROTATION_MS` | 30 min | ratchet.rs |
+| `RATCHET_ROTATION_MS` | 5 min | ratchet.rs |
 | `MAX_SKIPPED_KEYS` / `MAX_SKIP_AHEAD` | 1000 / 2.000 | ratchet.rs |
 | `MAX_ACTIVE_DEVICES` | 5 | identity.rs |
 | `ACK_RETRY_INITIAL_MS` / `ACK_RETRY_MAX_MS` | 15 s / 120 s | tuning.rs |
 | `ACK_SUSPECT_MS` | 1.5 s | tuning.rs |
-| `MAX_UNCONFIRMED_AGE_MS` | 25 min (= `RATCHET_ROTATION_MS` − 5 min) | tuning.rs |
+| `MAX_UNCONFIRMED_AGE_MS` | 25 min (fixed, no longer tied to the rotation period) | tuning.rs |
 | `TEXT_RETRY_GIVE_UP_MS` | 7 days | tuning.rs |
 | `HANDSHAKE_MAX_SKEW_MS` / `HANDSHAKE_MAX_AGE_MS` / `HANDSHAKE_COLLISION_WINDOW_MS` | 10 min / 7 days (= `TEXT_RETRY_GIVE_UP_MS`) / 90 s | tuning.rs |
 | `HANDSHAKE_REDO_MIN_INTERVAL_MS` (IdentityExchange time bucket) | 10 min | tuning.rs |

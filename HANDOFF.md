@@ -45,7 +45,7 @@ Current version: **8.0.0** (client versionCode 68, server app versionCode 59, Li
 | Path | Contents |
 |---|---|
 | `typeon-crypto/src/identity.rs` | Device identity, key derivation, `MAX_ACTIVE_DEVICES = 5` |
-| `typeon-crypto/src/ratchet.rs` | Double ratchet. `RATCHET_ROTATION_MS = 30 min` |
+| `typeon-crypto/src/ratchet.rs` | Double ratchet. `RATCHET_ROTATION_MS = 5 min` |
 | `typeon-crypto/src/packet.rs` | `MessagePacket`, `MessageContent` (message types), signature input |
 | `typeon-crypto/src/server_proto.rs` | Server message types + default limits (`mailbox_ttl_ms` = 14 days) |
 | `typeon-crypto/src/server_seal.rs` | Second seal on the envelope sent to the server |
@@ -99,7 +99,7 @@ If you change a JNI function, `jni_exports/` and `P2PLib.kt` (and `api.rs` if ne
 1. `send_message` → `send_message_content_inner` (`send.rs`).
 2. If there is no connection, `ensure_connected` tries to connect.
 3. If there is no ratchet, a handshake is done (`initiate_handshake_with`).
-4. If 30 min have passed, the ratchet is renewed (`maybe_rotate_ratchet`).
+4. If `RATCHET_ROTATION_MS` (5 min) has passed and it is this side's turn, the ratchet is renewed (`maybe_rotate_ratchet`).
 5. The message is encrypted, hybrid-signed, and sent over the direct envelope protocol if the peer is connected. It is deposited on the server when the direct path is down, when the message is critical (handshake, rotation, call signal), or when there is no Ack after 1.5 s. Otherwise it stays in the retry queue (`network/publish.rs`). Gossipsub no longer exists.
 6. Types that wait for an Ack are written to the `awaiting_confirmation` list and to the DB (`pending_durable_retries`, `pending_group_messages`).
 7. Retry: first after 15 s (`ACK_RETRY_INITIAL_MS`), then with backoff up to 120 s (`ACK_RETRY_MAX_MS`). A packet that was decrypted but not taken (or whose copy no longer decrypts) makes the receiver send `ResendRequest`; the sender re-encrypts it under the same `message_id` (at most every quarter of the message's age, 30 s to 25 min). Pending packets are re-encrypted only on a chain generation change, a handshake redo or such a request; otherwise the same bytes are offered again, and every regeneration withdraws the previous server copy. It gives up after **7 days** (`TEXT_RETRY_GIVE_UP_MS`).

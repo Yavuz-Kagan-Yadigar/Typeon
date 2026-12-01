@@ -395,7 +395,7 @@ impl MessageSendStatus {
 /// See the `P2PCore.awaiting_confirmation` docs.
 /// Known limit: a retry is encrypted under the ratchet chain step current when it was made. If a DH/KEM rotation happens before the confirmation arrives,
 /// the receiver clears its skipped-key cache for the old chain (intended forward secrecy), so the old ciphertext can no longer be decrypted. Pending packets
-/// are refreshed on rotation (see `regen_pending_for_peer` and `regen_content`). It is rare: the message must stay unconfirmed across a rotation (30 minutes).
+/// are refreshed on rotation (see `regen_pending_for_peer` and `regen_content`). It is rare: the message must stay unconfirmed across a rotation.
 pub(crate) struct PendingConfirmation {
     /// See `KeepAliveState.suspect`: whether the connection was probed once for this packet.
     pub(crate) suspect_probed: bool,

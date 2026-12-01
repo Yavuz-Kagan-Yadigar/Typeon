@@ -66,8 +66,10 @@ pub fn mlkem_ek_to_bytes(ek: &MlKem1024EncapsulationKey) -> Vec<u8> {
     ek.to_bytes().to_vec()
 }
 
-/// Ratchet policy: a DH/KEM ratchet step every 30 minutes (time-based, independent of message count).
-pub const RATCHET_ROTATION_MS: u64 = 30 * 60 * 1000;
+/// Ratchet policy: a DH/KEM ratchet step at most every 5 minutes (time-based, independent of message count).
+/// A side may rotate only on its turn (see `should_rotate`), so after a state compromise the window until this
+/// side's own fresh keys heal the session is about two periods while the peer answers.
+pub const RATCHET_ROTATION_MS: u64 = 5 * 60 * 1000;
 
 /// Upper bound on skipped message keys one receiver caches for a single sender. This limits memory
 /// use under attack. Signal uses a similar limit, typically around 1000.
@@ -825,11 +827,11 @@ impl DeviceRatchetState {
         self.peer_x25519_pubkey = new_peer_x25519_pk;
         self.peer_kyber_pubkey = new_peer_kyber_pk;
         // The peer generated a new public key, and this side has not yet done a DH/KEM step against it. The
-        // next rotation right is ours: we call `perform_dh_ratchet` when 30 minutes have passed.
+        // next rotation right is ours: we call `perform_dh_ratchet` when `RATCHET_ROTATION_MS` has passed.
         self.has_responded_to_peer_key = false;
     }
 
-        /// The 30-minute rule, following Signal's model. ONLY a side that has not yet answered the peer's
+        /// The rotation-period rule (`RATCHET_ROTATION_MS`), following Signal's model. ONLY a side that has not yet answered the peer's
         /// current public key (`has_responded_to_peer_key == false`) may trigger a rotation. If this side has
         /// already answered (the next rotation right is the peer's), it does not trigger even after 30 minutes.
         /// It waits for the peer's own message or rotation. This is Signal's asymmetric "whose turn it is"

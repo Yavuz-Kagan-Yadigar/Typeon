@@ -881,9 +881,20 @@ impl P2PCore {
             return;
         }
         let queued = std::mem::take(&mut self.outbound_acks);
-        for (fp, ids) in queued {
+        for (fp, mut ids) in queued {
             let connected_peer = self.device_to_peer_id.get(&fp).copied()
                 .filter(|p| self.swarm.as_ref().map_or(false, |s| s.is_connected(p)));
+            // A batch is not a ratchet packet, so it never takes the rotation turn. A device that only reads would then never rotate its own
+            // keys, and a stolen copy of its state would read every later message. When the turn is due, one Ack goes as an encrypted packet
+            // (it carries the rotation, see `send_message_content`) and the rest are batched.
+            if connected_peer.is_some() && self.ratchets.get(&fp).map_or(false, |s| s.should_rotate(current_time_ms())) {
+                if let Some(first) = ids.pop() {
+                    self.send_ack_message(&fp, &first);
+                }
+                if ids.is_empty() {
+                    continue;
+                }
+            }
             match (connected_peer, self.swarm.as_mut()) {
                 (Some(peer), Some(swarm)) => {
                     info!("Ack: {} adet toplu istekle (peer={})", ids.len(), crate::log_id(&fp));

@@ -467,13 +467,15 @@ pub(crate) const ACK_RETRY_MAX_MS: u64 = 120_000;
 /// re-encrypts and sends fresh anyway.
 pub(crate) const RECENTLY_ACKED_MAX_ENTRIES: usize = 8192;
 /// Critical: a packet is encrypted against one specific ratchet chain step (see `PendingConfirmation.envelope`, resent AS-IS without re-encryption).
-/// If the peer has ALREADY consumed that step (the normal flow), and the session has since gone through a 30-minute DH/KEM rotation
+/// If the peer has ALREADY consumed that step (the normal flow), and the session has since gone through a DH/KEM rotation
 /// (see `ratchet::RATCHET_ROTATION_MS`), the recipient's skipped-key cache for the old chain is cleared entirely (`perform_dh_ratchet` and
 /// `apply_rotation`, which is the intended forward-secrecy result). From that point the packet can NEVER be decrypted. "Keep retrying until
 /// acknowledged" then means trying something cryptographically impossible, and only makes the recipient log "Decryption failed" forever. This pattern
 /// was observed in a long test session, where several messages fell into this state at once. So `awaiting_confirmation` is NOT unbounded. It has an
-/// age limit a little below the rotation window (with a safety margin). Past it, the packet is marked "Failed", and the user can resend it manually as a new message.
-pub(crate) const MAX_UNCONFIRMED_AGE_MS: u64 = ratchet::RATCHET_ROTATION_MS - 5 * 60 * 1000;
+/// age limit. It was tied to the rotation period once; it is now a fixed 25 minutes, because a rotation regenerates pending packets
+/// at once (`regen_pending_for_peer`) and a replaced receive chain stays openable for 7 days (`OLD_RECV_MAX_AGE_MS`). It also
+/// paces the lost-handshake check (`maybe_redo_handshake`), which must not fire every few minutes.
+pub(crate) const MAX_UNCONFIRMED_AGE_MS: u64 = 25 * 60 * 1000;
 
 /// Deliberate deviation: plain `Text` messages (1:1 and group fan-out copies) are not marked "Failed" when `MAX_UNCONFIRMED_AGE_MS` (about 25 min)
 /// passes. They join the `PendingConfirmation.regen_content` mechanism (see that field). Before, only Edit, Delete and GroupUpdate used it. The
