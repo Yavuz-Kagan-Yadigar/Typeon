@@ -289,6 +289,15 @@ row under the asking user's own name. When the author's own copy arrives
 later (live, an edit or delete, the author's own history answer, or a sibling
 device's copy) the marker goes, and the author's text wins if it differs.
 
+The whiteboard is the deliberate exception (owner decision, 2026-12-01). A
+page that another device relays (`wb_on_page`) carries each author's
+`WbPageSig` (Ed25519 + ML-DSA-87 over the stroke hashes), and a relayed stroke
+without a valid signature of its author is dropped. So no member can draw
+under another member's name, but whoever holds the page can prove to a third
+party who drew a stroke: board drawings are not deniable. A drawing has no
+good place for an "unverified" marker, and drawings were judged less
+sensitive than messages.
+
 Limits:
 
 - A relayed row is only as true as the member who relayed it. The marker
