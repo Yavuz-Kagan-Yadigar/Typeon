@@ -72,7 +72,8 @@ object Quote {
         val after = if (at < text.length && text[at] == '\n') "" else "\n"
         val chunk = before + marker(messageId, preview) + after
         text.insert(at, chunk)
-        edit.setSelection(at + chunk.length)
+        // The cursor goes to the line under the box, never next to it.
+        edit.setSelection((at + chunk.length + if (after.isEmpty()) 1 else 0).coerceAtMost(text.length))
         edit.requestFocus()
     }
 
@@ -129,6 +130,10 @@ object Quote {
                 cut = s.getSpans(start, start + count, Box::class.java).filter {
                     s.getSpanStart(it) < start + count && s.getSpanEnd(it) > start
                 }
+                // Backspace on the line break under a box removes the box: that break keeps text off the box's line.
+                if (count == 1 && after == 0 && s[start] == '\n') {
+                    cut = cut + s.getSpans(start, start, Box::class.java).filter { s.getSpanEnd(it) == start }
+                }
             }
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable) {
@@ -150,6 +155,17 @@ object Quote {
                     if (a in 0 until b) s.delete(a, b)
                 }
                 cut = emptyList()
+                // A box owns its line: text typed or pasted next to it moves to a line of its own.
+                for (m in MARKER.findAll(s).toList().asReversed()) {
+                    val end = m.range.last + 1
+                    if (end < s.length && s[end] != '\n') s.insert(end, "\n")
+                    val begin = m.range.first
+                    if (begin > 0 && s[begin - 1] != '\n') {
+                        val cursorHere = edit.selectionStart == begin
+                        s.insert(begin, "\n")
+                        if (cursorHere) edit.setSelection(begin)
+                    }
+                }
                 s.getSpans(0, s.length, Box::class.java).forEach { s.removeSpan(it) }
                 val width = edit.width - edit.totalPaddingLeft - edit.totalPaddingRight
                 val max = if (width > 0) width else edit.resources.displayMetrics.widthPixels / 2

@@ -487,6 +487,7 @@
     <string name="settings_section_privacy">Privacidad y seguridad</string>
     <string name="settings_section_network">Red y conexión</string>
     <string name="settings_section_devices">Dispositivos y mensajes</string>
+    <string name="settings_section_updates">Actualizaciones</string>
     <string name="settings_section_account">Cuenta</string>
     <string name="settings_advanced">Avanzado</string>
     <string name="action_open">Abrir</string>
@@ -663,6 +664,10 @@
     <string name="action_check_updates">Buscar actualizaciones</string>
     <string name="update_status">Instalada: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Aún no se ha comprobado</string>
+    <string name="update_state_checking">Comprobando…</string>
+    <string name="update_state_stalled">La última comprobación no terminó</string>
+    <string name="update_last_check">Última comprobación: %1$s</string>
+    <string name="update_last_check_never">Última comprobación: nunca</string>
     <string name="update_state_latest">Actualizada</string>
     <string name="update_state_waiting">La nueva versión aún se está compilando</string>
     <string name="update_state_downloading">Descargando… %1$s MB</string>

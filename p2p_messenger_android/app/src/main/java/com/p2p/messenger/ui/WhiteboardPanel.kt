@@ -92,6 +92,16 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     private val tab = TabDrawable(chromeColor, onChromeColor, com.p2p.messenger.util.fullSaturation(accentColor))
     /** Unread strokes: the chevron fades to the accent colour and back. */
     private val pulse = com.p2p.messenger.util.SlowPulse { tab.pulse = it }
+    /** Page arrows: the one pointing at a page with unread strokes fades the same way. */
+    private var prevPageButton: TextView? = null
+    private var nextPageButton: TextView? = null
+    private var unreadBefore = false
+    private var unreadAfter = false
+    private val pagePulse = com.p2p.messenger.util.SlowPulse { p ->
+        val color = ColorUtils.blendARGB(onChromeColor, com.p2p.messenger.util.fullSaturation(accentColor), p)
+        prevPageButton?.setTextColor(if (unreadBefore) color else onChromeColor)
+        nextPageButton?.setTextColor(if (unreadAfter) color else onChromeColor)
+    }
     /** Group chat: sender name colours follow the board's participant order. */
     var onParticipants: ((List<String>) -> Unit)? = null
     private val isOpen: Boolean get() = host.visibility == View.VISIBLE
@@ -130,6 +140,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
             override fun onStop(owner: LifecycleOwner) {
                 P2PService.removeMessageListener(listener)
                 pulse.running = false
+                pagePulse.running = false
             }
             override fun onDestroy(owner: LifecycleOwner) {
                 ui.removeCallbacksAndMessages(null)
@@ -443,12 +454,12 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
             place(bar, this, 52)
         }
         val pages = row()
-        text(pages, "‹", R.string.whiteboard_prev_page) { goToPage(page - 1) }
+        prevPageButton = text(pages, "‹", R.string.whiteboard_prev_page) { goToPage(page - 1) }
         pageLabel.setTextColor(onChromeColor)
         pageLabel.textSize = 14f
         pageLabel.gravity = Gravity.CENTER
         pages.addView(pageLabel, LinearLayout.LayoutParams((48 * dp).toInt(), height))
-        text(pages, "›", R.string.whiteboard_next_page) { goToPage(page + 1) }
+        nextPageButton = text(pages, "›", R.string.whiteboard_next_page) { goToPage(page + 1) }
         pages.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         // Pen size: 1..MAX_PEN_WIDTH board units. Only finished strokes carry it.
         val accent = ColorStateList.valueOf(accentColor)
@@ -510,6 +521,13 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     private fun updatePageLabel() {
         val elsewhere = unread and (1 shl page).inv() != 0
         pageLabel.text = "${page + 1}/$pageCount" + if (elsewhere) " •" else ""
+        unreadBefore = unread and ((1 shl page) - 1) != 0
+        unreadAfter = unread and ((1 shl page) - 1).inv() and (1 shl page).inv() != 0
+        pagePulse.running = elsewhere && activity.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        if (!pagePulse.running) {
+            prevPageButton?.setTextColor(onChromeColor)
+            nextPageButton?.setTextColor(onChromeColor)
+        }
     }
 
     /** Marks the active tool: pen, eraser, and the three colour swatches. */

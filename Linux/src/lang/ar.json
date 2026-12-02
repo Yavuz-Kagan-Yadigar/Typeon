@@ -1,4 +1,9 @@
 {
+  "Updates": "التحديثات",
+  "Checking…": "جارٍ التحقق…",
+  "The last check did not finish": "لم يكتمل التحقق الأخير",
+  "Last check: {}": "آخر تحقق: {}",
+  "Last check: never": "آخر تحقق: لم يتم بعد",
   "Failed to copy font: {}": "تعذّر نسخ الخط: {}",
   "The messaging core hit an internal error and stopped working. Please restart Typeon.": "واجه محرك الرسائل خطأً داخليًا وتوقف عن العمل. يُرجى إعادة تشغيل Typeon.",
   "This device was unlinked": "تم إلغاء ربط هذا الجهاز",

@@ -149,8 +149,10 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
         connectivity.add(&autostart);
     }
 
-    // Builds without an installer path (a plain cargo build) do not self-update; no switch there.
-    if cfg!(windows) || std::path::Path::new("/.flatpak-info").exists() {
+    // Builds without an installer path (a plain cargo build) do not self-update; no group there.
+    let updates = adw::PreferencesGroup::builder().title(t("Updates")).build();
+    let self_updating = cfg!(windows) || std::path::Path::new("/.flatpak-info").exists();
+    if self_updating {
         let beta = adw::SwitchRow::builder()
             .title(t("Beta updates"))
             .subtitle(t("Typeon updates itself once a day from GitHub releases, over Tor. On: also install beta releases."))
@@ -161,24 +163,40 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
             Ok(()) => crate::update::tick(&app_beta),
             Err(error) => app_beta.toast(&tf!("Could not change the update channel: {}", error)),
         });
-        connectivity.add(&beta);
+        updates.add(&beta);
         let status = adw::ActionRow::builder().title(t("Update status")).use_markup(false).subtitle(crate::update::status_text()).build();
-        let weak = status.downgrade();
-        glib::timeout_add_seconds_local(2, move || match weak.upgrade() {
-            Some(row) => {
-                row.set_subtitle(&crate::update::status_text());
-                glib::ControlFlow::Continue
-            }
-            None => glib::ControlFlow::Break,
-        });
+        let last = adw::ActionRow::builder().title(crate::update::last_check_text()).use_markup(false).build();
+        let spinner = gtk::Spinner::builder().valign(gtk::Align::Center).spinning(crate::update::busy()).build();
         let check = gtk::Button::builder().label(t("Check now")).valign(gtk::Align::Center).build();
+        check.set_sensitive(!crate::update::busy());
+        let refresh = {
+            let (status, last, spinner, check) = (status.downgrade(), last.downgrade(), spinner.downgrade(), check.downgrade());
+            move || -> bool {
+                let (Some(status), Some(last), Some(spinner), Some(check)) = (status.upgrade(), last.upgrade(), spinner.upgrade(), check.upgrade()) else {
+                    return false;
+                };
+                let busy = crate::update::busy();
+                status.set_subtitle(&crate::update::status_text());
+                last.set_title(&crate::update::last_check_text());
+                spinner.set_spinning(busy);
+                check.set_sensitive(!busy);
+                true
+            }
+        };
+        let tick_refresh = refresh.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+            if tick_refresh() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+        });
         let app = app.clone();
         check.connect_clicked(move |_| {
             let _ = std::fs::remove_file(crate::update::dir().join("last-check"));
             crate::update::tick(&app);
+            refresh();
         });
+        status.add_suffix(&spinner);
         status.add_suffix(&check);
-        connectivity.add(&status);
+        updates.add(&status);
+        updates.add(&last);
     }
 
     let node = adw::SwitchRow::builder()
@@ -203,6 +221,9 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     connectivity.add(&node);
     page.add(&connectivity);
+    if self_updating {
+        page.add(&updates);
+    }
     page.add(&tor_bridges_group(app));
 
     let storage = adw::PreferencesGroup::builder()

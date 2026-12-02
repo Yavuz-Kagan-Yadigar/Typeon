@@ -1,4 +1,9 @@
 {
+  "Updates": "更新",
+  "Checking…": "正在检查…",
+  "The last check did not finish": "上次检查未完成",
+  "Last check: {}": "上次检查：{}",
+  "Last check: never": "上次检查：从未",
   "Failed to copy font: {}": "复制字体失败：{}",
   "The messaging core hit an internal error and stopped working. Please restart Typeon.": "消息核心遇到内部错误并已停止运行。请重启 Typeon。",
   "This device was unlinked": "此设备已解除关联",

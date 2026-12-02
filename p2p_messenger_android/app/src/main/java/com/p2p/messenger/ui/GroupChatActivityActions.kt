@@ -246,7 +246,9 @@ internal fun GroupChatActivity.setupSwipeToReply() {
     val callback = object : ItemTouchHelper.SimpleCallback(0, ItemTouchHelper.RIGHT) {
         override fun onMove(rv: RecyclerView, viewHolder: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder) = false
 
-        override fun getSwipeThreshold(viewHolder: RecyclerView.ViewHolder): Float = 0.4f
+        // The bubble stops at `maxSwipePx`: a release past 75 % of that distance replies. The threshold is a fraction of the row width.
+        override fun getSwipeThreshold(viewHolder: RecyclerView.ViewHolder): Float =
+            (0.75f * maxSwipePx / viewHolder.itemView.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
 
         override fun onChildDraw(
             c: Canvas, recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder,

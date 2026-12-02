@@ -141,19 +141,28 @@ class SettingsFragment : Fragment() {
      *  while the app is in the background, wasting battery and core-lock time. */
     internal var torStatusView: TextView? = null
     private var updateStatusView: TextView? = null
+    private var updateLastCheckView: TextView? = null
+    private var updateProgressView: View? = null
+    private var checkUpdatesButton: Button? = null
     internal val torStatusHandler = Handler(Looper.getMainLooper())
     internal val torStatusRunnable = object : Runnable {
         override fun run() {
             updateTorStatusLabel()
-            // A file read: off the main thread.
-            context?.let { ctx ->
-                lifecycleScope.launch {
-                    val text = withContext(Dispatchers.IO) { com.p2p.messenger.service.SelfUpdate.statusText(ctx) }
-                    updateStatusView?.text = text
-                }
-            }
+            refreshUpdateStatus()
             // The Tor status (bootstrap) can change within seconds, so refresh every 2 s.
             torStatusHandler.postDelayed(this, 2000)
+        }
+    }
+
+    /** Update card: status line, last check, spinner while a check runs. A file read: off the main thread. */
+    private fun refreshUpdateStatus() {
+        val ctx = context ?: return
+        lifecycleScope.launch {
+            val status = withContext(Dispatchers.IO) { com.p2p.messenger.service.SelfUpdate.status(ctx) }
+            updateStatusView?.text = status.text
+            updateLastCheckView?.text = status.lastCheck
+            updateProgressView?.visibility = if (status.busy) View.VISIBLE else View.GONE
+            checkUpdatesButton?.isEnabled = !status.busy
         }
     }
 
@@ -211,6 +220,7 @@ class SettingsFragment : Fragment() {
             "network" to (R.id.section_network_header to R.id.section_network_body),
             "servers" to (R.id.section_servers_header to R.id.section_servers_body),
             "devices" to (R.id.section_devices_header to R.id.section_devices_body),
+            "updates" to (R.id.section_updates_header to R.id.section_updates_body),
             "account" to (R.id.section_account_header to R.id.section_account_body),
         )
         for ((key, ids) in sections) {
@@ -315,8 +325,12 @@ class SettingsFragment : Fragment() {
         setupTorMode(view)
         val betaSwitch = view.findViewById<SwitchMaterial>(R.id.beta_updates_switch)
         updateStatusView = view.findViewById(R.id.update_status)
-        view.findViewById<Button>(R.id.btn_check_updates).setOnClickListener {
+        updateLastCheckView = view.findViewById(R.id.update_last_check)
+        updateProgressView = view.findViewById(R.id.update_progress)
+        checkUpdatesButton = view.findViewById(R.id.btn_check_updates)
+        checkUpdatesButton?.setOnClickListener {
             com.p2p.messenger.service.SelfUpdate.checkNow(requireContext())
+            refreshUpdateStatus()
         }
         betaSwitch.isChecked = com.p2p.messenger.service.SelfUpdate.beta(requireContext())
         betaSwitch.setOnCheckedChangeListener { _, isChecked ->
@@ -448,6 +462,9 @@ class SettingsFragment : Fragment() {
         torStatusHandler.removeCallbacks(torStatusRunnable)
         torStatusView = null
         updateStatusView = null
+        updateLastCheckView = null
+        updateProgressView = null
+        checkUpdatesButton = null
     }
 
     // -----------------------------------------------------------------

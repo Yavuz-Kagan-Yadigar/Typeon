@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -62,9 +63,18 @@ class ServerActivity : AppCompatActivity() {
     private val refreshRunnable = object : Runnable {
         override fun run() {
             refreshStatus()
-            findViewById<TextView>(R.id.update_status).text = SelfUpdate.statusText(this@ServerActivity)
+            refreshUpdate()
             handler.postDelayed(this, 2000)
         }
+    }
+
+    /** Update block: status line, last check, spinner while a check runs. */
+    private fun refreshUpdate() {
+        val status = SelfUpdate.status(this)
+        findViewById<TextView>(R.id.update_status).text = status.text
+        findViewById<TextView>(R.id.update_last_check).text = status.lastCheck
+        findViewById<View>(R.id.update_progress).visibility = if (status.busy) View.VISIBLE else View.GONE
+        findViewById<Button>(R.id.btn_check_updates).isEnabled = !status.busy
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,7 +127,10 @@ class ServerActivity : AppCompatActivity() {
         val betaSwitch = findViewById<SwitchMaterial>(R.id.switch_beta_updates)
         betaSwitch.isChecked = SelfUpdate.beta(this)
         betaSwitch.setOnCheckedChangeListener { _, checked -> SelfUpdate.setBeta(this, checked) }
-        findViewById<Button>(R.id.btn_check_updates).setOnClickListener { SelfUpdate.checkNow(this, true) }
+        findViewById<Button>(R.id.btn_check_updates).setOnClickListener {
+            SelfUpdate.checkNow(this, true)
+            refreshUpdate()
+        }
 
         findViewById<Button>(R.id.btn_new_invite).setOnClickListener { confirmRotateJoinCode() }
         findViewById<Button>(R.id.btn_copy_invite).setOnClickListener { copyInvite() }

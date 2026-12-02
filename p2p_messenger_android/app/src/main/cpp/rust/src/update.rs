@@ -11,7 +11,7 @@
 //!   as not published yet. TLS uses the webpki roots, not the OS store.
 //! - An interrupted download keeps its `.part` file and resumes with an HTTP range request.
 //! - State lives in one directory per app: `beta` (flag file), `last-check` (stamp), `status` (for the
-//!   settings screens), the verified download.
+//!   settings screens), `checked` (its mtime is the end of the last finished check), the verified download.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -380,13 +380,16 @@ fn sha256_file(path: &Path) -> Option<String> {
 }
 
 /// `status` file, one line `<newest GitHub version> <state>`, read by the settings screens. State is
-/// `latest`, `waiting` (newer tag, release not built yet), `downloading <MB>`, `ready` or `error <text>`.
-/// The version is `-` until the feed was read once.
+/// `checking`, `latest`, `waiting` (newer tag, release not built yet), `downloading <MB>`, `ready` or
+/// `error <text>`. The version is `-` until the feed was read once. A final state also touches `checked`.
 fn set_status(dir: &Path, github: Option<&str>, state: &str) {
     let prev = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
     let github = github.unwrap_or_else(|| prev.split(' ').next().filter(|v| !v.is_empty()).unwrap_or("-"));
     let state = state.replace('\n', " ");
     let _ = std::fs::write(dir.join("status"), format!("{github} {state}"));
+    if state != "checking" && !state.starts_with("downloading") {
+        let _ = std::fs::write(dir.join("checked"), b"");
+    }
 }
 
 /// Looks for a newer release and downloads `asset` from it into `dir`. `asset` names the release file, with
@@ -424,6 +427,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
             return Ok(None);
         }
     }
+    set_status(dir, None, "checking");
     let beta = beta_enabled(dir);
     let atom = get_text(tor, &format!("https://github.com/{REPO}/releases.atom")).await?;
     // The newest release that has our asset. A tag without one (release not published yet, or a build that
@@ -490,7 +494,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
                 let n = e.file_name();
-                if n != "beta" && n != "last-check" && n != "status" && n != FLOOR && e.path() != part {
+                if n != "beta" && n != "last-check" && n != "status" && n != "checked" && n != FLOOR && e.path() != part {
                     let _ = std::fs::remove_file(e.path());
                 }
             }

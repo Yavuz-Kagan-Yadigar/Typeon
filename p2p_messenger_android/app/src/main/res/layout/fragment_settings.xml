@@ -477,21 +477,6 @@
                 <View style="@style/Settings.Divider" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/beta_updates_switch"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textSize="15sp"
-                    android:text="@string/lbl_beta_updates" />
-                <TextView style="@style/Settings.Desc" android:text="@string/lbl_beta_updates_desc" />
-                <TextView android:id="@+id/update_status" style="@style/Settings.Desc" />
-                <Button
-                    android:id="@+id/btn_check_updates"
-                    style="@style/Settings.Button"
-                    android:text="@string/action_check_updates" />
-
-                <View style="@style/Settings.Divider" />
-
-                <com.google.android.material.switchmaterial.SwitchMaterial
                     android:id="@+id/node_mode_switch"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -640,6 +625,53 @@
                         style="@style/Settings.Button"
                         android:text="@string/action_open" />
                 </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- ===================== Updates ===================== -->
+    <com.google.android.material.card.MaterialCardView style="@style/Settings.Card">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/section_updates_header"
+                style="@style/Settings.Header"
+                android:text="@string/settings_section_updates" />
+
+            <LinearLayout android:id="@+id/section_updates_body" style="@style/Settings.Body">
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/beta_updates_switch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="15sp"
+                    android:text="@string/lbl_beta_updates" />
+                <TextView style="@style/Settings.Desc" android:text="@string/lbl_beta_updates_desc" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/update_status"
+                        style="@style/Settings.Desc"
+                        android:layout_width="0dp"
+                        android:layout_weight="1" />
+                    <ProgressBar
+                        android:id="@+id/update_progress"
+                        style="?android:attr/progressBarStyleSmall"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_marginStart="8dp"
+                        android:visibility="gone" />
+                </LinearLayout>
+                <TextView android:id="@+id/update_last_check" style="@style/Settings.Desc" />
+                <Button
+                    android:id="@+id/btn_check_updates"
+                    style="@style/Settings.Button"
+                    android:text="@string/action_check_updates" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

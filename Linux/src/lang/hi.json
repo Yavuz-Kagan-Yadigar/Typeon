@@ -1,4 +1,9 @@
 {
+ "Updates": "अपडेट",
+ "Checking…": "जाँच हो रही है…",
+ "The last check did not finish": "पिछली जाँच पूरी नहीं हुई",
+ "Last check: {}": "पिछली जाँच: {}",
+ "Last check: never": "पिछली जाँच: कभी नहीं",
  "Failed to copy font: {}": "फ़ॉन्ट कॉपी नहीं हो सका: {}",
  "The messaging core hit an internal error and stopped working. Please restart Typeon.": "संदेश वाले कोर में एक आंतरिक त्रुटि आ गई और वह रुक गया। कृपया Typeon दोबारा शुरू करें।",
  "This device was unlinked": "यह डिवाइस अनलिंक हो गया",

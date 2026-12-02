@@ -86,6 +86,10 @@
     <string name="action_check_updates">Güncellemeleri denetle</string>
     <string name="update_status">Kurulu: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Henüz kontrol edilmedi</string>
+    <string name="update_state_checking">Kontrol ediliyor…</string>
+    <string name="update_state_stalled">Son kontrol tamamlanmadı</string>
+    <string name="update_last_check">Son kontrol: %1$s</string>
+    <string name="update_last_check_never">Son kontrol: hiç yapılmadı</string>
     <string name="update_state_latest">Güncel</string>
     <string name="update_state_waiting">Yeni sürüm henüz derleniyor</string>
     <string name="update_state_downloading">İndiriliyor… %1$s MB</string>

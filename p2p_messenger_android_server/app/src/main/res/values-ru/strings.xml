@@ -79,6 +79,10 @@
     <string name="action_check_updates">Проверить обновления</string>
     <string name="update_status">Установлено: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Ещё не проверялось</string>
+    <string name="update_state_checking">Проверка…</string>
+    <string name="update_state_stalled">Последняя проверка не завершилась</string>
+    <string name="update_last_check">Последняя проверка: %1$s</string>
+    <string name="update_last_check_never">Последняя проверка: не выполнялась</string>
     <string name="update_state_latest">Установлена последняя версия</string>
     <string name="update_state_waiting">Новый релиз ещё собирается</string>
     <string name="update_state_downloading">Загрузка… %1$s МБ</string>

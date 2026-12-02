@@ -453,6 +453,7 @@
     <string name="settings_section_privacy">الخصوصية والأمان</string>
     <string name="settings_section_network">الشبكة والاتصال</string>
     <string name="settings_section_devices">الأجهزة والرسائل</string>
+    <string name="settings_section_updates">التحديثات</string>
     <string name="settings_section_account">الحساب</string>
     <string name="settings_advanced">متقدم</string>
     <string name="action_open">فتح</string>
@@ -630,6 +631,10 @@
     <string name="action_check_updates">التحقق من التحديثات</string>
     <string name="update_status">المثبّت: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">لم يتم التحقق بعد</string>
+    <string name="update_state_checking">جارٍ التحقق…</string>
+    <string name="update_state_stalled">لم يكتمل التحقق الأخير</string>
+    <string name="update_last_check">آخر تحقق: %1$s</string>
+    <string name="update_last_check_never">آخر تحقق: لم يتم بعد</string>
     <string name="update_state_latest">محدَّث</string>
     <string name="update_state_waiting">الإصدار الجديد ما زال قيد البناء</string>
     <string name="update_state_downloading">جارٍ التنزيل… %1$s ميغابايت</string>

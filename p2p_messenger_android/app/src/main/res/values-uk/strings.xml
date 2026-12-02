@@ -495,6 +495,7 @@
     <string name="settings_section_privacy">Приватність і безпека</string>
     <string name="settings_section_network">Мережа і з’єднання</string>
     <string name="settings_section_devices">Пристрої і повідомлення</string>
+    <string name="settings_section_updates">Оновлення</string>
     <string name="settings_section_account">Обліковий запис</string>
     <string name="settings_advanced">Додатково</string>
     <string name="action_open">Відкрити</string>
@@ -670,6 +671,10 @@
     <string name="action_check_updates">Перевірити оновлення</string>
     <string name="update_status">Встановлено: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Ще не перевірялося</string>
+    <string name="update_state_checking">Перевірка…</string>
+    <string name="update_state_stalled">Остання перевірка не завершилася</string>
+    <string name="update_last_check">Остання перевірка: %1$s</string>
+    <string name="update_last_check_never">Остання перевірка: не виконувалася</string>
     <string name="update_state_latest">Актуальна версія</string>
     <string name="update_state_waiting">Нова версія ще збирається</string>
     <string name="update_state_downloading">Завантаження… %1$s МБ</string>

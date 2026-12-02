@@ -1,4 +1,8 @@
 {
+ "Checking…": "Kontrol ediliyor…",
+ "The last check did not finish": "Son kontrol tamamlanmadı",
+ "Last check: {}": "Son kontrol: {}",
+ "Last check: never": "Son kontrol: hiç yapılmadı",
  "Failed to copy font: {}": "Yazı tipi kopyalanamadı: {}",
  "The messaging core hit an internal error and stopped working. Please restart Typeon.": "Mesajlaşma çekirdeği iç bir hatayla karşılaştı ve durdu. Lütfen Typeon'u yeniden başlatın.",
  "This device was unlinked": "Bu cihazın bağlantısı kaldırıldı",
@@ -360,6 +364,7 @@
  "New device accepted.": "Yeni cihaz kabul edildi.",
  "New device rejected.": "Yeni cihaz reddedildi.",
  "Storage": "Depolama",
+ "Updates": "Güncellemeler",
  "On this device": "Bu cihazda",
  "Messages (database)": "Mesajlar (veritabanı)",
  "Files and media": "Dosyalar ve medya",

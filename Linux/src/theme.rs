@@ -676,6 +676,9 @@ avatar {{ border-radius: 9999px; }}
 .msg-gone-mine {{ animation: msg-gone-right 300ms ease-in forwards; }}
 @keyframes msg-gone-left {{ to {{ opacity: 0; transform: translateX(-700px); }} }}
 @keyframes msg-gone-right {{ to {{ opacity: 0; transform: translateX(700px); }} }}
+/* Whiteboard: the button towards unread strokes fades to the accent colour and back. */
+.wb-blink {{ animation: wb-blink 1600ms ease-in-out infinite; }}
+@keyframes wb-blink {{ 0%, 100% {{ color: @m3_on_surface; }} 50% {{ color: @m3_primary; }} }}
 "#
     )
 }

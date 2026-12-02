@@ -1,4 +1,9 @@
 {
+ "Updates": "Оновлення",
+ "Checking…": "Перевірка…",
+ "The last check did not finish": "Остання перевірка не завершилася",
+ "Last check: {}": "Остання перевірка: {}",
+ "Last check: never": "Остання перевірка: не виконувалася",
  "Failed to copy font: {}": "Не вдалося скопіювати шрифт: {}",
  "The messaging core hit an internal error and stopped working. Please restart Typeon.": "Ядро повідомлень зазнало внутрішньої помилки і зупинилося. Перезапустіть Typeon.",
  "This device was unlinked": "Цей пристрій від’єднано",

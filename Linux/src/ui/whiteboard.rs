@@ -86,6 +86,8 @@ struct Inner {
     area: gtk::DrawingArea,
     legend: gtk::Label,
     page_label: gtk::Label,
+    prev_page: gtk::Button,
+    next_page: gtk::Button,
     toggle: gtk::ToggleButton,
     pen: gtk::ToggleButton,
     eraser: gtk::ToggleButton,
@@ -231,6 +233,8 @@ impl Board {
         legend.add_css_class("caption");
         let page_label = gtk::Label::new(Some("1/1"));
         page_label.set_width_chars(6);
+        let prev_page = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text(t("Previous page")).build();
+        let next_page = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text(t("Next page")).build();
 
         let toggle = gtk::ToggleButton::builder()
             .icon_name("document-edit-symbolic")
@@ -284,6 +288,8 @@ impl Board {
             area,
             legend,
             page_label,
+            prev_page,
+            next_page,
             toggle,
             pen,
             eraser,
@@ -353,8 +359,7 @@ impl Inner {
         column.append(&self.area);
 
         let pages = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).build();
-        let prev = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text(t("Previous page")).build();
-        let next = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text(t("Next page")).build();
+        let (prev, next) = (self.prev_page.clone(), self.next_page.clone());
         let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, MAX_PEN_WIDTH as f64, 1.0);
         size.set_value(DEFAULT_PEN_WIDTH as f64);
         size.set_draw_value(false);
@@ -908,14 +913,26 @@ impl Inner {
             .set_tooltip_text(Some(if unseen { t("Whiteboard — new drawing") } else { t("Whiteboard") }));
         if unseen {
             self.toggle.add_css_class("accent");
+            self.toggle.add_css_class("wb-blink");
         } else {
             self.toggle.remove_css_class("accent");
+            self.toggle.remove_css_class("wb-blink");
         }
     }
 
     fn update_page_label(&self) {
         let st = self.state.borrow();
         let elsewhere = st.unread & !(1u32 << st.page) != 0;
+        let before = (1u32 << st.page) - 1;
+        let blink = |button: &gtk::Button, on: bool| {
+            if on {
+                button.add_css_class("wb-blink");
+            } else {
+                button.remove_css_class("wb-blink");
+            }
+        };
+        blink(&self.prev_page, st.unread & before != 0);
+        blink(&self.next_page, st.unread & !before & !(1u32 << st.page) != 0);
         self.page_label.set_text(&format!(
             "{}/{}{}",
             st.page as u32 + 1,

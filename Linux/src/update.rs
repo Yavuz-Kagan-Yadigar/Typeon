@@ -59,6 +59,33 @@ pub fn start(app: &Rc<App>) {
 }
 
 /// Installed version, newest on GitHub, and what the core is doing (the core's `status` file).
+/// Age after which a `checking` or `downloading` state counts as dead (the process stopped mid-check).
+const STALE: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn modified(name: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(dir().join(name)).and_then(|m| m.modified()).ok()
+}
+
+/// True while a check or download is running: the settings row shows a spinner.
+pub fn busy() -> bool {
+    let raw = std::fs::read_to_string(dir().join("status")).unwrap_or_default();
+    let state = raw.trim().split_once(' ').map(|(_, s)| s).unwrap_or("");
+    (state == "checking" || state.starts_with("downloading"))
+        && modified("status").and_then(|m| m.elapsed().ok()).is_some_and(|age| age < STALE)
+}
+
+/// "Last check: <date time>" from the `checked` stamp the core touches when a check ends.
+pub fn last_check_text() -> String {
+    let when = modified("checked")
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
+        .and_then(|d| d.format("%d.%m.%Y %H:%M").ok());
+    match when {
+        Some(when) => tf!("Last check: {}", when),
+        None => t("Last check: never").to_string(),
+    }
+}
+
 pub fn status_text() -> String {
     let installed = env!("CARGO_PKG_VERSION");
     let raw = std::fs::read_to_string(dir().join("status")).unwrap_or_default();
@@ -66,6 +93,10 @@ pub fn status_text() -> String {
     let (github, state) = raw.split_once(' ').unwrap_or((if raw.is_empty() { "-" } else { raw }, ""));
     let word = if raw.is_empty() {
         t("Not checked yet").to_string()
+    } else if state == "checking" && busy() {
+        t("Checking…").to_string()
+    } else if state == "checking" {
+        t("The last check did not finish").to_string()
     } else if let Some(e) = state.strip_prefix("error") {
         tf!("Last check failed: {}", e.trim())
     } else if let Some(mb) = state.strip_prefix("downloading") {

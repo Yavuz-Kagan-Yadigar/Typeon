@@ -720,6 +720,18 @@ impl P2PCore {
     /// See `pending_edits_deletes`. Checks, WITHOUT any ownership or authority check, whether the target of an Edit/Delete exists in the archive at all (as a message
     /// OR as a file). This is needed to tell apart the state "no row" (the Text has not arrived yet, so buffer it) from "a row exists but belongs to someone else"
     /// (a real, permanent rejection).
+    /// The message has a disappearing timer.
+    pub(crate) fn message_disappears(&self, message_id: &str) -> bool {
+        self.db.as_ref().is_some_and(|conn| {
+            conn.query_row(
+                "SELECT 1 FROM messages WHERE message_id = ?1 AND (COALESCE(expire_secs, 0) > 0 OR expire_at_ms IS NOT NULL) LIMIT 1",
+                params![message_id],
+                |_| Ok(()),
+            )
+            .is_ok()
+        })
+    }
+
     pub(crate) fn edit_or_delete_target_exists(&self, target_message_id: &str) -> bool {
         if self.message_exists_with_id(target_message_id) {
             return true;
@@ -895,9 +907,11 @@ impl P2PCore {
                 if owns_message && !applied {
                     return serde_json::json!({"type": "noop"});
                 }
+                // `disappearing`: the notification never shows an edit of a disappearing message.
+                let disappearing = owns_message && self.message_disappears(&target_message_id);
                 match (&group_id, owns_message) {
-                    (Some(gid), true) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": new_text}),
-                    (None, true) => serde_json::json!({"type": "edit", "peer": chat_key, "message_id": target_message_id, "text": new_text}),
+                    (Some(gid), true) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": new_text, "disappearing": disappearing}),
+                    (None, true) => serde_json::json!({"type": "edit", "peer": chat_key, "message_id": target_message_id, "text": new_text, "disappearing": disappearing}),
                     // Not published as a type no client handles: a diagnostic log and `noop`.
                     (_, false) => {
                         warn!("Edit rejected (ownership not verified): {}", packet_message_id);

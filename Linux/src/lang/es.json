@@ -1,4 +1,8 @@
 {
+ "Checking…": "Comprobando…",
+ "The last check did not finish": "La última comprobación no terminó",
+ "Last check: {}": "Última comprobación: {}",
+ "Last check: never": "Última comprobación: nunca",
  "Failed to copy font: {}": "Error al copiar la fuente: {}",
  "The messaging core hit an internal error and stopped working. Please restart Typeon.": "El núcleo de mensajería sufrió un error interno y se detuvo. Reinicia Typeon.",
  "This device was unlinked": "Este dispositivo fue desvinculado",
@@ -360,6 +364,7 @@
  "New device accepted.": "Nuevo dispositivo aceptado.",
  "New device rejected.": "Nuevo dispositivo rechazado.",
  "Storage": "Almacenamiento",
+ "Updates": "Actualizaciones",
  "On this device": "En este dispositivo",
  "Messages (database)": "Mensajes (base de datos)",
  "Files and media": "Archivos y multimedia",

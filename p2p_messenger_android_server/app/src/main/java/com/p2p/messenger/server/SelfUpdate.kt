@@ -45,6 +45,12 @@ object SelfUpdate {
         // The APK is ~100 MB: the hourly tick waits for an unmetered network; the button does not.
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
         if (!force && cm?.isActiveNetworkMetered != false) return
+        if (force) try {
+            // Shown at once: the worker may still be busy with an earlier check.
+            val status = File(dir(ctx).apply { mkdirs() }, "status")
+            val github = try { status.readText().trim().substringBefore(' ') } catch (e: Exception) { "" }.ifEmpty { "-" }
+            status.writeText("$github checking")
+        } catch (e: Exception) {}
         worker.execute {
             val out = ServerLib.checkUpdate(dir(ctx).absolutePath, currentVersion(ctx), force)
             if (out.startsWith("Error:")) Log.w(TAG, out)
@@ -55,15 +61,31 @@ object SelfUpdate {
     fun currentVersion(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
 
-    /** Line under the beta switch: installed version, newest on GitHub, and what the core is doing (update.rs `status`). */
-    fun statusText(context: Context): String {
+    /** What the update block shows: status line, last finished check, and whether a check runs (spinner). */
+    class Status(val text: String, val lastCheck: String, val busy: Boolean)
+
+    /** A `checking` or `downloading` state older than this is dead: the process stopped mid-check. */
+    private const val STALE_MS = 5 * 60 * 1000L
+
+    /** Status line: installed version, newest on GitHub, and what the core is doing (update.rs `status`). */
+    fun status(context: Context): Status {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val installed = currentVersion(context)
-        val raw = try { File(dir(context), "status").readText().trim() } catch (e: Exception) { "" }
+        val file = File(dir(context), "status")
+        val raw = try { file.readText().trim() } catch (e: Exception) { "" }
         val github = raw.substringBefore(' ').ifEmpty { "-" }
         val state = raw.substringAfter(' ', "")
+        val fresh = System.currentTimeMillis() - file.lastModified() < STALE_MS
+        val busy = fresh && (state == "checking" || state.startsWith("downloading"))
+        val checked = File(dir(context), "checked").lastModified()
+        val lastCheck = if (checked > 0) {
+            context.getString(R.string.update_last_check, android.text.format.DateUtils.formatDateTime(context, checked,
+                android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_SHOW_YEAR))
+        } else context.getString(R.string.update_last_check_never)
         val word = when {
             raw.isEmpty() -> context.getString(R.string.update_state_none)
+            state == "checking" && busy -> context.getString(R.string.update_state_checking)
+            state == "checking" -> context.getString(R.string.update_state_stalled)
             state.startsWith("error") -> context.getString(R.string.update_state_error, state.removePrefix("error").trim())
             state.startsWith("downloading") -> context.getString(R.string.update_state_downloading, state.substringAfter(' ', "0"))
             github == installed -> context.getString(R.string.update_state_latest)
@@ -71,7 +93,7 @@ object SelfUpdate {
             state == "ready" -> context.getString(R.string.update_state_ready)
             else -> context.getString(R.string.update_state_latest)
         }
-        return context.getString(R.string.update_status, installed, github, word)
+        return Status(context.getString(R.string.update_status, installed, github, word), lastCheck, busy)
     }
 
     fun install(context: Context, apk: File) {

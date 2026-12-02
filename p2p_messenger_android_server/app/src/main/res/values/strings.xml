@@ -86,6 +86,10 @@
     <string name="action_check_updates">Check for updates</string>
     <string name="update_status">Installed: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Not checked yet</string>
+    <string name="update_state_checking">Checking…</string>
+    <string name="update_state_stalled">The last check did not finish</string>
+    <string name="update_last_check">Last check: %1$s</string>
+    <string name="update_last_check_never">Last check: never</string>
     <string name="update_state_latest">Up to date</string>
     <string name="update_state_waiting">New release is still being built</string>
     <string name="update_state_downloading">Downloading… %1$s MB</string>

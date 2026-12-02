@@ -86,6 +86,10 @@
     <string name="action_check_updates">अपडेट जाँचें</string>
     <string name="update_status">इंस्टॉल: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">अभी तक जाँच नहीं हुई</string>
+    <string name="update_state_checking">जाँच हो रही है…</string>
+    <string name="update_state_stalled">पिछली जाँच पूरी नहीं हुई</string>
+    <string name="update_last_check">पिछली जाँच: %1$s</string>
+    <string name="update_last_check_never">पिछली जाँच: कभी नहीं</string>
     <string name="update_state_latest">नवीनतम</string>
     <string name="update_state_waiting">नई रिलीज़ अभी बन रही है</string>
     <string name="update_state_downloading">डाउनलोड हो रहा है… %1$s MB</string>

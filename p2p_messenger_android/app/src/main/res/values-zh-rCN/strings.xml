@@ -445,6 +445,7 @@
     <string name="settings_section_privacy">隐私与安全</string>
     <string name="settings_section_network">网络与连接</string>
     <string name="settings_section_devices">设备与消息</string>
+    <string name="settings_section_updates">更新</string>
     <string name="settings_section_account">账户</string>
     <string name="settings_advanced">高级</string>
     <string name="action_open">打开</string>
@@ -615,6 +616,10 @@
     <string name="action_check_updates">检查更新</string>
     <string name="update_status">已安装：%1$s · GitHub：%2$s\n%3$s</string>
     <string name="update_state_none">尚未检查</string>
+    <string name="update_state_checking">正在检查…</string>
+    <string name="update_state_stalled">上次检查未完成</string>
+    <string name="update_last_check">上次检查：%1$s</string>
+    <string name="update_last_check_never">上次检查：从未</string>
     <string name="update_state_latest">已是最新版本</string>
     <string name="update_state_waiting">新版本仍在构建中</string>
     <string name="update_state_downloading">下载中… %1$s MB</string>

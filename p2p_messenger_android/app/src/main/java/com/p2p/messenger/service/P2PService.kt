@@ -658,13 +658,13 @@ class P2PService : Service() {
             "edit" -> {
                 val peer = obj.optString("peer")
                 if (peer.isNotEmpty() && activeConversationId != peer) {
-                    NotificationHelper.updateMessageNotificationIfShowing(applicationContext, peer, obj.optString("text"))
+                    NotificationHelper.updateMessageNotificationIfShowing(applicationContext, peer, shownText(obj, obj.optString("text")))
                 }
             }
             "group_edit" -> {
                 val groupId = obj.optString("group_id")
                 if (groupId.isNotEmpty() && activeConversationId != "group:$groupId") {
-                    NotificationHelper.updateGroupMessageNotificationIfShowing(applicationContext, groupId, obj.optString("text"))
+                    NotificationHelper.updateGroupMessageNotificationIfShowing(applicationContext, groupId, shownText(obj, obj.optString("text")))
                 }
             }
                         // Attachments produce notifications too, not only text messages.
@@ -692,7 +692,7 @@ class P2PService : Service() {
 
     /** A disappearing message's content never goes into a notification (it would outlive the message there). */
     private fun shownText(obj: JSONObject, text: String): String =
-        if (obj.optLong("expire_secs", 0L) > 0) getString(R.string.disappear_notification) else text
+        if (obj.optLong("expire_secs", 0L) > 0 || obj.optBoolean("disappearing")) getString(R.string.disappear_notification) else text
 
     /** Short label for the attachment notification (see `maybeNotify`, 'file_offer'). */
     private fun attachmentNotificationLabel(mimeType: String, fileName: String, sticker: Boolean): String = when {
