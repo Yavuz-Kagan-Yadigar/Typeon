@@ -127,7 +127,16 @@ pub(crate) mod lock_watch {
         if let Some(t) = WATCHER.get() { t.unpark(); }
     }
     pub(crate) fn released() {
-        HELD_SINCE.store(0, Ordering::SeqCst);
+        let since = HELD_SINCE.swap(0, Ordering::SeqCst);
+        let held = crate::current_time_ms().saturating_sub(since);
+        // A hold of a second or more stops the swarm (and a call's media) for that long.
+        if since != 0 && held >= 1_000 {
+            let phase = PHASE.lock().map(|p| *p).unwrap_or("?");
+            if phase != "wait_network" {
+                let holder = HOLDER.lock().ok().and_then(|h| *h).map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+                log::warn!("Core lock held {} ms: holder={} poll_phase={}", held, holder, phase);
+            }
+        }
         if let Ok(mut p) = PHASE.lock() { *p = "-"; }
     }
     pub(crate) fn phase(name: &'static str) {

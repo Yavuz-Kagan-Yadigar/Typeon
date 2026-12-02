@@ -137,6 +137,19 @@ const REPORT_TTL_MS: u64 = 3_000;
 /// encoder in keyframe-per-frame mode.
 const KEYFRAME_MIN_MS: u64 = 1_000;
 
+/// A Tor circuit can stall for seconds while the link stays open. The 4 MB
+/// yamux window takes everything we write meanwhile, so the sender's queue
+/// never shows it; the silence on the way back does (the stall hits both
+/// directions of the one circuit). A sender whose direct link to a device has
+/// carried nothing for this long sends that device's frames over the relay
+/// too; the receiver keeps whichever copy comes first. An unmuted device
+/// sends audio every 60-120 ms; a muted one only video and the 1 s state packet.
+const STALL_MS: u64 = 800;
+const STALL_MUTED_MS: u64 = 1_500;
+/// A direct link silent for longer is not stalled but unused (the device sends
+/// over the relay): stop doubling the upload.
+const STALL_MAX_MS: u64 = 30_000;
+
 /// How often the one-way delay base is re-measured, see `Remote::delay_min`.
 const BASE_WINDOW: Duration = Duration::from_secs(30);
 
@@ -185,15 +198,47 @@ pub async fn read_frame<R: futures::AsyncRead + Unpin>(r: &mut R) -> std::io::Re
     Ok((mailbox, data))
 }
 
-/// Drains `rx` into `w`. One `write_all` per already-framed buffer, so a small
-/// audio packet leaves as one Tor cell instead of three.
+/// Data bytes one Tor relay cell carries.
+const CELL_DATA: usize = 498;
+/// Bytes a flush adds before Tor sees them: yamux frame header (12) and a noise frame (2 length + 16 tag).
+const FLUSH_OVERHEAD: usize = 30;
+/// A flush is sent once its last cell is nearly full (at most this many bytes left empty)...
+const CELL_SLACK: usize = 48;
+/// ...or when its first frame has waited this long. Bounds the added latency.
+const COALESCE_MS: u64 = 50;
+
+/// Unused bytes in the last Tor cell when `len` bytes are flushed at once.
+fn cell_waste(len: usize) -> usize {
+    match (len + FLUSH_OVERHEAD) % CELL_DATA {
+        0 => 0,
+        r => CELL_DATA - r,
+    }
+}
+
+/// Drains `rx` into `w`. Every flush ends a Tor cell, so a small packet flushed alone fills about half a cell. Frames that arrive
+/// together are written as one buffer; the flush waits until its last cell is nearly full, at most `COALESCE_MS` after the first frame.
 pub async fn pump_writes<W: futures::AsyncWrite + Unpin>(mut w: W, mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>) {
-    while let Some(buf) = rx.recv().await {
+    let mut out: Vec<u8> = Vec::new();
+    let mut open = true;
+    while open {
+        match rx.recv().await {
+            Some(buf) => out.extend_from_slice(&buf),
+            None => break,
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(COALESCE_MS);
+        while cell_waste(out.len()) > CELL_SLACK {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(buf)) => out.extend_from_slice(&buf),
+                Ok(None) => { open = false; break; }
+                Err(_) => break,
+            }
+        }
         // A peer that stopped reading must not park this task (and the substream) forever.
-        let sent = tokio::time::timeout(Duration::from_secs(5), async { w.write_all(&buf).await?; w.flush().await }).await;
+        let sent = tokio::time::timeout(Duration::from_secs(5), async { w.write_all(&out).await?; w.flush().await }).await;
         if !matches!(sent, Ok(Ok(()))) {
             break;
         }
+        out.clear();
     }
     let _ = w.close().await;
 }
@@ -305,6 +350,9 @@ struct Remote {
     /// Last `KIND_STATE` flags from this sender.
     muted: bool,
     video_off: bool,
+    /// `mono_ms` of the last packet that came over a direct link (duplicates
+    /// included): its age tells a stalled Tor circuit, see [`STALL_MS`].
+    last_direct_ms: u64,
 }
 
 impl Remote {
@@ -312,7 +360,7 @@ impl Remote {
         Remote {
             fp: fp.to_string(), slot, key: Zeroizing::new(key), sid, max_seq: 0, seen: 0, last_rx_ms: 0, last_rx: None, added: Instant::now(),
             delay_ewma: 0.0, delay_min: 0.0, base_prev: f64::INFINITY, base_since: Instant::now(), samples: 0, win_min: f64::INFINITY, last_queue: 0, via: None, last_report_ms: 0, want_keyframe: false, want_avc: false,
-            muted: false, video_off: false,
+            muted: false, video_off: false, last_direct_ms: 0,
         }
     }
     fn is_new(&self, seq: u64) -> bool {
@@ -376,6 +424,8 @@ struct Target {
     /// A server its frames reached us through: both are connected there, so
     /// our copy goes to that one server instead of to every one we use.
     relay_via: Option<PeerId>,
+    /// The direct link looks stalled: frames go over the relay as well, see [`STALL_MS`].
+    dup: bool,
 }
 
 struct Link {

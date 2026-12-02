@@ -160,3 +160,46 @@ fn one_reporter_does_not_set_the_shared_encoder() {
     m.reports.insert("d".into(), (65_000, now - REPORT_TTL_MS));
     assert_eq!(reported_queue(&m), 200, "stale reports do not count");
 }
+
+/// Counts what `pump_writes` hands to the stream: one entry per flush.
+#[derive(Default)]
+struct Flushes { pending: usize, done: Vec<usize> }
+impl futures::AsyncWrite for Flushes {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, b: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        self.pending += b.len();
+        std::task::Poll::Ready(Ok(b.len()))
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.pending > 0 { let n = std::mem::take(&mut self.pending); self.done.push(n); }
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn pump_fills_tor_cells() {
+    assert_eq!(cell_waste(468), 0);
+    assert_eq!(cell_waste(100), 368);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    rt.block_on(async {
+        // Three small packets queued together leave in one flush, not three half-empty cells.
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        for _ in 0..3 { tx.send(vec![0u8; 100]).await.unwrap(); }
+        drop(tx);
+        let mut w = Flushes::default();
+        pump_writes(&mut w, rx).await;
+        assert_eq!(w.done, vec![300]);
+        // A lone packet waits at most COALESCE_MS, then goes.
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tx.send(vec![0u8; 100]).await.unwrap();
+        let t = tokio::time::Instant::now();
+        let h = tokio::spawn(async move { let mut w = Flushes::default(); pump_writes(&mut w, rx).await; w.done });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(tx);
+        let done = h.await.unwrap();
+        assert_eq!(done, vec![100]);
+        assert!(t.elapsed() >= std::time::Duration::from_millis(200));
+    });
+}

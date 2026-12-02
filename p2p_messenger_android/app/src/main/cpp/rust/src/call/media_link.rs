@@ -97,7 +97,7 @@ pub(super) fn media_add_remote(fp: &str, key: &[u8], sid: &[u8]) {
     let send_key = pair_key(&m.key, fp);
     // Never fails (fixed-size seeds); an empty id is refused by the server.
     let mailbox = crate::server_client::key_bound_mailbox_id(&send_key[..]).unwrap_or_default().into_bytes();
-    m.targets.insert(fp.to_string(), Target { peer: None, mailbox, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None });
+    m.targets.insert(fp.to_string(), Target { peer: None, mailbox, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None, dup: false });
 }
 
 /// The keys the call's remotes seal our media with. Each gives the relay
@@ -209,24 +209,55 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
             return false;
         }
     }
+    // A direct link that went silent: send over the relay as well (STALL_MS).
+    {
+        let mono = mono_ms();
+        let now = current_time_ms();
+        let Media { targets, remotes, keyframe_asked, keyframe_at, .. } = &mut *m;
+        for (fp, t) in targets.iter_mut() {
+            let stalled = t.peer.is_some()
+                && remotes.get(fp).map_or(false, |r| {
+                    let age = mono.saturating_sub(r.last_direct_ms);
+                    r.last_direct_ms > 0 && age > if r.muted { STALL_MUTED_MS } else { STALL_MS } && age < STALL_MAX_MS
+                });
+            if stalled != t.dup {
+                info!("Call direct link {} {}", crate::log_id(fp), if stalled { "stalled, also sending via relay" } else { "flowing again" });
+                // Frames stuck in the stalled pipe never reach the decoder in
+                // time: start the relay copy from a keyframe.
+                if stalled && now.saturating_sub(*keyframe_at) >= KEYFRAME_MIN_MS {
+                    *keyframe_asked = true;
+                    *keyframe_at = now;
+                }
+            }
+            t.dup = stalled;
+        }
+    }
     m.seq += 1;
-    let targets: Vec<(Option<PeerId>, Option<PeerId>, Vec<u8>, Vec<u8>)> = m
+    let targets: Vec<(Option<PeerId>, Option<PeerId>, Vec<u8>, Vec<u8>, bool)> = m
         .targets
         .iter()
         .filter(|(fp, t)| (kind != KIND_AUDIO || !t.audio_hold) && only.map_or(true, |o| o == fp.as_str()))
-        .map(|(_, t)| (t.peer, t.relay_via, t.mailbox.clone(), seal_packet(&t.key, &m.sid, m.seq, kind, payload)))
+        .map(|(_, t)| (t.peer, t.relay_via, t.mailbox.clone(), seal_packet(&t.key, &m.sid, m.seq, kind, payload), t.dup || kind == KIND_AUDIO))
         .collect();
     let mut any = false;
     let dropped_before = m.dropped;
-    for (peer, relay_via, mailbox, packet) in targets {
+    // Audio always goes both ways: it is small (~24 kbps), and a Tor stall on the direct link then never cuts the voice, not even for
+    // the time `STALL_MS` takes to notice it. The receiver keeps whichever copy comes first.
+    for (peer, relay_via, mailbox, packet, dup) in targets {
         if let Some(p) = peer {
             let res = m.direct.get(&p).map(|l| {
                 if LINK_QUEUE - l.tx.capacity() >= depth_max(kind) { Err(TrySendError::Full(Vec::new())) }
                 else { l.tx.try_send(encode_frame(&[], &packet)) }
             });
             match res {
-                Some(Ok(())) => { m.via_direct += 1; m.bytes_out += packet.len() as u64; any = true; continue; }
-                Some(Err(TrySendError::Full(_))) => { m.dropped += 1; continue; }
+                Some(Ok(())) => {
+                    m.via_direct += 1;
+                    m.bytes_out += packet.len() as u64;
+                    any = true;
+                    if !dup { continue; }
+                }
+                Some(Err(TrySendError::Full(_))) if !dup => { m.dropped += 1; continue; }
+                Some(Err(TrySendError::Full(_))) => {}
                 Some(Err(TrySendError::Closed(_))) => { m.direct.remove(&p); }
                 None => {}
             }
@@ -285,13 +316,27 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
         return;
     }
     // Several remotes may claim one stream id; the AEAD key says whose it is.
+    // Duplicates are opened too: a copy over the direct link proves it flows
+    // again even when the relay copy won the race (STALL_MS).
     let Some((fp, pt)) = m
         .remotes
         .values()
-        .filter(|r| r.sid == sid && r.is_new(seq))
+        .filter(|r| r.sid == sid)
         .find_map(|r| open_packet(&r.key, &sid, seq, packet).map(|pt| (r.fp.clone(), pt)))
     else {
         return;
+    };
+    let late = {
+        let Some(r) = m.remotes.get_mut(&fp) else { return };
+        if via.is_none() {
+            r.last_direct_ms = mono_ms();
+        }
+        if !r.is_new(seq) {
+            return;
+        }
+        // One link delivers in order; an older packet arriving after a newer
+        // one sat in a stalled link while its relay copy's successors played.
+        seq < r.max_seq
     };
     let now = current_time_ms();
     let sent_ms = u32::from_be_bytes([pt[1], pt[2], pt[3], pt[4]]);
@@ -329,6 +374,11 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
                 m.keyframe_at = now;
             }
         }
+        return;
+    }
+    // Stale audio would play out of order, a stale video frame decodes against
+    // the wrong reference (the sender restarted the relay copy at a keyframe).
+    if late {
         return;
     }
     let report = (r.want_keyframe || now.saturating_sub(r.last_report_ms) >= REPORT_EVERY_MS).then(|| {

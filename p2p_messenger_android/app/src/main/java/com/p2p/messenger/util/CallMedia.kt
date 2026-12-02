@@ -686,6 +686,50 @@ object CallMedia {
         const val RESUME_AT = 3
     }
 
+    /**
+     * Debug builds only: a synthetic moving picture painted over the camera
+     * frame, so call video can be tested on unattended phones (a still room
+     * sends ~1 fps through VRR). `adb shell setprop debug.typeon.testcam 1`.
+     */
+    object TestCam {
+        private var checkedAt = 0L
+        private var enabled = false
+        private var t = 0
+
+        fun on(): Boolean {
+            if (!com.p2p.messenger.BuildConfig.DEBUG) return false
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - checkedAt > 2000) {
+                checkedAt = now
+                enabled = try {
+                    Class.forName("android.os.SystemProperties")
+                        .getMethod("get", String::class.java).invoke(null, "debug.typeon.testcam") == "1"
+                } catch (_: Exception) { false }
+            }
+            return enabled
+        }
+
+        /** Scrolling XOR texture (detail everywhere, like a moving face) plus a bouncing block. */
+        fun paint(dst: Image, w: Int, h: Int) {
+            t++
+            val p = dst.planes[0]
+            val b = p.buffer
+            val ps = p.pixelStride
+            val row = ByteArray((w - 1) * ps + 1)
+            val bx = (t * 9) % (w - 80)
+            val by = (t * 5) % (h - 80)
+            for (y in 0 until h) {
+                val yy = y + t * 3
+                for (x in 0 until w) {
+                    val v = if (x in bx until bx + 80 && y in by until by + 80) 235
+                        else (((x + t * 7) xor yy) and 0xff) / 2 + 40
+                    row[x * ps] = v.toByte()
+                }
+                b.position(y * p.rowStride); b.put(row, 0, row.size)
+            }
+        }
+    }
+
     /** Camera frames (CameraX `ImageAnalysis`) -> HEVC/H.264 -> `callSend`. */
     class VideoEncoder {
         private var codec: MediaCodec? = null
@@ -749,7 +793,8 @@ object CallMedia {
             val luma = sampleLuma(image)
             val stillFor = (now - lastFrameNs) / 1_000_000
             val prev = prevLuma
-            if (!keyAsked && prev != null && stillFor < VideoTuning.MAX_STILL_MS &&
+            val testCam = TestCam.on()
+            if (!testCam && !keyAsked && prev != null && stillFor < VideoTuning.MAX_STILL_MS &&
                 !moved(prev, luma)) {
                 stillSkips++
                 return
@@ -765,6 +810,7 @@ object CallMedia {
                 val dst = c.getInputImage(idx)
                 if (dst != null) {
                     copyYuv(image, dst)
+                    if (testCam) TestCam.paint(dst, width, height)
                     c.queueInputBuffer(idx, 0, width * height * 3 / 2, now / 1000, 0)
                 } else {
                     c.queueInputBuffer(idx, 0, 0, now / 1000, 0)
