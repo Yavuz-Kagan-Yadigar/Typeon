@@ -23,7 +23,7 @@ import org.json.JSONArray
  * [retryFailed] runs when nothing is on record for a FAILED bubble: it is then sent again as a new message, as the Retry menu entry does.
  * Names come from this device's own contact list, as in `showSeenByDialog`.
  */
-internal fun AppCompatActivity.showDeliveryInfo(groupId: String, peerFingerprint: String, item: SimpleChatAdapter.Item, retryFailed: () -> Unit) {
+internal fun AppCompatActivity.showDeliveryInfo(groupId: String, peerFingerprint: String, item: SimpleChatAdapter.Item, retryFailed: (() -> Unit)?) {
     lifecycleScope.launch {
         val rows = withContext(Dispatchers.IO) {
             val names = HashMap<String, String>()
@@ -62,7 +62,7 @@ internal fun AppCompatActivity.showDeliveryInfo(groupId: String, peerFingerprint
                 }
                 when {
                     touched > 0 -> Toast.makeText(this@showDeliveryInfo, R.string.msg_retrying_message, Toast.LENGTH_SHORT).show()
-                    item.status == SimpleChatAdapter.Status.ERROR -> retryFailed()
+                    retryFailed != null && item.status == SimpleChatAdapter.Status.ERROR -> retryFailed()
                     else -> Toast.makeText(this@showDeliveryInfo, R.string.msg_resend_nothing, Toast.LENGTH_SHORT).show()
                 }
             }

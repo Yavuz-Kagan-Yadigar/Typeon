@@ -53,8 +53,17 @@ object SelfUpdate {
         } catch (e: Exception) {}
         worker.execute {
             val out = ServerLib.checkUpdate(dir(ctx).absolutePath, currentVersion(ctx), force)
-            if (out.startsWith("Error:")) Log.w(TAG, out)
-            else if (out.isNotEmpty()) try { install(ctx, File(out)) } catch (e: Exception) { Log.w(TAG, "install: ${e.message}") }
+            if (out.startsWith("Error:")) {
+                Log.w(TAG, out)
+                // Server stopped, cancelled or timed out: the core never ended the check, so the `checking` above would stay.
+                try {
+                    val status = File(dir(ctx), "status")
+                    val raw = status.readText().trim()
+                    if (raw.substringAfter(' ', "") == "checking") {
+                        status.writeText("${raw.substringBefore(' ')} error ${out.removePrefix("Error:").trim()}")
+                    }
+                } catch (e: Exception) {}
+            } else if (out.isNotEmpty()) try { install(ctx, File(out)) } catch (e: Exception) { Log.w(TAG, "install: ${e.message}") }
         }
     }
 

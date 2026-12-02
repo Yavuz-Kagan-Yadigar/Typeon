@@ -394,7 +394,7 @@ internal fun GroupChatActivity.onGroupAttachmentLongClicked(item: SimpleChatAdap
     fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
     // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
     val locked = Disappear.locked(item)
-    if (item.isMine) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo(groupId, "", item) {} }
+    if (item.isMine) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo(groupId, "", item, null) }
     if (!locked) {
         // Always the app chooser (`Intent.createChooser`); a tap still opens in the app.
         add(R.drawable.ic_attachment_file, R.string.action_open_with) { openGroupAttachmentWithChooser(attachment) }

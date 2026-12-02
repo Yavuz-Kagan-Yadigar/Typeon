@@ -61,6 +61,17 @@ object SelfUpdate {
         )
     }
 
+    /** An error from a check the core never ran (Tor not running, timed out): the `checking` written above would stay. */
+    fun noteError(context: Context, error: String) {
+        try {
+            val status = File(dir(context), "status")
+            val raw = status.readText().trim()
+            if (raw.substringAfter(' ', "") == "checking") {
+                status.writeText("${raw.substringBefore(' ')} error ${error.removePrefix("Error:").trim()}")
+            }
+        } catch (e: Exception) {}
+    }
+
     /** The APK is ~85 MB: the daily check waits for Wi-Fi (unmetered), so it never eats mobile data. */
     private fun constraints(type: NetworkType = NetworkType.UNMETERED) = Constraints.Builder().setRequiredNetworkType(type).build()
 
@@ -167,6 +178,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
         val out = P2PLib.checkUpdate(SelfUpdate.dir(ctx).absolutePath, SelfUpdate.currentVersion(ctx), false)
         if (out.startsWith("Error:")) {
             Log.w("SelfUpdate", out)
+            SelfUpdate.noteError(ctx, out)
             return Result.retry()
         }
         if (out.isNotEmpty()) try {

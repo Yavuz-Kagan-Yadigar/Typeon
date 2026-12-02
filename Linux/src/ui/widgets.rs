@@ -80,6 +80,11 @@ pub fn password_problem(passphrase: &str) -> Option<&'static str> {
 pub fn password_meter(entry: &impl IsA<gtk::Editable>) -> gtk::Box {
     use crate::i18n::t;
     let bar = gtk::LevelBar::builder().min_value(0.0).max_value(4.0).build();
+    // The default offsets (low 0.25, high 0.75, full 1) are for a 0..1 bar: here
+    // every level from Weak up would show the "full" colour.
+    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 1.0);
+    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 3.0);
+    bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_FULL, 4.0);
     let rules = t("At least 8 characters, with lowercase and uppercase letters and a symbol.");
     let label = gtk::Label::builder().label(rules).xalign(0.0).wrap(true).build();
     label.add_css_class("dim-label");
