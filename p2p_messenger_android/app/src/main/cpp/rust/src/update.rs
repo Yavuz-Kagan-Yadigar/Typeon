@@ -33,6 +33,8 @@ const WAIT_RETRY: Duration = Duration::from_secs(3 * 3600);
 const MAX_LINE: u64 = 16 * 1024;
 /// File with the highest stable version this install ran or saw a valid signature for.
 const FLOOR: &str = "stable-floor";
+/// The same for betas. Betas and stable releases are each compared only with their own kind (see `wanted`).
+const BETA_FLOOR: &str = "beta-floor";
 
 /// Public half of the owner's offline release key (private half in `~/.config/typeon-signing`, never in the repo).
 const UPDATE_KEY: [u8; 32] = hex_literal(b"f1678c65025d25526c1abb556fc163e01f0041d58a354f2b2f1e947a7a07dffc");
@@ -174,18 +176,20 @@ fn pick_tags(atom: &str, beta: bool) -> Vec<String> {
     tags
 }
 
-fn read_floor(dir: &Path) -> Option<String> {
-    let v = std::fs::read_to_string(dir.join(FLOOR)).ok()?;
+/// The highest stable (`beta` false) or beta version this install ran or verified.
+fn read_floor(dir: &Path, beta: bool) -> Option<String> {
+    let v = std::fs::read_to_string(dir.join(if beta { BETA_FLOOR } else { FLOOR })).ok()?;
     let v = v.trim();
-    (!v.contains('-') && parse_version(v).is_some()).then(|| v.to_string())
+    (v.contains('-') == beta && parse_version(v).is_some()).then(|| v.to_string())
 }
 
 fn raise_floor(dir: &Path, version: &str) {
     let v = version.trim().trim_start_matches('v');
-    if v.contains('-') || parse_version(v).is_none() || read_floor(dir).is_some_and(|f| !is_newer(v, &f)) {
+    let beta = v.contains('-');
+    if parse_version(v).is_none() || read_floor(dir, beta).is_some_and(|f| !is_newer(v, &f)) {
         return;
     }
-    let _ = std::fs::write(dir.join(FLOOR), v);
+    let _ = std::fs::write(dir.join(if beta { BETA_FLOOR } else { FLOOR }), v);
 }
 
 /// Whether `tag` may be installed over `current`. A rollback (beta build, beta switch off) goes to a stable
@@ -193,8 +197,18 @@ fn raise_floor(dir: &Path, version: &str) {
 /// without the floor a beta install would take any old signed release it is shown.
 /// ponytail: an install that never ran a stable and never verified one has no floor; a signed rollback
 /// statement from the release tool closes that.
-fn wanted(tag: &str, current: &str, rollback: bool, floor: Option<&str>) -> bool {
-    is_newer(tag, current) || (rollback && !tag.contains('-') && floor.map_or(true, |f| !is_newer(f, tag)))
+/// Betas and stable releases are compared each with their own kind: a stable tag with the running stable or the
+/// stable floor, a beta tag with the running beta or the beta floor. Version numbers of the two kinds do not order
+/// the builds (a 9.0.0 can be cut after 9.1.0-beta.4 and hold more), so a beta install still takes a newer stable.
+/// With no version of the tag's kind known, the plain comparison with `current` decides.
+fn wanted(tag: &str, current: &str, rollback: bool, floor: Option<&str>, beta_floor: Option<&str>) -> bool {
+    let beta = tag.contains('-');
+    let own = if current.contains('-') == beta { Some(current) } else if beta { beta_floor } else { floor };
+    let newer = match own {
+        Some(o) => is_newer(tag, o),
+        None => is_newer(tag, current),
+    };
+    newer || (rollback && !beta && floor.map_or(true, |f| !is_newer(f, tag)))
 }
 
 /// `read_line` with a length cap: a peer that never sends a newline must not grow the buffer without end.
@@ -433,13 +447,14 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
     // The newest release that has our asset. A tag without one (release not published yet, or a build that
     // left this platform out) is skipped, and is looked at again after `WAIT_RETRY`.
     let rollback = downgrade && !beta && current.contains('-');
-    let floor = read_floor(dir);
+    let floor = read_floor(dir, false);
+    let beta_floor = read_floor(dir, true);
     let tags = pick_tags(&atom, beta);
     let github = tags.first().map(|t| t.trim_start_matches('v').to_string());
     let github = github.as_deref();
     let mut found = None;
     let mut skipped = false;
-    for tag in tags.into_iter().filter(|t| wanted(t, current, rollback, floor.as_deref())) {
+    for tag in tags.into_iter().filter(|t| wanted(t, current, rollback, floor.as_deref(), beta_floor.as_deref())) {
         let version = tag.trim_start_matches('v').to_string();
         let name = asset.replace("{v}", &version);
         let base = format!("https://github.com/{REPO}/releases/download/{tag}");
@@ -494,7 +509,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
                 let n = e.file_name();
-                if n != "beta" && n != "last-check" && n != "status" && n != "checked" && n != FLOOR && e.path() != part {
+                if n != "beta" && n != "last-check" && n != "status" && n != "checked" && n != FLOOR && n != BETA_FLOOR && e.path() != part {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -606,20 +621,31 @@ mod tests {
 
     #[test]
     fn rollback_floor() {
-        assert!(wanted("7.4.1", "7.4.0", false, None));
-        assert!(!wanted("7.3.0", "7.4.0-beta.1", false, Some("7.3.0")));
-        assert!(wanted("7.3.2", "7.4.0-beta.1", true, Some("7.3.2")));
-        assert!(!wanted("7.3.1", "7.4.0-beta.1", true, Some("7.3.2")));
-        assert!(!wanted("7.3.9-beta.1", "7.4.0-beta.1", true, None));
+        assert!(wanted("7.4.1", "7.4.0", false, None, None));
+        assert!(!wanted("7.3.0", "7.4.0-beta.1", false, Some("7.3.0"), None));
+        assert!(wanted("7.3.2", "7.4.0-beta.1", true, Some("7.3.2"), None));
+        assert!(!wanted("7.3.1", "7.4.0-beta.1", true, Some("7.3.2"), None));
+        assert!(!wanted("7.3.9-beta.1", "7.4.0-beta.1", true, None, None));
+        // Each kind against its own: a beta install takes a stable newer than its stable floor...
+        assert!(wanted("9.0.0", "9.1.0-beta.4", false, Some("8.0.0"), Some("9.1.0-beta.4")));
+        // ...but no stable it already had, and a stable install no beta it already had.
+        assert!(!wanted("9.0.0", "9.1.0-beta.4", false, Some("9.0.0"), Some("9.1.0-beta.4")));
+        assert!(!wanted("9.1.0-beta.4", "9.0.0", false, Some("9.0.0"), Some("9.1.0-beta.4")));
+        assert!(wanted("9.1.0-beta.5", "9.0.0", false, Some("9.0.0"), Some("9.1.0-beta.4")));
+        // No floor of the tag's kind: plain comparison, so an unknown install takes no older stable.
+        assert!(!wanted("8.0.0", "9.1.0-beta.4", false, None, None));
         let dir = std::env::temp_dir().join(format!("typeon-floor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         raise_floor(&dir, "7.3.2");
         raise_floor(&dir, "v7.3.1");
         raise_floor(&dir, "7.5.0-beta.1");
-        assert_eq!(read_floor(&dir).as_deref(), Some("7.3.2"));
+        raise_floor(&dir, "7.5.0-beta.2");
+        raise_floor(&dir, "7.4.0-beta.9");
+        assert_eq!(read_floor(&dir, false).as_deref(), Some("7.3.2"));
+        assert_eq!(read_floor(&dir, true).as_deref(), Some("7.5.0-beta.2"));
         raise_floor(&dir, "v7.4.0");
-        assert_eq!(read_floor(&dir).as_deref(), Some("7.4.0"));
+        assert_eq!(read_floor(&dir, false).as_deref(), Some("7.4.0"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
