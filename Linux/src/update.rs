@@ -124,9 +124,22 @@ pub fn tick(app: &Rc<App>) {
         move |result| match result {
             Ok(Some((version, path))) => install(&app, version, path),
             Ok(None) => {}
-            Err(error) => log::warn!("update check: {error}"),
+            Err(error) => {
+                log::warn!("update check: {error}");
+                note_error(&error);
+            }
         },
     );
+}
+
+/// An error from a check that stopped before the core wrote its result (Tor not running, timed out):
+/// the core's `checking` would stay (Android: `SelfUpdate.noteError`).
+fn note_error(error: &str) {
+    let path = dir().join("status");
+    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some((github, "checking")) = raw.trim().split_once(' ') {
+        let _ = std::fs::write(&path, format!("{github} error {}", error.trim()));
+    }
 }
 
 fn install(app: &Rc<App>, version: String, path: PathBuf) {

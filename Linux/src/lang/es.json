@@ -106,8 +106,6 @@
  "Save as JPEG XL": "Guardar como JPEG XL",
  "Could not save: {}": "No se pudo guardar: {}",
  "Forward": "Reenviar",
- "Send again": "Enviar de nuevo",
- "Nothing to send again": "Nada que enviar de nuevo",
  "Could not send it again": "No se pudo volver a enviar",
  "Reply": "Responder",
  "Copy": "Copiar",
@@ -650,5 +648,13 @@
  "Fair": "Aceptable",
  "Good": "Buena",
  "Strong": "Fuerte",
- "Strength: {}": "Seguridad: {}"
+ "Strength: {}": "Seguridad: {}",
+ "Delivery info": "Información de entrega",
+ "Read": "Leído",
+ "Delivered": "Entregado",
+ "Not delivered yet": "Aún no entregado",
+ "Resend all": "Reenviar a todos",
+ "Retrying…": "Reintentando…",
+ "Last attempt: {}": "Último intento: {}",
+ "Already delivered, nothing to resend": "Ya entregado, no hay nada que reenviar"
 }

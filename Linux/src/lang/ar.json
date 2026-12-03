@@ -107,8 +107,6 @@
   "Save as JPEG XL": "حفظ بصيغة JPEG XL",
   "Could not save: {}": "تعذّر الحفظ: {}",
   "Forward": "إعادة توجيه",
-  "Send again": "إعادة الإرسال",
-  "Nothing to send again": "لا يوجد ما يُعاد إرساله",
   "Could not send it again": "تعذّرت إعادة الإرسال",
   "Reply": "رد",
   "Copy": "نسخ",
@@ -650,5 +648,13 @@
   "Fair": "مقبولة",
   "Good": "جيدة",
   "Strong": "قوية",
-  "Strength: {}": "القوة: {}"
+  "Strength: {}": "القوة: {}",
+  "Delivery info": "معلومات التسليم",
+  "Read": "قرأها",
+  "Delivered": "تم التسليم",
+  "Not delivered yet": "لم يُسلَّم بعد",
+  "Resend all": "إعادة الإرسال للجميع",
+  "Retrying…": "جارٍ إعادة المحاولة…",
+  "Last attempt: {}": "آخر محاولة: {}",
+  "Already delivered, nothing to resend": "تم التسليم بالفعل، لا شيء لإعادة إرساله"
 }

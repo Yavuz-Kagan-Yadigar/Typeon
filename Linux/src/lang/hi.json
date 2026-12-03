@@ -107,8 +107,6 @@
  "Save as JPEG XL": "JPEG XL के रूप में सहेजें",
  "Could not save: {}": "सहेजा नहीं जा सका: {}",
  "Forward": "आगे भेजें",
- "Send again": "फिर भेजें",
- "Nothing to send again": "फिर भेजने के लिए कुछ नहीं",
  "Could not send it again": "फिर से नहीं भेजा जा सका",
  "Reply": "जवाब दें",
  "Copy": "कॉपी करें",
@@ -650,5 +648,13 @@
  "Fair": "ठीक-ठाक",
  "Good": "अच्छा",
  "Strong": "मज़बूत",
- "Strength: {}": "मज़बूती: {}"
+ "Strength: {}": "मज़बूती: {}",
+ "Delivery info": "डिलीवरी जानकारी",
+ "Read": "पढ़ लिया",
+ "Delivered": "पहुँच गया",
+ "Not delivered yet": "अभी तक नहीं पहुँचा",
+ "Resend all": "सभी को फिर से भेजें",
+ "Retrying…": "फिर कोशिश हो रही है…",
+ "Last attempt: {}": "आखिरी कोशिश: {}",
+ "Already delivered, nothing to resend": "पहले ही पहुँच चुका है, फिर से भेजने को कुछ नहीं"
 }

@@ -106,8 +106,6 @@
  "Save as JPEG XL": "JPEG XL olarak kaydet",
  "Could not save: {}": "Kaydedilemedi: {}",
  "Forward": "İlet",
- "Send again": "Yeniden gönder",
- "Nothing to send again": "Yeniden gönderilecek bir şey yok",
  "Could not send it again": "Yeniden gönderilemedi",
  "Reply": "Yanıtla",
  "Copy": "Kopyala",
@@ -650,5 +648,13 @@
  "Fair": "Orta",
  "Good": "İyi",
  "Strong": "Güçlü",
- "Strength: {}": "Güç: {}"
+ "Strength: {}": "Güç: {}",
+ "Delivery info": "Teslim bilgisi",
+ "Read": "Okudu",
+ "Delivered": "İletildi",
+ "Not delivered yet": "Henüz iletilmedi",
+ "Resend all": "Tümünü yeniden gönder",
+ "Retrying…": "Yeniden deneniyor…",
+ "Last attempt: {}": "Son deneme: {}",
+ "Already delivered, nothing to resend": "Zaten iletildi, yeniden gönderilecek bir şey yok"
 }

@@ -107,8 +107,6 @@
  "Save as JPEG XL": "Зберегти як JPEG XL",
  "Could not save: {}": "Не вдалося зберегти: {}",
  "Forward": "Переслати",
- "Send again": "Надіслати знову",
- "Nothing to send again": "Нема що надсилати знову",
  "Could not send it again": "Не вдалося надіслати знову",
  "Reply": "Відповісти",
  "Copy": "Копіювати",
@@ -650,5 +648,13 @@
  "Fair": "Середня",
  "Good": "Добра",
  "Strong": "Надійна",
- "Strength: {}": "Надійність: {}"
+ "Strength: {}": "Надійність: {}",
+ "Delivery info": "Відомості про доставку",
+ "Read": "Прочитано",
+ "Delivered": "Доставлено",
+ "Not delivered yet": "Ще не доставлено",
+ "Resend all": "Надіслати всім повторно",
+ "Retrying…": "Повторна спроба…",
+ "Last attempt: {}": "Остання спроба: {}",
+ "Already delivered, nothing to resend": "Вже доставлено, надсилати нічого"
 }

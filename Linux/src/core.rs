@@ -731,9 +731,24 @@ pub fn parse_seen_by(json: String) -> Vec<SeenEntry> {
     if json.is_empty() { Vec::new() } else { parse_list(json) }
 }
 
-/// 1 = sent again to the group devices that missed it, 0 = nothing to send, -1 = failed.
-pub fn retry_group_message_copies(group_id: &str, local_id: &str) -> i32 {
-    api::retry_group_message_copies(group_id, local_id)
+/// One recipient person in "Delivery info". `state`: "read", "delivered" or "waiting"
+/// (`at_ms` = last attempt of a queued copy then, 0 = none queued).
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeliveryRow {
+    pub identity_id: String,
+    pub state: String,
+    #[serde(default)]
+    pub at_ms: u64,
+}
+
+/// `group_id` empty = 1:1 with `peer_fp`.
+pub fn delivery_info(group_id: &str, peer_fp: &str, message_id: &str) -> Vec<DeliveryRow> {
+    parse_list(api::delivery_info(group_id, peer_fp, message_id))
+}
+
+/// Resend to `identity_id` (everyone when empty): how many copies it touched, 0 = nothing on record, -1 = failed.
+pub fn resend_copies(group_id: &str, message_id: &str, identity_id: &str) -> i32 {
+    api::resend_copies(group_id, message_id, identity_id)
 }
 
 /// A JPEG XL attachment as it came, for "Save as JPEG XL".

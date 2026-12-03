@@ -69,29 +69,15 @@ impl ChatView {
             ));
         }
 
-        // A group message some members' devices missed: send it to just those.
-        if self.is_group() && entry.mine && !entry.deleted && entry.attachment.is_none()
-            && matches!(entry.status.as_deref(), Some("failed") | Some("pending"))
-        {
+        // Who got my message, with Resend for those who did not (Android: DeliveryInfo.kt).
+        if entry.mine && !entry.deleted && !entry.id.starts_with("legacy:") {
             let view = self.clone();
             let id = entry.id.clone();
             actions.push((
-                "view-refresh-symbolic",
-                t("Send again").to_string(),
+                "mail-send-receive-symbolic",
+                t("Delivery info").to_string(),
                 false,
-                Box::new(move || {
-                    let Conversation::Group { group_id, .. } = &view.conversation else { return };
-                    let (gid, lid, view) = (group_id.clone(), id.clone(), view.clone());
-                    let done_id = id.clone();
-                    app::run_in_background(
-                        move || core::retry_group_message_copies(&gid, &lid),
-                        move |result| match result {
-                            1 => view.apply_status(&done_id, "sent"),
-                            0 => view.app().toast(t("Nothing to send again")),
-                            _ => view.app().toast(t("Could not send it again")),
-                        },
-                    );
-                }),
+                Box::new(move || view.delivery_info(&id)),
             ));
         }
 
@@ -182,6 +168,95 @@ impl ChatView {
         } else {
             popover.unparent();
         }
+    }
+
+    /// (group id, peer fingerprint) as the core's delivery calls take them: one of the two is empty.
+    fn delivery_keys(&self) -> (String, String) {
+        match &self.conversation {
+            Conversation::Direct { fingerprint, .. } => (String::new(), fingerprint.clone()),
+            Conversation::Group { group_id, .. } => (group_id.clone(), String::new()),
+        }
+    }
+
+    /// "Delivery info" of my message `id`: every recipient in Read / Delivered / Not delivered yet,
+    /// newest first, with a Resend button per waiting person and "Resend all".
+    pub(super) fn delivery_info(self: &Rc<Self>, id: &str) {
+        let (group_id, peer) = self.delivery_keys();
+        let (view, message_id) = (self.clone(), id.to_string());
+        app::run_in_background(
+            {
+                let message_id = message_id.clone();
+                move || core::delivery_info(&group_id, &peer, &message_id)
+            },
+            move |rows| view.show_delivery_info(&message_id, rows),
+        );
+    }
+
+    fn show_delivery_info(self: &Rc<Self>, id: &str, rows: Vec<core::DeliveryRow>) {
+        let Some(window) = self.app().window() else { return };
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        for (state, title) in [("read", t("Read")), ("delivered", t("Delivered")), ("waiting", t("Not delivered yet"))] {
+            let mut members: Vec<&core::DeliveryRow> = rows.iter().filter(|r| r.state == state).collect();
+            if members.is_empty() {
+                continue;
+            }
+            members.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+            let heading = gtk::Label::builder().label(title).xalign(0.0).margin_top(6).build();
+            heading.add_css_class("heading");
+            content.append(&heading);
+            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
+            list.add_css_class("boxed-list");
+            for row in members {
+                let when = format!("{}, {}", util::format_day_separator(row.at_ms), util::format_bubble_time(row.at_ms));
+                let subtitle = match (state, row.at_ms) {
+                    (_, 0) => String::new(),
+                    ("waiting", _) => tf!("Last attempt: {}", when),
+                    _ => when,
+                };
+                let action_row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&self.app().identity_name(&row.identity_id)).as_str())
+                    .subtitle(subtitle.as_str())
+                    .build();
+                if state == "waiting" {
+                    let button = gtk::Button::builder().label(t("Resend")).valign(gtk::Align::Center).build();
+                    let (view, id, who) = (self.clone(), id.to_string(), row.identity_id.clone());
+                    button.connect_clicked(move |_| view.resend(&id, &who));
+                    action_row.add_suffix(&button);
+                }
+                list.append(&action_row);
+            }
+            content.append(&list);
+        }
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(420)
+            .child(&content)
+            .build();
+        let dialog = adw::MessageDialog::new(Some(&window), Some(t("Delivery info")), rows.is_empty().then(|| t("Not delivered yet")));
+        dialog.set_extra_child(Some(&scroller));
+        dialog.add_response("close", t("Close"));
+        dialog.set_close_response("close");
+        if rows.iter().any(|r| r.state == "waiting") {
+            dialog.add_response("resend", t("Resend all"));
+            let (view, id) = (self.clone(), id.to_string());
+            dialog.connect_response(Some("resend"), move |_, _| view.resend(&id, ""));
+        }
+        dialog.present();
+    }
+
+    /// Resend for `who` (everyone when empty). The core retries queued copies on its next poll turn.
+    fn resend(self: &Rc<Self>, id: &str, who: &str) {
+        let (group_id, _) = self.delivery_keys();
+        let (view, id, who) = (self.clone(), id.to_string(), who.to_string());
+        app::run_in_background(
+            move || core::resend_copies(&group_id, &id, &who),
+            move |touched| match touched {
+                n if n > 0 => view.app().toast(t("Retrying…")),
+                0 => view.app().toast(t("Already delivered, nothing to resend")),
+                _ => view.app().toast(t("Could not send it again")),
+            },
+        );
     }
 }
 

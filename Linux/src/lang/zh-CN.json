@@ -107,8 +107,6 @@
   "Save as JPEG XL": "另存为 JPEG XL",
   "Could not save: {}": "无法保存：{}",
   "Forward": "转发",
-  "Send again": "重新发送",
-  "Nothing to send again": "没有可重新发送的内容",
   "Could not send it again": "无法重新发送",
   "Reply": "回复",
   "Copy": "复制",
@@ -650,5 +648,13 @@
   "Fair": "一般",
   "Good": "良好",
   "Strong": "强",
-  "Strength: {}": "强度：{}"
+  "Strength: {}": "强度：{}",
+  "Delivery info": "送达详情",
+  "Read": "已读",
+  "Delivered": "已送达",
+  "Not delivered yet": "尚未送达",
+  "Resend all": "全部重新发送",
+  "Retrying…": "重试中…",
+  "Last attempt: {}": "上次尝试：{}",
+  "Already delivered, nothing to resend": "已送达，无需重新发送"
 }
