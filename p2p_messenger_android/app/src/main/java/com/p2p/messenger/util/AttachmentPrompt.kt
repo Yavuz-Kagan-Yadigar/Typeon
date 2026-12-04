@@ -36,7 +36,7 @@ import java.util.UUID
  *  to send — the picked [uri] or camera [jpeg], or the editor's PNG in their
  *  place (as our own FileProvider URI, or its bytes for the camera). Call
  *  [release] once the send has copied it: an edited file is then deleted. */
-class PickedAttachment(val index: Int, val hiRes: Boolean, val uri: Uri?, val jpeg: ByteArray?, private val editedFile: File? = null) {
+class PickedAttachment(val index: Int, val hiRes: Boolean, val uri: Uri?, val jpeg: ByteArray?, private val editedFile: File? = null, val viewOnce: Boolean = false) {
     fun release() {
         editedFile?.parentFile?.deleteRecursively()
     }
@@ -69,12 +69,18 @@ fun AppCompatActivity.promptAttachmentCaption(
         setSingleLine(false)
         maxLines = 4
     }
+    // View once (photos and videos): shown once a tile turns out to be one. The core ignores it for any other file in the batch.
+    val viewOnce = CheckBox(this).apply {
+        setText(R.string.view_once_option)
+        visibility = View.GONE
+    }
     val container = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         val pad = (20 * density).toInt()
         setPadding(pad, pad / 2, pad, 0)
         if (count > 0) addView(HorizontalScrollView(this@promptAttachmentCaption).apply { addView(strip) })
         addView(input)
+        addView(viewOnce)
     }
     val title = getString(R.string.title_attachment_caption)
     fun titleFor(n: Int) = if (n > 1) "$title ($n)" else title
@@ -89,10 +95,13 @@ fun AppCompatActivity.promptAttachmentCaption(
     val names = arrayOfNulls<String>(count)
     val thumbs = arrayOfNulls<Bitmap>(count)
     var sent = false
-    fun picked(i: Int): PickedAttachment = when (val e = edited[i]) {
-        is ByteArray -> PickedAttachment(i, hiRes[i], null, e)
-        is File -> PickedAttachment(i, hiRes[i], FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e)
-        else -> PickedAttachment(i, hiRes[i], uris.getOrNull(i), jpeg)
+    fun picked(i: Int): PickedAttachment {
+        val once = viewOnce.visibility == View.VISIBLE && viewOnce.isChecked
+        return when (val e = edited[i]) {
+            is ByteArray -> PickedAttachment(i, hiRes[i], null, e, viewOnce = once)
+            is File -> PickedAttachment(i, hiRes[i], FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once)
+            else -> PickedAttachment(i, hiRes[i], uris.getOrNull(i), jpeg, viewOnce = once)
+        }
     }
     val dialog = AlertDialog.Builder(this)
         .setTitle(titleFor(count))
@@ -162,7 +171,9 @@ fun AppCompatActivity.promptAttachmentCaption(
                 else -> decodeBitmapThumb(uri!!, tileSize)
             }
             val label = if (uri != null) queryName(uri) else null
+            val media = thumb != null || (uri != null && com.p2p.messenger.ui.Disappear.viewOnceKind(contentResolver.getType(uri) ?: ""))
             withContext(Dispatchers.Main) {
+                if (media) viewOnce.visibility = View.VISIBLE
                 val (image, name, lossless) = tiles[i]
                 if (thumb == null) {
                     name.text = label ?: "?"

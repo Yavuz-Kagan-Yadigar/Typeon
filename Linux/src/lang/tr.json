@@ -656,5 +656,12 @@
  "Resend all": "Tümünü yeniden gönder",
  "Retrying…": "Yeniden deneniyor…",
  "Last attempt: {}": "Son deneme: {}",
- "Already delivered, nothing to resend": "Zaten iletildi, yeniden gönderilecek bir şey yok"
+ "Already delivered, nothing to resend": "Zaten iletildi, yeniden gönderilecek bir şey yok",
+ "10 seconds": "10 saniye",
+ "1 minute": "1 dakika",
+ "15 minutes": "15 dakika",
+ "30 minutes": "30 dakika",
+ "3 hours": "3 saat",
+ "6 hours": "6 saat",
+ "3 days": "3 gün"
 }

@@ -619,17 +619,27 @@
     <string name="disappear_turned_off">Исчезающие сообщения выключены</string>
     <string name="disappear_cannot_open">Исчезающий файл этого типа нельзя открыть: показываются только фото и видео</string>
     <string name="disappear_notification">Исчезающее сообщение</string>
+    <string name="view_once_option">Однократный просмотр</string>
+    <string name="view_once_photo">Фото для однократного просмотра</string>
+    <string name="view_once_video">Видео для однократного просмотра</string>
+    <string name="view_once_mine">Отправленное вами фото или видео для однократного просмотра открыть нельзя</string>
+    <string name="view_once_opened">Открыто</string>
     <string name="disappear_left_s">⏱ %1$d с</string>
     <string name="disappear_left_min">⏱ %1$d мин</string>
     <string name="disappear_left_h">⏱ %1$d ч</string>
     <string name="disappear_left_d">⏱ %1$d дн</string>
     <string-array name="disappear_stop_labels">
+        <item>10 секунд</item>
         <item>30 секунд</item>
+        <item>1 минута</item>
         <item>5 минут</item>
+        <item>15 минут</item>
+        <item>30 минут</item>
         <item>1 час</item>
-        <item>8 часов</item>
+        <item>3 часа</item>
+        <item>6 часов</item>
         <item>1 день</item>
+        <item>3 дня</item>
         <item>1 неделя</item>
-        <item>4 недели</item>
     </string-array>
 </resources>

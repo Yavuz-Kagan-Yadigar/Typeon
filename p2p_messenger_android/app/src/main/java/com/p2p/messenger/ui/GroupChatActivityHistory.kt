@@ -167,7 +167,7 @@ internal fun GroupChatActivity.itemFromGroupAttachmentJson(obj: JSONObject, know
         text = "",
         isMine = isMine,
         timestamp = obj.optLong("created_at", System.currentTimeMillis()),
-        expireSecs = Disappear.fromEvent(obj).first,
+        expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
         expireAtMs = Disappear.fromEvent(obj).second,
         senderName = sender?.displayName ?: senderIdentityId?.take(8),
         senderAvatarJpeg = sender?.avatarHex?.let { sharedAvatarBytes(it) },
@@ -240,7 +240,7 @@ internal fun GroupChatActivity.itemFromGroupHistoryJson(obj: JSONObject): Simple
         isEdited = obj.optBoolean("is_edited", false),
         mentionsMe = obj.optBoolean("mentions_me", false),
         reactions = obj.optString("reactions", ""),
-        expireSecs = Disappear.fromEvent(obj).first,
+        expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
         expireAtMs = Disappear.fromEvent(obj).second
     )
 }

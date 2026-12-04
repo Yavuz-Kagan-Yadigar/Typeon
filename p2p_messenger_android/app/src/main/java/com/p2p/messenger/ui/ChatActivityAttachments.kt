@@ -289,6 +289,8 @@ internal fun ChatActivity.saveAttachmentToDownloads(attachment: SimpleChatAdapte
 /** Single tap: download if not yet downloaded, open if completed. A tap during a download does nothing. */
 internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
     val attachment = item.attachment ?: return
+    // An opened view-once row: nothing left to open or download.
+    if (item.viewOnceOpened) return
     when (attachment.status) {
         SimpleChatAdapter.AttachmentStatus.OFFERED, SimpleChatAdapter.AttachmentStatus.FAILED -> {
             adapter.applyAttachmentUpdate(attachment.fileId, SimpleChatAdapter.AttachmentStatus.DOWNLOADING, 0)
@@ -307,6 +309,11 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
             }
         }
         SimpleChatAdapter.AttachmentStatus.COMPLETE -> {
+            // My own view-once photo or video never opens, as on the receiver's side after its one view.
+            if (item.viewOnce && item.isMine) {
+                Toast.makeText(this, R.string.view_once_mine, Toast.LENGTH_SHORT).show()
+                return
+            }
             lifecycleScope.launch(Dispatchers.IO) {
                 val path = try {
                     P2PLib.getAttachmentPlaintextPath(attachment.fileId)
@@ -317,7 +324,9 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        openAttachmentFile(path, Disappear.locked(item))
+                        openAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        // Its one view: the bubble becomes the "opened" row.
+                        if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
                     }
                 }
             }
@@ -330,7 +339,8 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
 
 /** Photos and videos open in the in-app viewer (MediaViewerActivity); other types go to the system default. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
-internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false) {
+/** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
+internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null) {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -342,6 +352,7 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
                 putExtra("uri", uri)
                 putExtra("mime_type", mimeType)
                 putExtra(MediaViewerActivity.EXTRA_PROTECTED, protected)
+                viewOnce?.let { putExtra(MediaViewerActivity.EXTRA_VIEW_ONCE, it) }
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
@@ -375,7 +386,7 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
  * The temporary file in the cache (`cacheDir/outgoing`) is needed because the Rust core wants a real file PATH when sending an attachment.
  * It is deleted in `finally`. The photo is never written to the system gallery or shared storage.
  */
-internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "", hiRes: Boolean = false, quote: com.p2p.messenger.util.Quote.Ref? = null) {
+internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "", hiRes: Boolean = false, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) {
     val fileName = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
     val targetPeer = peerDeviceFingerprint
     lifecycleScope.launch(Dispatchers.IO) {
@@ -390,9 +401,10 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
             }
             val prepared = OutgoingMedia.prepare(tempFile, fileName, "image/jpeg", hiRes) { OutgoingMedia.askSendUnscrubbed(this@onPhotoCaptured) }
             sent = prepared.file
+            val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendFile(
                 targetPeer, prepared.file.absolutePath, prepared.fileName, prepared.mimeType, previewJpeg, -1,
-                caption, quote?.id ?: "", quote?.preview ?: ""
+                caption, quote?.id ?: "", quote?.preview ?: "", once
             )
             withContext(Dispatchers.Main) {
                 if (peerDeviceFingerprint != targetPeer) return@withContext
@@ -405,7 +417,7 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
                             messageId = obj.optString("message_id"),
                             text = "",
                             isMine = true,
-                            expireSecs = disappearSecs, expireAtMs = Disappear.atFor(disappearSecs),
+                            expireSecs = Disappear.secsFor(disappearSecs, once), expireAtMs = Disappear.atFor(Disappear.secsFor(disappearSecs, once)), viewOnce = once,
                             attachment = SimpleChatAdapter.AttachmentInfo(
                                 fileId = obj.optString("message_id"),
                                 fileName = prepared.fileName,
@@ -413,7 +425,7 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
                                 totalSize = prepared.file.length(),
                                 status = SimpleChatAdapter.AttachmentStatus.COMPLETE,
                                 bytesDone = prepared.file.length(),
-                                previewJpeg = previewJpeg
+                                previewJpeg = previewJpeg.takeUnless { once }
                             
                             ),
                             // The caption typed during sending shows at once.
@@ -440,14 +452,14 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
 
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
-internal fun ChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
-    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null).join() } }
+internal fun ChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) =
+    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null, viewOnce = viewOnce).join() } }
 
 /**
  * A file picked with SAF (`OpenDocument`) is first copied to the app's own cache, because a `content://` URI is not a path and the Rust side needs a real file path.
  * Then it is encrypted and offered with `prepareAndSendFile`.
  */
-internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null): kotlinx.coroutines.Job {
+internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false): kotlinx.coroutines.Job {
     val targetPeer = peerDeviceFingerprint
     return lifecycleScope.launch(Dispatchers.IO) {
         // Provider queries are IPC to another app: not on the main thread.
@@ -493,9 +505,10 @@ internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Bo
 
             val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes) { OutgoingMedia.askSendUnscrubbed(this@onFilePicked) }
             sent = prepared.file
+            val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendFile(
                 targetPeer, prepared.file.absolutePath, prepared.fileName, prepared.mimeType, previewJpeg, -1,
-                caption, quote?.id ?: "", quote?.preview ?: ""
+                caption, quote?.id ?: "", quote?.preview ?: "", once
             )
             withContext(Dispatchers.Main) {
                 if (peerDeviceFingerprint != targetPeer) return@withContext
@@ -508,7 +521,7 @@ internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Bo
                             messageId = obj.optString("message_id"),
                             text = "",
                             isMine = true,
-                            expireSecs = disappearSecs, expireAtMs = Disappear.atFor(disappearSecs),
+                            expireSecs = Disappear.secsFor(disappearSecs, once), expireAtMs = Disappear.atFor(Disappear.secsFor(disappearSecs, once)), viewOnce = once,
                             attachment = SimpleChatAdapter.AttachmentInfo(
                                 fileId = obj.optString("message_id"),
                                 fileName = prepared.fileName,
@@ -516,7 +529,7 @@ internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Bo
                                 totalSize = prepared.file.length(),
                                 status = SimpleChatAdapter.AttachmentStatus.COMPLETE,
                                 bytesDone = prepared.file.length(),
-                                previewJpeg = previewJpeg
+                                previewJpeg = previewJpeg.takeUnless { once }
                             
                             ),
                             // The caption typed during sending shows at once.

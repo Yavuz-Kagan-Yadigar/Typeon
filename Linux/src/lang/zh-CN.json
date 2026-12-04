@@ -656,5 +656,12 @@
   "Resend all": "全部重新发送",
   "Retrying…": "重试中…",
   "Last attempt: {}": "上次尝试：{}",
-  "Already delivered, nothing to resend": "已送达，无需重新发送"
+  "Already delivered, nothing to resend": "已送达，无需重新发送",
+ "10 seconds": "10 秒",
+ "1 minute": "1 分钟",
+ "15 minutes": "15 分钟",
+ "30 minutes": "30 分钟",
+ "3 hours": "3 小时",
+ "6 hours": "6 小时",
+ "3 days": "3 天"
 }

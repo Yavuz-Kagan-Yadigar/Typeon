@@ -32,6 +32,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_setDisappearMode<'local>(mu
     let _ = catch_panic(move || core_lock_read().set_disappear_mode(&peer, &gid, secs));
 }
 
+/// A received view-once photo or video: its viewer opened (`closed` false) or closed (`closed` true). See `view_once_opened`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_viewOnceOpened<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, file_id: JString<'local>, closed: jni::sys::jboolean) {
+    let file_id: String = jstr(&mut env, &file_id).unwrap_or_default();
+    let _ = catch_panic(move || core_lock().view_once_opened(&file_id, closed != 0));
+}
+
 /// Disappearing messages on screen start counting down (see `start_expiry_on_screen`). Local only, nothing is sent.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_startDisappearCountdown<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>) {

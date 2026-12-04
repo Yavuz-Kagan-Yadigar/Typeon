@@ -613,17 +613,27 @@
     <string name="disappear_turned_off">गायब होने वाले संदेश बंद किए गए</string>
     <string name="disappear_cannot_open">इस प्रकार की गायब होने वाली फ़ाइल नहीं खुल सकती: केवल चित्र और वीडियो दिखाए जाते हैं</string>
     <string name="disappear_notification">गायब होने वाला संदेश</string>
+    <string name="view_once_option">एक बार देखें</string>
+    <string name="view_once_photo">एक बार देखने वाली फ़ोटो</string>
+    <string name="view_once_video">एक बार देखने वाला वीडियो</string>
+    <string name="view_once_mine">आपकी भेजी गई एक बार देखने वाली फ़ोटो या वीडियो खोली नहीं जा सकती</string>
+    <string name="view_once_opened">खोला गया</string>
     <string name="disappear_left_s">⏱ %1$d सेकंड</string>
     <string name="disappear_left_min">⏱ %1$d मिनट</string>
     <string name="disappear_left_h">⏱ %1$d घंटे</string>
     <string name="disappear_left_d">⏱ %1$d दिन</string>
     <string-array name="disappear_stop_labels">
+        <item>10 सेकंड</item>
         <item>30 सेकंड</item>
+        <item>1 मिनट</item>
         <item>5 मिनट</item>
+        <item>15 मिनट</item>
+        <item>30 मिनट</item>
         <item>1 घंटा</item>
-        <item>8 घंटे</item>
+        <item>3 घंटे</item>
+        <item>6 घंटे</item>
         <item>1 दिन</item>
+        <item>3 दिन</item>
         <item>1 सप्ताह</item>
-        <item>4 सप्ताह</item>
     </string-array>
 </resources>

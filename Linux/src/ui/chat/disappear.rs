@@ -7,15 +7,20 @@
 use super::*;
 
 /// The timer choices, in seconds, with their labels (the same stops as the phone).
-fn disappear_stops() -> [(u32, &'static str); 7] {
+fn disappear_stops() -> [(u32, &'static str); 12] {
     [
+        (10, t("10 seconds")),
         (30, t("30 seconds")),
+        (60, t("1 minute")),
         (5 * 60, t("5 minutes")),
+        (15 * 60, t("15 minutes")),
+        (30 * 60, t("30 minutes")),
         (3600, t("1 hour")),
-        (8 * 3600, t("8 hours")),
+        (3 * 3600, t("3 hours")),
+        (6 * 3600, t("6 hours")),
         (24 * 3600, t("1 day")),
+        (3 * 24 * 3600, t("3 days")),
         (7 * 24 * 3600, t("1 week")),
-        (28 * 24 * 3600, t("4 weeks")),
     ]
 }
 /// Steps of the edge pulse; theme.rs has a `dpulse-N` class for each.
@@ -23,7 +28,7 @@ pub(crate) const DISAPPEAR_PULSE_STEPS: i32 = 8;
 
 thread_local! {
     /// The stop picked last, offered first next time.
-    static LAST_STOP: Cell<usize> = const { Cell::new(2) };
+    static LAST_STOP: Cell<usize> = const { Cell::new(6) };
 }
 
 /// `(timer seconds, expiry ms)` of a live message event; None for an ordinary message.

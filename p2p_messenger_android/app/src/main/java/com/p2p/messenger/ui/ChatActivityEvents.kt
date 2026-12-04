@@ -180,7 +180,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
                     replyToMessageId = replyToMessageId,
                     replyToPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null },
                     replyToSenderLabel = resolveReplyLabel(replyToMessageId),
-                    expireSecs = Disappear.fromEvent(obj).first,
+                    expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
                     expireAtMs = Disappear.fromEvent(obj).second
                 )
             )
@@ -206,7 +206,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
                     replyToMessageId = replyToMessageId,
                     replyToPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null },
                     replyToSenderLabel = resolveReplyLabel(replyToMessageId),
-                    expireSecs = Disappear.fromEvent(obj).first,
+                    expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
                     expireAtMs = Disappear.fromEvent(obj).second
                 )
             )
@@ -245,7 +245,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
                     messageId = obj.optString("file_id"),
                     text = "",
                     isMine = obj.optString("type") == "sibling_file",
-                    expireSecs = Disappear.fromEvent(obj).first, expireAtMs = Disappear.fromEvent(obj).second,
+                    expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
                     attachment = SimpleChatAdapter.AttachmentInfo(
                         fileId = obj.optString("file_id"),
                         fileName = obj.optString("file_name"),

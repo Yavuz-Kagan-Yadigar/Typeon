@@ -181,7 +181,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         /** Disappearing message: the timer in seconds (Rust `MessageContent::Text.expire_secs`), 0 = an ordinary message. */
         var expireSecs: Int = 0,
         /** When it goes, this device's clock (ms). A received one holds a later cap until it is on screen (see `disappearTick`). */
-        var expireAtMs: Long = 0L
+        var expireAtMs: Long = 0L,
+        /** A photo or video opened once (Rust `FileOffer.view_once`): no preview, no copy out; a received one opens in the
+         *  protected viewer and is gone when it closes, my own never opens. Always disappearing too (`expireSecs`). */
+        var viewOnce: Boolean = false,
+        /** A view-once file this device opened: only its "opened" row is left (Rust `AttachmentSummary.view_once_opened`). */
+        var viewOnceOpened: Boolean = false
     ) {
         /** Sort key of the row: the sender's send time (`sentAtMs`), or this device's receive or
          *  create time (`timestamp`) when unknown. A late-delivered message goes to its SEND
@@ -486,7 +491,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         for (item in items) {
             if (item.expireSecs <= 0 || item.isDeleted) continue
             val full = now + item.expireSecs * 1000L
-            if (!item.isMine && item.expireAtMs > full) {
+            // A file counts from when it is downloaded, a view-once one only from its viewer (as in the core's `start_expiry`).
+            val waits = item.viewOnce || item.attachment.let { it != null && it.status != AttachmentStatus.COMPLETE }
+            if (!item.isMine && !waits && item.expireAtMs > full) {
                 item.expireAtMs = full
                 started = true
             }
@@ -498,6 +505,20 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         if (started) onDisappearStarted?.invoke()
         gone.forEach { slideOut(it) }
+    }
+
+    /** A received view-once file was just opened: its bubble turns into the "opened" row at once, with no timer. */
+    fun markViewOnceOpened(messageId: String) {
+        val idx = indexOfMessageId(messageId)
+        if (idx < 0) return
+        val item = items[idx]
+        item.viewOnceOpened = true
+        // The caption goes with the file, as in the core (`expire_due_files`).
+        item.caption = ""
+        item.expireSecs = 0
+        item.expireAtMs = 0L
+        notifyItemChanged(idx)
+        updateDisappearPulse()
     }
 
     /** Slides the bubble off to its own side, then drops the row. The core removes it from the archive on its own clock. */
@@ -1215,6 +1236,22 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.rowGenericAttachment.visibility = View.VISIBLE
         holder.txtAttachmentName.text = attachment.fileName
         val context = holder.itemView.context
+        if (item.viewOnce) {
+            holder.txtAttachmentName.text = context.getString(if (attachment.mimeType.startsWith("video/")) R.string.view_once_video else R.string.view_once_photo)
+        }
+        if (item.viewOnceOpened) {
+            // Its one view is spent: a plain "opened" row, nothing to tap.
+            holder.imgAttachmentThumbnail.tag = null
+            holder.imgAttachmentThumbnail.visibility = View.GONE
+            holder.txtAttachmentSize.text = context.getString(R.string.view_once_opened)
+            holder.progressAttachment.visibility = View.GONE
+            holder.txtAttachmentEta.visibility = View.GONE
+            holder.btnAttachmentDownload.visibility = View.GONE
+            holder.btnAttachmentDownload.setOnClickListener(null)
+            holder.layoutAttachment.setOnClickListener(null)
+            holder.layoutAttachment.setOnLongClickListener(null)
+            return
+        }
 
         // If the preview is present, it is shown without downloading the full file.
         val preview = attachment.previewJpeg

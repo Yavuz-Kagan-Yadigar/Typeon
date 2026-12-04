@@ -532,6 +532,8 @@ impl P2PCore {
         migrate("ALTER TABLE files ADD COLUMN expire_secs INTEGER")?;
         migrate("ALTER TABLE files ADD COLUMN expire_at_ms INTEGER")?;
         migrate("CREATE INDEX IF NOT EXISTS idx_files_expire ON files(expire_at_ms) WHERE expire_at_ms IS NOT NULL")?;
+        // `FileOffer.view_once`: a photo or video opened once, then gone (see `Core::view_once_opened`).
+        migrate("ALTER TABLE files ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0")?;
         migrate("CREATE INDEX IF NOT EXISTS idx_files_sticker_origin ON files(sticker_origin)")?;
         // `FileOffer.chunk_hashes`: each received chunk is checked against it.
         migrate("ALTER TABLE files ADD COLUMN chunk_hashes BLOB")?;

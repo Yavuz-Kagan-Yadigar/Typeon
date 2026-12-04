@@ -251,7 +251,7 @@ class ChatActivity : AppCompatActivity() {
     private val pickFileLauncher = registerForActivityResult(
         com.p2p.messenger.util.OpenMultipleDocumentsAtHome()
     ) { uris -> if (uris.isNotEmpty()) promptAttachmentCaption(uris = uris) { caption, picked ->
-        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
+        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
     } }
 
     internal val stickerPicker = StickerPicker(this, { id, quote -> P2PLib.sendSticker(peerDeviceFingerprint, id, quote?.id ?: "", quote?.preview ?: "") }, ::takeQuote) { item ->
@@ -268,7 +268,7 @@ class ChatActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
-            CapturedImage.take()?.let { jpeg -> promptAttachmentCaption(jpeg = jpeg, onRetake = { findViewById<View>(R.id.btnCamera).performClick() }) { caption, picked -> picked.firstOrNull()?.let { onPhotoCaptured(it.jpeg!!, caption, it.hiRes, takeQuote()) } } }
+            CapturedImage.take()?.let { jpeg -> promptAttachmentCaption(jpeg = jpeg, onRetake = { findViewById<View>(R.id.btnCamera).performClick() }) { caption, picked -> picked.firstOrNull()?.let { onPhotoCaptured(it.jpeg!!, caption, it.hiRes, takeQuote(), it.viewOnce) } } }
         }
     }
 

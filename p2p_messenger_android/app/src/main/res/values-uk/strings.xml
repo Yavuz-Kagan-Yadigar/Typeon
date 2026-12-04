@@ -689,17 +689,27 @@
     <string name="disappear_turned_off">Зникаючі повідомлення вимкнено</string>
     <string name="disappear_cannot_open">Зникаючий файл цього типу не можна відкрити: показуються лише зображення і відео</string>
     <string name="disappear_notification">Зникаюче повідомлення</string>
+    <string name="view_once_option">Одноразовий перегляд</string>
+    <string name="view_once_photo">Фото для одноразового перегляду</string>
+    <string name="view_once_video">Відео для одноразового перегляду</string>
+    <string name="view_once_mine">Надіслане вами фото чи відео для одноразового перегляду відкрити не можна</string>
+    <string name="view_once_opened">Відкрито</string>
     <string name="disappear_left_s">⏱ %1$d с</string>
     <string name="disappear_left_min">⏱ %1$d хв</string>
     <string name="disappear_left_h">⏱ %1$d год</string>
     <string name="disappear_left_d">⏱ %1$d дн</string>
     <string-array name="disappear_stop_labels">
+        <item>10 секунд</item>
         <item>30 секунд</item>
+        <item>1 хвилина</item>
         <item>5 хвилин</item>
+        <item>15 хвилин</item>
+        <item>30 хвилин</item>
         <item>1 година</item>
-        <item>8 годин</item>
+        <item>3 години</item>
+        <item>6 годин</item>
         <item>1 день</item>
+        <item>3 дні</item>
         <item>1 тиждень</item>
-        <item>4 тижні</item>
     </string-array>
 </resources>

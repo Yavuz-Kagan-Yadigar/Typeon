@@ -932,8 +932,10 @@ impl P2PCore {
             MessageContent::FileOffer {
                 group_id, file_id, file_name, mime_type, total_size, file_key, sha256_hex,
                 preview_jpeg, duration_ms, chunk_size, chunk_hashes,
-                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs,
+                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, view_once,
             } => {
+                let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, expire_secs);
+                let preview_jpeg = preview_jpeg.filter(|_| !view_once);
                 // See `sender_may_post_to_group`. Same gap as the group Text arm, and worse here: an accepted offer starts an AUTOMATIC download in
                 // node mode, so an unauthorised sender got direct access to the recipient's disk and bandwidth.
                 if let Some(gid) = &group_id {
@@ -966,6 +968,9 @@ impl P2PCore {
                 );
                 if ev["type"] == "file_offer" {
                     self.stamp_file_expiry(&mut ev, &file_id, "received", expire_secs);
+                    if view_once {
+                        self.stamp_view_once(&mut ev, &file_id);
+                    }
                 }
                 // "noop" with no row = the row could not be written (key or DB
                 // not ready): no Ack, the sender offers again. Every other
@@ -1459,8 +1464,10 @@ impl P2PCore {
                             MessageContent::FileOffer {
                                 file_id, file_name, mime_type, total_size, file_key, sha256_hex,
                                 preview_jpeg, duration_ms, chunk_size, chunk_hashes,
-                                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, ..
+                                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, view_once, ..
                             } => {
+                                let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, expire_secs);
+                                let preview_jpeg = preview_jpeg.filter(|_| !view_once);
                                 // The same echo a second time (regen/restart): if the row exists, leave it alone. `receive_file_offer`'s INSERT OR REPLACE
                                 // would reset a completed download.
                                 let exists = self.db.as_ref().map_or(false, |c| {
@@ -1491,6 +1498,9 @@ impl P2PCore {
                                         ev["type"] = "sibling_file".into();
                                         ev["peer"] = peer_col.into();
                                         self.stamp_file_expiry(&mut ev, &file_id, "sent", expire_secs);
+                                        if view_once {
+                                            self.stamp_view_once(&mut ev, &file_id);
+                                        }
                                     } else if ev["type"] == "noop" {
                                         ack = false; // row not written, see `receive_file_offer`
                                     }

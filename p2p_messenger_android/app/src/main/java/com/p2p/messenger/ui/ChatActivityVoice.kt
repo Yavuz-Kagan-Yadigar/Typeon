@@ -258,7 +258,7 @@ internal fun ChatActivity.sendVoiceMessage(file: File, durationMs: Long, caption
             val result = if (prepared == null) "Error: INTERNAL: voice scrub" else try {
                 P2PLib.prepareAndSendFile(
                     targetPeer, prepared.file.absolutePath, file.name, "audio/mp4", null, durationMs.toInt(),
-                    caption, quote?.id ?: "", quote?.preview ?: ""
+                    caption, quote?.id ?: "", quote?.preview ?: "", false
                 )
             } catch (e: Exception) {
                 "Error: ${e.message}"

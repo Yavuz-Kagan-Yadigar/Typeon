@@ -634,17 +634,27 @@
     <string name="disappear_turned_off">已关闭阅后即焚</string>
     <string name="disappear_cannot_open">无法打开此类型的阅后即焚文件：仅显示图片和视频</string>
     <string name="disappear_notification">阅后即焚消息</string>
+    <string name="view_once_option">仅查看一次</string>
+    <string name="view_once_photo">仅查看一次的照片</string>
+    <string name="view_once_video">仅查看一次的视频</string>
+    <string name="view_once_mine">你发送的仅查看一次的照片或视频无法打开</string>
+    <string name="view_once_opened">已打开</string>
     <string name="disappear_left_s">⏱ %1$d 秒</string>
     <string name="disappear_left_min">⏱ %1$d 分钟</string>
     <string name="disappear_left_h">⏱ %1$d 小时</string>
     <string name="disappear_left_d">⏱ %1$d 天</string>
     <string-array name="disappear_stop_labels">
+        <item>10 秒</item>
         <item>30 秒</item>
+        <item>1 分钟</item>
         <item>5 分钟</item>
+        <item>15 分钟</item>
+        <item>30 分钟</item>
         <item>1 小时</item>
-        <item>8 小时</item>
+        <item>3 小时</item>
+        <item>6 小时</item>
         <item>1 天</item>
+        <item>3 天</item>
         <item>1 周</item>
-        <item>4 周</item>
     </string-array>
 </resources>

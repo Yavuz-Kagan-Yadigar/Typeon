@@ -656,5 +656,12 @@
  "Resend all": "Надіслати всім повторно",
  "Retrying…": "Повторна спроба…",
  "Last attempt: {}": "Остання спроба: {}",
- "Already delivered, nothing to resend": "Вже доставлено, надсилати нічого"
+ "Already delivered, nothing to resend": "Вже доставлено, надсилати нічого",
+ "10 seconds": "10 секунд",
+ "1 minute": "1 хвилина",
+ "15 minutes": "15 хвилин",
+ "30 minutes": "30 хвилин",
+ "3 hours": "3 години",
+ "6 hours": "6 годин",
+ "3 days": "3 дні"
 }

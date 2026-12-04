@@ -656,5 +656,12 @@
   "Resend all": "إعادة الإرسال للجميع",
   "Retrying…": "جارٍ إعادة المحاولة…",
   "Last attempt: {}": "آخر محاولة: {}",
-  "Already delivered, nothing to resend": "تم التسليم بالفعل، لا شيء لإعادة إرساله"
+  "Already delivered, nothing to resend": "تم التسليم بالفعل، لا شيء لإعادة إرساله",
+ "10 seconds": "10 ثوانٍ",
+ "1 minute": "دقيقة واحدة",
+ "15 minutes": "15 دقيقة",
+ "30 minutes": "30 دقيقة",
+ "3 hours": "3 ساعات",
+ "6 hours": "6 ساعات",
+ "3 days": "3 أيام"
 }

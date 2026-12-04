@@ -404,7 +404,8 @@ impl P2PCore {
     /// Disappearing messages: starts the countdown of the received rows of one chat. Each row goes `expire_secs` after now, or earlier if it
     /// already would (the unread cap, or an earlier read). So a repeat call never extends a timer. `group_id` set: that group; else the 1:1
     /// rows under `chat_keys`. Only for a chat on THIS device's screen: a sibling's read does not start it, since a desktop shows only a
-    /// placeholder and the phone has not shown the message yet.
+    /// placeholder and the phone has not shown the message yet. A file counts only once it is downloaded (a long download must not use up
+    /// its time); until then the unread cap holds it. A view-once file never counts here: opening it ends it (`view_once_opened`).
     pub(crate) fn start_expiry(&self, group_id: Option<&str>, chat_keys: [&str; 2]) {
         let Some(conn) = &self.db else { return };
         if let Err(e) = conn.execute(
@@ -419,7 +420,7 @@ impl P2PCore {
         // Attachments: a 1:1 file row is under the device that sent it, so any device of the same person.
         if let Err(e) = conn.execute(
             "UPDATE files SET expire_at_ms = MIN(expire_at_ms, ?1 + expire_secs * 1000)
-             WHERE expire_at_ms IS NOT NULL AND expire_secs > 0 AND direction = 'received' AND status != 'expired'
+             WHERE expire_at_ms IS NOT NULL AND expire_secs > 0 AND direction = 'received' AND status = 'complete' AND view_once = 0
                AND CASE WHEN ?2 IS NOT NULL THEN group_id = ?2
                         ELSE group_id IS NULL AND (peer_device_fingerprint IN (?3, ?4) OR peer_device_fingerprint IN (
                             SELECT device_fingerprint FROM remote_devices WHERE identity_id =
@@ -468,6 +469,31 @@ impl P2PCore {
         if let Some(at) = self.set_file_expiry(file_id, direction, expire_secs) {
             ev["expire_secs"] = packet::disappear_secs(expire_secs).into();
             ev["expire_at_ms"] = at.into();
+        }
+    }
+
+    /// Marks a file row as view once (see `view_once_terms`) and says so in the UI event.
+    pub(crate) fn stamp_view_once(&self, ev: &mut serde_json::Value, file_id: &str) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("UPDATE files SET view_once = 1 WHERE file_id = ?1", params![file_id]);
+        }
+        ev["view_once"] = true.into();
+    }
+
+    /// A received view-once photo or video was opened (`closed` false) or its viewer closed (`closed` true). Opening spends it
+    /// (`view_once = 2`: the chat keeps an "opened" row for it, see `file_expiry_filter`) and leaves the file at most
+    /// `VIEW_ONCE_OPEN_SECS`, so a viewer that never reports its close (the process died) does not keep it. Closing removes it now.
+    pub(crate) fn view_once_opened(&mut self, file_id: &str, closed: bool) {
+        let Some(conn) = &self.db else { return };
+        let now = current_time_ms() as i64;
+        let at = if closed { now } else { now + VIEW_ONCE_OPEN_SECS * 1000 };
+        let _ = conn.execute(
+            "UPDATE files SET view_once = 2, expire_at_ms = MIN(expire_at_ms, ?1)
+             WHERE file_id = ?2 AND view_once IN (1, 2) AND direction = 'received' AND status = 'complete' AND expire_at_ms IS NOT NULL",
+            params![at, file_id],
+        );
+        if closed {
+            self.expire_due_files();
         }
     }
 
@@ -1804,6 +1830,19 @@ impl P2PCore {
                 params![peer_device_fingerprint],
             );
         }
+    }
+}
+
+/// How long an opened view-once file stays when its viewer never reports the close (1 hour).
+const VIEW_ONCE_OPEN_SECS: i64 = 3600;
+
+/// `FileOffer.view_once` as kept: photos and videos only, never a sticker. A view-once file always disappears, with the unread cap as
+/// its timer, so every rule of a disappearing file holds for it too (no server archive, no history answer, no copy out).
+pub(crate) fn view_once_terms(view_once: bool, mime_type: &str, sticker: bool, expire_secs: Option<u32>) -> (bool, Option<u32>) {
+    if view_once && !sticker && packet::view_once_kind(mime_type) {
+        (true, Some(packet::DISAPPEAR_UNREAD_SECS))
+    } else {
+        (false, expire_secs)
     }
 }
 

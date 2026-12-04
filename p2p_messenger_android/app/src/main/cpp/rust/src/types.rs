@@ -266,6 +266,12 @@ pub struct AttachmentSummary {
     pub expire_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire_at_ms: Option<u64>,
+    /// A photo or video opened once (`FileOffer.view_once`). It always has `expire_secs` too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub view_once: bool,
+    /// A view-once file this device has opened: only its "opened" row is left, without the file or a timer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub view_once_opened: bool,
 }
 
 /// In-memory state of an ongoing download (see `download_file`, `request_next_chunk` and the attachments/mod.rs module note). Chunks are ALWAYS requested in

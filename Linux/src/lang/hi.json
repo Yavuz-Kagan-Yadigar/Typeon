@@ -656,5 +656,12 @@
  "Resend all": "सभी को फिर से भेजें",
  "Retrying…": "फिर कोशिश हो रही है…",
  "Last attempt: {}": "आखिरी कोशिश: {}",
- "Already delivered, nothing to resend": "पहले ही पहुँच चुका है, फिर से भेजने को कुछ नहीं"
+ "Already delivered, nothing to resend": "पहले ही पहुँच चुका है, फिर से भेजने को कुछ नहीं",
+ "10 seconds": "10 सेकंड",
+ "1 minute": "1 मिनट",
+ "15 minutes": "15 मिनट",
+ "30 minutes": "30 मिनट",
+ "3 hours": "3 घंटे",
+ "6 hours": "6 घंटे",
+ "3 days": "3 दिन"
 }

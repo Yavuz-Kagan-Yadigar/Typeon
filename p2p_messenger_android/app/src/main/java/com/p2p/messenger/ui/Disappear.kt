@@ -16,10 +16,10 @@ import com.p2p.messenger.R
  */
 object Disappear {
     /** Timer choices in seconds; the labels are `R.array.disappear_stop_labels`. The desktop has the same stops. */
-    private val STOPS = intArrayOf(30, 5 * 60, 3600, 8 * 3600, 24 * 3600, 7 * 24 * 3600, 28 * 24 * 3600)
+    private val STOPS = intArrayOf(10, 30, 60, 5 * 60, 15 * 60, 30 * 60, 3600, 3 * 3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600, 7 * 24 * 3600)
 
     /** The stop picked last, offered first next time (this process only). */
-    private var lastStop = 2
+    private var lastStop = 6
 
     /** Time left, never more than the timer: a received message not on screen yet holds a later cap. */
     private fun leftMs(item: SimpleChatAdapter.Item, now: Long): Long =
@@ -98,8 +98,17 @@ object Disappear {
         dialog.show()
     }
 
+    /** The timer of a view-once file: the core's unread cap (Rust `DISAPPEAR_UNREAD_SECS`, see `view_once_terms`). */
+    private const val VIEW_ONCE_SECS = 24 * 3600
+
+    /** View once applies to photos and videos only (Rust `view_once_kind`). */
+    fun viewOnceKind(mimeType: String) = mimeType.startsWith("image/") || mimeType.startsWith("video/")
+
+    /** The timer my own new file gets: the view-once one, else the chat's mode. */
+    fun secsFor(mode: Int, viewOnce: Boolean) = if (viewOnce) VIEW_ONCE_SECS else mode
+
     /** A disappearing message on screen: copy, forward, reply quote, save and share are not offered for it. */
-    fun locked(item: SimpleChatAdapter.Item) = item.expireSecs > 0
+    fun locked(item: SimpleChatAdapter.Item) = item.expireSecs > 0 || item.viewOnce
 
     /** `expireAtMs` of my own message sent now with [secs] (0 = an ordinary one). */
     fun atFor(secs: Int): Long = if (secs > 0) System.currentTimeMillis() + secs * 1000L else 0L

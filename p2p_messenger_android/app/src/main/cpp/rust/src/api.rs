@@ -797,6 +797,8 @@ pub fn prepare_and_send_file(
     caption: String,
     reply_to_message_id: Option<String>,
     reply_to_preview: Option<String>,
+    // A photo or video the receiver opens once (`FileOffer.view_once`).
+    view_once: bool,
 ) -> String {
     let target = target_device_fingerprint.to_string();
     let source = source_path.to_string();
@@ -806,7 +808,7 @@ pub fn prepare_and_send_file(
         let _guard = RUNTIME.enter();
         // Lock splitting (see `prepare_and_send_file_unlocked` in media_unlocked.rs): encryption runs WITHOUT holding the global lock,
         // so the poll loop and the network are not blocked meanwhile.
-        crate::prepare_and_send_file_unlocked(target, source, name, mime, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview)
+        crate::prepare_and_send_file_unlocked(target, source, name, mime, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, view_once)
     }))
 }
 
@@ -822,6 +824,7 @@ pub fn prepare_and_send_group_file(
     reply_to_message_id: Option<String>,
     reply_to_preview: Option<String>,
     reply_to_sender_identity_id: Option<String>,
+    view_once: bool,
 ) -> String {
     let gid = group_id.to_string();
     let source = source_path.to_string();
@@ -830,7 +833,7 @@ pub fn prepare_and_send_group_file(
     string_result(catch_panic(move || {
         let _guard = RUNTIME.enter();
         // Same lock-splitting note as `prepare_and_send_file`.
-        crate::prepare_and_send_group_file_unlocked(gid, source, name, mime, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id)
+        crate::prepare_and_send_group_file_unlocked(gid, source, name, mime, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, view_once)
     }))
 }
 

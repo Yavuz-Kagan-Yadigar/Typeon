@@ -93,9 +93,11 @@ impl P2PCore {
     /// See `begin_outgoing_file`: the final locked phase (1:1). Encryption already finished in the unlocked phase. Here the key is wrapped,
     /// the DB record is written, and the `FileOffer` is sent.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn finish_outgoing_file(&mut self, peer_device_fingerprint: String, file_id: String, file_key: [u8; 32], total_size: u64, sha256_hex: String, chunk_hashes: Vec<u8>, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, sticker_origin: Option<String>) -> Result<(String, String), String> {
+    pub(crate) fn finish_outgoing_file(&mut self, peer_device_fingerprint: String, file_id: String, file_key: [u8; 32], total_size: u64, sha256_hex: String, chunk_hashes: Vec<u8>, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, sticker_origin: Option<String>, view_once: bool) -> Result<(String, String), String> {
         let sticker = sticker_origin.is_some();
-        let expire_secs = self.disappear_mode(&peer_device_fingerprint, "");
+        let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, self.disappear_mode(&peer_device_fingerprint, ""));
+        // A view-once file shows nothing before it is opened: no cover travels, and my own bubble has none either.
+        let preview_jpeg = preview_jpeg.filter(|_| !view_once);
         let (encrypted_key, key_nonce) = self.wrap_file_key(&file_key)?;
         if let Some(conn) = &self.db {
             // The column list and the VALUES list must stay in step (22 entries each). A mismatch makes SQLite reject the INSERT.
@@ -120,6 +122,9 @@ impl P2PCore {
             }
         }
         self.set_file_expiry(&file_id, "sent", expire_secs);
+        if view_once {
+            self.stamp_view_once(&mut serde_json::Value::Null, &file_id);
+        }
         // Our own sent file also counts toward total storage. See the `enforce_history_storage_limit` note.
         self.enforce_history_storage_limit();
 
@@ -144,6 +149,7 @@ impl P2PCore {
             sticker,
             sticker_origin,
             expire_secs,
+            view_once,
         };
         // If a server is configured (see `server_client`), upload the encrypted file there too. Recipients already speak the filexfer protocol
         // that the server serves, so nothing changes on their side: the server is just an always-on source peer.
@@ -176,9 +182,11 @@ impl P2PCore {
     /// group is checked again, since it may have been deleted during the unlocked encryption. In that case a clean error is returned, and the
     /// `.enc` is removed by the calling free function.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn finish_outgoing_group_file(&mut self, group_id: String, file_id: String, file_key: [u8; 32], total_size: u64, sha256_hex: String, chunk_hashes: Vec<u8>, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, reply_to_sender_identity_id: Option<String>, sticker_origin: Option<String>) -> Result<String, String> {
+    pub(crate) fn finish_outgoing_group_file(&mut self, group_id: String, file_id: String, file_key: [u8; 32], total_size: u64, sha256_hex: String, chunk_hashes: Vec<u8>, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, reply_to_sender_identity_id: Option<String>, sticker_origin: Option<String>, view_once: bool) -> Result<String, String> {
         let sticker = sticker_origin.is_some();
-        let expire_secs = self.disappear_mode("", &group_id);
+        let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, self.disappear_mode("", &group_id));
+        // See `finish_outgoing_file`.
+        let preview_jpeg = preview_jpeg.filter(|_| !view_once);
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
         let group = self.groups.get(&group_id).cloned_group()?;
         let (encrypted_key, key_nonce) = self.wrap_file_key(&file_key)?;
@@ -203,6 +211,9 @@ impl P2PCore {
             }
         }
         self.set_file_expiry(&file_id, "sent", expire_secs);
+        if view_once {
+            self.stamp_view_once(&mut serde_json::Value::Null, &file_id);
+        }
         self.enforce_history_storage_limit();
 
         let content = MessageContent::FileOffer {
@@ -224,6 +235,7 @@ impl P2PCore {
             sticker,
             sticker_origin,
             expire_secs,
+            view_once,
         };
         for member_identity_id in group.other_members(&own_identity_id) {
             // Like every other group send: all active devices, queued when no
@@ -1414,7 +1426,7 @@ impl P2PCore {
             placeholders, before_ms.map_or(i64::MAX, |b| b.min(i64::MAX as u64) as i64), file_expiry_filter()
         );
         let sql = format!(
-            "SELECT file_id, file_name, mime_type, total_size, direction, status, bytes_transferred, created_at, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, COALESCE(NULLIF(sent_at_ms, 0), created_at), send_status, expire_secs, expire_at_ms
+            "SELECT file_id, file_name, mime_type, total_size, direction, status, bytes_transferred, created_at, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, COALESCE(NULLIF(sent_at_ms, 0), created_at), send_status, expire_secs, expire_at_ms, view_once
              FROM files WHERE {f} AND created_at >= COALESCE(
                  (SELECT created_at FROM files WHERE {f} ORDER BY created_at DESC LIMIT 1 OFFSET {o}), {min})
              ORDER BY created_at DESC",
@@ -1443,6 +1455,8 @@ impl P2PCore {
             if status == "downloading" && !self.active_downloads.contains_key(&file_id) {
                 status = "failed".to_string();
             }
+            // An opened view-once file: no timer any more, only its "opened" row.
+            let opened = r.get::<_, i64>(19)? == 2;
             Ok(AttachmentSummary {
                 file_id,
                 file_name: r.get(1)?,
@@ -1463,8 +1477,10 @@ impl P2PCore {
                 sticker: r.get(14)?,
                 sent_at_ms: r.get::<_, i64>(15)?.max(0) as u64,
                 send_status: r.get(16)?,
-                expire_secs: r.get(17)?,
-                expire_at_ms: r.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u64),
+                expire_secs: r.get::<_, Option<u32>>(17)?.filter(|_| !opened),
+                expire_at_ms: r.get::<_, Option<i64>>(18)?.map(|v| v.max(0) as u64).filter(|_| !opened),
+                view_once: opened || r.get::<_, i64>(19)? != 0,
+                view_once_opened: opened,
             })
         });
         newest_first_rows(rows)
@@ -1490,7 +1506,7 @@ impl P2PCore {
         };
         let e = file_expiry_filter();
         let mut stmt = match conn.prepare(&format!(
-            "SELECT file_id, file_name, mime_type, total_size, direction, status, bytes_transferred, created_at, preview_jpeg, duration_ms, peer_device_fingerprint, sender_identity_id, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, COALESCE(NULLIF(sent_at_ms, 0), created_at), send_status, expire_secs, expire_at_ms
+            "SELECT file_id, file_name, mime_type, total_size, direction, status, bytes_transferred, created_at, preview_jpeg, duration_ms, peer_device_fingerprint, sender_identity_id, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, COALESCE(NULLIF(sent_at_ms, 0), created_at), send_status, expire_secs, expire_at_ms, view_once
              FROM files WHERE group_id = ?1 AND created_at < ?2 {e} AND created_at >= COALESCE(
                  (SELECT created_at FROM files WHERE group_id = ?1 AND created_at < ?2 {e} ORDER BY created_at DESC LIMIT 1 OFFSET ?3), ?4)
              ORDER BY created_at DESC"
@@ -1513,6 +1529,7 @@ impl P2PCore {
             if status == "downloading" && !self.active_downloads.contains_key(&file_id) {
                 status = "failed".to_string();
             }
+            let opened = r.get::<_, i64>(21)? == 2;
             Ok(AttachmentSummary {
                 file_id,
                 file_name: r.get(1)?,
@@ -1533,8 +1550,10 @@ impl P2PCore {
                 sticker: r.get(16)?,
                 sent_at_ms: r.get::<_, i64>(17)?.max(0) as u64,
                 send_status: r.get(18)?,
-                expire_secs: r.get(19)?,
-                expire_at_ms: r.get::<_, Option<i64>>(20)?.map(|v| v.max(0) as u64),
+                expire_secs: r.get::<_, Option<u32>>(19)?.filter(|_| !opened),
+                expire_at_ms: r.get::<_, Option<i64>>(20)?.map(|v| v.max(0) as u64).filter(|_| !opened),
+                view_once: opened || r.get::<_, i64>(21)? != 0,
+                view_once_opened: opened,
             })
         });
         newest_first_rows(rows)
@@ -1589,5 +1608,6 @@ fn scan_resumable(enc_path: &std::path::Path, chunk_hashes: &[u8], per_hash: u32
 
 /// The attachment-list clause for disappearing files: a gone one (expired, my hidden sent copy, or its time up) is never listed.
 fn file_expiry_filter() -> String {
-    format!("AND NOT (expire_secs IS NOT NULL AND (expire_secs = 0 OR status = 'expired' OR expire_at_ms <= {}))", current_time_ms())
+    // An opened view-once file stays listed: its row reads "opened", without the file.
+    format!("AND (view_once = 2 OR NOT (expire_secs IS NOT NULL AND (expire_secs = 0 OR status = 'expired' OR expire_at_ms <= {})))", current_time_ms())
 }

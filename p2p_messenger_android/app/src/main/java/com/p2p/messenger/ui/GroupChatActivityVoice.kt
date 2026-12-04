@@ -245,7 +245,7 @@ internal fun GroupChatActivity.sendVoiceMessage(file: File, durationMs: Long, ca
             val result = if (prepared == null) "Error: INTERNAL: voice scrub" else try {
                 P2PLib.prepareAndSendGroupFile(
                     targetGroupId, prepared.file.absolutePath, file.name, "audio/mp4", null, durationMs.toInt(),
-                    caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: ""
+                    caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: "", false
                 )
             } catch (e: Exception) {
                 "Error: ${e.message}"

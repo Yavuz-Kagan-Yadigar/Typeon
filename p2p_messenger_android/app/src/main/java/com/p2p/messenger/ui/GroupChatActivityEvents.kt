@@ -181,7 +181,7 @@ internal fun GroupChatActivity.handleSiblingGroupMessage(obj: JSONObject) {
             replyToPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null },
             replyToSenderIdentityId = replyToSenderIdentityId,
             replyToSenderLabel = resolveReplyLabel(replyToMessageId, replyToSenderIdentityId),
-            expireSecs = Disappear.fromEvent(obj).first,
+            expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
             expireAtMs = Disappear.fromEvent(obj).second
         )
     )
@@ -222,7 +222,7 @@ internal fun GroupChatActivity.handleIncomingGroupMessage(obj: JSONObject) {
             replyToSenderIdentityId = replyToSenderIdentityId,
             replyToSenderLabel = resolveReplyLabel(replyToMessageId, replyToSenderIdentityId),
             mentionsMe = obj.optBoolean("mentions_me"),
-            expireSecs = Disappear.fromEvent(obj).first,
+            expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
             expireAtMs = Disappear.fromEvent(obj).second
         )
     )

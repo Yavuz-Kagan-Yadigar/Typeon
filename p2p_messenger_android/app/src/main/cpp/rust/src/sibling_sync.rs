@@ -1419,6 +1419,7 @@ impl P2PCore {
                     sticker: sticker.unwrap_or(false),
                     sticker_origin,
                     expire_secs: None,
+                    view_once: false,
                 })),
                 reactions,
             });

@@ -133,7 +133,7 @@ internal fun GroupChatActivity.consumeShare(intent: Intent) {
  * Same pattern as ChatActivity.onPhotoCaptured, for groups. The captured frame is written to a temporary cache file, sent, and deleted at once.
  * Nothing is written to the gallery or shared storage.
  */
-internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: String = "", hiRes: Boolean = false, quote: com.p2p.messenger.util.Quote.Ref? = null) {
+internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: String = "", hiRes: Boolean = false, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) {
     val fileName = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
     // The group is captured BEFORE the coroutine: `groupId` was read
     // INSIDE the IO block, and the user can switch to another group
@@ -152,9 +152,10 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
             }
             val prepared = OutgoingMedia.prepare(tempFile, fileName, "image/jpeg", hiRes) { OutgoingMedia.askSendUnscrubbed(this@onGroupPhotoCaptured) }
             sent = prepared.file
+            val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendGroupFile(
                 targetGroupId, prepared.file.absolutePath, prepared.fileName, prepared.mimeType, previewJpeg, -1,
-                caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: ""
+                caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: "", once
             )
             withContext(Dispatchers.Main) {
                 if (groupId != targetGroupId) return@withContext
@@ -166,7 +167,7 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
                             messageId = result,
                             text = "",
                             isMine = true,
-                            expireSecs = disappearSecs, expireAtMs = Disappear.atFor(disappearSecs),
+                            expireSecs = Disappear.secsFor(disappearSecs, once), expireAtMs = Disappear.atFor(Disappear.secsFor(disappearSecs, once)), viewOnce = once,
                             attachment = SimpleChatAdapter.AttachmentInfo(
                                 fileId = result,
                                 fileName = prepared.fileName,
@@ -174,7 +175,7 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
                                 totalSize = prepared.file.length(),
                                 status = SimpleChatAdapter.AttachmentStatus.COMPLETE,
                                 bytesDone = prepared.file.length(),
-                                previewJpeg = previewJpeg
+                                previewJpeg = previewJpeg.takeUnless { once }
                             
                             ),
                             // The caption typed during sending shows at once.
@@ -202,14 +203,14 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
 
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
-internal fun GroupChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
-    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onGroupFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null).join() } }
+internal fun GroupChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) =
+    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onGroupFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null, viewOnce = viewOnce).join() } }
 
 /**
  * Same pattern as ChatActivity.onFilePicked: the file picked with SAF is first copied to the cache,
  * then offered to ALL members with `prepareAndSendGroupFile`.
  */
-internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null): kotlinx.coroutines.Job {
+internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false): kotlinx.coroutines.Job {
     // The group is captured BEFORE the coroutine starts (same note as `onGroupPhotoCaptured`).
     val targetGroupId = groupId
     return lifecycleScope.launch(Dispatchers.IO) {
@@ -256,9 +257,10 @@ internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "",
 
             val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes) { OutgoingMedia.askSendUnscrubbed(this@onGroupFilePicked) }
             sent = prepared.file
+            val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendGroupFile(
                 targetGroupId, prepared.file.absolutePath, prepared.fileName, prepared.mimeType, previewJpeg, -1,
-                caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: ""
+                caption, quote?.id ?: "", quote?.preview ?: "", quote?.sender ?: "", once
             )
             withContext(Dispatchers.Main) {
                 if (groupId != targetGroupId) return@withContext
@@ -270,7 +272,7 @@ internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "",
                             messageId = result,
                             text = "",
                             isMine = true,
-                            expireSecs = disappearSecs, expireAtMs = Disappear.atFor(disappearSecs),
+                            expireSecs = Disappear.secsFor(disappearSecs, once), expireAtMs = Disappear.atFor(Disappear.secsFor(disappearSecs, once)), viewOnce = once,
                             attachment = SimpleChatAdapter.AttachmentInfo(
                                 fileId = result,
                                 fileName = prepared.fileName,
@@ -278,7 +280,7 @@ internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "",
                                 totalSize = prepared.file.length(),
                                 status = SimpleChatAdapter.AttachmentStatus.COMPLETE,
                                 bytesDone = prepared.file.length(),
-                                previewJpeg = previewJpeg
+                                previewJpeg = previewJpeg.takeUnless { once }
                             
                             ),
                             // The caption typed during sending shows at once.
@@ -310,6 +312,8 @@ internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "",
  */
 internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.Item) {
     val attachment = item.attachment ?: return
+    // An opened view-once row: nothing left to open or download.
+    if (item.viewOnceOpened) return
     when (attachment.status) {
         SimpleChatAdapter.AttachmentStatus.OFFERED, SimpleChatAdapter.AttachmentStatus.FAILED -> {
             adapter.applyAttachmentUpdate(attachment.fileId, SimpleChatAdapter.AttachmentStatus.DOWNLOADING, 0)
@@ -328,6 +332,11 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
             }
         }
         SimpleChatAdapter.AttachmentStatus.COMPLETE -> {
+            // My own view-once photo or video never opens, as on the receiver's side after its one view.
+            if (item.viewOnce && item.isMine) {
+                Toast.makeText(this, R.string.view_once_mine, Toast.LENGTH_SHORT).show()
+                return
+            }
             lifecycleScope.launch(Dispatchers.IO) {
                 val path = try {
                     P2PLib.getAttachmentPlaintextPath(attachment.fileId)
@@ -338,7 +347,9 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onGroupAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        openGroupAttachmentFile(path, Disappear.locked(item))
+                        openGroupAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        // Its one view: the bubble becomes the "opened" row.
+                        if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
                     }
                 }
             }
@@ -349,7 +360,8 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
 
 /** Same as ChatActivity.openAttachmentFile; it does not depend on the peer. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
-internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false) {
+/** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
+internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null) {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -361,6 +373,7 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
                 putExtra(MediaViewerActivity.EXTRA_URI, uri)
                 putExtra(MediaViewerActivity.EXTRA_MIME_TYPE, mimeType)
                 putExtra(MediaViewerActivity.EXTRA_PROTECTED, protected)
+                viewOnce?.let { putExtra(MediaViewerActivity.EXTRA_VIEW_ONCE, it) }
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
@@ -547,7 +560,7 @@ internal fun GroupChatActivity.handleIncomingGroupFileOffer(obj: JSONObject) {
             messageId = obj.optString("file_id"),
             text = "",
             isMine = obj.optString("type") == "sibling_file",
-            expireSecs = Disappear.fromEvent(obj).first, expireAtMs = Disappear.fromEvent(obj).second,
+            expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
             senderName = sender?.displayName ?: senderIdentityId.take(8),
             senderAvatarJpeg = sender?.avatarHex?.let { sharedAvatarBytes(it) },
             attachment = SimpleChatAdapter.AttachmentInfo(

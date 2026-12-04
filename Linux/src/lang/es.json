@@ -656,5 +656,12 @@
  "Resend all": "Reenviar a todos",
  "Retrying…": "Reintentando…",
  "Last attempt: {}": "Último intento: {}",
- "Already delivered, nothing to resend": "Ya entregado, no hay nada que reenviar"
+ "Already delivered, nothing to resend": "Ya entregado, no hay nada que reenviar",
+ "10 seconds": "10 segundos",
+ "1 minute": "1 minuto",
+ "15 minutes": "15 minutos",
+ "30 minutes": "30 minutos",
+ "3 hours": "3 horas",
+ "6 hours": "6 horas",
+ "3 days": "3 días"
 }

@@ -611,6 +611,11 @@ pub fn disappear_secs(v: Option<u32>) -> Option<u32> {
     v.filter(|s| (1..=DISAPPEAR_MAX_SECS).contains(s))
 }
 
+/// View once applies to photos and videos only.
+pub fn view_once_kind(mime_type: &str) -> bool {
+    mime_type.starts_with("image/") || mime_type.starts_with("video/")
+}
+
 /// A `MessagePacketHeader` together with the exact CBOR bytes it travels as. The
 /// ratchet AEAD (associated data) covers these bytes and never a re-encoding. A receiver therefore checks what the sender actually made,
 /// and acts only on a header that the tag binds to the ciphertext.
@@ -947,6 +952,10 @@ pub enum MessageContent {
         /// See `Text.expire_secs`: a disappearing attachment.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expire_secs: Option<u32>,
+        /// View once: a photo or video the receiver may open one time, in the protected viewer. It always travels with
+        /// `expire_secs` (the unread cap) and without `preview_jpeg`. Ignored for any other type.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        view_once: bool,
     },
     /// Typing indicator ("is typing"). It is deliberately not archived, and it does not go
     /// into the retry queue (`awaiting_confirmation`). Retrying an indicator that goes stale
@@ -1797,7 +1806,7 @@ mod parse_limit_tests {
             group_id: None, file_id: "f".into(), file_name: "n".into(), mime_type: "m".into(), total_size: 1,
             file_key: [0; 32], sha256_hex: String::new(), preview_jpeg: None, duration_ms: None,
             caption: String::new(), reply_to_message_id: None, reply_to_preview: None,
-            reply_to_sender_identity_id: None, chunk_size: None, chunk_hashes: Vec::new(), sticker: false, sticker_origin: None, expire_secs: None,
+            reply_to_sender_identity_id: None, chunk_size: None, chunk_hashes: Vec::new(), sticker: false, sticker_origin: None, expire_secs: None, view_once: false,
         };
         let echo = |inner| MessageContent::SiblingEcho {
             conversation_identity_id: None, group_id: None,

@@ -591,6 +591,8 @@ pub fn prepare_and_send_file(
         caption,
         reply_to_message_id,
         reply_to_preview,
+        // The desktop never sends view once: it cannot show one either.
+        false,
     ))
 }
 
@@ -622,6 +624,7 @@ pub fn prepare_and_send_group_file(
         reply_to_message_id,
         reply_to_preview,
         reply_to_sender_identity_id,
+        false,
     ))
 }
 

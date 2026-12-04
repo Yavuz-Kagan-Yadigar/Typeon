@@ -682,17 +682,27 @@
     <string name="disappear_turned_off">Mensajes temporales desactivados</string>
     <string name="disappear_cannot_open">No se puede abrir un archivo temporal de este tipo: solo se muestran imágenes y vídeos</string>
     <string name="disappear_notification">Mensaje temporal</string>
+    <string name="view_once_option">Ver una vez</string>
+    <string name="view_once_photo">Foto de visualización única</string>
+    <string name="view_once_video">Vídeo de visualización única</string>
+    <string name="view_once_mine">No puedes abrir una foto o un vídeo de visualización única que enviaste</string>
+    <string name="view_once_opened">Abierto</string>
     <string name="disappear_left_s">⏱ %1$d s</string>
     <string name="disappear_left_min">⏱ %1$d min</string>
     <string name="disappear_left_h">⏱ %1$d h</string>
     <string name="disappear_left_d">⏱ %1$d días</string>
     <string-array name="disappear_stop_labels">
+        <item>10 segundos</item>
         <item>30 segundos</item>
+        <item>1 minuto</item>
         <item>5 minutos</item>
+        <item>15 minutos</item>
+        <item>30 minutos</item>
         <item>1 hora</item>
-        <item>8 horas</item>
+        <item>3 horas</item>
+        <item>6 horas</item>
         <item>1 día</item>
+        <item>3 días</item>
         <item>1 semana</item>
-        <item>4 semanas</item>
     </string-array>
 </resources>

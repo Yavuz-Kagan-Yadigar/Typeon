@@ -654,17 +654,27 @@
     <string name="disappear_turned_off">Kaybolan mesajlar kapatıldı</string>
     <string name="disappear_cannot_open">Bu türde kaybolan dosya açılamaz: yalnızca fotoğraf ve videolar gösterilir</string>
     <string name="disappear_notification">Kaybolan mesaj</string>
+    <string name="view_once_option">Tek seferlik görüntüleme</string>
+    <string name="view_once_photo">Tek seferlik fotoğraf</string>
+    <string name="view_once_video">Tek seferlik video</string>
+    <string name="view_once_mine">Gönderdiğin tek seferlik fotoğraf veya video açılamaz</string>
+    <string name="view_once_opened">Açıldı</string>
     <string name="disappear_left_s">⏱ %1$d sn</string>
     <string name="disappear_left_min">⏱ %1$d dk</string>
     <string name="disappear_left_h">⏱ %1$d sa</string>
     <string name="disappear_left_d">⏱ %1$d gün</string>
     <string-array name="disappear_stop_labels">
+        <item>10 saniye</item>
         <item>30 saniye</item>
+        <item>1 dakika</item>
         <item>5 dakika</item>
+        <item>15 dakika</item>
+        <item>30 dakika</item>
         <item>1 saat</item>
-        <item>8 saat</item>
+        <item>3 saat</item>
+        <item>6 saat</item>
         <item>1 gün</item>
+        <item>3 gün</item>
         <item>1 hafta</item>
-        <item>4 hafta</item>
     </string-array>
 </resources>

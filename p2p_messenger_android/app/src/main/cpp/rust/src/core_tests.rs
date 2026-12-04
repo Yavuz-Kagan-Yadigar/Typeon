@@ -998,6 +998,44 @@ mod recovery_tests {
     }
 
     #[test]
+    fn file_timer_waits_for_download_and_view_once_goes_on_close() {
+        let dir = std::env::temp_dir().join(format!("typeon-viewonce-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("attachments")).unwrap();
+        let mut core = core_on_disk(&dir);
+        assert_eq!(view_once_terms(true, "image/jpeg", false, None), (true, Some(packet::DISAPPEAR_UNREAD_SECS)));
+        assert_eq!(view_once_terms(true, "application/pdf", false, Some(30)), (false, Some(30)), "photos and videos only");
+        assert_eq!(view_once_terms(true, "image/jxl", true, None), (false, None), "never a sticker");
+
+        let now = current_time_ms() as i64;
+        for (id, status) in [("dl", "downloading"), ("done", "complete"), ("once", "complete")] {
+            core.db.as_ref().unwrap().execute(
+                "INSERT INTO files (file_id, peer_device_fingerprint, direction, file_name, mime_type, total_size, sha256_hex, encrypted_file_key, key_nonce, status, created_at)
+                 VALUES (?1, 'p', 'received', 'a.jpg', 'image/jpeg', 1, '', x'00', x'00', ?2, ?3)",
+                params![id, status, now],
+            ).unwrap();
+            core.set_file_expiry(id, "received", Some(30));
+        }
+        core.stamp_view_once(&mut serde_json::Value::Null, "once");
+        let at = |core: &P2PCore, id: &str| core.db.as_ref().unwrap().query_row(
+            "SELECT expire_at_ms FROM files WHERE file_id = ?1", params![id], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        let cap = now + packet::DISAPPEAR_UNREAD_SECS as i64 * 1000;
+        core.start_expiry(None, ["p", "p"]);
+        assert!(at(&core, "dl").unwrap() >= cap, "a download in progress keeps the unread cap");
+        assert!(at(&core, "once").unwrap() >= cap, "a view-once file does not count down on screen");
+        assert!(at(&core, "done").unwrap() <= current_time_ms() as i64 + 30_000, "a downloaded one counts down");
+
+        core.view_once_opened("once", false);
+        assert!(at(&core, "once").unwrap() <= current_time_ms() as i64 + 3_600_000, "opening it caps it");
+        core.view_once_opened("once", true);
+        let status: String = core.db.as_ref().unwrap().query_row("SELECT status FROM files WHERE file_id = 'once'", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "expired", "closing its viewer ends it");
+        let left = core.list_attachments("p").into_iter().find(|a| a.file_id == "once").expect("the opened row stays listed");
+        assert!(left.view_once_opened && left.expire_secs.is_none(), "as an opened row, without a timer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cleared_chat_history_does_not_come_back() {
         let dir = std::env::temp_dir().join(format!("typeon-cclear-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

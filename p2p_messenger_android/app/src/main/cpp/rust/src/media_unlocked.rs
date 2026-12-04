@@ -36,18 +36,18 @@ pub(crate) fn encrypt_then_finish<T>(source_path: &str, group_id: Option<&str>, 
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_and_send_file_unlocked(peer_device_fingerprint: String, source_path: String, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>) -> Result<(String, String), String> {
+pub(crate) fn prepare_and_send_file_unlocked(peer_device_fingerprint: String, source_path: String, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, view_once: bool) -> Result<(String, String), String> {
     encrypt_then_finish(&source_path, None, |core, file_id, file_key, total_size, sha256_hex, chunk_hashes| {
-        core.finish_outgoing_file(peer_device_fingerprint, file_id, file_key, total_size, sha256_hex, chunk_hashes, file_name, mime_type, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, None)
+        core.finish_outgoing_file(peer_device_fingerprint, file_id, file_key, total_size, sha256_hex, chunk_hashes, file_name, mime_type, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, None, view_once)
     })
 }
 
 /// See `prepare_and_send_file_unlocked`. The group counterpart.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_and_send_group_file_unlocked(group_id: String, source_path: String, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, reply_to_sender_identity_id: Option<String>) -> Result<String, String> {
+pub(crate) fn prepare_and_send_group_file_unlocked(group_id: String, source_path: String, file_name: String, mime_type: String, preview_jpeg: Option<Vec<u8>>, duration_ms: Option<u32>, caption: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, reply_to_sender_identity_id: Option<String>, view_once: bool) -> Result<String, String> {
     let gid = group_id.clone();
     encrypt_then_finish(&source_path, Some(&gid), |core, file_id, file_key, total_size, sha256_hex, chunk_hashes| {
-        core.finish_outgoing_group_file(group_id, file_id, file_key, total_size, sha256_hex, chunk_hashes, file_name, mime_type, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, None)
+        core.finish_outgoing_group_file(group_id, file_id, file_key, total_size, sha256_hex, chunk_hashes, file_name, mime_type, preview_jpeg, duration_ms, caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, None, view_once)
     })
 }
 
@@ -73,10 +73,10 @@ pub(crate) fn send_sticker_unlocked(peer: Option<String>, group_id: Option<Strin
     };
     let result = match (peer, group_id) {
         (Some(peer), None) => encrypt_then_finish(&source, None, |core, file_id, file_key, total_size, sha256_hex, chunk_hashes| {
-            core.finish_outgoing_file(peer, file_id, file_key, total_size, sha256_hex, chunk_hashes, "sticker.jxl".into(), "image/jxl".into(), None, None, String::new(), reply_id, reply_preview, origin).map(|r| r.0)
+            core.finish_outgoing_file(peer, file_id, file_key, total_size, sha256_hex, chunk_hashes, "sticker.jxl".into(), "image/jxl".into(), None, None, String::new(), reply_id, reply_preview, origin, false).map(|r| r.0)
         }),
         (None, Some(gid)) => encrypt_then_finish(&source, Some(&gid.clone()), |core, file_id, file_key, total_size, sha256_hex, chunk_hashes| {
-            core.finish_outgoing_group_file(gid, file_id, file_key, total_size, sha256_hex, chunk_hashes, "sticker.jxl".into(), "image/jxl".into(), None, None, String::new(), reply_id, reply_preview, reply_sender, origin)
+            core.finish_outgoing_group_file(gid, file_id, file_key, total_size, sha256_hex, chunk_hashes, "sticker.jxl".into(), "image/jxl".into(), None, None, String::new(), reply_id, reply_preview, reply_sender, origin, false)
         }),
         _ => Err("peer or group".to_string()),
     };

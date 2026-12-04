@@ -45,6 +45,8 @@ class MediaViewerActivity : AppCompatActivity() {
         const val EXTRA_MIME_TYPE = "mime_type"
         /** A disappearing file: screenshots and screen recording are blocked here. */
         const val EXTRA_PROTECTED = "protected"
+        /** A received view-once photo or video (its file id): it goes when this screen closes or leaves the foreground. */
+        const val EXTRA_VIEW_ONCE = "view_once_file_id"
         private const val MIN_SCALE = 1f
         /** Longest bitmap edge decoded; a canvas refuses to draw much more. */
         private const val MAX_BITMAP_EDGE = 4096
@@ -96,10 +98,16 @@ class MediaViewerActivity : AppCompatActivity() {
     private var downY = 0f
     private var hasMovedPastSlop = false
     private var hadMultiTouch = false
+    private var viewOnceId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra(EXTRA_PROTECTED, false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        viewOnceId = intent.getStringExtra(EXTRA_VIEW_ONCE)
+        viewOnceId?.let { id ->
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (savedInstanceState == null) Thread { try { com.p2p.messenger.P2PLib.viewOnceOpened(id, false) } catch (e: Throwable) { } }.start()
+        }
         setContentView(R.layout.activity_media_viewer)
 
         // A rotation recreates the screen: keep the video position and speed.
@@ -424,6 +432,12 @@ class MediaViewerActivity : AppCompatActivity() {
         } catch (e: IllegalStateException) { }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // View once: leaving the screen (Home, recents, screen off) ends the one view. A rotation does not.
+        if (viewOnceId != null && !isChangingConfigurations) finish()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("pos", resumePositionMs)
@@ -446,6 +460,7 @@ class MediaViewerActivity : AppCompatActivity() {
         // The full-size avatar copy of `AvatarUtil.openFullscreen` is plaintext
         // on disk and has no other use.
         if (isFinishing) {
+            viewOnceId?.let { id -> Thread { try { com.p2p.messenger.P2PLib.viewOnceOpened(id, true) } catch (e: Throwable) { } }.start() }
             intent.getParcelableExtra<Uri>(EXTRA_URI)
                 ?.takeIf { it.authority == "$packageName.fileprovider" && it.pathSegments.firstOrNull() == "avatar_view" }
                 ?.lastPathSegment

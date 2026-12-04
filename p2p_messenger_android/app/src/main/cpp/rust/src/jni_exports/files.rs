@@ -6,7 +6,7 @@ use super::*;
 /// file path (content:// URIs are not handled here). KNOWN LIMIT: this is a synchronous call. For large files, Kotlin must call it OFF the main
 /// thread (coroutine / Dispatchers.IO), or there is an ANR risk. Returns the same JSON shape as `sendMessage`. The `message_id` field here is the `file_id`.
 #[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendFile<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, target: JString<'local>, source_path: JString<'local>, file_name: JString<'local>, mime_type: JString<'local>, preview_jpeg: JByteArray<'local>, duration_ms: jni::sys::jint, caption: JString<'local>, reply_to_message_id: JString<'local>, reply_to_preview: JString<'local>) -> jstring {
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendFile<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, target: JString<'local>, source_path: JString<'local>, file_name: JString<'local>, mime_type: JString<'local>, preview_jpeg: JByteArray<'local>, duration_ms: jni::sys::jint, caption: JString<'local>, reply_to_message_id: JString<'local>, reply_to_preview: JString<'local>, view_once: jni::sys::jboolean) -> jstring {
     let target_str: String = jstr(&mut env, &target).unwrap_or_default();
     let source_str: String = jstr(&mut env, &source_path).unwrap_or_default();
     let name_str: String = jstr(&mut env, &file_name).unwrap_or_default();
@@ -30,7 +30,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendFile<'local>(
         let _guard = RUNTIME.enter();
         // Lock splitting: the lock is NOT taken here. It is taken in the function's own short phases, so `poll_events` keeps running during encryption
         // (see `prepare_and_send_file_unlocked`).
-        prepare_and_send_file_unlocked(target_str, source_str, name_str, mime_str, preview_vec, duration_opt, caption_str, reply_id, reply_preview)
+        prepare_and_send_file_unlocked(target_str, source_str, name_str, mime_str, preview_vec, duration_opt, caption_str, reply_id, reply_preview, view_once != 0)
     });
     match result {
         Ok(Ok((file_id, status))) => safe_new_jstring(&mut env, serde_json::json!({"message_id": file_id, "status": status}).to_string()),
@@ -105,7 +105,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_listGroupAttachmentsBrief<'
 /// sender's device fingerprint, so no group-specific download mechanism is needed (see the `peer_device_fingerprint` field returned by
 /// `list_group_attachments`).
 #[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendGroupFile<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, source_path: JString<'local>, file_name: JString<'local>, mime_type: JString<'local>, preview_jpeg: JByteArray<'local>, duration_ms: jni::sys::jint, caption: JString<'local>, reply_to_message_id: JString<'local>, reply_to_preview: JString<'local>, reply_to_sender_identity_id: JString<'local>) -> jstring {
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendGroupFile<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, source_path: JString<'local>, file_name: JString<'local>, mime_type: JString<'local>, preview_jpeg: JByteArray<'local>, duration_ms: jni::sys::jint, caption: JString<'local>, reply_to_message_id: JString<'local>, reply_to_preview: JString<'local>, reply_to_sender_identity_id: JString<'local>, view_once: jni::sys::jboolean) -> jstring {
     let group_id_str: String = jstr(&mut env, &group_id).unwrap_or_default();
     let source_str: String = jstr(&mut env, &source_path).unwrap_or_default();
     let name_str: String = jstr(&mut env, &file_name).unwrap_or_default();
@@ -124,7 +124,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendGroupFile<'lo
     let result = catch_panic(move || {
         let _guard = RUNTIME.enter();
         // See the same lock-splitting note as prepareAndSendFile.
-        prepare_and_send_group_file_unlocked(group_id_str, source_str, name_str, mime_str, preview_vec, duration_opt, caption_str, reply_id, reply_preview, reply_sender)
+        prepare_and_send_group_file_unlocked(group_id_str, source_str, name_str, mime_str, preview_vec, duration_opt, caption_str, reply_id, reply_preview, reply_sender, view_once != 0)
     });
     match result {
         Ok(Ok(file_id)) => safe_new_jstring(&mut env, file_id),

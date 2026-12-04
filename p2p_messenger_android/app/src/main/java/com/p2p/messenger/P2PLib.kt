@@ -113,6 +113,8 @@ object P2PLib {
     external fun syncReadState(peerDeviceFingerprint: String, groupId: String, readAtMs: Long)
     /** Disappearing messages on screen start counting down in the core too. Local only, nothing is sent. */
     external fun startDisappearCountdown(peerDeviceFingerprint: String, groupId: String)
+    /** A received view-once photo or video: its viewer opened (`closed` false) or closed (`closed` true, the file goes now). */
+    external fun viewOnceOpened(fileId: String, closed: Boolean)
     /** The chat's disappearing mode in seconds, 0 = off. Every message sent in the chat carries it (text, files, voice, stickers). */
     external fun getDisappearMode(peerDeviceFingerprint: String, groupId: String): Long
     external fun setDisappearMode(peerDeviceFingerprint: String, groupId: String, secs: Long)
@@ -280,7 +282,7 @@ object P2PLib {
      *  generateVideoPreview). Pass `null` for other types. Large files can take a while: do NOT call on the main thread (use coroutines and Dispatchers.IO).
      *  Returns the same JSON format as sendMessage, with the `message_id` field carrying the file_id here. */
     /** `durationMs`: the playback length for voice messages. Pass -1 for other types (a JNI int cannot carry null, so -1 means "none"). */
-    external fun prepareAndSendFile(targetDeviceFingerprint: String, sourcePath: String, fileName: String, mimeType: String, previewJpeg: ByteArray?, durationMs: Int, caption: String, replyToMessageId: String, replyToPreview: String): String
+    external fun prepareAndSendFile(targetDeviceFingerprint: String, sourcePath: String, fileName: String, mimeType: String, previewJpeg: ByteArray?, durationMs: Int, caption: String, replyToMessageId: String, replyToPreview: String, viewOnce: Boolean): String
     /** On success returns "OK". Progress and completion then arrive through pollNetwork as "file_progress", "file_complete" and "file_failed" events.
      *  On failure it returns "Error: ...", and in that case NO pollNetwork event will come (the download never started). The caller MUST check this return value,
      *  or the UI stays stuck on 'Downloading' forever. */
@@ -298,7 +300,7 @@ object P2PLib {
     /** Group counterpart of `prepareAndSendFile`: the file is encrypted ONCE and offered to ALL reachable other members with the same `file_id` and key.
      *  Returns `file_id` on success, otherwise "Error: ...". There is no separate download function for groups: the existing `downloadFile` is used
      *  (the `peer_device_fingerprint` in `listGroupAttachments` results names the sender to download from). */
-    external fun prepareAndSendGroupFile(groupId: String, sourcePath: String, fileName: String, mimeType: String, previewJpeg: ByteArray?, durationMs: Int, caption: String, replyToMessageId: String, replyToPreview: String, replyToSenderIdentityId: String): String
+    external fun prepareAndSendGroupFile(groupId: String, sourcePath: String, fileName: String, mimeType: String, previewJpeg: ByteArray?, durationMs: Int, caption: String, replyToMessageId: String, replyToPreview: String, replyToSenderIdentityId: String, viewOnce: Boolean): String
     /** See `listAttachments`, for group attachments. Each item also has `peer_device_fingerprint` (which sender `downloadFile` asks) and
      *  `sender_identity_id` (who sent it, for the name and avatar display). */
     external fun listGroupAttachments(groupId: String): String
