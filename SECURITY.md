@@ -933,7 +933,7 @@ anything, so the honest reading is "we asked", not "it is gone".
 - On Quit a desktop sends a keepalive `bye`, so peers stop dialling it until it connects again.
 
 **Disappearing messages (2026-11-21/22) — what they are and are not**
-- A per-chat mode (30 s to 4 weeks) set from the chat's clock button. Each message carries its
+- A per-chat mode (10 s to 1 week) set from the chat's clock button. Each message carries its
   own timer (`expire_secs`). A received message counts down from when it is on this device's
   screen; an unopened one goes after 1 day (or its own timer when longer). The sender's copy
   counts from sending.

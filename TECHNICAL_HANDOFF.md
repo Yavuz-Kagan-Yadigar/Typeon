@@ -555,7 +555,7 @@ Kotlin does the coding (Opus audio; video H.264/HEVC — flag bit; on Linux/Wind
 | `ARCHIVE_TTL_MS` (server archive row) | 13 months (13×30 days) | typeon-server/src/store/mod.rs |
 | `MAX_INVITE_PARTICIPANTS` / `RING_TIMEOUT_MS` / `MEDIA_LOST_MS` / `INVITE_MAX_AGE_MS` | 1024 / 45 s / 30 s / 60 s | call/mod.rs |
 | `REINVITE_FOR_MS` / `REINVITE_EVERY_MS` / `REINVITE_LATE_EVERY_MS` / `OFFER_TTL_MS` / `OFFER_HANGUP_GRACE_MS` | 5 min / 30 s / 2 min / 150 s / 40 s | call/mod.rs |
-| `DISAPPEAR_MAX_SECS` / `DISAPPEAR_UNREAD_SECS` | 4 weeks / 1 day | typeon-crypto/src/packet.rs |
+| `DISAPPEAR_MAX_SECS` / `DISAPPEAR_UNREAD_SECS` | 1 week / 1 day | typeon-crypto/src/packet.rs |
 | `MIN_PADDED_LEN` (Padmé floor for server-visible items) | 512 bytes | typeon-crypto/src/server_seal.rs |
 | AppLock PBKDF2 | 600,000 it. | AppLock.kt |
 | Server PIN PBKDF2 | 600,000 it. (300,000 for PINs saved before) | ServerLock.kt |
@@ -719,7 +719,7 @@ Source: `git log 1e6f4df..HEAD` (13 commits), code read on 2026-11-22. Built and
 - **`expire_secs: Option<u32>`** on `MessageContent::Text`, `SiblingEchoBody::Text` and `FileOffer` (d3696d1). A receiver keeps only values in `1..=DISAPPEAR_MAX_SECS` (`packet::disappear_secs`). Bump the version before release.
 
 **Disappearing messages** (d3696d1, cbea2c9, 3d7b80f, 09ad037, fa23d2f)
-- Mode is per chat and per device (`app_meta` keys `dm:<canonical peer>` / `dm:group:<id>`; `archive.rs disappear_mode`, `set_disappear_mode`; JNI `getDisappearMode`, `setDisappearMode`; api `disappear_mode`, `set_disappear_mode`). The chat top bar has a **clock** button: tap while off opens the picker (30 s, 5 min, 1 h, 8 h, 24 h, 1 week, 4 weeks), tap while on turns the mode off. (A 3-second hold on Send was used in d3696d1 and removed in cbea2c9; some code comments still say "held Send".)
+- Mode is per chat and per device (`app_meta` keys `dm:<canonical peer>` / `dm:group:<id>`; `archive.rs disappear_mode`, `set_disappear_mode`; JNI `getDisappearMode`, `setDisappearMode`; api `disappear_mode`, `set_disappear_mode`). The chat top bar has a **clock** button: tap while off opens the picker (10 s, 30 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h, 1 day, 3 days, 1 week), tap while on turns the mode off. (A 3-second hold on Send was used in d3696d1 and removed in cbea2c9; some code comments still say "held Send".)
 - The core stamps the timer on every outgoing text, file, voice and sticker (`send_message`, `prepare_and_send_file_unlocked`, group paths). The UI passes `expire_secs` explicitly: `Some(0)` is an ordinary message even with the mode on (retries, a send right after turning it off); `None` means the chat's mode (forwards).
 - Countdown: a sent row counts from the send (`first_expiry("sent", …)`). A received row counts from when it is on **this device's** screen (`start_expiry`, called through JNI/api `startDisappearCountdown`; a sibling's read does not start it, and a desktop read does not start the phone's). Until then it holds `expire_at_ms = now + max(expire_secs, DISAPPEAR_UNREAD_SECS)` (1 day, 09ad037; before it was 4 weeks). `start_expiry` only moves `expire_at_ms` earlier (`MIN`), so a repeat call never extends a timer.
 - `expire_due` / `expire_due_files` (poll loop) delete the text and keep a tombstone (`is_deleted = 1`), so late copies, history fetches and sibling backfills cannot restore the row. `expiry_filter(false)` leaves disappearing rows out of history answers, recovery and chat previews; `queue_archive_record` is skipped for them, so they never reach the server archive.

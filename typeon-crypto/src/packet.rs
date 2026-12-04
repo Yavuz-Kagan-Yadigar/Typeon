@@ -600,8 +600,8 @@ pub struct MessagePacketHeader {
 /// the dedup maps and the DB.
 pub const MAX_HEADER_ID_LEN: usize = 256;
 
-/// Longest disappearing-message timer (4 weeks).
-pub const DISAPPEAR_MAX_SECS: u32 = 4 * 7 * 24 * 3600;
+/// Longest disappearing-message timer (1 week).
+pub const DISAPPEAR_MAX_SECS: u32 = 7 * 24 * 3600;
 
 /// How long a received disappearing message that is never opened stays (1 day), or its own timer when that is longer.
 pub const DISAPPEAR_UNREAD_SECS: u32 = 24 * 3600;
