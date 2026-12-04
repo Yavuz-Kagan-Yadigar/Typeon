@@ -417,19 +417,18 @@ impl P2PCore {
         // Pen width came after the first builds; same ALTER pattern as below.
         migrate("ALTER TABLE wb_strokes ADD COLUMN width INTEGER NOT NULL DEFAULT 0")?;
         migrate("ALTER TABLE wb_strokes ADD COLUMN sig BLOB NOT NULL DEFAULT x''")?;
-        // skipped keys expire by age. Rows from before the column count
+        // skipped keys expire by age. Rows with no `created_at` (0) count
         // from now.
         migrate("ALTER TABLE skipped_message_keys ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")?;
         let _ = conn.execute("UPDATE skipped_message_keys SET created_at = ?1 WHERE created_at = 0", params![current_time_ms() as i64]);
 
-        // Migration: the `preview_jpeg` column was added to this table LATER. `CREATE TABLE IF NOT EXISTS` does not alter an existing table, so devices
-        // that ran an earlier version need the column added by hand. SQLite has no `ADD COLUMN IF NOT EXISTS`, so the "duplicate column" error
+        // Migration: `CREATE TABLE IF NOT EXISTS` does not alter an existing table, so a table that predates a column needs it added by hand. SQLite has no `ADD COLUMN IF NOT EXISTS`, so the "duplicate column" error
         // is ignored when the column already exists.
         migrate("ALTER TABLE files ADD COLUMN preview_jpeg BLOB")?;
         // Voice message duration.
         migrate("ALTER TABLE files ADD COLUMN duration_ms INTEGER")?;
-        // The chunk size is now per file (see `attachments::FILE_CHUNK_SIZE_V2`).
-        // NULL = legacy 256 KiB, so existing rows work as before.
+        // The chunk size is per file (see `attachments::FILE_CHUNK_SIZE_V2`).
+        // NULL = legacy 256 KiB (a file row without a stored size).
         migrate("ALTER TABLE files ADD COLUMN chunk_size INTEGER")?;
         migrate("ALTER TABLE identities ADD COLUMN avatar_jpeg BLOB")?;
         migrate("ALTER TABLE contacts ADD COLUMN avatar_jpeg BLOB")?;
@@ -461,9 +460,8 @@ impl P2PCore {
         migrate("ALTER TABLE messages ADD COLUMN reply_to_message_id TEXT")?;
         migrate("ALTER TABLE messages ADD COLUMN reply_to_preview TEXT")?;
         migrate("ALTER TABLE messages ADD COLUMN reply_to_sender_identity_id TEXT")?;
-        // Edit/Delete previously only updated the live in-memory adapter —
-        // the archived copy kept the original text and reappeared on
-        // reopen/reload. `is_deleted` marks a soft delete; an edit
+        // Edit/Delete must update the archived copy too: otherwise it keeps
+        // the original text and reappears on reopen/reload. `is_deleted` marks a soft delete; an edit
         // re-encrypts and overwrites encrypted_blob/nonce in place (see
         // apply_edit_to_archive/apply_delete_to_archive).
         migrate("ALTER TABLE messages ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0")?;
@@ -848,8 +846,7 @@ impl P2PCore {
 
     /// Loads known device addresses (`device_last_addr`) from disk into memory, so that after a process restart `reconnect_sweep` can still retry
     /// disconnected contacts, including those on other networks where mDNS cannot find them.
-    /// Loopback entries are filtered out here, not deleted. `remember_device_addr` rejects loopback addresses, but a loopback row written BEFORE that
-    /// fix stays in the `device_addrs` table. It is never loaded, so an existing install heals on the next start without a manual DB cleanup:
+    /// Loopback entries are filtered out here, not deleted. A loopback row already in the `device_addrs` table is never loaded, so
     /// `try_reconnect_device` finds no address for that device and returns `false` until a real address is learned (mDNS, relay discovery, or QR).
     pub(crate) fn load_device_addrs_from_db(&mut self) {
         let conn = match &self.db { Some(c) => c, None => return };
@@ -886,10 +883,8 @@ impl P2PCore {
     /// Updates a device's most recently working address in memory and on disk (see `device_last_addr`). The address must end with `/p2p/<peer_id>`,
     /// because `reconnect_sweep` takes the PeerId from there. Addresses without it are ignored (they cannot be used to reconnect).
     /// Loopback addresses (127.0.0.1 / ::1) are ignored for the same reason (see `is_loopback_multiaddr`). Two devices on the same machine (for example two
-    /// emulators with ADB port forwarding during development) can produce such an address, but it never works between real devices. Before this check,
-    /// such an address learned via `ConnectionEstablished` (through `peer_id_to_addr`, see `record_peer_id_if_known`) was saved as a persistent reconnect hint.
-    /// The device then dialed that dead loopback address on every periodic sweep (`try_reconnect_device`). The only way to learn a real address was a
-    /// successful connection, which never happened.
+    /// emulators with ADB port forwarding during development) can produce such an address, but it never works between real devices. It is not saved as a
+    /// reconnect hint: it would be dialed on every periodic sweep (`try_reconnect_device`), and a real address would never be learned.
     pub(crate) fn remember_device_addr(&mut self, device_fingerprint: &str, multiaddr: &str) {
         let parsed = match multiaddr.parse::<Multiaddr>() {
             Ok(p) => p,

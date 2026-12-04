@@ -8,9 +8,8 @@ pub(crate) static BYE_WAIT: std::sync::Mutex<Vec<request_response::OutboundReque
 
 impl P2PCore {
 
-    /// Starts the handshake proactively when the user opens a chat, before any message is typed. Before, the handshake only started lazily on the
-    /// first `sendMessage` call. That left a window where the user opened a chat, typed, and sent with no connection indicator, so the message could
-    /// be lost. No-op if a session already exists.
+    /// Starts the handshake proactively when the user opens a chat, before any message is typed, so a message sent right away
+    /// is not left without a connection indicator. No-op if a session already exists.
     pub(crate) fn ensure_handshake(&mut self, peer_device_fingerprint: &str) -> Result<(), String> {
         // Even with a session: if no live connection exists right now, try to reconnect at once, without waiting for the next `reconnect_sweep`
         // round (up to 15 s). This is the fastest recovery when a chat is opened or before a message.
@@ -99,11 +98,9 @@ impl P2PCore {
                 }
             }
         }
-        // Fix: after a network change, reconnecting was delayed by minutes. `force=true` skipped the gate above, but the `attempts` counter still
-        // continued from the value accumulated on the OLD network. So a single forced try that failed (right after an interface change, or if the
-        // peer's address also changed, which is quite likely) wrote a backoff entry one step HIGHER than before (up to `RECONNECT_BACKOFF_MAX_MS`,
-        // 10 min). That blocked ALL later automatic reconnect paths (periodic `reconnect_sweep`, ping failure) for minutes, which is exactly what `force`
-        // is meant to prevent. With `force`, the counter ALWAYS starts at 1. The reasoning "backoff history from the old network is meaningless" (see the
+        // `force=true` skips the gate above, and the `attempts` counter starts at 1 again. Otherwise a single forced try that failed
+        // (right after an interface change, or if the peer's address also changed) would write a backoff entry one step higher
+        // (up to `RECONNECT_BACKOFF_MAX_MS`, 10 min) and block all later automatic reconnect paths for minutes. The reasoning "backoff history from the old network is meaningless" (see the
         // function docs above) must cover the NEXT wait time, not only the gate.
         let attempts = if force {
             1
@@ -217,7 +214,7 @@ impl P2PCore {
         self.announce_address_to_all_contacts();
         // Multi-device (1.7): a network change is a strong signal. Ignore the debounce and try the sibling history backfill NOW (to catch messages from
         // people I missed while offline). The backfill is only moved up to 5 minutes early, so a network flap cannot start a round every time.
-        // Before, every LTE/Wi-Fi flap asked every sibling for the newest rows of every conversation again.
+        // Otherwise every LTE/Wi-Fi flap would ask every sibling for the newest rows of every conversation again.
         self.last_sibling_backfill_at = self.last_sibling_backfill_at
             .min(current_time_ms().saturating_sub(SIBLING_BACKFILL_INTERVAL_MS - 5 * 60_000));
         self.last_sibling_roster_sync_at = 0;
@@ -377,9 +374,9 @@ impl P2PCore {
 
         // If `DeviceRatchetState::initiate` fails here with "Bad Kyber/X25519 public key length", this is a PERMANENT error (corrupted or incompatible key data,
         // e.g. this record was created BEFORE the Category 3 to 5 (ML-KEM-768 to 1024) migration, or while the other side was still paired with an old app
-        // version). Unlike network problems, retrying never fixes it. Before, this was silently written to logcat on EVERY `send_message_content` call (messages,
-        // typing indicators, profile updates and history sync all go through the same path), and the UI never showed it, so there was no hint for "cannot
-        // connect". Now, the FIRST time it is seen for this peer (or when the error text changes), it is reported once as an event through
+        // version). Unlike network problems, retrying never fixes it. It is reported once, not on every `send_message_content` call (messages,
+        // typing indicators, profile updates and history sync all go through the same path). The FIRST time it is seen for this peer
+        // (or when the error text changes) it is reported as an event through
         // `attachment_events` (see `handshake_failure_notified`).
         // To the peer's prekey when one is known: its secret is deleted within weeks, the long-term KEM secret never. Without one (first contact before any
         // packet from the peer), the long-term keys are used, id 0.
@@ -412,7 +409,7 @@ impl P2PCore {
 
         // CRITICAL: `state.own_x25519_secret` is the FRESH EPHEMERAL secret generated inside `DeviceRatchetState::initiate()`, and the DH calculation was
         // already done with IT (ratchet.rs). The "initiator_x25519_pubkey" sent to the other side (in HandshakeInit) must be derived from the SAME ephemeral
-        // secret. Before, `own_keys.kem_sk_x25519` was used by mistake (the device's LONG-TERM identity key, a completely different keypair). In that case the
+        // secret. `own_keys.kem_sk_x25519` must not be used here: it is the device's LONG-TERM identity key, a completely different keypair. In that case the
         // responder does DH inside `respond()` against the (wrong, long-term) public key the initiator sent, while the initiator did DH with its ephemeral secret.
         // The two sides can never reach the same shared secret, so EVERY message ended in "Decryption failed".
         let initiator_x25519_pub = X25519PublicKey::from(&state.own_x25519_secret).as_bytes().to_vec();
@@ -525,7 +522,7 @@ impl P2PCore {
         }
         let now = current_time_ms();
         // Every redo makes a session that is again `never_heard`, so against an
-        // offline peer this fired every 10 min for 7 days. The wait now grows
+        // The wait grows
         // with the age of the oldest stuck message (half of it, at most 6 h).
         let oldest_stuck_age = self.awaiting_confirmation.values()
             .filter(|p| p.peer_device_fingerprint == peer_device_fingerprint)
@@ -576,7 +573,7 @@ impl P2PCore {
     // record in the DB for this device pair yet (message numbers start from zero in a new session). Writing or deleting skipped keys on disk happens only
     // WITHIN a session (in `receive_message`).
     //
-    // The WHOLE ratchet state (root_key, ck_send/ck_recv, own and peer keys, counters) is now persisted in the `ratchet_states` table (encrypted with
+    // The WHOLE ratchet state (root_key, ck_send/ck_recv, own and peer keys, counters) is persisted in the `ratchet_states` table (encrypted with
     // `skipped_key_encryption_key`). See `persist_ratchet_state` and `load_ratchet_states_from_db`. When the process restarts (app update, background kill,
     // etc.), these sessions are restored after `init_db` once `setSkippedKeyEncryptionKey` is called. No new handshake is needed, and delayed or skipped
     // message keys from the past (from the skipped_message_keys table) are still valid.
@@ -589,8 +586,7 @@ impl P2PCore {
         }
         let sender =self.known_remote_devices.get(&handshake.sender_device_fingerprint).cloned()
             .ok_or("Unknown sender device; cannot verify signatures")?;
-        // Before, `is_active` was not checked anywhere. Since no code path ever set it to false, it had no effect in practice. Now `revoke_contact_device`
-        // really can set it to `false`, and it is enforced here: a handshake from a revoked device is rejected.
+        // `revoke_contact_device` sets `is_active` to `false`, and it is enforced here: a handshake from a revoked device is rejected.
         if !sender.is_active {
             self.answer_revoked_sibling(&sender.device_fingerprint);
             return Err("Sender device has been revoked".to_string());
@@ -734,7 +730,7 @@ impl P2PCore {
         // then accepts OUR HandshakeInit symmetrically, and produces the correct responder state.
         if let Some(existing) = self.ratchets.get(&handshake.sender_device_fingerprint) {
             // Simultaneous handshake: both sides initiated. The smaller fingerprint's init wins, and the larger side adopts it (the `respond` below).
-            // This used to hold only while our session was still UNUSED. On a slow path, the losing init arrives late: the peer's init came via the
+            // This holds only while our session is still UNUSED. On a slow path, the losing init arrives late: the peer's init came via the
             // server 31 s after ours (a re-pair on mobile data). By then the peer had adopted our session and messages were flowing, so we replaced a
             // live session with the one the peer had already dropped. Both sides stayed "online" but could not decrypt each other until the 25-minute
             // redo. The winner now keeps its own young initiator session (not yet rotated, `!has_responded_to_peer_key`) against any init created within

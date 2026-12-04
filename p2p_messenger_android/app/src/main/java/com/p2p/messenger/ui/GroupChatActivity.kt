@@ -447,8 +447,8 @@ class GroupChatActivity : AppCompatActivity() {
         recycler.layoutManager = groupLayoutManager
         recycler.adapter = adapter
         adapter.warmPool(recycler)
-        // Message bubbles flickered: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator cross-fades each bubble
-        // between its old and new state, so change animations are off. A new message at the bottom gets a small pop.
+        // Change animations are off: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator
+        // would cross-fade each bubble between its old and new state. A new message at the bottom gets a small pop.
         recycler.itemAnimator = MessageItemAnimator()
         // The single outer outline of merged bubbles. See MergedBubbleDecoration for why each bubble's own background is not enough.
         recycler.addItemDecoration(MergedBubbleDecoration(adapter))
@@ -479,8 +479,8 @@ class GroupChatActivity : AppCompatActivity() {
         }
         selection = MessageSelection(this, adapter, { saveGroupAttachmentToDownloads(it) }) { P2PLib.deleteGroupMessage(groupId, it) }
         adapter.onAttachmentClick = { item -> onGroupAttachmentClicked(item) }
-        // Long press on an attachment bubble opens 'Save to Downloads' and 'Open with another app'. This was not wired on this screen before
-        // (see ChatActivity.onAttachmentLongClicked, same pattern).
+        // Long press on an attachment bubble opens 'Save to Downloads' and 'Open with another app'.
+        // Same pattern as ChatActivity.onAttachmentLongClicked.
         adapter.onAttachmentLongClick = { item, bubble -> onGroupAttachmentLongClicked(item, bubble) }
         adapter.onReactionsClick = { item -> showReactionsDialog(item) }
         adapter.onItemDoubleTap = { item, bubble -> showReactionPicker(item, bubble) }
@@ -626,8 +626,8 @@ class GroupChatActivity : AppCompatActivity() {
         searchMatches = emptyList()
         currentSearchMatchIndex = -1
         if (::layoutSearchMessages.isInitialized) layoutSearchMessages.visibility = View.GONE
-        // The typing line and the voice message playback belonged to the PREVIOUS group. The 1:1 `bindToIntent` resets them, but the group twin did not:
-        // if group A was in front and B was opened, A's indicator stayed on top of B. `isTypingSent` must be reset too, or B's first typing packet is suppressed.
+        // Reset the typing line and the voice playback when the group changes, as the 1:1 `bindToIntent` does. Otherwise group A's
+        // indicator stays on top of group B. `isTypingSent` must be reset too, or B's first typing packet is suppressed.
         typingHandler.removeCallbacksAndMessages(null)
         typingMembers.clear()
         updateTypingIndicatorUi()
@@ -675,7 +675,7 @@ class GroupChatActivity : AppCompatActivity() {
             theme.resolveAttribute(androidx.appcompat.R.attr.colorPrimary, tv, true)
             val pill = com.p2p.messenger.util.fullSaturation(tv.data)
             background = background?.mutate()?.also { it.setTint(pill) }
-            // onPrimary was picked for the paler accent: pick again for the saturated one (the icon follows the text colour).
+            // The text colour is chosen for the saturated pill colour (the icon follows the text colour).
             setTextColor(if (androidx.core.graphics.ColorUtils.calculateContrast(android.graphics.Color.WHITE, pill or 0xFF000000.toInt()) >= 3.0) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
         }
         return true
@@ -793,7 +793,7 @@ class GroupChatActivity : AppCompatActivity() {
         if (P2PService.activeConversationId == "group:$groupId") {
             P2PService.activeConversationId = null
         }
-        // Sibling devices AND members both count this group as read (see `sync_read_state`, which now has two targets).
+        // Sibling devices AND members both count this group as read (see `sync_read_state`, which has two targets).
         groupReadWatermarkHandler.removeCallbacks(groupReadWatermarkRunnable)
         if (resumedUnlocked) {
             com.p2p.messenger.util.ReadStatePrefs.markRead(this, "group:$groupId")

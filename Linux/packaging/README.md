@@ -100,21 +100,18 @@ registered with that server by its address can no longer reach it.
 If the app is ever published to the Play Store, a separate release keystore will be needed.
 That switch requires the existing installs to be removed once.
 
-## Two traps found on a real device
+## Two packaging rules
 
-**1. The keyring permission alone is not enough.** With only
-`--talk-name=org.freedesktop.secrets` granted, the app did not start and showed:
-*"No system keyring found — Neither KDE Wallet nor GNOME Keyring is installed."*
+**1. Grant every keyring backend name.** With only `--talk-name=org.freedesktop.secrets`
+the app does not start and shows *"No system keyring found — Neither KDE Wallet nor GNOME
+Keyring is installed."* On KDE, `org.freedesktop.secrets` often cannot be started over
+D-Bus by itself, so `ensure_available()` (`src/keyring.rs`) first activates the wallet under
+its real name. The Flatpak D-Bus proxy hides names it does not allow from the
+`ListActivatableNames` result, so all four backend names need `--talk-name` (the
+`BACKEND_NAMES` list).
 
-The reason is written in the file header note of `src/keyring.rs`. On KDE,
-`org.freedesktop.secrets` often cannot be started over D-Bus by itself, so
-`ensure_available()` first activates the wallet under its real name. The Flatpak D-Bus
-proxy also hides the names it does not allow from the `ListActivatableNames` result, so the
-app could not see any candidate and concluded that nothing was installed. That is why all
-four backend names need `--talk-name` (the `BACKEND_NAMES` list).
-
-**2. Editing the manifest invalidated the build cache.** The source is `../..`, so the
-manifest was inside the copied tree. `Linux/packaging` is now on the `skip` list.
+**2. Keep `Linux/packaging` on the `skip` list.** The source is `../..`, so without the skip
+the manifest is inside the copied tree and every manifest edit invalidates the build cache.
 
 ## Known limits
 

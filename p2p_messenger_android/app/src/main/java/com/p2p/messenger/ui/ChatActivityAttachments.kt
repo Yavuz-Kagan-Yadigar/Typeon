@@ -160,7 +160,7 @@ internal fun ChatActivity.saveToPublicDownloads(source: File, displayName: Strin
                 put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/P2P")
             }
             // Pending until the copy is complete, and removed when it
-            // fails: a half file used to stay in Download/P2P.
+            // fails, so no half file stays in Download/P2P.
             values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
             val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: return false

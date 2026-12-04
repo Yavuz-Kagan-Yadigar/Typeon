@@ -80,7 +80,7 @@ pub(crate) const KEEPALIVE_FAILURES_BEFORE_DISCONNECT: u32 = 3;
 /// See `server_rpc_timeouts`. Any answered request resets the count, so a busy
 /// but alive connection (parallel blob chunks) is not dropped.
 pub(crate) const SERVER_RPC_TIMEOUTS_BEFORE_DISCONNECT: u32 = 3;
-/// Keepalive interval for a new connection that is not yet stable. Same as the old `ping::Behaviour` interval (two seconds, three tries).
+/// Keepalive interval for a new connection that is not yet stable. Same as the `ping::Behaviour` interval (two seconds, three tries).
 pub(crate) const KEEPALIVE_FAST_INTERVAL_MS: u64 = 2_000;
 /// Extended keepalive interval after a connection has stayed healthy for `KEEPALIVE_STABILIZE_MS`. Saves battery (see the constant above).
 pub(crate) const KEEPALIVE_IDLE_INTERVAL_MS: u64 = 20_000;
@@ -92,8 +92,8 @@ pub(crate) const KEEPALIVE_STABILIZE_MS: u64 = 120_000;
 /// Maximum time one keepalive request waits for a reply. The Tor path is the default transport (see `tor.rs`): an onion circuit has
 /// about six relay hops, and even a healthy circuit can take over 2 s. At 2 s, three slow but healthy replies in a row
 /// (`KEEPALIVE_FAILURES_BEFORE_DISCONNECT`) would happen often over Tor, and the connection would be closed and rebuilt for no reason.
-/// Was 6 s, then 4 s: most of that was the two sides waiting for the next poll turn. Polling is now event-driven
-/// (`wait_for_network_activity`), and a round trip over Tor measures under 1 s. Went to 10 s because a probe to a phone whose LTE radio
+/// Polling is event-driven
+/// (`wait_for_network_activity`), and a round trip over Tor measures under 1 s. A probe to a phone whose LTE radio
 /// is asleep waits for the radio to wake before Tor even starts. At 4 s, live links were declared dead, and every "reconnect" cost a
 /// full onion circuit build. That churn kept the device radio awake.
 pub(crate) const KEEPALIVE_TIMEOUT_SECS: u64 = 10;
@@ -212,17 +212,14 @@ pub(crate) struct BulkHealth {
 /// bimodal, 169-182 or 23-46), and with several, a bad circuit is diluted by the others.
 /// Going from 3 to 6 was not statistically significant: 6 led five of nine pairs, with heavily overlapping ranges. Since there is no
 /// measurable gain, 3 is kept. Six circuits double the Tor load and the battery cost on both phones for the same transfer.
-/// Correction: an earlier note here said that five connections were much worse, with the window dropping to 2. That measurement predates
-/// dead-circuit recovery. The dial interval was 12 s, so building six circuits ate the first minute of the transfer. The hardened build did
-/// not reproduce that collapse. The wrong reason was removed from the code.
 pub(crate) const BULK_PARALLEL_CONNECTIONS: usize = 3;
 /// Base wait between extra connections to the same peer, so new dials are not stacked while one is in flight. Doubles on each failure
 /// (see `BulkHealth.backoff_ms`).
 pub(crate) const BULK_DIAL_MIN_INTERVAL_MS: u64 = 6_000;
 /// Upper bound of the retry wait.
 pub(crate) const BULK_DIAL_MAX_BACKOFF_MS: u64 = 120_000;
-/// Timeouts within this window that trigger one circuit drop. A single timeout is normal over Tor. The old recovery code dropped all three
-/// circuits at the first timeout, so two healthy circuits went down with one that hiccupped. The way to separate a dead circuit from noise is
+/// Timeouts within this window that trigger one circuit drop. A single timeout is normal over Tor. Dropping all three
+/// circuits at the first timeout would take two healthy circuits down with one that hiccupped. The way to separate a dead circuit from noise is
 /// the count inside the window, not a single event.
 pub(crate) const BULK_STRIKE_WINDOW_MS: u64 = 60_000;
 pub(crate) const BULK_STRIKES_TO_DROP: usize = 3;
@@ -257,13 +254,9 @@ pub(crate) const RATE_LIMIT_MAX_PER_WINDOW: u32 = 60;
 pub(crate) const RATE_LIMIT_MAX_UNKNOWN_TOTAL: u32 = 300;
 
 /// Per-window cap for peers that have an established session.
-/// Delivery: the old code did not distinguish known and unknown senders, and a packet over the cap was dropped silently. This caused a real loss
-/// pattern in P2P mode. A peer that had been offline for a week came back and published hundreds of queued messages in a row. We accepted six per
-/// second and dropped the rest. The messages were not lost (the sender retries until acknowledged), but the retries stretched over hours, since the
-/// backoff grew from 5 s to 2 min. In server mode the same packets were injected with `source = None`, so the rate limit never applied. The two
-/// modes were asymmetric.
-/// Now two things happen. Peers with an established session get a much higher cap (60 per second), and a packet over the cap is not dropped.
-/// It is DEFERRED (see `deferred_incoming`).
+/// Delivery: a packet over the cap is not dropped silently. A peer that had been offline for a week comes back and publishes
+/// hundreds of queued messages in a row, and dropping them stretches the retries over hours.
+/// Peers with an established session get a much higher cap (60 per second), and a packet over the cap is DEFERRED (see `deferred_incoming`).
 pub(crate) const RATE_LIMIT_MAX_ESTABLISHED: u32 = 600;
 
 /// Upper bound of the deferred incoming queue, for memory protection. When it is full, the OLDEST entry is dropped. The sender retries it anyway.
@@ -280,7 +273,7 @@ pub(crate) enum RateVerdict {
     Drop,
 }
 
-/// Upper bound of `pending_device_alerts`, the same pattern as `known_relay_peers` and `early_packets`. The map was unbounded before. An attacker
+/// Upper bound of `pending_device_alerts`, the same pattern as `known_relay_peers` and `early_packets`. An attacker
 /// who copies a known contact's identity_id, without a signed DeviceAdd chain, could send "new device" packets with fresh keys over and over and grow
 /// the map without limit (memory and disk exhaustion, even if the user never accepts or rejects an alert). When the cap is reached, new alerts are
 /// dropped silently. A user with dozens of pending alerts gains nothing from one more, and the per-peer rate limit still applies to the packet.
@@ -298,7 +291,7 @@ pub(crate) const NETWORK_CHANGE_DEBOUNCE_MS: u64 = 10_000;
 
 /// A target that has not been seen for this long is treated as probably gone for good (the app was uninstalled or the device was reset). The
 /// tablet and a second phone both held hundreds of rows for the same few "ghost" sibling devices, with `last_seen` over three days old, which made
-/// device-to-device delivery unreliable. `sibling_active_devices` no longer includes such a target in new sync traffic (see there), and
+/// device-to-device delivery unreliable. `sibling_active_devices` does not include such a target in new sync traffic (see there), and
 /// `load_pending_durable_retries_from_db` does not retry sends to it at startup (see there). Neither deletes `known_remote_devices` or
 /// `pending_durable_retries` rows. They only stop the useless retry storm. If the device comes back and refreshes `last_seen`, the next turn
 /// picks it up normally.
@@ -317,8 +310,7 @@ pub(crate) const SIBLING_BACKFILL_PER_CONVERSATION: u32 = 30;
 /// Multi-device self-repair: interval at which the device list (roster) is sent again to sibling devices.
 /// Reason (real failure): `process_handshake_init` rejects a packet from an unknown sender ("Unknown sender device"). If device B has never learned
 /// device C, the two can never establish a session, so C cannot introduce itself to B either. Only a third device that knows both (for example the
-/// primary that did the linking) can break that asymmetry. If the single announcement during linking (`DeviceSync`) is missed, as happened, nothing
-/// recovered it, and a setup with three or more devices stayed incomplete for good. Now the roster is sent again whenever a link to a sibling comes up,
+/// primary that did the linking) can break that asymmetry. If the single announcement during linking (`DeviceSync`) is missed, nothing recovers it, so the roster is sent again whenever a link to a sibling comes up,
 /// rate-limited by this interval. The load is low: `build_sync_payload` leaves avatars out on purpose (see that function), so only keys and names go.
 pub(crate) const SIBLING_ROSTER_SYNC_INTERVAL_MS: u64 = 60 * 60 * 1000;
 /// Maximum total records in one `SiblingHistoryResponse`. It must stay well below the 1 MiB envelope limit (`MAX_ENVELOPE_BYTES`).
@@ -382,11 +374,10 @@ pub(crate) const DURABLE_PARK_RELOAD_MS: u64 = 60_000;
 /// Rate-limited, so a full SQL SUM is not run on every `poll_events` turn.
 pub(crate) const HISTORY_STORAGE_SWEEP_INTERVAL_MS: u64 = 30_000;
 
-/// Delivery gives no ordering guarantee. The FIRST message of a chat can arrive before the `HandshakeInit` that makes it decryptable. Before, in
-/// that case `receive_message` failed with "No ratchet session for sender" and dropped the packet. A DM recovered through the ack retry, but group
-/// messages had no retry, so they were lost for good. Such packets are now buffered here and replayed once the handshake completes.
+/// Delivery gives no ordering guarantee. The FIRST message of a chat can arrive before the `HandshakeInit` that makes it decryptable.
+/// Such packets are buffered here and replayed once the handshake completes.
 /// The buffer is bounded (memory and DoS protection): at most `MAX_EARLY_PACKETS_PER_PEER` per peer, and entries older than `EARLY_PACKET_TTL_MS` are pruned.
-/// This time was a fixed 120 s before, which did not match `EARLY_EDIT_DELETE_TTL_MS` (already raised to `MAX_UNCONFIRMED_AGE_MS` for the same
+/// This time matches `EARLY_EDIT_DELETE_TTL_MS` (`MAX_UNCONFIRMED_AGE_MS`, for the same
 /// reason). The useful lifetime of a buffered packet should match how long the sender keeps retrying the same message. If the handshake arrives
 /// after 120 s (a slow Tor circuit, a queued `HandshakeInit`, or a backlog pulled from the server), the buffer was emptied and messages were dropped
 /// for that round. The memory bound does not change: the real limit is the count, `MAX_EARLY_PACKETS_PER_PEER`, not the time.
@@ -400,7 +391,7 @@ pub(crate) const UNPROVEN_FAIL_PEERS: usize = 256;
 pub(crate) const UNKNOWN_GROUP_HOLD_TTL_MS: u64 = 30 * 60_000;
 pub(crate) const UNKNOWN_GROUP_HOLD_GROUPS: usize = 16;
 pub(crate) const UNKNOWN_GROUP_HOLD_PER_GROUP: usize = 64;
-/// Size of the buffer for packets that arrive BEFORE the handshake. It was raised from 20 to 200. Twenty was too small exactly where it matters most:
+/// Size of the buffer for packets that arrive BEFORE the handshake. A small limit (20) is too small exactly where it matters most:
 /// a peer that was offline for a long time comes back and sends dozens of queued messages in a row, and the handshake may arrive among or after
 /// them. Anything beyond 20 was dropped, oldest first. The loss was not permanent (the sender retries), but it was slow and uneven. Same size as
 /// `MAX_PENDING_GROUP_MESSAGES_PER_MEMBER`. The limit counts packets, and each message is small.
@@ -410,9 +401,8 @@ pub(crate) const MAX_EARLY_PACKETS_PER_PEER: usize = 200;
 /// missing, so `message_owned_by_sender` returned `false`, and the packet was acked and rejected for good. When no row exists at all (as opposed
 /// to a row owned by someone else), the packet is now buffered and retried once the target `Text` is archived (see `pending_edits_deletes` and
 /// `replay_buffered_edits_deletes`).
-/// The buffer used to live for `EARLY_PACKET_TTL_MS`, a fixed 120 s. If the target `Text` arrived later (a slow Tor circuit, or the sender's
-/// device asleep), the buffer was cleared and the edit or delete was lost for that moment. The original sender keeps resending the same
-/// Edit or Delete until acknowledged (exponential backoff, up to `MAX_UNCONFIRMED_AGE_MS`), so the loss was not permanent. The lifetime now equals
+/// If the target `Text` arrives later (a slow Tor circuit, or the sender's device asleep), the sender resends the same
+/// Edit or Delete until acknowledged (exponential backoff, up to `MAX_UNCONFIRMED_AGE_MS`). The lifetime equals
 /// `MAX_UNCONFIRMED_AGE_MS`, which is aligned with the ratchet rotation window. Beyond that window the `Text` itself is re-encrypted with fresh
 /// ciphertext (see `regen_content`), so the buffer and the message's validity period match.
 pub(crate) const EARLY_EDIT_DELETE_TTL_MS: u64 = MAX_UNCONFIRMED_AGE_MS;
@@ -458,10 +448,10 @@ pub(crate) const DEFAULT_BOOTSTRAP_RELAYS: &[&str] = &[
 /// Deliberate deviation, reliable delivery: packets that carry `Text`, `Edit`, `Delete` or `HistorySyncRequest` are resent at
 /// these intervals until the peer acknowledges them (an `Ack`, or a direct `HistorySyncResponse` for HistorySyncRequest). Exponential backoff,
 /// capped at `MAX`. A local send success does not guarantee the peer really received it (see the `awaiting_confirmation` field). So
-/// unlike the old `pending_envelopes` queue, there is no upper time limit here. Retries continue until the peer confirms.
+/// unlike the `pending_envelopes` queue, there is no upper time limit here. Retries continue until the peer confirms.
 pub(crate) const ACK_RETRY_INITIAL_MS: u64 = 15_000;
 pub(crate) const ACK_RETRY_MAX_MS: u64 = 120_000;
-/// Upper bound of `recently_acked`. Ack and Seen are sent once. Before, they were sent nine times unconditionally (about 10.6 min). A lost Ack is
+/// Upper bound of `recently_acked`. Ack and Seen are sent once. A lost Ack is
 /// covered by the sender's own retry: even if the recipient cannot decrypt that copy, it finds the message in this map and re-sends the Ack (see
 /// `reack_if_already_handled`). The window matches how long the sender keeps retrying the same ciphertext (`MAX_UNCONFIRMED_AGE_MS`). After that the sender
 /// re-encrypts and sends fresh anyway.
@@ -472,13 +462,13 @@ pub(crate) const RECENTLY_ACKED_MAX_ENTRIES: usize = 8192;
 /// `apply_rotation`, which is the intended forward-secrecy result). From that point the packet can NEVER be decrypted. "Keep retrying until
 /// acknowledged" then means trying something cryptographically impossible, and only makes the recipient log "Decryption failed" forever. This pattern
 /// was observed in a long test session, where several messages fell into this state at once. So `awaiting_confirmation` is NOT unbounded. It has an
-/// age limit. It was tied to the rotation period once; it is now a fixed 25 minutes, because a rotation regenerates pending packets
+/// age limit. It is a fixed 25 minutes, because a rotation regenerates pending packets
 /// at once (`regen_pending_for_peer`) and a replaced receive chain stays openable for 7 days (`OLD_RECV_MAX_AGE_MS`). It also
 /// paces the lost-handshake check (`maybe_redo_handshake`), which must not fire every few minutes.
 pub(crate) const MAX_UNCONFIRMED_AGE_MS: u64 = 25 * 60 * 1000;
 
 /// Deliberate deviation: plain `Text` messages (1:1 and group fan-out copies) are not marked "Failed" when `MAX_UNCONFIRMED_AGE_MS` (about 25 min)
-/// passes. They join the `PendingConfirmation.regen_content` mechanism (see that field). Before, only Edit, Delete and GroupUpdate used it. The
+/// passes. They join the `PendingConfirmation.regen_content` mechanism (see that field). The
 /// message is re-encrypted under a fresh ratchet step and keeps the same `message_id` (see the `message_id_override` of
 /// `send_message_content_inner`). The UI bubble and the `awaiting_confirmation` entry keep their identity, so a manual resend creates no new
 /// bubble. The retry is not unbounded: `PendingConfirmation.original_sent_at` (the time the message first entered the queue, which stays fixed
@@ -507,8 +497,7 @@ pub(crate) const PAIRING_NONCE_REUSE_MS: u64 = 5 * 60 * 1000;
 pub(crate) const MAX_GROUP_MEMBERS: usize = 256;
 
 /// See `DownloadState.last_retry_at`. How long a download can stay silent without any libp2p-level event (no chunk reply and no `OutboundFailure`)
-/// before `check_stalled_downloads` requests the SAME chunk again (see `retry_or_give_up_download`). The download used to fail outright here, and now
-/// it keeps retrying until `DOWNLOAD_GIVE_UP_TIMEOUT_MS`. Otherwise (especially when both devices are behind NAT, and a TCP dial neither succeeds
+/// before `check_stalled_downloads` requests the SAME chunk again (see `retry_or_give_up_download`). The download keeps retrying until `DOWNLOAD_GIVE_UP_TIMEOUT_MS`. Otherwise (especially when both devices are behind NAT, and a TCP dial neither succeeds
 /// nor fails cleanly) a download could stay "Downloading" forever.
 /// (The constant is `DOWNLOAD_STALL_TIMEOUT_MS`, below.)
 /// Number of file chunk requests that may be in flight at once: an ADAPTIVE window (see `DownloadState.window`).
@@ -536,13 +525,12 @@ pub(crate) const DOWNLOAD_RTT_CEILING_MS: u64 = server_client::BLOB_REQUEST_TIME
 /// Samples below this round trip are measurement noise. Otherwise a very small `rtt_min` would stop growth for no reason.
 pub(crate) const DOWNLOAD_RTT_FLOOR_MS: u64 = 750;
 
-/// 105 s: longer than the 90 s chunk request timeout. At the old 45 s a chunk
-/// still in flight on a slow Tor path was requested
-/// again and counted against its source.
+/// 105 s: longer than the 90 s chunk request timeout. A shorter value would request a chunk still in flight on a slow Tor path
+/// again and count it against its source.
 pub(crate) const DOWNLOAD_STALL_TIMEOUT_MS: u64 = server_client::BLOB_REQUEST_TIMEOUT_MS + 15_000;
 /// The download keeps trying (retrying the same chunk every `DOWNLOAD_STALL_TIMEOUT_MS` now and then) until this much time passes since the LAST REAL
-/// PROGRESS (see `DownloadState.last_progress_at`). Before, a single stall or `OutboundFailure` failed the download immediately, so a brief network blip
-/// (a Tor circuit being rebuilt, a short connection drop) forced the user to tap "retry" by hand.
+/// PROGRESS (see `DownloadState.last_progress_at`). A single stall or `OutboundFailure` does not fail the download, so a brief network blip
+/// (a Tor circuit being rebuilt, a short connection drop) does not force the user to tap "retry" by hand.
 pub(crate) const DOWNLOAD_GIVE_UP_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 
 /// See `enforce_history_storage_limit`. After a file completes, it is protected from storage-limit eviction for at least this long. This is the same

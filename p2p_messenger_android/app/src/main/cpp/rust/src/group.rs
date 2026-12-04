@@ -117,9 +117,8 @@ pub enum GroupUpdateError {
     NotFounder,
     /// signed_by_device is not a known, ACTIVE device of the founder.
     UnknownOrRevokedSignerDevice,
-    /// new_version must be GREATER than the current version. The old rule required `== version + 1`, but that PERMANENTLY locked out a member
-    /// who missed a single update (for example during a network outage): every later update was rejected as "out of order", and the member could
-    /// never catch up. Now forward jumps (gaps) are allowed. Only stale or repeated versions (`<= version`) are rejected. When a gap is detected,
+    /// new_version must be GREATER than the current version. Forward jumps (gaps) are allowed, so a member who missed an update
+    /// (for example during a network outage) can catch up. Only stale or repeated versions (`<= version`) are rejected. When a gap is detected,
     /// the caller logs a warning (see `process_group_update` in group_ops.rs).
     StaleOrOutOfOrderVersion,
     /// new_version is implausibly far ahead. One accepted update at
@@ -287,7 +286,7 @@ mod tests {
         let change = GroupChange::Add("C".to_string());
         apply_change(&mut c_view, &change, 2, 2000);
 
-        // WITHOUT sync_members, B stays missing. This is the bug itself:
+        // WITHOUT sync_members, B stays missing:
         assert!(!c_view.is_member("B"), "precondition: B unknown before sync");
 
         // Set equal to the authoritative list carried by the update.

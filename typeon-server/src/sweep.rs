@@ -51,7 +51,7 @@ impl ServerCore {
         }
         self.resend_notifies();
         let mono = mono_ms();
-        // Every tick, not only every sweep. A peer that is not enrolled used to hold its slot for up to two sweeps
+        // Every tick, not only every sweep. A peer that is not enrolled holds its slot for up to two sweeps
         // (60 to 120 s).
         // ponytail: not in node mode, where strangers are served on purpose (Kad, circuit relay). There the connection
         // cap is still the one flood guard.

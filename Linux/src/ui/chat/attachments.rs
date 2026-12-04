@@ -10,9 +10,9 @@ impl ChatView {
     pub(super) fn build_attachment(self: &Rc<Self>, attachment: &Attachment) -> (gtk::Box, Rc<AttachmentState>) {
         // Only an actual voice message gets the inline player. A plain audio
         // FILE the user attached from their file manager has no duration, and
-        // rendering it as a player produced a bubble with no filename, no
+        // rendering it as a player would produce a bubble with no filename, no
         // size and an empty label — the recipient could not even tell what it
-        // was. The sender puts `duration_ms` in the FileOffer for real voice
+        // is. The sender puts `duration_ms` in the FileOffer for real voice
         // notes, so this still shows the player for one that has not been
         // downloaded yet.
         if attachment.sticker {
@@ -276,7 +276,7 @@ impl ChatView {
     }
 
         /// Starts a download from the core. `core::download_file` takes the global core mutex, which the poll thread can hold for
-        /// seconds. So the inline call used to freeze the whole window (and every voice player with it) whenever the poller was in
+        /// seconds. An inline call would freeze the whole window (and every voice player with it) whenever the poller was in
         /// the middle of a round. The work closure carries only Send data. The widget state is touched only in `then`, which
         /// `run_in_background` runs back on the GTK thread. `hide_on_start` (the generic card's "Download" button) is hidden only on
         /// a confirmed start. A failed start leaves the button visible, so there is still a way to retry.

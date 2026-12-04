@@ -40,7 +40,7 @@ class ChatAdapter(
         val realContactId: String = "",
         /** Profile photo of this contact or group (720p, 85% JPEG), or `null`. The initial badge is shown when it is `null`. */
         val avatarJpeg: ByteArray? = null,
-        /** The Groups tab was removed, and groups were merged into this list. When `true`, `contactId` is really a `group_id`, and a tap
+        /** Groups are listed in this list too. When `true`, `contactId` is really a `group_id`, and a tap
          *  must open `GroupChatActivity`. */
         val isGroup: Boolean = false,
         /** `true` when this person was added through a group (vouched for by the founder), not by an in-person QR. A warning mark is shown on

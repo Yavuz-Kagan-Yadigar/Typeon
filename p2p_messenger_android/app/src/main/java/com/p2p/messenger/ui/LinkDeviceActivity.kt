@@ -22,11 +22,11 @@ import com.p2p.messenger.util.QrBinaryCodec
 /**
  * Multi-device linking (section 1.5). The linking screen shown on the SECONDARY device. It shows this device's "add device QR"
  * (`buildDeviceLinkRequest`, fingerprint only; see the Rust packet.rs `DeviceLinkRequest` docs). The full public keys (ML-DSA-87 plus
- * ML-KEM-1024, about 4.2 KB in total) do not fit in one QR code. Scanning it used to fail every time with "Data too big". The screen
+ * ML-KEM-1024, about 4.2 KB in total) do not fit in one QR code. Scanning it would fail with "Data too big". The screen
  * waits for the primary device to scan it. After the scan, the real keys are learned through a mutual `IdentityExchange`, and a signed
  * `DeviceAdd` plus a full sync arrive. Linking is complete when `isSecondaryDevice()` is `true`.
  *
- * Before this screen, the device has already gone through the normal `createIdentity` and `startNetwork` (with a provisional identity).
+ * The device has already gone through the normal `createIdentity` and `startNetwork` before this screen (with a provisional identity).
  * The QR can only be produced once the network listen address (`getNodeAddress`) is ready. So it is retried at short intervals (the
  * same pattern as ContactsFragment).
  */

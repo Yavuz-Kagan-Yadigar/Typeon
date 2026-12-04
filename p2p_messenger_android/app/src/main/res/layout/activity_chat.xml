@@ -6,7 +6,7 @@
      and close. A continuously resizable drag-to-resize panel, as in the Linux desktop client
      (see Linux/src/ui/window.rs), gives no practical benefit on a phone, so the standard
      navigation drawer width is used (304dp, below). The FIRST child is the main screen content
-     (rootChatLayout below, unchanged). The SECOND child is the drawer content.
+     (rootChatLayout below). The SECOND child is the drawer content.
      layout_gravity="start" is required: it is the only way DrawerLayout recognises it as the
      left drawer. -->
 <androidx.drawerlayout.widget.DrawerLayout
@@ -41,9 +41,8 @@
         app:layout_constraintEnd_toEndOf="parent" />
 
         <!-- Shown until the handshake completes (see ChatActivity ensureHandshake and
-         hasActiveSession). Users reported that the first messages seemed lost right after a new
-         connection. Messages are no longer lost (see the Rust pending_envelopes), but this
-         banner at least shows clearly why there may be a delay. -->
+         hasActiveSession). Messages wait in the Rust pending_envelopes queue until then, and this
+         banner shows why there may be a delay. -->
     <LinearLayout
         android:id="@+id/layoutConnecting"
         android:layout_width="0dp"
@@ -165,13 +164,9 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-        <!-- There was a constant black strip below the bottom bar. The requested change was to
-         remove it, and to let the chat show through at the sides and below the bar and the
-         quote pill. Both come from the same cause: the list used to end ABOVE the input bar, so
-         the strip around and below the bar was the window background, not the chat's. That was
-         the black bar. Now the list extends to the bottom of the screen, and the bar and the
-         quote pill float on top of it (they are declared after the list in XML, so they are
-         drawn on top). clipToPadding=false: content slides behind the pills and rests above
+        <!-- The chat shows through at the sides and below the bottom bar and the quote pill. The list extends to
+         the bottom of the screen, and the bar and the quote pill float on top of it (they are
+         declared after the list in XML, so they are drawn on top). clipToPadding=false: content slides behind the pills and rests above
          them. The bottom padding is set at run time from the bar's real height (see
          ChatActivity syncRecyclerBottomInset). -->
     <androidx.recyclerview.widget.RecyclerView
@@ -253,8 +248,8 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-        <!-- The typing indicator. It was moved from the status text in the top bar to the point
-         where new messages will appear: just below the message list, like a peer bubble (see
+        <!-- The typing indicator, at the point where new messages will appear: just below the
+         message list, like a peer bubble (see
          ChatActivity peerIsTyping). imgTypingAvatar: group chat only, shows who is typing (GONE
          in 1:1). -->
     <LinearLayout
@@ -293,9 +288,9 @@
         <!-- The attach, camera and voice buttons, the text field and the send button are all inside
          one outer pill (see message_bar_pill.xml). Inside that pill, the button group is a pill
          with a thin frame only (see message_bar_inner_pill.xml: no fill, outline only). The
-         text field's own frame was removed, since the outer pill already wraps it. The buttons'
-         old solid circular backgrounds (round_icon_button_background) were removed: the group
-         now carries the frame, and the buttons have only a borderless ripple. -->
+         text field has no frame of its own, since the outer pill already wraps it. The buttons
+         have no solid circular background: the group carries the frame, and the buttons have
+         only a borderless ripple. -->
     <LinearLayout
         android:id="@+id/layoutMessageInput"
         android:layout_width="0dp"
@@ -308,15 +303,10 @@
         app:layout_constraintStart_toStartOf="@id/guideInputStart"
         app:layout_constraintEnd_toEndOf="@id/guideInputEnd">
 
-                <!-- Attach, camera and voice sit inside ONE thin frame and read as a group. Bug fix
-             (the pill's ends looked closer to the outer pill than its sides): these three
-             buttons were 38dp, and the send button below is 44dp. The row's total height
-             follows the tallest sibling, so this inner pill was centred with extra slack via
-             center_vertical, and the gap between the outer pill's top and bottom and the inner
-             pill was wider than the gap on the left side (6dp, from the parent LinearLayout
-             padding only). At the rounded end the difference was visible. Making all three
-             buttons 44dp with 10dp, the same as the send button, removes that slack: on all
-             four sides the gap now comes only from the outer layoutMessageInput 6dp padding. -->
+                <!-- Attach, camera and voice sit inside ONE thin frame and read as a group. All three
+             buttons are 44dp, the same as the send button below, so the row has no extra
+             slack and the inner pill is evenly spaced: on all four sides the gap comes only
+             from the outer layoutMessageInput 6dp padding. -->
         <LinearLayout
             android:id="@+id/rowInputActions"
             android:layout_width="wrap_content"
@@ -398,7 +388,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content">
 
-                        <!-- The send icon is now the app's own cloud and rain logo, as a mask.
+                        <!-- The send icon is the app's own cloud and rain logo, as a mask.
                  ic_send_cloud is a single-colour silhouette, and its real colour comes from the
                  tint here (see the note in that file). It uses an ImageButton rather than a
                  text Button: a Button's drawable is positioned together with the text
@@ -531,7 +521,7 @@
 
         <!-- See the DrawerLayout note at the top of the file. Drawer content: the same instance of
          the existing ChatsFragment (it shares code with the tab in MainActivity, so the chat
-         list was not rewritten). A FragmentContainerView declared with android:name creates the
+         list code is not duplicated). A FragmentContainerView declared with android:name creates the
          fragment itself while the layout is inflated, so no separate FragmentTransaction is
          needed. Width: the standard Material navigation drawer width (304dp). It is fixed for
          the reason in the file-level note, not changed by dragging. android:fitsSystemWindows

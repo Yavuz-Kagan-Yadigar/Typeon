@@ -31,8 +31,7 @@ import org.json.JSONObject
  * With node mode off, the "last message" field stays empty for contacts, because no message history is
  * stored then. The same limit applies to groups (see `archive_group_message`).
  *
- * Groups used to have their own tab. That tab was removed, and group listing and creation moved here
- * (see `btnCreateGroup`, the logic of the former GroupsFragment).
+ * Groups are listed and created here (see `btnCreateGroup`).
  */
 class ChatsFragment : Fragment() {
 
@@ -68,7 +67,7 @@ class ChatsFragment : Fragment() {
      * and the left drawer of ChatActivity / GroupChatActivity (see the DrawerLayout in activity_chat.xml).
      * Inside the drawer, tapping a chat starts a NEW ChatActivity / GroupChatActivity (see `openGroupChat` and the
      * DM branch below). The host (see ChatActivity.setupChatListDrawer) sets this callback to `{ finish() }`, so
-     * the open chat is not stacked under another one. The MainActivity tab does not set it, so its behaviour is unchanged.
+     * the open chat is not stacked under another one. The MainActivity tab does not set it.
      */
     var onChatOpenedFromDrawer: (() -> Unit)? = null
 
@@ -85,11 +84,10 @@ class ChatsFragment : Fragment() {
         com.p2p.messenger.util.coreErrorText(requireContext(), result)
     private val refreshHandler = Handler(Looper.getMainLooper())
     /**
-     * The list is NOT fully rebuilt every 5 seconds. Each round used to re-read every contact and group, the last
-     * message previews and the attachments. That was O(chats x attachments) work under the core lock, every 5 seconds
-     * (see the `refreshList` note).
+     * The list is NOT fully rebuilt on a timer. A full rebuild re-reads every contact and group, the last
+     * message previews and the attachments: O(chats x attachments) work under the core lock (see the `refreshList` note).
      *
-     * The list is now refreshed by EVENTS: on return to the screen and when the service reports an event
+     * The list is refreshed by EVENTS: on return to the screen and when the service reports an event
      * (message, read state, pairing, group update, ...).
      */
     /** A refresh is queued (`Handler.hasCallbacks` is API 29, minSdk is 26). */
@@ -346,7 +344,7 @@ class ChatsFragment : Fragment() {
             .show()
     }
 
-    /** Same as the former GroupsFragment.showCreateGroupDialog, moved here. */
+    /** The group creation dialog. */
     private fun showCreateGroupDialog() {
         val input = EditText(requireContext())
         input.hint = getString(R.string.lbl_new_group_name_hint)
@@ -617,8 +615,7 @@ class ChatsFragment : Fragment() {
                 else obj.optString("active_device_fingerprint")
             ContactRow(
                 contactId = obj.optString("contact_id"),
-                // The fallback is the same in both tabs (it used to be a different text here, and "Unknown" in the
-                // contacts tab).
+                // The fallback is the same in both tabs.
                 displayName = obj.optString("display_name", ctx.getString(R.string.lbl_unknown)),
                 identityId = obj.optString("identity_id"),
                 activeDeviceFingerprint = fingerprint,

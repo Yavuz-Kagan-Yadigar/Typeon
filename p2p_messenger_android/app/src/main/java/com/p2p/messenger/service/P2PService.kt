@@ -51,7 +51,7 @@ class P2PService : Service() {
          * (`busy` from `P2PLib.ownConnectionStatus`: a connected peer, an unconfirmed packet, a running download, a queued envelope, server work).
          * If none of them holds, the only thing to do is accept an incoming connection, which does not need a wake-up every second.
          *
-         * The main gain is in the NUMBER of wake-ups: with the screen off and nothing happening, about 2,900 a day instead of about 86,400.
+         * The main gain is in the NUMBER of wake-ups: with the screen off and nothing happening, that is about 2,900 a day.
          */
         /** Screen on, but no chat screen is listening. */
         private const val POLL_INTERVAL_SCREEN_ON_MS = 2000L
@@ -111,8 +111,8 @@ class P2PService : Service() {
         fun removeMessageListener(listener: (String) -> Unit) {
             listeners.remove(listener)
             // The screen may have gone off while this listener was still
-            // registered; without this, power save stayed off until the next
-            // screen event.
+            // registered, so power save is re-checked here, not only on the
+            // next screen event.
             listenerRemoved?.invoke()
         }
 
@@ -172,7 +172,7 @@ class P2PService : Service() {
          * GroupChatActivity set and clear it in onResume and onPause. If a message belongs to that conversation, NO notification is shown (it is already visible
          * live). For any other conversation, or when no chat is open, a notification is shown.
          *
-         * `maybeNotify` now reads this from the background `HandlerThread` of `pollRunnable` (see those fields' docs), while writes come from the Activities' main thread.
+         * `maybeNotify` reads this from the background `HandlerThread` of `pollRunnable` (see those fields' docs), while writes come from the Activities' main thread.
          * Without `@Volatile`, a value written on one thread may never become visible to the other (CPU caches and compiler reordering), so a notification that should be
          * suppressed could keep showing briefly. `@Volatile` guarantees that every read sees the latest written value.
          */
@@ -254,10 +254,10 @@ class P2PService : Service() {
     @Volatile private var dozeAlarmSet = false
 
     /**
-     * A fix for Android 14 and later, measured on a real device.
+     * Android 14 and later.
      *
-     * Android 14+ stops a `dataSync` foreground service for 'app idle' reasons. Logcat showed it: while a 14 MB file was uploading to the server, the service died,
-     * the upload stopped silently with no error, and `pollNetwork` was never called again. The file looked sent to the user, but it had never reached the server.
+     * Android 14+ stops a `dataSync` foreground service for 'app idle' reasons. Example from logcat: while a 14 MB file uploads to the server, the service dies,
+     * the upload stops silently with no error, and `pollNetwork` is never called again. The file would look sent to the user, but never reach the server.
      *
      * The partial wake lock keeps the CPU awake while a transfer runs. It is NOT enough on its own: the battery optimisation exemption is also needed (see
      * `SettingsFragment`, which asks the user for it; that is the user's choice, not automatic).
@@ -275,7 +275,7 @@ class P2PService : Service() {
     // GroupChatActivity `messageListener`), and `maybeNotify` only uses `NotificationManager` and a simple `var` read, so both may be called from any thread.
     private val pollThread = HandlerThread("P2PPollThread").apply { start() }
     private var handler: Handler = Handler(pollThread.looper)
-    /** `pollRunnable` used to run at a fixed 1 s, forever. A JNI call every second in the background (Rust poll turn: swarm scan, `reconnect_sweep`,
+    /** `pollRunnable` runs on a 1 s base. A JNI call every second in the background (Rust poll turn: swarm scan, `reconnect_sweep`,
      *  `retry_unconfirmed_messages`, etc.), even when no chat screen was ever opened, is the main cost in modern power models, because the number of wake-ups
      *  weighs more than the cost of any single one. To reduce it without losing or delaying messages: while ANY screen is listening (`listeners` is non-empty,
      *  the user is interacting with the app right now) the speed never changes (`POLL_INTERVAL_ACTIVE_MS`). In the background, after several consecutive turns
@@ -312,7 +312,7 @@ class P2PService : Service() {
                         consecutiveEmptyPolls++
                     }
                     // One guard per event: the batch is already drained from
-                    // the core, so an exception used to lose every event
+                    // the core, so an exception would lose every event
                     // after it (notification, read sync, remote wipe).
                     for (msg in messages) {
                         if (msg.isEmpty()) continue
@@ -349,8 +349,8 @@ class P2PService : Service() {
                     } else {
                         acquireWakeLock()
                         cancelDozeWakeup()
-                                                // In awake mode the wait happens in Rust: incoming bytes or an outgoing message end the wait at once (each direction used to wait
-                                                // for a ~1 s poll turn). The same runnable is removed first, so it is not queued twice.
+                                                // In awake mode the wait happens in Rust: incoming bytes or an outgoing message end the wait at once.
+                                                // The same runnable is removed first, so it is not queued twice.
                         pendingWaitMs = nextPollDelayMs()
                         handler.removeCallbacks(this)
                         handler.post(this)
@@ -462,7 +462,7 @@ class P2PService : Service() {
         }
     }
 
-    /** See Rust `set_power_save`: the liveness check of quiet connections runs every 60 s instead of 20 s, so the radio can sleep longer. */
+    /** See Rust `set_power_save`: the liveness check of quiet connections runs every 60 s, so the radio can sleep longer. */
     private fun applyPowerSave() {
         // Off the caller's thread: the JNI call takes the core lock and the
         // callers are the main thread (screen receiver, every chat onPause).
@@ -523,8 +523,8 @@ class P2PService : Service() {
     }
 
     private fun cancelDozeWakeup() {
-        // Runs every awake turn: without the flag that was two binder calls
-        // per turn for an alarm that is almost never set.
+        // Runs every awake turn: the flag skips two binder calls per turn
+        // when no alarm is set.
         if (!dozeAlarmSet) return
         dozeAlarmSet = false
         try {
@@ -592,9 +592,8 @@ class P2PService : Service() {
                 val readAt = obj.optLong("read_at")
                 if (conv.isNotEmpty() && readAt > 0L) {
                     ReadStatePrefs.markReadAt(applicationContext, conv, readAt)
-                                        // The conversation was marked read, but the notification stayed in the status bar. Example: you read the chat on the desktop (or on
-                                        // the other phone), and this device still shows the notification for the same message. The chat list was already right; only the
-                                        // notification stayed behind.
+                                        // Clears the notifications of a conversation that was read on another device. Example: you read the chat on the desktop (or on
+                                        // the other phone), and this device still shows the notification for the same message.
                                         // Compared with `read_at`: a late sync must not remove the notification of a message that arrived after it.
                     NotificationHelper.clearIfReadUpTo(applicationContext, conv, readAt)
                 }
@@ -642,7 +641,7 @@ class P2PService : Service() {
                 val peer = obj.optString("peer")
                 if (peer.isNotEmpty()) NotificationHelper.clearIfShowing(applicationContext, peer, obj.optString("message_id"))
             }
-                        // A device-alert notification is also posted now (see `NotificationHelper.showDeviceAlertNotification`), not only the in-app dialog. The dialog opens
+                        // A device-alert notification is also posted (see `NotificationHelper.showDeviceAlertNotification`), not only the in-app dialog. The dialog opens
                         // only when the main screen is in the foreground. This keeps the alert visible when the app is in the background or on another screen.
             "device_alert" -> {
                 NotificationHelper.showDeviceAlertNotification(
@@ -754,10 +753,9 @@ class P2PService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                // The persistent notification of this foreground service used `ic_launcher_foreground`, a FULL-COLOUR adaptive-icon layer rather than a valid
-                // notification silhouette, so the status bar showed the Android logo instead of Typeon. The same error was already fixed for message notifications
-                // (see NotificationHelper.kt) by switching to `ic_notification`, but THIS call site was missed. It is the most visible notification, since it shows
-                // whenever the app runs.
+                // The persistent notification uses `ic_notification`, a single-colour silhouette. A full-colour adaptive-icon layer
+                // (`ic_launcher_foreground`) would show the Android logo in the status bar instead of Typeon (see NotificationHelper.kt).
+                // It is the most visible notification, since it shows whenever the app runs.
         val notification = foregroundNotification(
             if (recordingActive) getString(R.string.notif_fg_recording) else fgStatusText ?: getString(R.string.notif_fg_text)
         )
@@ -810,15 +808,14 @@ class P2PService : Service() {
                     // Safety net: if the system restarts this service on its own, separately from MainActivity (the process was killed and brought back with START_STICKY),
                     // initDatabase and the secret key load may not have run yet. These calls are idempotent: calling initDatabase again returns at once (P2PLib.initDatabase checks databaseOpen)
                     // and loadIfPresent writes the same values over keys already loaded.
-                    // Measured as an ANR on a device (see /data/anr). All six calls below are heavy JNI and SQLite work, and ALL ran on the main thread. The captured stack
-                    // showed the main thread inside `SkippedKeyManager.ensureLoaded` → JNI → `fsync()` in uninterruptible disk wait (`state=D`), which gave an
-                    // 'Input dispatching timed out' ANR.
+                    // All six calls below are heavy JNI and SQLite work, so they run on the poll thread. On the main thread, a `fsync()` in
+                    // `SkippedKeyManager.ensureLoaded` (uninterruptible disk wait) caused an 'Input dispatching timed out' ANR.
                     //
                     // The trigger is frequent: `MainActivity.onResume` calls `startNetworkService()` on every return, and when the process is killed by the OS and brought
                     // back with START_STICKY, this block runs again.
                     //
                     // `handler` is already bound to a separate `HandlerThread` (pollThread) and runs SEQUENTIALLY. Posting init to it and then posting `pollRunnable` right
-                    // after guarantees that polling does not run before init. `startForeground` stayed on the main thread, since Android waits for it there within 5 s.
+                    // after guarantees that polling does not run before init. `startForeground` stays on the main thread, since Android waits for it there within 5 s.
             handler.post { initAndStart() }
             listenerRemoved = { applyPowerSave() }
             wakePollNow = {
@@ -949,12 +946,12 @@ class P2PService : Service() {
      * See the `wakeLock` field note.
      *
      * One lock object for the service's lifetime, and both functions are `synchronized`: they run on the poll thread and on the main thread (screen receiver,
-     * onStartCommand). Creating a new lock per call let a race or an overwrite drop a held lock that nothing ever released again (on a device: three
-     * 'Typeon:network' locks held at once, one for 1h42m, the CPU never slept, about 180 mA all night with the screen off).
+     * onStartCommand). Creating a new lock per call could let a race or an overwrite drop a held lock that nothing ever released again,
+     * which keeps the CPU awake.
      *
-     * No UNBOUNDED LOCK: when the core reported busy (a running download, a fresh pairing, a queued envelope), the lock used to be held indefinitely. If the other side
-     * hung, the download never finished and the lock never ended (a partial wake lock that keeps the device from sleeping). Now it is held for at most
-     * WAKE_LOCK_MAX_MS: when the lock fills its window it ends by itself, and the poll loop acquires it again on the next turn.
+     * No UNBOUNDED LOCK: when the core reports busy (a running download, a fresh pairing, a queued envelope), the lock is held for at most
+     * WAKE_LOCK_MAX_MS. An unbounded lock would keep the device awake if the other side hung. When the lock fills its window it ends by itself,
+     * and the poll loop acquires it again on the next turn.
      */
     @Synchronized
     private fun acquireWakeLock(timeoutMs: Long = 0L) {
@@ -962,7 +959,7 @@ class P2PService : Service() {
             val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "Typeon:network")
                 .also { it.setReferenceCounted(false); wakeLock = it }
-                        // 0 used to mean 'unbounded': the cap applies to it now.
+                        // 0 means the default cap, WAKE_LOCK_MAX_MS.
             val wanted = if (timeoutMs > 0L) timeoutMs else WAKE_LOCK_MAX_MS
             if (lock.isHeld) {
                                 // A longer lock wins. A shorter request does not shorten a held lock or reduce its expiry.
@@ -989,8 +986,8 @@ class P2PService : Service() {
 
     /**
      * This follows ANY default-network change (Wi-Fi to cellular, or the network disappearing and coming
-     * back), and tells the Rust side (see `P2PLib.notifyNetworkChanged` and session.rs `reconnect_all_known_now`). Every libp2p connection set up over the OLD
-     * network is now an invalid socket on the new interface (the local IP changed). Instead of waiting for the periodic scan (up to 15 s) or a ping (up to about
+     * back), and tells the Rust side (see `P2PLib.notifyNetworkChanged` and session.rs `reconnect_all_known_now`). Every libp2p connection set up over the
+     * previous network is an invalid socket on the new interface (the local IP changed). Instead of waiting for the periodic scan (up to 15 s) or a ping (up to about
      * 30 s, interval plus timeout) to notice, a full reconnect turn is triggered at once.
      * `onCapabilitiesChanged` is deliberately NOT listened to: it fires much more often (for example when signal strength metadata changes), and a full reconnect
      * turn each time would waste battery. `onAvailable` and `onLost` (when the default network changes or disappears completely) are reliable enough and a rarer signal.
@@ -1025,8 +1022,8 @@ class P2PService : Service() {
         }
     }
 
-    /** Network change events are queued on ONE thread. Each event used to start its own thread, and all of them waited on the core lock, so they piled up
-     *  when the device flipped between WiFi and cellular. */
+    /** Network change events are queued on ONE thread. They all wait on the core lock, so separate threads would pile up
+     *  when the device flips between WiFi and cellular. */
     private val networkChangeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /** If a turn is already queued, another is not added: Android reports one network change through several callbacks, and one turn is enough to reconnect all peers. */

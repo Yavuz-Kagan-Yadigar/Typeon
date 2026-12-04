@@ -256,8 +256,7 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_notifyNetworkChan
 }
 
 /// Really stops the server. Ends `run_until` and empties `CONTROL`. The next `startServer` does a CLEAN setup, so changes
-/// to node mode, the blob directory or the disk budget finally take effect. Before this, `startServer` was a no-op while a
-/// core was running, so none of those changes applied without killing the process.
+/// to node mode, the blob directory or the disk budget take effect. `startServer` restarts the core, so these changes apply without killing the process.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_stopServer<'local>(
     mut env: JNIEnv<'local>,
@@ -511,8 +510,8 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_diskUsage<'local>
             return out(&mut env, "0".to_string());
         };
         let dir = control.data_dir.clone();
-        // This used to assume `data_dir/blobs`. But `startServer` can point the blob directory at an external volume. When
-        // the user chose an SD card, blobs were NOT counted at all, and the UI showed almost zero usage.
+        // Do not assume `data_dir/blobs`: `startServer` can point the blob directory at an external volume. Usage must
+        // count the blobs there too, or the UI shows almost zero usage when the user chose an SD card.
         let blobs = control.blob_dir.clone();
         drop(guard);
         // Whole trees (Tor state, WAL and so on). The blob directory is counted once, even when it sits inside the data dir.

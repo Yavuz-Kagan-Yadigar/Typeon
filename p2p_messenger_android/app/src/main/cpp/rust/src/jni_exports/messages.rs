@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Multi-device (1.7.1): when a chat is read, tell the sibling devices it was read. For 1:1, `peerDeviceFingerprint` is set and `groupId` is empty;
+/// Multi-device: when a chat is read, tell the sibling devices it was read. For 1:1, `peerDeviceFingerprint` is set and `groupId` is empty;
 /// for a group it is the reverse. Fire-and-forget.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_syncReadState<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>, read_at_ms: jlong) {

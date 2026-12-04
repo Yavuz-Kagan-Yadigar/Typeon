@@ -12,7 +12,7 @@ install, so this file is the shared copy for opencode, and for Claude on Windows
 - `Linux/` — GTK4 + libadwaita desktop client (`typeon-linux`). **The same crate builds the Windows client**: platform code sits behind `#[cfg(windows)]` / `#[cfg(unix)]`, plus `src/*_win.rs` and `src/win.rs`.
 - `tools/` — `bump-version.sh` (version bump in every manifest and lock file), `sign-update.sh` (owner's offline update signing; the owner runs it).
 - `dist/` — release artifacts + `SHA256SUMS` (ignored by git).
-- Current release: **8.0.0** (client, server app, Linux, Windows; tag `v8.0.0`). `main` carries later unreleased work. Per-area detail: `HANDOFF.md` (rules, file map), `TECHNICAL_HANDOFF.md` (algorithms), `SECURITY.md`, `Description.md` (protocol spec).
+- Current release: **9.0.0** (client, server app, Linux, Windows; tag `v9.0.0`). `main` carries later unreleased work. Per-area detail: `HANDOFF.md` (rules, file map), `TECHNICAL_HANDOFF.md` (algorithms), `SECURITY.md`, `Description.md` (protocol spec).
 
 ## Owner rules
 - Desktop clients (Linux, Windows) are **secondary devices only**: they link to the phone by QR. Never add account creation, pairing authority or device-authority roles to them. Unreachable desktops would break the other devices.
@@ -31,7 +31,7 @@ install, so this file is the shared copy for opencode, and for Claude on Windows
 Toolchain (no sudo):
 - `rustup target add x86_64-pc-windows-gnullvm`
 - llvm-mingw (UCRT) unpacked as `~/tools/llvm-mingw-<date>-ucrt-ubuntu-22.04-x86_64`
-- MSYS2 **CLANG64** sysroot: `python3 -I Linux/packaging/windows/fetch-sysroot.py` → `~/tools/msys2-clang64` (MSYS2 no longer ships gtk4 for MINGW64). It installs the pinned set from `Linux/packaging/windows/sysroot.lock`; refresh it with `TYPEON_MSYS2_KEYRING=<msys2.kbx> python3 -I Linux/packaging/windows/fetch-sysroot.py --update-lock`, then commit the lock.
+- MSYS2 **CLANG64** sysroot: `python3 -I Linux/packaging/windows/fetch-sysroot.py` → `~/tools/msys2-clang64` (MSYS2 has no gtk4 for MINGW64). It installs the pinned set from `Linux/packaging/windows/sysroot.lock`; refresh it with `TYPEON_MSYS2_KEYRING=<msys2.kbx> python3 -I Linux/packaging/windows/fetch-sysroot.py --update-lock`, then commit the lock.
 
 Build: `Linux/packaging/windows/build.sh [--release]`. Portable zip: `Linux/packaging/windows/package.sh` → `Linux/target/typeon-windows-<ver>.zip` (exe + DLLs, GStreamer plugins, schemas, icons, ffmpeg.exe).
 

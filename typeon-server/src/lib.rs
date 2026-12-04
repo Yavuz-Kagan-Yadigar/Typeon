@@ -76,8 +76,7 @@ const TOR_LIBP2P_PORT: u16 = 42612;
 
 /// Sweep intervals.
 const SWEEP_INTERVAL_MS: u64 = 60_000;
-/// A `Notify` (or inline `Push`) that drew no `Fetch` is sent again after this long. Before, it was sent once.
-/// Mail lost on a sleeping phone then waited for the client's own safety poll, which had to run every 30 s
+/// A `Notify` (or inline `Push`) that drew no `Fetch` is sent again after this long./// Mail lost on a sleeping phone then waited for the client's own safety poll, which had to run every 30 s
 /// and kept the LTE radio on.
 const NOTIFY_RESEND_MS: u64 = 20_000;
 
@@ -101,7 +100,7 @@ const MAIL_BOX_SHARE: u64 = 8;
 /// What one box may take per `DEPOSIT_WINDOW_MS`, acknowledged or not, from all (anonymous) depositors together.
 const DEPOSIT_BYTES_PER_BOX_WINDOW: u64 = 16 * 1024 * 1024;
 /// Deposits (repeats included) one box takes per `DEPOSIT_WINDOW_MS`. A real conversation stays far below it; a client
-/// stuck re-depositing (the old one-a-second handshake storm) hits it within the window.
+/// stuck re-depositing (a one-a-second handshake storm) hits it within the window.
 const DEPOSITS_PER_BOX_WINDOW: u32 = 1_200;
 const DEPOSIT_WINDOW_MS: u64 = 60 * 60 * 1000;
 /// One anonymous connection (PeerId) takes at most this share of a box's window, so one holder of a shared deposit

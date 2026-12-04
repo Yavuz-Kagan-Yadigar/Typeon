@@ -53,7 +53,7 @@
             android:layout_marginTop="8dp"/>
     </LinearLayout>
 
-        <!-- The Groups tab was removed and group creation moved here, into the normal chats tab. -->
+        <!-- Group creation lives in the normal chats tab. -->
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/btnCreateGroup"
         android:layout_width="wrap_content"

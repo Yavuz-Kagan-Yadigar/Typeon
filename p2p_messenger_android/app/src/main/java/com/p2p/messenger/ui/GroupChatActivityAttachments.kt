@@ -400,7 +400,7 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
     }
 }
 
-/** Same pattern as ChatActivity.onAttachmentLongClicked. This screen never wired it before, so a long press on a group attachment did nothing. */
+/** Same pattern as ChatActivity.onAttachmentLongClicked. */
 internal fun GroupChatActivity.onGroupAttachmentLongClicked(item: SimpleChatAdapter.Item, bubble: android.view.View) {
     val attachment = item.attachment ?: return
     val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
@@ -507,7 +507,7 @@ internal fun GroupChatActivity.saveToPublicDownloads(source: File, displayName: 
                 put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/P2P")
             }
             // Pending until the copy is complete, and removed when it
-            // fails: a half file used to stay in Download/P2P.
+            // fails, so no half file stays in Download/P2P.
             values.put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
             val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: return false

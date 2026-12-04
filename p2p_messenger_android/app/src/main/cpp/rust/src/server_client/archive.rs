@@ -397,9 +397,7 @@ impl P2PCore {
             sent_at_ms: sent_at_ms.min(current_time_ms()),
             plaintext,
         };
-        // This column used to store the message body as PLAINTEXT. Every body in the `messages` table is encrypted with
-        // `history_key`, so the at-rest encryption was bypassed for exactly this table. The queue normally drains quickly,
-        // but after `remove_server` (no connected history server left) the rows stayed on disk as plaintext indefinitely.
+        // The body is encrypted with `history_key`, like every body in the `messages` table.
         // If `seal_local_blob` is not available (the key is not loaded yet), the row is not written at all. The copy in
         // memory is still sent in this turn.
         if let Some(conn) = &self.db {
@@ -785,7 +783,7 @@ impl P2PCore {
                 Err(e) => warn!("Could not write server archive row: {}", e),
             }
         }
-        // The user fetched rows back. From the oldest one written on, they are no longer "cleared".
+        // Rows fetched back: from the oldest one written on, they are no longer "cleared".
         if let (Some(_), Some(o)) = (window, oldest_written) {
             self.lower_history_floor(conv_key, o);
         }
@@ -795,9 +793,8 @@ impl P2PCore {
             // present here. Android's `applyOlderHistory` returned at once if `messages` was missing. (b) The address field was
             // written as `conversation`, but routing looks at `peer` (1:1) and `group_id` (group). Android's `isForThisPeer` filter
             // and Linux's `event_belongs_here` both dropped this event SILENTLY. The result: history restored from the server was
-            // written to the DB, but did not appear in the open chat. For the user, history simply was not coming back from the server.
             //
-            // Now the bulk-change event `history_backfilled` (both clients know it, meaning "refresh the screen") is published with
+            // The bulk-change event `history_backfilled` (both clients know it, meaning "refresh the screen") is published with
             // the correct address field. For 1:1, the server archive is keyed by identity while the local chat key is per device, so
             // the same translation as the `merge` path is applied.
             let mut event = serde_json::json!({

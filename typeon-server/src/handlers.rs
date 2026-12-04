@@ -50,8 +50,8 @@ impl ServerCore {
         rand::rngs::OsRng.fill_bytes(&mut challenge);
         // Only an ACTIVE enrollment counts as registered.
         //
-        // This used to be `.is_some()`, and that locked a revoked device out for good. The client saw
-        // `Welcome.enrolled = true`, skipped the `Enroll` step, and every request then returned `Revoked` from
+        // An `enrolled` check on the `Welcome` alone would lock a revoked device out for good. The client sees
+        // `Welcome.enrolled = true`, skips the `Enroll` step, and every request then returns `Revoked` from
         // `authenticate` (state == Revoked). The user saw "The operator revoked the enrollment" on a freshly added
         // device, and it never recovered. The revoke key also blocks re-enrollment (see `Store::revoke_enrollment`):
         // the client goes to `Enroll` and gets `Revoked` until the operator lifts the block.
@@ -528,7 +528,7 @@ impl ServerCore {
                 if !self.take_anon_budget(mono) {
                     return ServerResponse::Err(ServerErrorCode::RateLimited);
                 }
-                // Per box, repeats included: a client stuck re-depositing the same envelope (the old handshake storm,
+                // Per box, repeats included: a client stuck re-depositing the same envelope (a handshake storm,
                 // about one a second) is stopped here, whatever PeerId it comes from.
                 // This connection's own share comes first, so one sender cannot use up the box for the others.
                 let row_bytes = store::mail_row_bytes(&mailbox, &sealed);

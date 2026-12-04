@@ -216,24 +216,20 @@ impl P2PCore {
         (read, unopened)
     }
 
-    /// Pending Edit / Delete / GroupUpdate messages and other outgoing control packets used to live ONLY in memory (`awaiting_confirmation`).
-    /// A full process kill (the OS killing the app, not just being backgrounded) lost them. They are now written to the existing encrypted
-    /// SQLite DB, instead of a separate temp file with its own format and cleanup logic. Ratchet state lives in the same DB too.
+    /// Pending Edit / Delete / GroupUpdate messages and other outgoing control packets are written to the existing encrypted
+    /// SQLite DB, so a full process kill (the OS killing the app, not just being backgrounded) does not lose them. Ratchet state lives in the same DB too.
     /// Only entries with `regen_content` set (see that field's docs) are written here.
     ///
-    /// Note: `Text` and `HistorySyncRequest` used to be excluded. `Text` is now in `regen_content`, so it is protected against process death too.
-    /// Multi-device control messages (SiblingEcho / DeviceSync / DeviceAddNotice, and others) are also written here now. Before, a restart
-    /// silently deleted the entire pending sibling sync queue.
-    /// `original_sent_at`: the moment the message FIRST entered the queue, not `current_time_ms()`. This function used to stamp
-    /// `current_time_ms()` on every write, but the column is read back by `load_pending_durable_retries_from_db` as `original_sent_at`.
-    /// So the `TEXT_RETRY_GIVE_UP_MS` window (7 days) was reset on every app start and every `regen` refresh (every 25 minutes). The result:
-    /// a message to a peer that no longer existed was retried forever, and the user was never told "not delivered". Now the real start time is
-    /// carried along, so the 7-day ceiling actually applies.
+    /// Note: `Text` is in `regen_content`, so it is protected against process death too.
+    /// Multi-device control messages (SiblingEcho / DeviceSync / DeviceAddNotice, and others) are also written here, so a restart keeps the pending sibling sync queue.
+    /// `original_sent_at`: the moment the message FIRST entered the queue, not `current_time_ms()`. The column is read back by
+    /// `load_pending_durable_retries_from_db` as `original_sent_at`, so the `TEXT_RETRY_GIVE_UP_MS` window (7 days) counts from the first queueing,
+    /// across app starts and `regen` refreshes. A message to a peer that no longer exists is given up after that window, and the user is told "not delivered".
     /// `sent`: the envelope already published and the chain stamp it was encrypted under. A restart then offers the same bytes again
     /// instead of re-encrypting and re-signing every row (see `load_pending_durable_retries_from_db`).
     pub(crate) fn persist_durable_retry(&self, message_id: &str, peer_device_fingerprint: &str, content: &MessageContent, original_sent_at: u64, sent: Option<(&NetworkEnvelope, &str)>) {
         let conn = match &self.db { Some(c) => c, None => return };
-        // Sealed like `server_archive_queue`. It used to be plain CBOR, so every sent message sat readable on disk until acked.
+        // Sealed like `server_archive_queue`: the row is ciphertext on disk.
         let content_cbor = match ciborium_bytes(content).map(|b| self.seal_local_blob(&b)) {
             Ok(Some(b)) => b,
             Ok(None) => { error!("Persistent retry record could not be serialized: no encryption key"); return; }
@@ -245,7 +241,7 @@ impl P2PCore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![message_id, peer_device_fingerprint, content_cbor, original_sent_at as i64, group_row_id(content), sent_cbor],
         ) {
-            // The memory copy still retries. Only a process death loses it now.
+            // The memory copy still retries. Only a process death loses it.
             error!("Persistent retry record could not be written ({}): {}", message_id, e);
         }
     }
@@ -276,7 +272,7 @@ impl P2PCore {
     }
 
     /// Our 1:1 messages whose retry was dropped without an Ack. A row left `pending` showed the clock icon forever, with no event.
-    /// It is now set to `error`, and the screen is told. `sent` and `error` rows stay.
+    /// It is set to `error`, and the screen is told. `sent` and `error` rows stay.
     pub(crate) fn fail_orphaned_sends(&mut self, message_ids: &[String]) {
         for id in message_ids {
             let Some(conn) = &self.db else { return };
@@ -297,7 +293,7 @@ impl P2PCore {
     /// Several rows per member is normal. They are kept in ORDER by the `id` column.
     pub(crate) fn persist_pending_group_message(&self, group_id: &str, member_identity_id: &str, content: &MessageContent) {
         let conn = match &self.db { Some(c) => c, None => return };
-        // Sealed like `server_archive_queue`. It used to be plain CBOR, so every sent message sat readable on disk until acked.
+        // Sealed like `server_archive_queue`: the row is ciphertext on disk.
         let content_cbor = match ciborium_bytes(content).map(|b| self.seal_local_blob(&b)) {
             Ok(Some(b)) => b,
             Ok(None) => { error!("Persistent group message queue record could not be serialized: no encryption key"); return; }
@@ -347,7 +343,7 @@ impl P2PCore {
     }
 
     /// Called at app start, at the same point as `load_pending_durable_retries_from_db`. It restores every queued group message still on disk into
-    /// the in-memory `pending_group_messages`, in ORDER (`id ASC`). The queue no longer disappears on process death.
+    /// the in-memory `pending_group_messages`, in ORDER (`id ASC`). The queue survives process death.
     pub(crate) fn load_pending_group_messages_from_db(&mut self) {
         // Rows are sealed with this key. Without it they failed to parse as CBOR and were deleted: the whole queue, silently.
         if self.skipped_key_encryption_key.is_none() {
@@ -512,8 +508,8 @@ impl P2PCore {
         }
         info!("Restoring {} entries from persistent retry queue", loaded.len());
         for (message_id, peer_fp, content_cbor, created_at, sent_cbor) in loaded {
-            // CRITICAL (delivery guarantee): the row is NOT deleted here. `remove_durable_retry` used to be called BEFORE the resend ("a fresh send
-            // will replace it anyway"). But if `send_message_content_inner` returns `Err` ("No ratchet session", "Missing own keys", "No identity",
+            // CRITICAL (delivery guarantee): the row is NOT deleted here, and not before the resend either ("a fresh send
+            // will replace it anyway"). If `send_message_content_inner` returns `Err` ("No ratchet session", "Missing own keys", "No identity",
             // all quite likely right after launch), the replacement never happens. Neither the disk row nor the in-memory `awaiting_confirmation` entry
             // remained, and the message was lost PERMANENTLY. The error log said "the normal retry loop will take over", but there was nothing left
             // for it to take over. Preventing exactly this scenario is why the table exists.

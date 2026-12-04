@@ -198,7 +198,7 @@ class StorageActivity : AppCompatActivity() {
         selected.clear()
         refreshDeleteButton()
         txtAttachmentsTitle.text = chat.name
-        // Direct per-chat mode: the list was never shown, so back leaves the screen.
+        // Direct per-chat mode: the list is not shown, so back leaves the screen.
         backToChats.isEnabled = layoutChats.visibility == View.VISIBLE
         layoutChats.visibility = View.GONE
         layoutAttachments.visibility = View.VISIBLE

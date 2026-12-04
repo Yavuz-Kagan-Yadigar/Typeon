@@ -49,9 +49,9 @@ class MergedBubbleDecoration(
 
     // --- Zero allocation on the draw path ---
     //
-    // `onDraw` runs on every frame during scrolling. An earlier version allocated a new `mutableListOf<RectF>()` per group, a new
-    // `RectF` per member, and another list with `map { it.width() }`. At 60 fps that is hundreds of short-lived objects a second,
-    // and the garbage collector causes stutter while scrolling. Intermediate data now lives in arrays that are reused. As long as
+    // `onDraw` runs on every frame during scrolling. Allocating a new `mutableListOf<RectF>()` per group, a new `RectF` per member,
+    // or another list with `map { it.width() }` would mean hundreds of short-lived objects a second at 60 fps, and the garbage
+    // collector causes stutter while scrolling. Intermediate data lives in arrays that are reused. As long as
     // the arrays do not grow, nothing is allocated.
     private var tops = FloatArray(16)
     private var bottoms = FloatArray(16)
@@ -80,11 +80,10 @@ class MergedBubbleDecoration(
         ensureShaders(parent.height, mineColor, theirsColor)
 
         var index = 0
-        // Known failure case: some bubbles had no background drawn. The old skip condition was
-        // `adapter.isGroupStart(position)`. The inner loop cuts a group when it sees a vertical gap between two consecutive bubbles
-        // (the side column, such as the reaction or seen line, is taller than the bubble). The member that was cut off was NOT a
-        // group start (the adapter counts it as grouped with the previous message), so the outer loop skipped it too. Its background
-        // was never drawn. Now the code tracks whether a position was drawn yet, not whether it is a group start. Every visible
+        // The skip must not depend on `adapter.isGroupStart(position)`. The inner loop cuts a group when it sees a vertical gap
+        // between two consecutive bubbles (the side column, such as the reaction or seen line, is taller than the bubble). The member
+        // cut off there is NOT a group start (the adapter counts it as grouped with the previous message), so the outer loop would
+        // skip its background too. So the code tracks whether a position was drawn yet, not whether it is a group start. Every visible
         // bubble that is not drawn yet gets a path.
         var drawnThroughPosition = RecyclerView.NO_POSITION
         while (index < childCount) {
@@ -132,7 +131,7 @@ class MergedBubbleDecoration(
                 buildUnionPath(isMine, outer, inner)
                 canvas.drawPath(path, paint)
             } else if (memberCount == 1) {
-                // SINGLE bubbles are drawn here too. They used to use their own drawable backgrounds, but a drawable only knows its own
+                // SINGLE bubbles are drawn here too. A drawable only knows its own
                 // bounds, so it cannot take its slice of a gradient stretched over the whole list. Drawing all of them in one place means
                 // grouped and single bubbles share the SAME gradient.
                 buildSinglePath(isMine, outer)
@@ -179,7 +178,7 @@ class MergedBubbleDecoration(
         rights = rights.copyOf(size)
     }
 
-    /** `findViewById` used to be called for EVERY child on EVERY frame. The result now lives in the row's own `tag`. Even when the view
+    /** The `findViewById` result lives in the row's own `tag`, so it is not looked up for EVERY child on EVERY frame. Even when the view
      *  is recycled, the row's `layoutBubble` stays the same instance. */
     private fun bubbleOf(itemView: View): View? {
         (itemView.getTag(R.id.layoutBubble) as? View)?.let { return it }
@@ -263,8 +262,8 @@ class MergedBubbleDecoration(
             if (rights[i] > flushRight) flushRight = rights[i]
         }
         // The path measures every member from ONE aligned edge. A bubble with
-        // a reaction pill or seen avatars beside it starts further in, and its
-        // background was drawn shifted: the first ~20 dp of text had none.
+        // a reaction pill or seen avatars beside it starts further in, so its
+        // background is measured from the same edge and drawn shifted.
         for (i in 0 until memberCount) {
             widths[i] = if (isMine) flushRight - lefts[i] else rights[i] - flushLeft
         }
@@ -327,9 +326,9 @@ class MergedBubbleDecoration(
     /**
      * A quarter arc with its centre and angles given explicitly.
      *
-     * Guessing the centre from the two endpoints was tried and did not work. There are TWO candidate centres at equal distance from both
-     * endpoints, and which one is picked decides whether the corner is drawn convex or concave. So the guess left the most important
-     * distinction of this shape to chance. Now each corner gives its own centre and turn direction (the sign of `sweep`): positive is
+     * Guessing the centre from the two endpoints does not work. There are TWO candidate centres at equal distance from both
+     * endpoints, and which one is picked decides whether the corner is drawn convex or concave. So each corner gives its own centre
+     * and turn direction (the sign of `sweep`): positive is
      * clockwise (convex), negative is counter-clockwise (concave fillet).
      */
     private fun corner(cx: Float, cy: Float, radius: Float, startAngle: Float, sweep: Float) {

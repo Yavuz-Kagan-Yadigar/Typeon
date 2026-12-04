@@ -39,15 +39,14 @@
          user's approval is taken through the ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS system
          dialog. Without this permission, that intent throws SecurityException on some devices. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-        <!-- Measured on a real device: on Android 14+, the dataSync foreground service was stopped
-         for 'app idle' (logcat: 'Stopping service due to app idle'). It happened in the middle
-         of a 14 MB transfer, and the upload stopped silently with no error. A partial wake lock
+        <!-- On Android 14+ the dataSync foreground service can be stopped for 'app idle'
+         (logcat: 'Stopping service due to app idle'), which silently stops a transfer. A partial wake lock
          keeps the CPU awake while a transfer runs. It is not enough alone (see the battery
          optimization exemption button in SettingsFragment), but both are needed together. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
-        <!-- Found in an audit: after a reboot the app stayed completely dead, and no messages
-         arrived until the user opened it by hand. See service/BootReceiver.kt for why the
+        <!-- After a reboot the service is started again by BootReceiver. Without it, no messages
+         arrive until the user opens the app by hand. See service/BootReceiver.kt for why the
          hourly WorkManager fallback is not enough on Android 12+. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -109,7 +108,7 @@
              dumpsys window: mAttrs stays fillxfill). We already do the compensation by hand.
              Its real job here is to turn OFF the default behaviour that applies when nothing is
              declared, adjustPan. Pan shifts the whole window up, and it overlapped the padding
-             we add, which broke the layout. That was the missing piece in the first attempt.
+             we add, which breaks the layout.
              configChanges: a rotation must not recreate the chat while the caption dialog or
              image editor is open, because the edit and the camera shot exist only there. -->
         <activity
@@ -154,8 +153,7 @@
         <!-- Settings → Storage. -->
         <activity android:name=".ui.StorageActivity" />
                 <!-- Simple in-app viewer for photo and video attachments, at full size and quality. See
-             the note on ChatActivity.onAttachmentClicked. Previously these always went to the
-             system default app. -->
+             the note on ChatActivity.onAttachmentClicked. -->
         <activity
             android:name=".ui.MediaViewerActivity"
             android:launchMode="singleTop"
@@ -163,7 +161,7 @@
 
                 <!-- See BootReceiver. ACTION_BOOT_COMPLETED is one of the broadcasts exempt from the
              foreground-service start restrictions. `permission`: the sender must hold
-             RECEIVE_BOOT_COMPLETED. The system already enforces this, and now an app that only
+             RECEIVE_BOOT_COMPLETED. The system enforces this, so an app that only
              meant to start P2PService cannot inject a fake BOOT_COMPLETED broadcast either. -->
         <receiver
             android:name=".service.BootReceiver"

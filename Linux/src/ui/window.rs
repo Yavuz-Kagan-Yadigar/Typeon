@@ -224,7 +224,7 @@ const IDLE_TICK_SECONDS: u32 = 15;
 /// treats a locked window as "not looking at it"). The passphrase is
 /// re-verified with `secrets::load` off the GTK thread, exactly as
 /// `onboarding::prompt_passphrase` does — Argon2id (64 MiB x 3) plus the
-/// wallet round-trip froze the UI for seconds when it ran inline.
+/// wallet round-trip would freeze the UI for seconds if run inline.
 fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
     let Some(window) = app.window() else { return };
     let main = window.clone();
@@ -598,7 +598,7 @@ fn status_indicator(app: &Rc<App>) -> gtk::Box {
     // Off the GTK thread: the core lock is shared with the poll thread.
     let paint = Rc::new(paint);
     // one query in flight at a time — a poll round holding the core lock
-    // for seconds no longer stacks a waiting thread every 2 s.
+    // for seconds does not stack a waiting thread every 2 s.
     let in_flight = Rc::new(std::cell::Cell::new(false));
     let refresh = move || {
         if in_flight.replace(true) {

@@ -404,7 +404,7 @@ class MainActivity : AppCompatActivity() {
             }
             withContext(Dispatchers.Main) {
                 // The archive root key comes back with the recovery file, but it lived only in the core's
-                // memory. After a restart it was lost, and a new random key would split the server archive.
+                // memory. After a restart it would be lost, and a new random key would split the server archive.
                 com.p2p.messenger.util.ArchiveKeyManager.persistIfNew(applicationContext)
                 statusText.text = getString(R.string.lbl_id_short, ltr(identityId.take(8)))
                 startNetworkService()

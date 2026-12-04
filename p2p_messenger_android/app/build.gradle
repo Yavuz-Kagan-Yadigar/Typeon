@@ -27,7 +27,7 @@ android {
         // another machine, or after that file is regenerated, produces an APK with a
         // different signature. `adb install -r` and Play cannot update across a
         // signature change, so the app must be uninstalled first. That wipes
-        // /data/data (contacts, identity keys), and previously paired contacts must be
+        // /data/data (contacts, identity keys), and existing contacts must be
         // paired again, even though nothing else about them changed.
     signingConfigs {
         debug {
@@ -84,8 +84,8 @@ android {
                         // detection) declares `crate-type = ["cdylib", "lib"]` in its own
                         // Cargo.toml. So cargo-ndk's build also produces a `libif_watch-*.so` side
                         // artifact next to the real libp2p_messenger.so. Nothing loads it: no
-                        // System.loadLibrary call references it. It was dead weight, and it also
-                        // failed the 16 KB page-size check. So it is excluded, rather than
+                        // System.loadLibrary call references it. It is dead weight, and it also
+                        // fails the 16 KB page-size check. So it is excluded, rather than
                         // aligning a library the app never uses.
             excludes += ["**/libif_watch*.so"]
         }
@@ -106,15 +106,14 @@ dependencies {
         // panel directly. This widget is the official equivalent, and it uses the
         // platform's own emoji data (emoji2).
     implementation 'androidx.emoji2:emoji2-emojipicker:1.4.0'
-        // Build fix that came with the emoji picker. Guava was already on the runtime
-        // classpath but not on the compile classpath. `listenablefuture` is pinned to
-        // the empty `9999.0-empty-to-avoid-conflict-with-guava` version so it does not
-        // clash with guava. Result: the `ListenableFuture` class could not be found at
-        // compile time, and the two CameraX screens (QrScan and CameraCapture) broke.
-        // Declaring guava explicitly puts it on both classpaths. The artifact was
-        // already packaged, so there is no extra size cost. (Pinning `listenablefuture`
-        // to 1.0 was also tried. It failed with duplicate-class errors, because both
-        // artifacts ship the same class.)
+        // Guava is declared explicitly. It is on the runtime classpath, and it must be on
+        // the compile classpath too, or the `ListenableFuture` class is missing at compile
+        // time for the two CameraX screens (QrScan and CameraCapture). `listenablefuture` is
+        // pinned to the empty `9999.0-empty-to-avoid-conflict-with-guava` version so it does not
+        // clash with guava. Declaring guava explicitly puts it on both classpaths. The artifact is
+        // already packaged, so there is no extra size cost. (Pinning `listenablefuture` to 1.0
+        // does not work: it fails with duplicate-class errors, because both artifacts ship the
+        // same class.)
     implementation 'com.google.guava:guava:31.0.1-jre'
 
     // Navigation

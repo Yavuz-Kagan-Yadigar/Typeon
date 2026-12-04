@@ -582,7 +582,7 @@ fn state_flags(shared: &Shared) -> u8 {
 
 /// `[n][len u16 BE]*n [packet]*n`
 pub fn pack_bundle(packets: &[Vec<u8>]) -> Vec<u8> {
-    // the count lives in one header byte, so `as u8` used to truncate
+    // the count lives in one header byte, so `as u8` would truncate
     // silently at >255 packets (impossible for the 3-packet caller, but a
     // header/payload disagreement is still a corrupt frame if that ever
     // changes) — refuse loudly instead.

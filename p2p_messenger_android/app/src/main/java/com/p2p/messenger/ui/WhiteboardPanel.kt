@@ -126,8 +126,8 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     init {
         handle.background = tab
         handle.setOnClickListener { toggle() }
-        // Listen only while the chat is on screen. The listener was held until onDestroy. A chat left in the back stack kept the service in "a screen is
-        // open" mode with the phone locked. That blocked power save and deep idle.
+        // Listen only while the chat is on screen. A chat left in the back stack would keep the service in "a screen is
+        // open" mode with the phone locked, which blocks power save and deep idle.
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 P2PService.addMessageListener(listener)
@@ -218,8 +218,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     }
 
     /** A burst of incoming `whiteboard` events (each triggers one in the core)
-     *  used to run one full page fetch + main-thread rebuild per event; queued
-     *  events collapse to one fetch per main-loop turn. */
+     *  collapses to one page fetch per main-loop turn. */
     private fun loadPageCoalesced() {
         if (reloadQueued) return
         reloadQueued = true
@@ -292,10 +291,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
                 board.pending.remove(stroke)
                 if (shown == page && peer == this.peer && groupId == this.groupId) {
                     if (!failed && step.ids.size == 8) {
-                        // The call returned the new id: keep the stroke. The
-                        // whole page was fetched and rebuilt after every
-                        // stroke, and that older snapshot also brought back
-                        // a stroke erased in the meantime.
+                        // The call returned the new id: keep the stroke. No
+                        // whole-page fetch here: an older snapshot could bring
+                        // back a stroke erased in the meantime.
                         board.strokes.add(WhiteboardView.Stroke(step.ids, stroke.shade, stroke.author, stroke.width, stroke.points))
                         board.strokesChanged()
                     } else {
@@ -337,9 +335,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
             } else {
                 // Redo draws every erased stroke again under a new id. Each
                 // reply is validated and the step stays erased on any failure:
-                // it used to join the replies verbatim, so one page-full error
-                // collapsed to "" — an id array shorter than the stroke list,
-                // and the next undo removed only the successful prefix.
+                // joining the replies verbatim would turn one page-full error
+                // into "" — an id array shorter than the stroke list, and the
+                // next undo would remove only the successful prefix.
                 // A stroke over 512 points comes back as several segment ids
                 // (8 bytes each): collect what the core returned, so the
                 // rollback and the next undo use the real ids.

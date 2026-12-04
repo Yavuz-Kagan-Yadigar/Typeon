@@ -149,7 +149,7 @@ impl P2PCore {
         let state = self.ratchets.get_mut(&packet.header.sender_device_fingerprint)
             .ok_or("No ratchet session for sender")?;
         // If we triggered the rotation (`pending_rotation_ct`, ratchet.rs), a packet that decrypts on the NEW chain from the peer proves the
-        // peer applied the rotation, so the announcement no longer needs to be added to every packet. A packet of the chain before the rotation
+        // peer applied the rotation, so the announcement does not need to be added to every packet. A packet of the chain before the rotation
         // (`old_chain`) proves nothing: the peer sent it before it knew.
         // The peer has left the chain the last rotation replaced: keep only the keys of its packets still missing there.
         if !skipped_changes.old_chain {
@@ -331,9 +331,9 @@ impl P2PCore {
         // local archive key and the "peer" field sent to the UI are canonicalised. For single-device contacts `chat_key == peer_fp` (no change).
         let chat_key = self.canonical_peer_key(&peer_fp);
 
-        // Every line that `pollNetwork` returns to the Kotlin side is now a JSON event tagged `{"type":...}`, not plain text (see
+        // Every line that `pollNetwork` returns to the Kotlin side is a JSON event tagged `{"type":...}`, not plain text (see
         // P2PService/ChatActivity). This carries edit/delete through the same String channel (without changing the JNI signature) and tells
-        // the UI WHICH peer a message belongs to. Before, that was never passed on: with several chats open, each incoming message went to
+        // the UI WHICH peer a message belongs to. Without it, with several chats open, each incoming message would go to
         // whichever ChatActivity was open, not to the right one.
         let event = match content {
             MessageContent::Text { group_id: None, text, group_message_local_id, sent_at_ms, reply_to_message_id, reply_to_preview, expire_secs, .. } => {
@@ -343,15 +343,15 @@ impl P2PCore {
                 // OWN `message_id` (per-device delivery).
                 let display_id = group_message_local_id.clone().unwrap_or_else(|| message_id.clone());
                 // Double archive: the SAME logical message can arrive twice. The `regen_content` refresh sends a FRESH (decryptable) ciphertext
-                // with the SAME id after a lost Ack, and the persistent queue resends after a restart. This arm used to dedup nothing, so each
-                // repeat made a separate archive row (the UI hid it, but archive/history sync kept copying the pairs). Ack is still sent: that is
+                // with the SAME id after a lost Ack, and the persistent queue resends after a restart. This arm dedups on the id,
+                // so a repeat does not make a second archive row. Ack is still sent: that is
                 // the only way the sender's retry stops.
                 info!("Text received: id={} source={}", display_id.chars().take(8).collect::<String>(), if source.is_some() { "p2p" } else { "server" });
                 if self.message_exists_in_chat(&display_id, None, &chat_key) {
                     self.ack_text_packet(&peer_fp, &message_id, Some(&display_id));
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
-                // See the same note in send_message_content. Each device now keeps its own history encrypted locally, regardless of node mode.
+                // See the same note in send_message_content. Each device keeps its own history encrypted locally, regardless of node mode.
                 // The Ack is sent only if the archive write was made PERMANENT. Otherwise (a transient failure such as a full disk or DB error)
                 // the sender would be told "received, no retry" while the message is stored nowhere. Without an Ack, the sender's
                 // `awaiting_confirmation` mechanism (see its docs) retries automatically.
@@ -389,12 +389,10 @@ impl P2PCore {
                 // (required in a group, unlike 1:1, since several people are in it), so GroupChatActivity can route it to the right chat.
                 // `group_message_local_id` is the id Kotlin must send back when marking a message "seen" (see Seen). `message_id` means nothing to
                 // the sender (see packet.rs). Only this shared id is common across the N copies.
-                // Before, this arm archived NOTHING: a received group message was passed to Kotlin only as a temporary JSON event in this one
-                // `pollNetwork` turn. If the screen was not open, or the process restarted, the message was lost for good.
                 // `group_message_local_id` is the same across all N copies, so it is the archive id instead of `message_id`, and the "seen" match
                 // after a reload still works.
-                // Double archive fix, same dedup as the 1:1 Text arm: `group_message_local_id` is stable across fan-out copies and repeats, so it
-                // is the dedup key. Without it (older sender) no dedup is possible and the old behaviour stays. Ack is still sent.
+                // Same dedup as the 1:1 Text arm: `group_message_local_id` is stable across fan-out copies and repeats, so it
+                // is the dedup key. Without it (older sender) no dedup is possible. Ack is still sent.
                 // See `sender_may_post_to_group`. A removed member (or someone with no link to the group) could get a message this far: it went
                 // into the archive and looked like a legitimate group message. No Ack is sent here: a member that is legitimately added will have
                 // its retry accepted once the `GroupUpdate` reaches us.
@@ -446,12 +444,9 @@ impl P2PCore {
                         let _ = conn.execute("UPDATE messages SET mentions_me = 1 WHERE group_id = ?1 AND message_id = ?2", params![gid, mid]);
                     }
                 }
-                // Group text messages never got an Ack before. See `needs_delivery_confirmation`: group messages were deliberately left out of
-                // this mechanism. That meant the sender's `awaiting_confirmation` retry loop could never fire for them, and the single
-                // `publish_envelope` (which gave up silently after 20 s) was the ONLY guarantee. If a recipient was briefly unreachable (sleep,
-                // background, a short NAT or network change), the message was lost SILENTLY. With 3 members, each fan-out copy needs its own
-                // dial, so a member busy or asleep at that moment lost messages systematically.
-                // Now the SAME Ack mechanism as everything else is used (see the `needs_delivery_confirmation` note, which now covers group text).
+                // Group text messages get an Ack too, the SAME mechanism as everything else (see `needs_delivery_confirmation`).
+                // Without it, the sender's `awaiting_confirmation` retry loop could never fire for groups, and a member briefly
+                // unreachable (sleep, background, a short NAT or network change) would lose messages silently.
                 // The Ack is sent only if the archive write was made permanent (see the same note in the 1:1 Text arm). Otherwise the sender's
                 // retry carries on.
                 if archived_ok {
@@ -584,7 +579,7 @@ impl P2PCore {
                 }
                 self.history_answered_at.insert(slot.clone(), now);
                 let limit = limit.min(HISTORY_SYNC_MAX_MESSAGES);
-                // Multi-device fix: our 1:1 archive is under the CANONICAL device key (see `canonical_peer_key` and the Text arm). A request from a
+                // Our 1:1 archive is under the CANONICAL device key (see `canonical_peer_key` and the Text arm). A request from a
                 // non-canonical device of the requester must also find the same chat history.
                 // A "Fetch older history" press gets only rows sent in its window `[after, before)` that the requester does not hold (`have`). The chat-open sync
                 // (no `before_timestamp`) is unchanged. A group member gets history from at most one day before it was added (its latest add,
@@ -793,8 +788,8 @@ impl P2PCore {
                                     }));
                                 }
                                 {
-                                    // NOTE: `SyncedMessage` (see packet.rs) does not carry reply info yet. Old messages that arrive via history
-                                    // sync are archived without a reply preview for now (a known, accepted scope limit).
+                                    // NOTE: `SyncedMessage` (see packet.rs) does not carry reply info. Messages that arrive via history
+                                    // sync are archived without a reply preview (a known, accepted scope limit).
                                     // Not shown when it is not on disk: it would vanish on reload.
                                     if let Err(e) = self.archive_group_message(gid, &author, our_direction, m.text.as_bytes(), Some(&mid), None, None, None, m.sent_at_ms, relayed_by.as_deref()) {
                                         error!("Could not archive group history row: {}", e);
@@ -824,7 +819,7 @@ impl P2PCore {
                                 let mid = m.message_id.as_deref()?;
                                 if !self.message_exists_in_chat(mid, None, &chat_key) {
                                     // See the same note in archive_group_message above (SyncedMessage does not carry reply info yet).
-                                    // Multi-device fix: archive under the CANONICAL chat key (same as the live Text arm). If `peer_fp` is not
+                                    // Archive under the CANONICAL chat key (same as the live Text arm). If `peer_fp` is not
                                     // canonical, the rows landed in a separate chat the UI never reads.
                                     if let Err(e) = self.archive_message(&chat_key, our_direction, m.text.as_bytes(), Some(mid), None, None, None, m.sent_at_ms) {
                                         error!("Could not archive history row: {}", e);
@@ -844,19 +839,17 @@ impl P2PCore {
                         }
                     }
                 } else {
-                    // Existing behaviour (UNCHANGED): chat-open sync. The `messages` direction came from the RESPONDER's point of view (the node
+                    // Chat-open sync. The `messages` direction came from the RESPONDER's point of view (the node
                     // holding the archive). It must be flipped for our screen: their "sent" is our "received", and their "received" is our "sent".
-                    // Previously synced messages were only added to this screen's in-memory list and left no permanent record, so history had to be
-                    // fetched from the network again on every chat open. Now EVERY device (node or not, see send_message_content and the live Text
-                    // arm above) archives its own live traffic locally. Here, `latest_archived_timestamp` writes ONLY the messages we do NOT yet have
-                    // (newer ones). Otherwise each chat open (sync is always attempted now) would add the same rows again as duplicates.
-                    // Multi-device fix: the threshold, the archive and the event all use the CANONICAL chat key (see the pagination arm's note).
+                    // Every device (node or not, see send_message_content and the live Text arm above) archives its own live traffic locally.
+                    // Here, `latest_archived_timestamp` writes ONLY the messages we do NOT yet have (newer ones). Otherwise each chat open
+                    // (sync is always attempted) would add the same rows again as duplicates.
+                    // The threshold, the archive and the event all use the CANONICAL chat key (see the pagination arm's note).
                     let already_have_since = self.latest_archived_timestamp(&chat_key);
                     let flipped: Vec<serde_json::Value> = messages.into_iter().filter_map(|m| {
                         let our_direction = if m.direction == "sent" { "received" } else { "sent" };
-                        // Before, dedup used ONLY the timestamp threshold, and archiving passed `message_id: None`. So rows from this path could never
-                        // be looked up by `message_id` (a later sync could not dedup them, see `message_exists_with_id`). Now `message_id`, when
-                        // present, is used both for dedup and for the permanent record, as in the pagination path (`before_timestamp.is_some()`).
+                        // `message_id`, when present, is used both for dedup and for the permanent record, as in the pagination path
+                        // (`before_timestamp.is_some()`), so a later sync can dedup these rows (see `message_exists_with_id`).
                         let already_exists = m.message_id.as_deref()
                             .map(|mid| self.message_exists_in_chat(mid, None, &chat_key))
                             .unwrap_or(false);
@@ -914,8 +907,7 @@ impl P2PCore {
                 }
                 self.awaiting_confirmation.remove(&request_id);
                 self.remove_durable_retry(&request_id);
-                // 1:1: one answer per request. The entry used to stay for 7
-                // days and the same peer could answer it again and again.
+                // 1:1: one answer per request. The entry is removed, so the same peer cannot answer it again and again.
                 // Group: the same request goes to every member, so it stays
                 // open for the others (rows dedup by id; the stale sweep in
                 // `send_message_content` drops it after TEXT_RETRY_GIVE_UP_MS).
@@ -1000,8 +992,7 @@ impl P2PCore {
             }
             MessageContent::Seen { target_message_id, group_message_local_id } => {
                 // See packet.rs `Seen`. This is a read receipt, not delivery (Ack). It is not acked itself (same endless-loop reasoning as Ack).
-                // Seen used to be non-persistent: nothing was written here, and the JSON below was an event that existed only while the chat screen
-                // was OPEN. Every "seen" arriving while the app was in the background or the screen off was lost for good (see the `message_seen`
+                // Seen is persisted here. The JSON below is only the live event while the chat screen is OPEN, so a "seen" arriving while the app was in the background or the screen off was lost for good (see the `message_seen`
                 // table docs). The `message_id` column means the same as in the Ack path: `group_message_local_id` for group messages,
                 // `target_message_id` for 1:1 (see `load_message_history`/`load_group_message_history`).
                 let seen_key = group_message_local_id.clone().unwrap_or_else(|| target_message_id.clone());
@@ -1061,7 +1052,7 @@ impl P2PCore {
             }
             MessageContent::ProfileUpdate { avatar_jpeg, display_name } => {
                 self.send_ack(&peer_fp, &message_id);
-                // See `MAX_AVATAR_BYTES`. The incoming direction used to have no limit: the other side could write any number of bytes into each
+                // See `MAX_AVATAR_BYTES`. Incoming avatars are capped too, so the other side cannot write any number of bytes into each
                 // contact row. The Ack is still sent (so it does not retry), only the avatar is ignored. The stored one stays, and the name in the
                 // same packet is still taken.
                 let avatar_too_big = avatar_jpeg.as_ref().map_or(false, |a| a.len() > MAX_AVATAR_BYTES);
@@ -1298,7 +1289,7 @@ impl P2PCore {
             }
             // Multi-device: "read" sync from a sibling.
             MessageContent::ReadStateSync { conversation_identity_id, group_id, read_at_ms } => {
-                // Ack UNCONDITIONALLY (see the DeviceSync arm, same pattern): this is now reliably delivered, and there is no point endlessly
+                // Ack UNCONDITIONALLY (see the DeviceSync arm, same pattern): this is reliably delivered, and there is no point endlessly
                 // re-checking a rejected sync. A small hint message: if it is lost, the chat just shows as unread on the other device, which is
                 // better than endless traffic.
                 self.send_ack(&peer_fp, &message_id);
@@ -1382,7 +1373,7 @@ impl P2PCore {
                     let ev = match body {
                         SiblingEchoBody::Text { message_id: mid, text, sent_at_ms, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, expire_secs } => {
                             let expire_secs = packet::disappear_secs(expire_secs);
-                            // Double archive fix, same dedup as the 1:1 and group Text arms: a sibling's `regen_content` refresh or restart resend can
+                            // Same dedup as the 1:1 and group Text arms: a sibling's `regen_content` refresh or restart resend can
                             // bring the same echo a second time. The Ack is sent below (`ack`).
                             // In this chat: with the global check, a member who saw the id could send any text under it first, and the echo was dropped as a duplicate.
                             let dup = match (&group_id, &chat_key) {
@@ -1679,8 +1670,7 @@ impl P2PCore {
                         },
                         SiblingEchoBody::Delete { target_message_id } => {
                             // Deleting a message on the primary also removes the attached file from disk (see `delete_message`/`delete_group_message`,
-                            // the same call). But this sibling-echo arm used to update only the archive row, so on the secondary device the file stayed
-                            // on disk for good (a leak, never cleaned up).
+                            // the same call). The sibling-echo arm does the same, so the secondary device does not keep the file on disk.
                             if !self.edit_or_delete_target_exists(&target_message_id) {
                                 ack = self.remember_sibling_op(&target_message_id, None, 0);
                                 serde_json::json!({"type": "noop"})
@@ -1752,7 +1742,7 @@ impl P2PCore {
                 }
             }
             MessageContent::SiblingHistoryRequest { per_conversation_limit, conversation_identity_id, group_id, before_timestamp, since_timestamp, after_timestamp, ops_since } => {
-                // The Ack is sent for every history request. Before, a lost request went unnoticed until the periodic re-trigger
+                // The Ack is sent for every history request. A lost request is covered by the periodic re-trigger
                 // (`SIBLING_BACKFILL_INTERVAL_MS`, 30 min, see `request_sibling_backfill`). Same reasoning as
                 // `LeaveGroupRequest`: the Ack is sent in EVERY case, the request has at least reached US, and the sender's `awaiting_confirmation`
                 // retry can stop (even if no reply can be produced or sent, e.g. the sender is no longer a real sibling).
@@ -1806,7 +1796,7 @@ impl P2PCore {
                     // Sibling backfill has no paging: `request_older_sibling_history` sends a request narrowed to ONE chat, so the reply (if any) also
                     // contains entries from that ONE chat. Detect that and, if a chat is open on screen, shape the reply the SAME way as
                     // `older_history`/`older_group_history` so it merges right away (Kotlin/Linux already know these two event types, so no new
-                    // consumer is needed). The old general "history_backfilled" notice stays for the automatic/broad `request_sibling_backfill`
+                    // consumer is needed). The general "history_backfilled" notice is sent for the automatic/broad `request_sibling_backfill`
                     // reply (several or mixed chats).
                     let single_group: Option<String> = {
                         let gids: std::collections::HashSet<&str> = entries.iter().filter_map(|e| e.group_id.as_deref()).collect();

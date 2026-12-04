@@ -43,8 +43,8 @@ impl P2PCore {
         self.resume_archive_rotation();
         self.maybe_archive_backfill();
 
-        // Self-check fix: `server_deposit_locations` was pruned nowhere. Entries were removed only on cancel (`cancel_server_deposit`) or refresh
-        // (`forget_server_deposit`), so every normally acknowledged message left an entry behind and the map grew without bound for the life of the
+        // `server_deposit_locations` is pruned here. Entries are removed on cancel (`cancel_server_deposit`) or refresh
+        // (`forget_server_deposit`), and every acknowledged message would otherwise leave an entry behind, so the map would grow without bound for the life of the
         // process.
         //
         // An entry is only useful while the message is still awaiting confirmation (the only thing a cancel can withdraw). So the rule is simple:
@@ -119,7 +119,7 @@ impl P2PCore {
                 // Offline server: back off 15 s, doubling to 30 min. Without it, every sweep (every 15 s) was one more failed onion lookup, and the
                 // CPU never idled (measured: 35 dials in 11 minutes on Wi-Fi).
                 let Some(rt) = self.server_rt.get_mut(&rec.server_id) else { continue };
-                // A legacy record holding only private-network addresses: the server path is onion-only, so do not dial the LAN.
+                // A stored record holding only private-network addresses: the server path is onion-only, so do not dial the LAN.
                 let addrs = server_proto::public_server_addrs(rec.address.split(','));
                 if addrs.is_empty() {
                     rt.last_error = Some("No reachable address. Add the server again with a new invite code".to_string());
@@ -489,8 +489,7 @@ impl P2PCore {
                     for id in ids {
                         rt.registered.insert(id);
                     }
-                    // Dropped IDs were not removed before. The difference was sent as "-1" on every turn (the device
-                    // showed "+0 -1" forever).
+                    // Dropped IDs are removed here. Otherwise the difference would be sent as "-1" on every turn.
                     for id in dropped {
                         rt.registered.remove(&id);
                     }
@@ -691,7 +690,7 @@ impl P2PCore {
                 }
                 // The cursor moves in memory now (no second processing). It goes to disk and to the server (`Ack`) only
                 // once `incoming` was processed: `commit_server_fetches`, then the Ack's `Ok`. Forward only: a `Push` of an
-                // old seq once moved the cursor back, and everything after it was delivered again.
+                // old seq must not move the cursor back, or everything after it would be delivered again.
                 let mut advanced = false;
                 for (mailbox, seq) in highest {
                     let key = (server_id.clone(), mailbox.clone());
@@ -880,11 +879,9 @@ impl P2PCore {
     pub(super) fn handle_server_error(&mut self, inflight: ServerInflight, code: ServerErrorCode) {
         let server_id = inflight.server_id().to_string();
 
-        // Delivery guarantee fix: `fetch_inflight` was reset only on a successful `Batch`, in `handle_server_failure`, and
-        // in the `other` arm below, not in the `NotEnrolled`, `Revoked` and `UnknownMailbox` arms. A `Fetch` answered with
-        // `NotEnrolled` (quite likely if the client's PeerId changed, or another device rebound) left the flag `true` for
-        // good. `server_fetch` then returned early every turn, and even after a successful re-registration, no mail was
-        // fetched from the server until the app restarted. So an in-flight `Fetch` is reset here, whatever the arm.
+        // An in-flight `Fetch` is reset here, whatever the answer. A `Fetch` answered with `NotEnrolled` (quite likely if the
+        // client's PeerId changed, or another device rebound) would otherwise leave the flag `true`, and `server_fetch` would
+        // return early every turn, even after a successful re-registration.
         if matches!(inflight, ServerInflight::Fetch { .. }) {
             if let Some(rt) = self.server_rt.get_mut(&server_id) {
                 rt.fetch_inflight = false;
@@ -976,11 +973,9 @@ impl P2PCore {
                 }
                 // The recipient is not on this server: fall back to the direct path IMMEDIATELY.
                 //
-                // Delivery fix: this arm used to call `try_publish_raw`, the UNQUEUED raw version, and ignored its result with
-                // `let _ =`. If the publish failed at that moment (direct path not ready, peer briefly unreachable) the envelope
-                // was written nowhere. `Message` types survived through `awaiting_confirmation`, but `Handshake` and
-                // `IdentityExchange`, the carriers of pairing and first contact, were dropped silently. Every other error arm
-                // already used `requeue_failed_deposit` (`publish_envelope` into `pending_envelopes`). This was the one exception.
+                // A failed direct publish here must requeue the envelope like every other error arm (`requeue_failed_deposit`,
+                // `publish_envelope` into `pending_envelopes`). Otherwise `Handshake` and `IdentityExchange`, the carriers of
+                // pairing and first contact, would be dropped silently.
                 self.requeue_failed_deposit(&inflight);
             }
             ServerErrorCode::NotEnrolled => {
@@ -1128,8 +1123,7 @@ impl P2PCore {
         }
         // If the deposit failed, undo the "already deposited" mark. Otherwise the retry path would stay closed (see `server_deposited`).
         if let ServerInflight::Deposit { server_id, dedup_key, .. } = &inflight {
-            // Now independent of the envelope type (see `deposit_dedup_key`). Before, only `Message` was reverted, and
-            // only `Message` was ever marked.
+            // Independent of the envelope type (see `deposit_dedup_key`).
             self.server_deposited.remove(&(server_id.clone(), dedup_key.clone()));
             // No answer: without a backoff, the retry below deposited again at once (the server still counts as ready), on every request timeout.
             if back_off {

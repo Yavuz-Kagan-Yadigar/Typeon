@@ -103,8 +103,8 @@ class WhiteboardView(context: Context) : View(context) {
     var strokes: ArrayList<Stroke> = ArrayList()
         set(value) { field = value; strokesChanged() }
 
-    /** The finished strokes, drawn once. Every finger move used to draw
-     *  the whole page again: hundreds of paths per frame on a busy page. */
+    /** The finished strokes, drawn once. Drawing them again on every finger move
+     *  would redraw the whole page: hundreds of paths per frame on a busy page. */
     private var cache: android.graphics.Bitmap? = null
     private var cacheDirty = true
     /** Under memory pressure the cache bitmap cannot be allocated; the board
@@ -161,7 +161,7 @@ class WhiteboardView(context: Context) : View(context) {
         if (width == 0 || height == 0) return
         // The board surface never needs per-pixel alpha: the background is
         // opaque black and the strokes are opaque paint, so RGB_565 halves
-        // the allocation (the old ARGB_8888 screen-sized one, ~5 MB).
+        // the allocation (an ARGB_8888 screen-sized bitmap would be ~5 MB).
         if (!cacheDisabled) {
             var page = cache
             if (page == null || page.width != width || page.height != height) {

@@ -5,7 +5,7 @@ use super::*;
 impl ServerCore {
         /// Checks whether `incoming` more bytes would exceed the server's TOTAL disk budget.
         ///
-        /// The budget used to be enforced only in `handle_blob_put`. Mail and archive were limited per record only, so a
+        /// The budget is enforced for blobs, mail and archive alike. Mail and archive are limited per record only otherwise, so a
         /// server with enough records (or just enough users) could use far more than the budget. Disk-full on a phone or
         /// tablet is exactly what this mechanism exists to prevent. Blobs are the largest consumer, but not the only one:
         /// 30-day TTL mail and the archive grow too.

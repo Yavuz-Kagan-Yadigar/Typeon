@@ -2,7 +2,7 @@
 
 use super::*;
 /// Checks in the source text that `wipe_all_local_state` skips NO field.
-/// Why this test exists: the function was once left incomplete (server tables, then key material and the contact pairing maps). Adding a new field and forgetting to add it to the wipe is a SILENT bug: a remotely revoked device keeps its data, and
+/// Why this test exists: the wipe is easy to leave incomplete (server tables, key material and the contact pairing maps). Adding a new field and forgetting to add it to the wipe is a SILENT bug: a remotely revoked device keeps its data, and
 /// nobody notices. This test requires that every field of `P2PCore` appears either in the wipe body, or in the justified exemption list below.
 #[cfg(test)]
 mod wipe_coverage_tests {
@@ -307,7 +307,7 @@ mod review_oct2026_tests {
         // A device with a contact already: the link code makes no further one.
         assert_eq!(me.evaluate_sender_device(&"d".repeat(64), &"e".repeat(64), false, "x", true), DeviceCheckOutcome::NewContactTofu);
         assert!(!me.pairing_proof_valid(&good));
-        // The code is no longer shown.
+        // The code is not shown.
         me.link_request_open_until = 0;
         assert!(!me.pairing_proof_valid(&good));
     }
@@ -377,7 +377,7 @@ mod review_oct2026_tests {
         let refused = stranger.process_identity_exchange(None, &bare).unwrap_err();
         assert!(!refused.contains("signature"), "refused for the claim, not the signature: {refused}");
         // The device signs its name and identity: a relay cannot change them,
-        // and an unsigned packet (a version before the signature) is refused.
+        // and an unsigned packet (no signature field) is refused.
         for forged in [
             IdentityExchange { device_name: "Mallory".into(), ..ix.clone() },
             IdentityExchange { identity_id: sec_fp.clone(), ..ix.clone() },
@@ -1742,7 +1742,7 @@ mod conn_path_rank_tests {
     fn onion_beats_clearnet_and_relay() {
         let r = |s: &str| conn_path_rank(&s.parse().unwrap());
         let peer = "12D3KooWKyUGW1BQhQRTn6gGcidXMotu34zMsfodWjAZD6ebL1Uv";
-        // Onion-only: the direct clearnet path is now the lowest (0), and never ranks above onion.
+        // Onion-only: the direct clearnet path is the lowest (0), and never ranks above onion.
         assert_eq!(r(&format!("/ip4/192.168.1.103/tcp/42611/p2p/{peer}")), 0);
         assert_eq!(r(&format!("/dns/abc.onion/tcp/42611/p2p/{peer}")), 1);
         assert_eq!(r("/ip4/127.0.0.1/tcp/47420"), 1); // inbound over our onion service
@@ -1772,8 +1772,6 @@ mod conn_path_rank_tests {
 mod at_rest_tests {
     use super::*;
 
-    /// Queued outgoing content goes through `seal_local_blob`; rows written
-    /// before that (plain CBOR) must still load.
     #[test]
     fn peer_prekey_needs_the_device_signature_and_does_not_go_back() {
         let (mut a, mut b) = (P2PCore::new(), P2PCore::new());

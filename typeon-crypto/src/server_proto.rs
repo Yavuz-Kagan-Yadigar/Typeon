@@ -312,7 +312,7 @@ pub enum ServerRequest {
         /// client retried forever. This happened on a real device and invalidated a
         /// speed measurement.
         ///
-        /// `#[serde(default)]` with 0 means the legacy 256 KiB, so an old client keeps
+        /// `#[serde(default)]` with 0 means 256 KiB, so a client that sends no value keeps
         /// working.
         #[serde(default)]
         chunk_size: u32,
@@ -899,10 +899,9 @@ where
 
 /// Largest blob chunk the server accepts, in bytes.
 ///
-/// The chunk size is now chosen per file on the client (see
+/// The chunk size is chosen per file on the client (see
 /// `attachments::FILE_CHUNK_SIZE_V2`), so the server's check cannot be tied to one
-/// size. It was: the server checked against the legacy 256 KiB and rejected every
-/// 512 KiB chunk with `TooLarge`, so transfers never progressed.
+/// size. A check against 256 KiB alone would reject every 512 KiB chunk with `TooLarge`.
 ///
 /// The cap comes from the hard 1 MiB request limit of the `request_response` CBOR
 /// codec (`REQUEST_SIZE_MAXIMUM`; an oversized request is cut silently and decoding

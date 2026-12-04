@@ -87,11 +87,17 @@ this well, so there is no bespoke config file format:
 | `TYPEON_SERVER_DIR` | `~/.local/share/typeon-server` | data directory (`--dir`) |
 | `TYPEON_SERVER_BUDGET_BYTES` | 16 GiB | total disk the server may use (mail + archive + blobs), same syntax as `--storage` |
 | `TYPEON_SERVER_MAX_DEVICES` | `16` | most enrolled devices; the budget is split over them (per device: blob 6/10, archive 3/10, mail 1/10, capped at the defaults). Archive and blobs stop at 90 % of the budget |
-| `TYPEON_SERVER_NODE` | `0` | also act as a Kademlia server + Circuit Relay v2 |
+| `TYPEON_SERVER_NODE` | `0` | also run a Circuit Relay v2 service |
 | `TYPEON_SERVER_NAME` | `Typeon Server` | shown to clients on connect |
+| `TYPEON_SERVER_DB_KEY` / `TYPEON_SERVER_DB_KEY_FILE` | unset | 64 hex characters: open the database with SQLCipher (unset: plain SQLite) |
+| `TYPEON_SERVER_BRIDGES_FILE` | unset | obfs4 bridge lines, one per line (unset: Tor's built-in bridges) |
+| `TYPEON_SERVER_SNOWFLAKE_FILE` | unset | Snowflake bridge lines, one per line (unset: Tor's built-in bridges) |
+| `TYPEON_SERVER_PT_DIR` | next to the binary | directory of `lyrebird` (obfs4 + Snowflake) |
+| `TYPEON_SERVER_TOR_ALWAYS_BRIDGE` | unset | `1`: start on the bridge, never try Direct first |
 
-Tor is always on: the server listens on 127.0.0.1 only and is reached through
-its own onion service. There is no clearnet mode.
+Tor is always on: the server is reached only through its own onion service, and
+no socket is bound. There is no clearnet mode. Bridges are a fallback: Tor starts
+Direct and moves to a bridge only when Direct is blocked.
 
 `data/typeon-server.service` is a ready systemd unit.
 

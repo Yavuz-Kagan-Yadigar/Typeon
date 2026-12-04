@@ -237,7 +237,7 @@ impl P2PCore {
         {
             up.inflight.remove(&chunk_index);
             up.done.insert(chunk_index);
-            // `next_chunk` is now the watermark of contiguously acknowledged chunks. If the process dies, the upload resumes from
+            // `next_chunk` is the watermark of contiguously acknowledged chunks. If the process dies, the upload resumes from
             // here. Chunks are acknowledged out of order in the pipeline, so "highest + 1" would be WRONG: a gap in between would
             // be silently skipped. It moves forward only from the last watermark: `done` only grows (a reset also sets `next_chunk`
             // to 0), so nothing below it can be missing.

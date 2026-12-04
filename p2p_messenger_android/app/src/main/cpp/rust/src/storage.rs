@@ -376,9 +376,8 @@ impl P2PCore {
         };
         drop(stmt);
 
-        // Fix: the SENDING device may delete a file to enforce its own storage limit while the recipient has not downloaded it yet, or has not started.
-        // Before this, the pass deleted strictly OLDEST first until under the limit, so even a freshly completed file (one whose download had not
-        // started yet) could be deleted right away when the total was large. Now rows newer than `FILE_RETENTION_GRACE_MS` count as PROTECTED
+        // The SENDING device may delete a file to enforce its own storage limit while the recipient has not downloaded it yet, or has not started.
+        // Rows newer than `FILE_RETENTION_GRACE_MS` count as PROTECTED
         // and are skipped. Rows are sorted by `created_at ASC`, so once the first protected row is reached, every later row is protected too, and
         // the first pass stops there.
         let now = current_time_ms();

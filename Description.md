@@ -1,20 +1,14 @@
-# Typeon P2P Messaging Protocol — Draft v0.2
+# Typeon P2P Messaging Protocol
 
-> **Status note (2026-11-22, HEAD `09ad037`, released 8.0.0).** This is a design spec. Where it
-> disagrees with the code, the code is right. Current differences:
-> - Gossipsub is removed. Delivery is direct envelope → server deposit → retry queue (sections 4.4, 7). The "gossipsub topic" wording below means a mailbox id only.
-> - Server protocol version 8, server DB schema 6. Public join code expires after 3 days and is renewed; limits: 16 active enrolments, 60 public enrolments per hour.
-> - **Device authority is root-only**: only the identity's first (primary) device signs `DeviceAdd` and `DeviceRevoke`, and deletes the account. Sections 1.5 and 1.6 below describe an earlier, wider design (any Active device may revoke); the linking QR carries only the fingerprint and a nonce (no KEM keys).
+> This is the protocol design spec. Where it disagrees with the code, the code is right.
+> Wire details and constants: `TECHNICAL_HANDOFF.md`. Threat model: `SECURITY.md`.
+> - Delivery is direct envelope → server deposit → retry queue (sections 4.4, 7). There is no gossipsub; "topic" below means a mailbox id only.
+> - Server protocol version 10, server DB schema 7.
 > - Desktop clients (Linux, Windows) are link-only secondary devices.
-> - App lock PBKDF2 is 600,000 iterations; app password minimum 8 characters.
-> - Self-update uses a signed release list (Ed25519, offline owner key). See `TECHNICAL_HANDOFF.md` §21.
-> - Server-visible items are padded (Padmé); messages can carry a disappearing timer; group calls re-invite absent members. See section 8 below.
->
-> Full implementation details: `TECHNICAL_HANDOFF.md`.
 
 ## 1. Identity
 
-**v0.2 decision: a two-layer identity model.**
+**Decision: a two-layer identity model.**
 
 ```
 Identity (person)  →  1..N Device (device)
@@ -50,8 +44,8 @@ existing devices must first be revoked.
 - `identity_id` is fixed to the fingerprint of the person's first device and
   never changes. When someone talks to this person, they always trust the same
   `identity_id`; they do not check which device is currently active.
-- Contacts (Contact) and groups are now stored by **identity_id, not
-  device_fingerprint** (see the updates in sections 2 and 5).
+- Contacts (Contact) and groups are stored by **identity_id, not
+  device_fingerprint** (see sections 2 and 5).
 
 ### 1.1 Key pairs
 
@@ -83,7 +77,7 @@ fingerprint = SHA3-256( sign_pubkey_ed25519 || sign_pubkey_mldsa || kem_pubkey_x
   would have made collision search feasible). Similar to Signal's "safety number"
   format, it makes comparison by eye easier.
 - **Identity code** (the "my contact code" shown to the user): `identity_id` is
-  shown in the same format. In TOFU matching, this code is now shared, not the
+  shown in the same format. In TOFU matching, this code is shared, not the
   fingerprint of a single device.
 
 ### 1.3 QR content (first pairing package)
@@ -108,12 +102,12 @@ QR capacity is a real constraint. ML-DSA/ML-KEM public keys are much larger than
 classical keys (ML-KEM-1024 ~1568 bytes, ML-DSA-87 ~2592 bytes). In this raw form
 they may not fit in a single QR code.
 
-**Decision (v0.1): fingerprint-only QR.**
+**Decision: fingerprint-only QR.**
 ```
 QRPackage {
   version: u8,
   device_name: string,
-  identity_id: bytes[32],        // v0.2: the person's identity is now carried
+  identity_id: bytes[32],        // the person's identity
   device_fingerprint: bytes[32], // this device's own fingerprint
   rendezvous_node: Multiaddr,    // one known address, enough to connect
   known_relays: [Multiaddr],     // relay addresses to dial through
@@ -121,8 +115,7 @@ QRPackage {
 }                                // code: version 3
 ```
 - The QR stays small, and scanning is instant and reliable. Multi-QR / gallery
-  methods were tried but postponed because of ordering risk and scanning friction.
-  If needed later, they can be added as an "offline full transfer mode".
+  transfer is not used (ordering risk, scanning friction).
 - The full public keys are downloaded from the other side once the connection is
   set up. The hash of the downloaded keys is compared with the `fingerprint` in the
   QR; if they do not match, the connection is rejected. This adds an extra
@@ -135,12 +128,11 @@ QRPackage {
 identity_id|device_fingerprint|nonce|device_name|rendezvous_node
 ```
 A single-line, `|`-separated pairing code with 5 fields (`process_manual_entry`).
-`nonce` is hex (the pairing code is a bearer secret, see below). The old
-"node address + contact code in Base32" pair no longer exists.
+`nonce` is hex (the pairing code is a bearer secret, see below).
 
 The device shows both the QR and this text on its own settings screen (copyable).
 
-**Pairing code lifetime (specification gap closed):** the `nonce` of a QR/manual
+**Pairing code lifetime:** the `nonce` of a QR/manual
 code is a bearer secret. It is valid for **30 minutes** (`PAIRING_WINDOW_MS`) and
 allows **an unlimited number of scans** within that time (at most 30 min / 5 min =
 6 nonces valid at the same time, `PAIRING_NONCE_REUSE_MS`). Anyone who sees the
@@ -160,34 +152,33 @@ When a user wants to add a second device (e.g. a laptop):
      rendezvous_node + known_relays,      // no public keys: they arrive in IdentityExchange
    }
    Both screens also show a nine-digit compare code (PBKDF2 over fingerprint + nonce).
-3. The primary device READS this QR (so approval is given by the
+3. The primary (root) device READS this QR (so approval is given by the
    existing device, not the reverse direction. This makes an attacker's
    "add a fake device" request meaningless, because approval always comes from
    an already trusted device).
-4. The existing device signs a DeviceAdd packet:
+4. The primary device signs a DeviceAdd packet (only the primary device can):
    DeviceAdd {
      identity_id: bytes[32],
      new_device_fingerprint: bytes[32],
-     added_by: bytes[32],            // fingerprint of the approving device
+     added_by: bytes[32],            // fingerprint of the primary device
      signature: bytes,
    }
 5. DeviceAdd is sent to the new device over the direct connection AND propagated
    to all contacts/groups that trust identity_id (see sync in 1.7).
-6. The new device is now part of identity_id; contacts recognise it as a message
+6. The new device is part of identity_id; contacts recognise it as a message
    recipient too.
 ```
 
 ### 1.6 Device removal / revocation (Revoke)
 
-- **Implemented rule: only the primary (root) device revokes** another device of
+- **Only the primary (root) device revokes** another device of
   the same Identity (`status: Revoked`); the same holds for adding a device and for
   deleting the account. A linked device that logs out sends `DeviceLeaving` and the
-  root revokes it. (The earlier draft let any Active device revoke. It was dropped
-  so an unreachable or compromised secondary cannot cut off the others, and desktops
-  are link-only.) Losing the primary device is a recovery-file case (1.8).
+  root revokes it. So an unreachable or compromised secondary cannot cut off the
+  others, and desktops are link-only. Losing the primary device is a recovery-file case (1.8).
 - Revocation is propagated to all other Active devices and known contacts/groups
   through a signed `DeviceRevoke` packet.
-- A revoked device is treated as no longer able to produce valid signatures or
+- A revoked device is treated as unable to produce valid signatures or
   encryption. The other side rejects new messages from that device (past messages
   are not affected; this is consistent with the fingerprint-change logic in 2.2).
 - **Last-device revocation is blocked**: an Identity must keep at least one Active
@@ -223,8 +214,7 @@ SyncPayload {
 - The first sync is a full copy; afterwards only the **delta** (changes) is sent
   (new contacts, new groups, ratchet progress).
 - Message history is not sent in `SyncPayload`; it is requested separately with
-  `SiblingHistoryRequest/Response`. (The "history sync on/off" setting from the
-  old draft was not implemented.)
+  `SiblingHistoryRequest/Response`. There is no "history sync on/off" setting.
 
 #### 1.7.1 Ratchet state sync and conflict resolution
 
@@ -252,8 +242,8 @@ EVERY device of Identity_A holds a SEPARATE ratchet session with EVERY device of
   pairs"; the ratchet mathematics is not broken.
 - The cost: N_A devices × N_B devices of encryption/sending (for small N, e.g. 2×2,
   the cost is negligible).
-- The read status / "my other device has also seen this message" sync **has been
-  brought into the v0.2 scope** (designed below). It is not a new architectural
+- The read status / "my other device has also seen this message" sync is
+  designed below. It is not a new architectural
   layer; it needs only a small addition to the two existing mechanisms (normal
   messaging + SyncPayload).
 
@@ -333,7 +323,7 @@ RecoveryFile (CBOR; downloaded by the user and stored safely) {
 
 ### 2.1 Local record (table kept on each device)
 
-**v0.2 update**: a Contact no longer holds a single fingerprint; it holds an
+A Contact holds an
 `identity_id` and the list of **known (Active) devices** of that identity:
 
 ```
@@ -437,19 +427,18 @@ Signal's Double Ratchet algorithm is adapted so that the KEM step is PQ-hybrid:
   exchange keys again. This step provides "break-in recovery" (even if someone
   steals a past key, they cannot read future messages).
 
-  **Decision (v0.1): every 30 minutes** (time-based, independent of message count).
-  PQ-KEM steps are heavier than classical DH, so renewing on every message would be
-  pointless cost. 30 minutes is a reasonable balance: it fires a few times in an
-  active chat and does not run needlessly in an idle chat. It is not hard-coded; it
-  can be left as a tunable parameter later.
+  **Decision: every 5 minutes** (time-based, independent of message count;
+  `RATCHET_ROTATION_MS`). PQ-KEM steps are heavier than classical DH, so renewing on
+  every message would be pointless cost. A rotation needs traffic: an idle chat does
+  not rotate, and a side that only reads rotates through one encrypted Ack.
 
 ### 3.3 Each message packet
 
 ```
 MessagePacket {
   header: {
-    sender_identity_id: bytes[32],   // v0.2: person identity (whose message it is)
-    sender_device_fingerprint: bytes[32], // v0.2: which device sent it
+    sender_identity_id: bytes[32],   // person identity (whose message it is)
+    sender_device_fingerprint: bytes[32], // which device sent it
     message_id: string,              // sender-chosen id (acks, dedup, resend)
     ratchet_pubkey: bytes,           // sender's ratchet public keys; only filled on a rotation
     message_number: u32,
@@ -480,7 +469,7 @@ MessagePacket {
   acknowledged, so the sender's retry delivers it after the handshake. An
   undecryptable packet counts toward a session reset only when its carrier is proven
   to be the claimed device.
-- **v0.2 multi-device rule**: the sending side sends a separate `MessagePacket` to
+- **Multi-device rule**: the sending side sends a separate `MessagePacket` to
   **every Active device** of the recipient Identity (each one encrypted with its own
   device-pair `DeviceRatchetState`, see section 1.7.1). The receiving side does not
   need to know that the same logical message went to the other devices of the
@@ -498,12 +487,12 @@ adds it to their own DHT bootstrap list.
 
 ### 4.2 Discovery (WAN) — NO DHT record
 
-**Implemented state (code wins):** there is no signed DHT record (`put_record`).
+There is no signed DHT record (`put_record`).
 Kademlia always runs in `Mode::Client`: it only bootstraps/queries, never enters
 anyone's routing table, and publishes no records. Address discovery runs through the
 QR's `rendezvous_node`, `device_addrs`/`device_onion_addrs`, `AddressAnnounce`,
 relays and (if present) the server; the network is onion-only (no TCP listener or TCP dial; inbound
-onion streams reach the swarm in-process). The old draft below is the target and is not implemented:
+onion streams reach the swarm in-process). A signed DHT record of this form is not implemented:
 
 ```
 DHT_Entry { key: device_fingerprint, value: { multiaddrs, last_updated, signature } }
@@ -517,7 +506,7 @@ DHT_Entry { key: device_fingerprint, value: { multiaddrs, last_updated, signatur
   It makes **no** contribution to the Kademlia routing table (DHT is in client mode;
   `set_node_mode` only enables relay/auto-download behaviour).
 
-### 4.4 Server mode (optional, outside the spec — added later)
+### 4.4 Server mode (optional)
 
 Node mode and relays, as the name says, **store nothing**: Circuit Relay v2 only
 builds a live circuit while both sides are connected at that moment. So while the
@@ -559,9 +548,10 @@ BlobGet { file_id, chunk_index }  -> recipient fetches one attachment chunk (ano
   would hide that, at a Tor circuit and its radio time per box; Typeon keeps one per
   burst. Calls relayed by the server are not anonymous (`SECURITY.md`).
 
-- `mailbox_id` is derived from the same HKDF topic string the client computes
-  (`p2pmsg-v0.1-gossip-topic`; the name is historical, there is no gossipsub any more),
-  blinded so the server cannot read a fingerprint from a mailbox name.
+- A session `mailbox_id` is `mk_<hex>`, a hash of the reader's proof key derived from
+  the box secret, so the server cannot read a fingerprint from a mailbox name and
+  accepts no other reader key for it. A first-contact box is `mb_<hex>`, an HKDF of
+  the pairing (or group first-contact) secret.
 - `sealed` is the envelope encrypted a SECOND time with a SEPARATE key derived from
   the ratchet `root_key`. Otherwise the `sender_device_fingerprint` that
   `MessagePacketHeader` carries in the clear would be readable in the server's database.
@@ -614,7 +604,7 @@ When sending a group message:
 - Cost: bandwidth/CPU that grows linearly with N — acceptable for a 15-person group,
   a problem for groups of hundreds (that scale is not a target).
 - If scale grows later, moving to Sender Keys can be treated as a **separate protocol
-  version** (outside the v0.1 scope, but the architecture does not rule it out — the
+  version** (the architecture does not rule it out — the
   group identity/membership model below is designed to allow it).
 
 ### 5.2 Group identity and membership
@@ -628,7 +618,7 @@ Group {
   founder_chain: [FounderTransfer],    // signed hand-overs, newest last (at most 8)
   members: [
     {
-      identity_id: bytes[32],            // v0.2: membership is per person (not per device)
+      identity_id: bytes[32],            // membership is per person (not per device)
       added_at: timestamp,
       added_by: bytes[32],               // must always be founder_identity_id
     }
@@ -640,12 +630,12 @@ Group {
 
 **Decisions:**
 - Only `founder_identity_id` can add or remove members. No other member has this
-  authority. **v0.2 update**: since the founder may now have several devices (section
+  authority. Since the founder may have several devices (section
   1), the "founder lost their device" problem is solved at the **identity level**, not
   the group level. If the founder loses their phone, the recovery file (section 1.8) continues
   under the same `founder_identity_id`; a linked device of the founder can sign group
-  updates too (`send_group_update_to_siblings`), but cannot take the identity's root authority. The problem, which previously needed a separate "backup founder"
-  mechanism, is now solved as a natural result of the general identity/device model.
+  updates too (`send_group_update_to_siblings`), but cannot take the identity's root authority. No separate "backup founder"
+  mechanism is needed.
 - A membership change is sent as a `GroupUpdate` packet signed by the founder, pairwise
   to all current (and any newly added) members — and to **every Active device** of
   each member separately (consistent with the pairwise device-pair logic in section 1.7.1):
@@ -677,7 +667,7 @@ When a member is removed from the group:
 - The 1:1 ratchet sessions with the remaining members are not affected (they are
   already separate).
 - Group-specific messaging with the removed member (with **all of their devices**)
-  stops (the founder no longer sends them `GroupUpdate` or group messages).
+  stops (the founder sends them no more `GroupUpdate` or group messages).
 - **Note**: the removed member can still read the past messages they received before
   removal (they have a local copy). This is an unavoidable limit of a p2p/end-to-end
   model: with no central server, "delete the history" cannot be enforced. The user
@@ -698,7 +688,7 @@ When a member is removed from the group:
   `identity_id` is already registered as a member; the new device simply joins the
   message traffic as part of that Identity.
 - If a member revokes one of their own devices (section 1.6), the group follows the
-  current state automatically — group messages are no longer sent to that device.
+  current state automatically — group messages are not sent to that device.
 
 ### 5.6 Group messages and relayed history (deniability)
 
@@ -723,7 +713,7 @@ When a member is removed from the group:
 
 1. **QR content**: full public keys, or fingerprint + later fetch?
    → **Decided**: fingerprint-only (see section 1.3).
-2. **Ratchet renewal frequency**: → **Decided**: 30 minutes (see section 3.2).
+2. **Ratchet renewal frequency**: → **Decided**: 5 minutes (see section 3.2).
 3. **Multi-device support**: → **Decided**: full synchronisation, two-layer
    Identity/Device model (see sections 1, 2.2, 3.3, 5.5).
 4. **Founder device loss**: → **Decided**: solved at the identity level; the recovery
@@ -735,63 +725,43 @@ When a member is removed from the group:
    decision can be re-evaluated.
 
    **Effect on bootstrap**: for a small, trusted group the full DHT is not
-   required — in v0.1 a single "known node" (your always-on device) is enough as the
+   required — a single "known node" (your always-on device) is enough as the
    bootstrap point. Kademlia is still not removed from the code (so it is ready if the
    network grows), but the practical flow simplifies to: a new user → gets your
    node's address via QR/manual entry → connects to it → discovers the others over
-   the DHT. If the single node is offline (the constraint v0.1 accepts), new discovery
+   the DHT. If the single node is offline, new discovery
    stops; at small scale this is an acceptable trade-off.
-6. **Read status sync**: → **Decided**: brought into the v0.2 scope, a `ReadStateSync`
+6. **Read status sync**: → **Decided**: a `ReadStateSync`
    watermark message plus `Seen` (normal message traffic) + `SyncPayload` (see section 1.7.1).
 7. **Device count limit**: → **Decided**: at most 5 Active devices per Identity
    (see section 1).
 
 ---
 
-## 7. Minimum Scope for the Prototype (v0.1 target)
+## 7. Implemented scope
 
-The multi-device/sync protocol is fully designed at protocol level (section 1), but
-in the **prototype the implementation order** must still be staged — otherwise
-reaching the first working version is needlessly delayed. The protocol is one piece;
-code delivery is in two stages:
+Implemented: Identity/Device model, fingerprints and their display; QR and manual pairing;
+hybrid-KEM session setup; 1:1 Double Ratchet messaging; device/identity change warnings
+(section 2.2); node mode; groups with pairwise messaging (section 5); DeviceAdd/DeviceRevoke
+(sections 1.5/1.6); SyncPayload between devices (section 1.7); device-pair ratchets and
+pairwise multi-device sending (section 1.7.1); the recovery file (section 1.8); read status
+(`Seen` + `ReadStateSync`).
 
-**Status (2026-10-20): every box below is implemented; only the Kademlia DHT record /
-node-mode DHT contribution (sections 4.2/4.3) was deliberately not done. File
-transfer, voice/video calls, whiteboard, edit/delete, reactions/replies, typing
-indicator and profile were also SHIPPED, and they are OUTSIDE this spec's threat-model
-scope — they have their own encryption paths, and their requirements are not defined
-in this document.**
+Not implemented: discovery over a Kademlia DHT record (section 4.2; discovery goes via
+QR/address/relay/server) and an optional history-sync setting (history comes on request
+through `SiblingHistoryRequest/Response`).
 
-**Stage A — foundation (tested with a single-device assumption, but the code is written
-to the Identity/Device split and runs only in the special case "1 Identity = 1 Device"):**
-- [x] Identity/Device model, fingerprint generation and display
-- [x] QR pairing (identity_id + device_fingerprint + one node address)
-- [x] Manual node/contact entry
-- [ ] Two devices finding each other over libp2p + Kademlia DHT (not done: discovery goes via QR/address/relay/server)
-- [x] Session setup with hybrid KEM
-- [x] 1:1 messaging with Double Ratchet (text, one line)
-- [x] Device/identity change detection and warning screen (section 2.2)
-- [x] Node mode on/off (on Linux desktop first, Android later)
-- [x] Group creation, invite, pairwise group messaging (section 5)
-
-**Stage B — multi-device (added on top of Stage A):**
-- [x] DeviceAdd/DeviceRevoke flow (sections 1.5/1.6)
-- [x] Sync between devices: SyncPayload (contacts, groups) (section 1.7)
-- [x] Device-pair based DeviceRatchetState and pairwise multi-device sending (section 1.7.1)
-- [x] Identity recovery file (`typeon-recovery-*.bin`, password-protected) (section 1.8)
-- [ ] Message history sync (optional, user preference) (not in SyncPayload; `SiblingHistoryRequest/Response` exists, no setting)
-- [x] Read status (`Seen` + separate `ReadStateSync` message) (section 1.7.1)
-
-File transfer and voice/video calls are OUTSIDE the v0.1/v0.2 scope (added later; see
-the status note above).
+File transfer, voice/video calls, whiteboard, edit/delete, reactions/replies, typing
+indicator and profile are outside this spec's threat-model scope: they have their own
+encryption paths, described in `TECHNICAL_HANDOFF.md`.
 
 ---
 
-## 8. Additions after v0.2 (implemented; outside the original scope)
+## 8. Further features
 
-These were added later. The wire details are in `TECHNICAL_HANDOFF.md`; the threat model is in `SECURITY.md`.
+The wire details are in `TECHNICAL_HANDOFF.md`; the threat model is in `SECURITY.md`.
 
-**Server-visible size padding (2026-11-21).** Everything a store-and-forward server stores that the client seals (mailbox envelopes, first-contact items, archive records) is padded inside the AEAD: `plaintext ‖ 0x80 ‖ 0x00…`, rounded up with Padmé (Nikitin et al., 2019), at least 512 bytes, never past the wire cap. The server sees a size class, not the length. It does not hide timing or item counts.
+**Server-visible size padding.** Everything a store-and-forward server stores that the client seals (mailbox envelopes, first-contact items, archive records) is padded inside the AEAD: `plaintext ‖ 0x80 ‖ 0x00…`, rounded up with Padmé (Nikitin et al., 2019), at least 512 bytes, never past the wire cap. The server sees a size class, not the length. It does not hide timing or item counts.
 
 **Disappearing messages.** A chat has an optional disappearing mode, set per device (10 s to 1 week). While it is on, every message sent in the chat (text, file, voice, sticker) carries `expire_secs`. A receiver deletes the message `expire_secs` after it is on its own screen (local clock; a file only once it is downloaded); an unopened message goes after 1 day, or after its own timer when longer. The sender's copy counts from sending. Such rows never enter history answers, recovery files, chat previews or the server archive, and an expired row stays as a tombstone so late copies cannot bring it back. Clients block copy, forward, quote and save, and the Android client sets `FLAG_SECURE` while one is shown; desktops show only a placeholder. It is a convenience, not a guarantee: a receiver can still photograph the screen or run a modified client.
 

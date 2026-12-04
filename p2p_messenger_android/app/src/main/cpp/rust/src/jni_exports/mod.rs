@@ -144,14 +144,14 @@ mod error_code_tests {
     }
 }
 
-/// These helpers (`bytes_to_jbytearray` / `strings_to_jobjectarray` / `safe_new_jstring`) used to unwrap the results of JNIEnv calls directly with
-/// `.unwrap()`. `catch_panic` protects ONLY the pure Rust logic (see its docs above). These conversion calls ALWAYS run OUTSIDE it, unwrapped. Normally
+/// These helpers (`bytes_to_jbytearray` / `strings_to_jobjectarray` / `safe_new_jstring`) handle a failed JNIEnv call without a panic.
+/// `catch_panic` protects ONLY the pure Rust logic (see its docs above). These conversion calls run OUTSIDE it. Normally
 /// these JNIEnv calls do not fail, but they can when the JVM hits a real OutOfMemoryError (e.g. returning a large message history sync, or the
-/// `export_recovery` output, on a low-memory device). In that case the old code panicked, and that panic would unwind across the `extern "system"` (JNI)
+/// `export_recovery` output, on a low-memory device). A panic there would unwind across the `extern "system"` (JNI)
 /// boundary. That is undefined behaviour, and in practice it silently crashes the PROCESS (a native SIGABRT that Kotlin cannot catch). It is exactly the
 /// outcome `catch_panic` tries to prevent, one call frame later.
 ///
-/// Now the error is logged and `std::ptr::null_mut()` is returned instead.
+/// The error is logged and `std::ptr::null_mut()` is returned instead.
 /// NOTE (deliberate, accepted trade-off): the `catch_panic` docs above say returning null breaks the Kotlin contract `external fun ...: String` (not
 /// nullable), which leads to a separate `NullPointerException`. But that note was about a NORMAL panic (e.g. a core logic error). `catch_panic` already
 /// catches that case, so these helpers are never reached on a panic. The case handled here is different and much rarer: the JNIEnv itself fails because
@@ -323,12 +323,10 @@ pub(crate) fn strings_to_jobjectarray<'local>(env: &mut JNIEnv<'local>, texts: &
 //
 // Keep this block current as the code changes. Only limits that still hold are listed here.
 //
-// 1. Multi-device linking is implemented: device add and revoke spread over the network as `MessageContent::DeviceAddNotice`/`DeviceRevokeNotice`
-//    (over the ratchet-encrypted channel, acked and retried). See `adopt_device_link`, `apply_device_add_notice` and `apply_device_revoke_notice`.
-// 2. A Linux desktop client exists: see `Linux/` at the repo root (GTK4). It links this core directly as an rlib through the `api` module, so there is
+// 1. A Linux desktop client exists: see `Linux/` at the repo root (GTK4). It links this core directly as an rlib through the `api` module, so there is
 //    no second protocol implementation. Node mode works there too. Limit: that client can only be a SECONDARY device (linking flow). It cannot create
 //    a new identity on its own.
-// 3. Every update carries the full member list. On a version gap, or when a member's device is unknown, the member asks the founder for the whole state
+// 2. Every update carries the full member list. On a version gap, or when a member's device is unknown, the member asks the founder for the whole state
 //    (`GroupSyncRequest`), and the founder can re-send everything (`resend_group_to_all`).
 // =====================================================================
 

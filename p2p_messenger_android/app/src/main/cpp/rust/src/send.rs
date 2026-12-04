@@ -58,11 +58,11 @@ impl P2PCore {
             if let Err(e) = self.initiate_handshake_with(&peer_device_fingerprint) {
                 error!("Handshake send temporarily failed (will retry): {}", e);
             }
-            // KNOWN GAP (carried over from an earlier design): the handshake and the message are sent back to back, and nothing orders them on arrival.
+            // KNOWN GAP: the handshake and the message are sent back to back, and nothing orders them on arrival.
         }
 
-        // Note: these two flags used to be computed AFTER packet construction. They now come before the rotation decision (the rotation gating below
-        // needs them). Their meaning is unchanged (see the long notes at the publish choice point below).
+        // Note: these two flags are computed before packet construction, because the rotation gating below needs them.
+        // See the long notes at the publish choice point below.
         let needs_delivery_confirmation = matches!(
             content,
             MessageContent::Text { .. }
@@ -328,7 +328,7 @@ impl P2PCore {
     }
 
     /// Multi-device (1.7.1): after a 1:1 message is sent to the contact's PRIMARY device, it is also sent separately (each with its own ratchet) to the
-    /// contact's OTHER active devices. No-op for single-device contacts (behaviour unchanged). Nothing is archived here: the main send already archived one row.
+    /// contact's OTHER active devices. No-op for single-device contacts. Nothing is archived here: the main send already archived one row.
     pub(crate) fn fanout_extra_copies(&mut self, primary_fp: &str, content: &MessageContent) {
         for fp in self.fanout_targets(primary_fp) {
             if fp == primary_fp { continue; }
@@ -843,7 +843,7 @@ impl P2PCore {
             self.recently_acked.retain(|_, (_, at)| now.saturating_sub(*at) < MAX_UNCONFIRMED_AGE_MS);
             if self.recently_acked.len() >= RECENTLY_ACKED_MAX_ENTRIES {
                 // Drop the busiest peer's entries, not everyone's: one
-                // flooding contact no longer wipes the re-ack memory of all.
+                // flooding contact does not wipe the re-ack memory of all.
                 let mut per_peer: HashMap<&str, usize> = HashMap::new();
                 for (peer, _) in self.recently_acked.values() {
                     *per_peer.entry(peer.as_str()).or_default() += 1;

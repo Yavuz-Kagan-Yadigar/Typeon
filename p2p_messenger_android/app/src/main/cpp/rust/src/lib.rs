@@ -10,7 +10,7 @@
 //! - `group`: pairwise group messaging
 
 /// Crypto primitives live in the separate `typeon-crypto` crate, so the same code runs on native targets (Android, Linux, server) and in wasm.
-/// This `pub use` keeps the old paths (`crate::packet::...`, `crate::identity::...`, `p2p_messenger::server_proto::...`) working, so callers do not change.
+/// This `pub use` keeps the paths (`crate::packet::...`, `crate::identity::...`, `p2p_messenger::server_proto::...`) valid for callers.
 pub use typeon_crypto::{identity, packet, ratchet, server_proto, server_seal};
 mod contact;
 mod group;
@@ -23,7 +23,7 @@ pub mod attachments;
 pub mod tor;
 pub mod update;
 
-// `server_proto` and `server_seal` now live in `typeon-crypto`. The `pub use` above
+// `server_proto` and `server_seal` live in `typeon-crypto`. The `pub use` above
 // keeps `p2p_messenger::server_proto::...` and `crate::server_seal::...` valid, and
 // `typeon-server` uses the same definitions.
 /// Client side of the server option: `impl P2PCore` blocks. Like the other topic
@@ -108,8 +108,7 @@ use libp2p::{identify, kad, noise, relay, yamux, Multiaddr, PeerId, StreamProtoc
 use log::{debug, error, info, warn};
 // Uses the maintained RustCrypto `ml-dsa` and `ml-kem` crates instead of pqcrypto-dilithium and pqcrypto-kyber, which have advisories
 // (RUSTSEC-2024-0380, RUSTSEC-2024-0381) and FIPS 204/203 byte incompatibilities (see the Cargo.toml note). The parameter sets are
-// ML-KEM-1024 and ML-DSA-87 (NIST category 5), for extra margin. An earlier version used ML-DSA-44 by mistake, and was then moved to
-// ML-DSA-65 before the category 5 sets were chosen. See the "Key sizes" note in SECURITY.md.
+// ML-KEM-1024 and ML-DSA-87 (NIST category 5), for extra margin. See the "Key sizes" note in SECURITY.md.
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Generate as MlDsaGenerate, KeyExport as MlDsaKeyExport, Keypair as MlDsaKeypair, MlDsa87, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, Signer as MlDsaSigner, VerifyingKey as MlDsaVerifyingKey, Verifier as MlDsaVerifier};
 use ratchet::{kyber_pubkey_from_bytes, mlkem_dk_from_bytes, mlkem_dk_to_bytes, mlkem_ek_to_bytes, mlkem_generate};
 use rand::rngs::OsRng;
@@ -251,7 +250,7 @@ struct P2PCore {
     identity_to_contact: HashMap<String, String>,
     /// Ratchet sessions per device pair. Key: the remote device_fingerprint.
     ratchets: HashMap<String, DeviceRatchetState>,
-    /// Security fix: replayed handshakes could reset sessions (DoS). Records
+    /// Replayed handshakes could reset sessions (DoS). Records
     /// (timestamp, classical signature) of handshakes accepted from this device within
     /// the freshness window (`HANDSHAKE_MAX_SKEW_MS`). If an incoming handshake's
     /// signature is already in this set, it is a replay and is rejected, so a live
@@ -300,8 +299,8 @@ struct P2PCore {
     pending_edits_deletes: HashMap<String, Vec<(u64, String, String, String, MessageContent)>>,
     /// `Text`, `FileOffer` and `Reaction` for a group we do not hold yet, keyed by group
     /// id: (time held, source, peer_fp, sender identity, packet id, content, signed send
-    /// time). Before this, rows from a removed member or from any contact, for an invented
-    /// group id, stayed forever and showed once the group was known.
+    /// time). Without a time limit, rows from a removed member or from any contact, for an invented
+    /// group id, would stay forever and show once the group was known.
     unknown_group_held: HashMap<String, Vec<(u64, Option<PeerId>, String, String, String, MessageContent, u64)>>,
     groups: HashMap<String, Group>,
     /// Device-change alerts waiting for the user's decision, not yet accepted or
@@ -347,7 +346,7 @@ struct P2PCore {
     /// grant is sent.
     pending_link_target: Option<String>,
     /// See `PENDING_LINK_RETRY_HORIZON_MS`. The last time `pending_link_target` was set.
-    /// Used to stop the periodic dial and IdentityExchange resend of `reconnect_sweep`
+    /// Stops the periodic dial and IdentityExchange resend of `reconnect_sweep`
     /// after the horizon.
     pending_link_started_at: u64,
     /// Secondary side: if this device produced a link QR (`build_device_link_request`),
@@ -504,15 +503,11 @@ struct P2PCore {
     /// updated at pairing (the rendezvous_node) and on every received packet (the real
     /// address of the current connection).
     device_last_addr: HashMap<String, String>,
-    /// Fix for network robustness. Symptom: two devices paired over Tor, on the same LAN. When one switched to mobile data, it could no longer
-    /// message the other device on the LAN, but still reached the remote node. `device_last_addr` holds ONE "last working address". When two
-    /// devices on the same LAN connect with Tor on, a direct LAN connection usually forms before or instead of the Tor circuit (the same TCP port
-    /// listens on 0.0.0.0 even with Tor on; see `start_network` and `TOR_LIBP2P_PORT`). That LAN address is written to `device_last_addr` by
-    /// `record_peer_id_if_known`, and it overwrites the known `.onion` address if there was one. The LAN address becomes invalid for good when one
-    /// device changes network (Wi-Fi to mobile data). The Tor connection does not depend on the network, but the `.onion` address had already been
-    /// overwritten, so `try_reconnect_device` never tried it again. This map stores a known `.onion` address separately from `device_last_addr`,
-    /// and no LAN or direct address ever overwrites it (see `remember_onion_addr`). `try_reconnect_device` now tries BOTH, when present, on every
-    /// reconnect attempt.
+    /// The device's `.onion` address, kept apart from `device_last_addr`. `device_last_addr` holds ONE "last working address", and a LAN
+    /// address written there (two devices on one LAN connect directly, with Tor on too; see `start_network` and `TOR_LIBP2P_PORT`) would
+    /// overwrite the `.onion` address. A LAN address becomes invalid when a device changes network (Wi-Fi to mobile data), while the Tor
+    /// connection does not depend on the network. So no LAN or direct address overwrites this map (see `remember_onion_addr`).
+    /// `try_reconnect_device` tries BOTH, when present, on every reconnect attempt.
     device_onion_addr: HashMap<String, String>,
     /// Last time `reconnect_sweep` ran. See `RECONNECT_SWEEP_INTERVAL_MS`.
     last_reconnect_sweep_at: u64,
@@ -547,12 +542,10 @@ struct P2PCore {
     history_answered_by: HashMap<String, std::collections::HashSet<String>>,
     /// See `SIBLING_ROSTER_SYNC_INTERVAL_MS`.
     last_sibling_roster_sync_at: u64,
-    /// Used to retry every device that had an address but no live connection, on every
+    /// Retries every device that had an address but no live connection, on every
     /// `reconnect_sweep` pass (at most every 15 s), both to the direct address and to all
-    /// known relay addresses (see `dial_with_relay_fallback`). It never backed off. A peer
-    /// that was gone for good (app uninstalled, address changed completely) was therefore
-    /// retried forever, every 15 s plus one extra dial per relay. That woke the radio and
-    /// used battery and network traffic for nothing. key = device_fingerprint, value = (time
+    /// known relay addresses (see `dial_with_relay_fallback`). The backoff below keeps a peer
+    /// that is gone for good (app uninstalled, address changed completely) from being retried forever. key = device_fingerprint, value = (time
     /// the next attempt is allowed (ms), consecutive failed attempts). It slows only the
     /// automatic periodic sweep and the send path (`ensure_connected`, where automatic
     /// retries also go). Opening a chat (`ensure_handshake`) and a network change ignore it.
@@ -596,28 +589,20 @@ struct P2PCore {
     /// be dropped (see `RateVerdict::Defer`). They are handled at the start of the next
     /// `poll_events` turn, before new arrivals, so the order is kept.
     deferred_incoming: std::collections::VecDeque<(Option<PeerId>, Vec<u8>)>,
-    /// Fix: a device connected over Tor was never seen in a group it had been invited to. The fan-out loop of `invite_to_group`,
-    /// `remove_from_group`, `set_group_avatar` and `delete_group` silently dropped a `GroupUpdate` whenever `active_devices_for_identity`
-    /// was empty for a member, for example because the device was not yet registered as "active". Tor pairing and handshakes can finish later
-    /// than they do on the same LAN. There was no log, no retry, and the function still returned `Ok(())`.
-    /// Now each (group_id, identity_id) pair that could not be sent keeps its latest `GroupUpdate` here. `group_sync_sweep` (run by the same periodic
+    /// Each (group_id, identity_id) pair that could not be sent keeps its latest `GroupUpdate` here. A member whose active device is not
+    /// registered yet (for example a Tor pairing or handshake that finishes later) would otherwise miss the update silently. `group_sync_sweep` (run by the same periodic
     /// pattern as `reconnect_sweep`) retries it until the device resolves. It is in memory, the same scope as the other retry queues
     /// (`awaiting_confirmation` and `pending_envelopes`). `remove_group_locally` clears it, but `delete_group` keeps it, so the delete notice still goes out.
     pending_group_syncs: HashMap<(String, String), GroupUpdate>,
-    /// Fix: a group member sometimes could not receive messages, and behaved inconsistently. `pending_group_syncs` above covered this failure class
-    /// only for `GroupUpdate` (membership, name, avatar). The same fan-out pattern in `send_group_message`, `edit_group_message` and
-    /// `delete_group_message` (skip a member's copy when `active_devices_for_identity` is empty) was not covered. When a member's active
-    /// device could not be resolved yet (no IdentityExchange had completed with that member since this process started, or the member briefly
-    /// dropped out of "active"), messages to that member were lost silently. There was no error and no retry, and the sender never found out, since
-    /// the function returned `Ok(...)` as long as at least one other member got a copy. The problem appeared only while that contact's connection or
-    /// handshake state was unresolved. The other members, already resolved, were never affected.
+    /// `pending_group_syncs` above covers only `GroupUpdate` (membership, name, avatar). `send_group_message`, `edit_group_message` and
+    /// `delete_group_message` skip a member's copy when `active_devices_for_identity` is empty, which happens while that member's device is not resolved
+    /// (no IdentityExchange with it since this process started, or it briefly dropped out of "active"). Such messages are queued in `pending_group_messages` instead.
     /// key = (group_id, member_identity_id). Value = the message contents not yet sent to that member, IN SEND ORDER. `group_sync_sweep` retries them
     /// periodically (same up-to-20 s interval) until the member resolves. It is a Vec, not a single entry like `pending_group_syncs`: several messages
     /// can go out before the member resolves (for example someone typing fast). All must be kept, in order. Keeping only the LAST one, as with
     /// GroupUpdate (where only the latest state matters), would lose messages here. Capped at `MAX_PENDING_GROUP_MESSAGES_PER_MEMBER` to bound memory:
     /// if a member never resolves for days or weeks, the oldest entries are dropped first.
-    /// Fix: if the process dies while a member is unresolved, the queued messages used to be lost. This field was memory-only. Unlike
-    /// `pending_durable_retries` (one pending packet each) it had no persistence. Each add and remove is now mirrored to the `pending_group_messages`
+    /// Each add and remove is mirrored to the `pending_group_messages`
     /// SQL table (see `persist_pending_group_message` and `remove_persisted_pending_group_messages`). It is reloaded at app start by
     /// `load_pending_group_messages_from_db`, so the queue survives a process kill and restart.
     pending_group_messages: HashMap<(String, String), Vec<MessageContent>>,
@@ -647,8 +632,7 @@ struct P2PCore {
     /// Peers confirmed by `identify` to support the relay protocol and directly reachable (see the "Cross-network connectivity" note in SECURITY.md).
     /// They are shared in the QR packet (`QrPacket.known_relays`) and grow organically from `identify::Event::Received`. There is no fixed bootstrap list.
     /// This is the relay-specific form of sharing node addresses. Keeps at most `MAX_KNOWN_RELAYS`. Value: (full multiaddr, last seen or renewed time
-    /// in ms). The second field drives LRU eviction (see `record_known_relay`). Before, a RANDOM entry was evicted from the full map (HashMap iteration
-    /// order is arbitrary), so the one working relay could be dropped while dead ones stayed.
+    /// in ms). The second field drives LRU eviction (see `record_known_relay`).
     known_relay_peers: HashMap<PeerId, (Multiaddr, u64)>,
     /// Until this time after a network change, `reconnect_sweep` runs in fast mode (see
     /// `FAST_RECONNECT_INTERVAL_MS`).
@@ -749,14 +733,14 @@ struct P2PCore {
     active_downloads: HashMap<String, DownloadState>,
     /// Maps the `OutboundRequestId` returned by `request_response::send_request` to the download it
     /// belongs to. This routes an incoming `Message::Response` to the right `DownloadState` (see the
-    /// `FileChunks` arm of `poll_events`). Request id -> (file_id, chunk index). The index is required now:
+    /// `FileChunks` arm of `poll_events`). Request id -> (file_id, chunk index). The index is required:
     /// several chunks are in flight in the pipeline, so the chunk of a reply cannot be derived from
     /// `next_chunk_index`.
     download_request_ids: HashMap<request_response::OutboundRequestId, (String, u32)>,
     /// Events to append to the `Vec<String>` that `poll_events` returns synchronously, from places outside
     /// the body of `poll_events` (for example the file attachment `file_progress`, `file_complete` and
     /// `file_failed` events, and the `"status":"error"` event that `retry_unconfirmed_messages` emits when a
-    /// message passes its maximum age). The name is historical, "attachment". It is now a general queue of
+    /// message passes its maximum age). A general queue of
     /// deferred events. The `FileChunks` network events are produced inside the `RUNTIME.block_on` block in
     /// `poll_events`, which cannot reach the `results` vector outside it. So they are collected here and moved
     /// into `results` at the end of the loop (same pattern as the retry queue `pending_envelopes`).

@@ -32,8 +32,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * A simple in-app viewer. A completed photo or video attachment used to be ALWAYS handed to the system default app (ACTION_VIEW). Now photos and
- * videos show inside the app, at full size and quality. Other types still go to the system app (see ChatActivity onAttachmentClicked). Video
+ * A simple in-app viewer. Completed photos and videos show inside the app, at full size and quality (not the system default app,
+ * ACTION_VIEW). Other types still go to the system app (see ChatActivity onAttachmentClicked). Video
  * playback uses Android's own `VideoView`, so no new library (such as ExoPlayer) is needed. Speed control and double-tap skipping use the REAL
  * `MediaPlayer` reference given by `VideoView.setOnPreparedListener`. Reflection is not needed, because `onPrepared(MediaPlayer mp)` already
  * carries the live object.
@@ -142,7 +142,7 @@ class MediaViewerActivity : AppCompatActivity() {
                 findViewById<View>(R.id.layoutVideoControls).visibility = View.VISIBLE
                 findViewById<View>(R.id.btnPlaybackSpeed).visibility = View.VISIBLE
                 btnPlayPauseVideo?.setImageResource(R.drawable.ic_pause)
-                // One chain: every prepare used to start another 300 ms tick.
+                // One chain only: a second prepare must not start another 300 ms tick.
                 videoHandler.removeCallbacks(videoProgressRunnable)
                 videoHandler.post(videoProgressRunnable)
             }
@@ -335,8 +335,7 @@ class MediaViewerActivity : AppCompatActivity() {
         if (videoSpeed != 1f) speedButton.text = formatSpeedLabel(videoSpeed)
         overlay.visibility = View.VISIBLE
 
-        // Double-tap skipping of ±5 s still works (see the gesture detector below). But the controls are also visible, tappable buttons now. Before,
-        // there was only an invisible tap region, so the controls could not be discovered.
+        // Double-tap skipping of ±5 s still works (see the gesture detector below). The controls are also visible, tappable buttons.
         videoSlider = findViewById(R.id.progressVideoPlayback)
         btnPlayPauseVideo = findViewById(R.id.btnPlayPauseVideo)
         val btnSkipBack = findViewById<ImageButton>(R.id.btnSkipBack)
@@ -419,8 +418,8 @@ class MediaViewerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        // The tick used to keep hitting duration/currentPosition and the slider
-        // 3.3×/s after Home or screen-off; it is re-armed in `onResume`.
+        // The tick stops after Home or screen-off, so it does not keep updating the
+        // slider; it is re-armed in `onResume`.
         videoHandler.removeCallbacks(videoProgressRunnable)
         // VideoView releases the player when its surface goes away (screen
         // off): `isPlaying` then throws IllegalStateException.

@@ -44,8 +44,8 @@ object ServerLib {
          * The TOTAL disk budget, in bytes, that the server may use.
          *
          * The Rust side's default quotas were written for a VPS: 256 MB of mail per enrolment, plus 1 GB of archive, plus 4 GB of blobs. With five devices that
-         * comes to 26 GB. It really happened: during a test, the tablet's 22 GB disk filled up, the server had accumulated 751 MB, and a new install was refused with
-         * `INSTALL_FAILED_INSUFFICIENT_STORAGE`. On a phone, the quotas must be derived from the device's REAL free space.
+         * comes to 26 GB, which can fill a phone's disk and block new app installs (`INSTALL_FAILED_INSUFFICIENT_STORAGE`). On a phone, the quotas must be
+         * derived from the device's REAL free space.
          */
         storageBudgetBytes: Long,
         /** Blob directory. The identity and Tor state always stay in internal storage. */
@@ -58,9 +58,9 @@ object ServerLib {
     /**
      * Really STOPS the server.
      *
-     * This did not exist before. `stopService(...)` only released the wake lock and removed the foreground notification. The Rust core kept running in the process.
-     * It went on accepting mail, serving blobs and using battery. Also, because `startServer` is a no-op while a core is already running, changes to node mode,
-     * blob directory or disk budget were not applied without killing the process. After a stop, `startServer` does a clean setup.
+     * `stopService(...)` only releases the wake lock and removes the foreground notification. This call stops the Rust core too, or it keeps
+     * accepting mail, serving blobs and using battery. Also, because `startServer` is a no-op while a core is already running, changes to node mode,
+     * blob directory or disk budget are not applied without killing the process. After a stop, `startServer` does a clean setup.
      */
     external fun stopServer(): String
 
@@ -70,9 +70,8 @@ object ServerLib {
     /**
      * The server's join code (`typeon-server:<multiaddr>#<token>`). UNLIMITED people join with the same code for 3 days; after that the server makes a new one.
      *
-     * The user asked for one QR or link that many people can use, with no interaction with the server needed. The earlier "make a new invite" button did not do
-     * that. Each tap made a NEW, single-use code. And because the token is stored hashed, the same code could never be shown again. So the operator had to come
-     * to this screen for every new person. (Numbered and time-limited invites live in the headless daemon, through `typeon-server invite new`.)
+     * The invite is one QR or link that many people can use, with no interaction with the server needed. A single-use code would need the operator on
+     * this screen for every new person. (Numbered and time-limited invites live in the headless daemon, through `typeon-server invite new`.)
      *
      * `rotate = true`: the old code becomes invalid AT ONCE, and a new one is returned. Registered devices are not affected (enrolment does not depend on the token).
      *

@@ -44,8 +44,8 @@ object NotificationHelper {
 
     /**
      * Notification slots of security alerts. `clearAll` does NOT remove them. For "new device", "my own account
-     * was revoked" and "account deleted" alerts, the notification bar is the only trace. They used to be cleared
-     * together with the message notifications, so the user could lose the alert before reading it.
+     * was revoked" and "account deleted" alerts, the notification bar is the only trace. They are kept apart
+     * from the message notifications, so the user cannot lose the alert before reading it.
      */
     // Marked in the notification itself: an in-memory id set was empty in a new process.
     private const val EXTRA_SECURITY_ALERT = "com.p2p.messenger.security_alert"
@@ -55,7 +55,7 @@ object NotificationHelper {
     private val SELF_REVOKED_NOTIFICATION_ID = "self_revoked".hashCode()
 
     /** A delete removes the chat's notification only when the slot shows that message, or when the slot's content is
-     *  unknown. Deleting an old, read message used to remove the notification of the unread ones. */
+     *  unknown. Deleting an old, read message does not remove the notification of the unread ones. */
     fun clearIfShowing(context: Context, conversationId: String, messageId: String) {
         for (id in slotIds(conversationId)) {
             val shown = shownMessageId[id]
@@ -205,8 +205,8 @@ object NotificationHelper {
      * opened the app, so they should not stay in the notification bar. Called from `MainActivity.resumeWork`.
      *
      * SECURITY ALERTS and the foreground service's permanent notification are NOT cleared. For "new device", "my account
-     * was revoked" and "account deleted", the notification bar is the only trace. In the previous version they were cleared
-     * together with the message notifications, so the user could lose an alert before reading it.
+     * was revoked" and "account deleted", the notification bar is the only trace. They are kept apart
+     * from the message notifications, so the user cannot lose an alert before reading it.
      */
     fun clearAll(context: Context) {
         // Not cancelAll(): that also removes a ringing call's notification, which is the only way to answer when the call

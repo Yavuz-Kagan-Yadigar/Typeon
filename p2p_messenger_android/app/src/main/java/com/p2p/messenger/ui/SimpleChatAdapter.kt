@@ -388,10 +388,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     private var lastSeenAvatars: List<SeenByViewer> = emptyList()
 
     /**
-     * A seen notice whose target row is not in the list yet is held back. Before, it was
-     * dropped. That happens often: the other side opens the chat right away, while our
-     * bubble is still loading from the archive or arrives later in event order. Then the
-     * avatars did not show, or showed only after the next notice.
+     * A seen notice whose target row is not in the list yet is held back. That is common: the
+     * other side opens the chat right away, while our bubble is still loading from the archive
+     * or arrives later in event order.
      *
      * The held notice is applied as soon as its target row is added (see `addMessage`).
      */
@@ -480,7 +479,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** One pulse frame: the accent edge fades with [p]. Once a second the time-left lines change, received messages on screen
      *  start counting down, and the ones whose time is up slide out. */
     private fun disappearTick(p: Float) {
-        // 8 steps, as the desktop: a drawable redraws only when its alpha changes, so this halves the bubble redraws.
+        // 8 steps, as on the desktop: a drawable redraws only when its alpha changes.
         val alpha = 64 + 191 * (p * 7).roundToInt() / 7
         for (h in disappearHolders) h.bubble.foreground?.alpha = alpha
         val now = System.currentTimeMillis()
@@ -660,8 +659,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     fun addMessage(item: Item) {
         // One message can arrive several times over different paths (direct, server, sibling device).
-        // Each copy used to call `addMessage` again, so one message got several bubbles.
-        // Now the add is idempotent by `messageId`: if a row with that id exists, no new bubble
+        // The add is idempotent by `messageId`: if a row with that id exists, no new bubble
         // is added. Rows with random UUIDs (failed or optimistic rows) are already unique.
         if (item.messageId.isNotEmpty() && items.any { it.messageId == item.messageId }) {
             return
@@ -778,8 +776,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // un-merge (spacing, timestamp and sender row are restored).
         if (idx > 0) notifyItemChanged(idx - 1)
         if (idx < items.size - 1) notifyItemChanged(idx + 1)
-        // Replies on screen that quote this message lose the quoted text too. The core has cleared
-        // it, but these rows were loaded before.
+        // Replies on screen that quote this message lose the quoted text too. The core clears
+        // it, but rows already on screen keep the old preview until this runs.
         items.forEachIndexed { i, it ->
             if (it.replyToMessageId == targetMessageId && it.replyToPreview != null) {
                 it.replyToPreview = null
@@ -824,7 +822,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun applySeen(targetMessageId: String, viewerAvatars: List<SeenByViewer>) {
         val idx = indexOfMessageId(targetMessageId)
         if (idx < 0) {
-            // Held back, not dropped, when its target is not loaded yet (see `pendingSeenMessageId`).
+            // Held when its target is not loaded yet (see `pendingSeenMessageId`).
             pendingSeenMessageId = targetMessageId
             pendingSeenAvatars = viewerAvatars
             return
@@ -862,8 +860,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_message_bubble, parent, false)
         val holder = BubbleViewHolder(view)
-        // The fixed 340 dp max width plus the side column (reactions, seen marks) pushed the row off
-        // narrow screens. The limit is now derived from the screen width.
+        // The max width is derived from the screen width, so the row fits narrow screens
+        // together with the side column (reactions, seen marks).
         val d = parent.resources.displayMetrics
         val screenDp = d.widthPixels / d.density
         val textMax = (minOf(340f, screenDp - 8f - 72f - 24f) * d.density).toInt()
@@ -963,14 +961,13 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.editedLabel.setTextColor(metaColor)
         // Secondary lines of an attachment bubble use the same colour family. A fixed
         // `?attr/colorOnSurfaceVariant` is too grey, and on an outgoing accent bubble it is almost
-        // unreadable after the colour was darkened.
+        // unreadable on an outgoing accent bubble.
         holder.txtAttachmentSize.setTextColor(metaColor)
         holder.txtAttachmentEta.setTextColor(metaColor)
         holder.txtVoiceDuration.setTextColor(metaColor)
         // The status tick and the "seen by" indicator are NOT inside the bubble. They sit BESIDE it,
-        // directly on the chat background. They used to inherit the bubble's text colour (`onColor`),
-        // which only works inside the bubble. On a dark chat background it was almost invisible.
-        // They use colorOnSurfaceVariant instead.
+        // directly on the chat background, so they use colorOnSurfaceVariant, not the bubble's
+        // text colour (`onColor`), which only works inside the bubble.
         val sideColor = MaterialColors.getColor(
             holder.container, com.google.android.material.R.attr.colorOnSurfaceVariant
         )
@@ -993,9 +990,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
         // A message that replies to another one gets a small quote box inside the bubble. Tapping it
         // scrolls the chat to the replied-to message (see `onReplyPreviewClick`).
-        // The "null" guard: a JSON parsing bug upstream once let the literal string "null" through
-        // instead of a real null (org.json's optString(key, "") does not fall back on an explicit JSON
-        // null, only on a missing key). The guard stays as a safety net for that class of bug.
+        // The "null" guard: a JSON field can arrive as the literal string "null" instead of a real
+        // null (org.json's optString(key, "") does not fall back on an explicit JSON null, only on
+        // a missing key). The guard is a safety net for that case.
         val replyToId = item.replyToMessageId?.takeIf { it != "null" }
         if (replyToId != null) {
             holder.layoutReplyQuote.visibility = View.VISIBLE
@@ -1042,8 +1039,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val attachment = item.attachment
         if (attachment != null && item.isDeleted) {
             // An attachment that is deleted shows the same "This message was deleted" placeholder as a
-            // deleted text message. Before, this branch did not check `isDeleted` at all, so a deleted
-            // attachment kept its look.
+            // deleted text message.
             holder.layoutAttachment.visibility = View.GONE
             holder.textView.visibility = View.VISIBLE
             holder.editedLabel.visibility = View.GONE
@@ -1147,7 +1143,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
         val longPressListener = View.OnLongClickListener {
             // Attachment bubbles support no edit, delete or copy. Only plain
-            // text messages react to long press. Both my own and received messages react now. The
+            // text messages react to long press. Both my own and received messages react. The
             // caller (ChatActivity / GroupChatActivity) shows only "Copy" for received messages and the
             // full menu for my own.
             if (!item.isDeleted && item.attachment == null) {
@@ -1166,10 +1162,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     /**
      * The side column (reactions, pending or error mark, seen-by avatars) is on the OUTER side of
-     * the bubble: right of a received bubble, LEFT of my own. On my own side it used to push the
-     * bubble inward by its width, so my bubbles did not share their right edge. MergedBubbleDecoration
-     * draws a run from that shared edge, so the bubbles were painted under the neighbours' avatars and
-     * pills, and the avatars sat in the screen-edge column of the scroll-to-bottom button.
+     * the bubble: right of a received bubble, LEFT of my own. My bubbles share their right edge,
+     * so the side column stays outside the bubble. MergedBubbleDecoration draws a run from that
+     * shared edge.
      */
     private fun placeSideColumn(holder: BubbleViewHolder, isMine: Boolean) {
         val line = holder.bubbleLine

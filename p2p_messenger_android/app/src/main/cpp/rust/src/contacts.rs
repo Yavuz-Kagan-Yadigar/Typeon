@@ -50,7 +50,7 @@ impl P2PCore {
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, Option<Vec<u8>>>(5)?,
-                // Old rows have NULL here. They count as directly added (false).
+                // A NULL here (no value stored) counts as directly added (false).
                 row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
             ))
         });
@@ -68,7 +68,7 @@ impl P2PCore {
                     Ok(d) => d,
                     Err(e) => { error!("Could not read device list of contact {}, skipped: {}", contact_id, e); continue; }
                 };
-                // Rows written before the write path checked these.
+                // Validated on load: a stored row may not have passed the write-path checks.
                 if !is_fingerprint_hex(&trusted_identity_id) {
                     error!("Contact {} registered with invalid identity, skipped", contact_id);
                     continue;
@@ -183,7 +183,7 @@ impl P2PCore {
                 // Deleted on this device: only a code the user scans or types
                 // brings the contact back (`pair_with_code`). The peer still
                 // has us and sends its IdentityExchange on every reconnect,
-                // which used to recreate the contact within seconds.
+                // which would otherwise recreate the contact within seconds.
                 if self.contact_removed_locally(identity_id) {
                     info!("TOFU rejected: {} is a contact deleted on this device", crate::log_id(&identity_id));
                     return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
@@ -475,7 +475,7 @@ impl P2PCore {
         // keys were stored, so there is no `known_remote_devices` record and
         // the accepted device could neither send nor receive. Ask again, as a
         // pairing does: the peer answers our IdentityExchange with its own,
-        // which now passes as `KnownActive`.
+        // which passes as `KnownActive`.
         self.subscribe_pairing_mailbox(device_fingerprint);
         if let Err(e) = self.send_identity_exchange_fresh(device_fingerprint) {
             error!("IdentityExchange send temporarily failed (will retry): {}", e);
@@ -605,8 +605,7 @@ impl P2PCore {
         }
     }
 
-    /// Changes the account name and automatically notifies EVERY known contact of the change. The name used to be asked once, in the
-    /// "device name" dialog at first launch, and could never be changed afterwards, either locally or on the other side.
+    /// Changes the account name and automatically notifies EVERY known contact of the change.
     /// There is no central directory, so the notice goes out with the same fan-out pattern as the avatar (`set_own_profile_picture`): to each
     /// contact's each active device, over the ratchet, as a message awaiting delivery confirmation. A contact that is offline receives the change
     /// when it returns, so it is not lost.
@@ -778,7 +777,7 @@ impl P2PCore {
     }
 
     /// See the `MessageContent::AddressAnnounce` docs in packet.rs. Same fan-out pattern as `set_own_profile_picture`: sends our CURRENT
-    /// `get_node_address()` to EVERY known contact. This was added because a device on the same LAN as a Tor-enabled peer that switched to mobile
+    /// `get_node_address()` to EVERY known contact. It exists because a device on the same LAN as a Tor-enabled peer that switches to mobile
     /// data could not reach anyone afterwards. If there is no address yet (no listen address reported), it is a silent no-op. Callers: once after
     /// `start_network` (with the current address), when Tor reaches Ready (see the `tor_was_ready` comparison in `poll_events`), and on a network
     /// change notice (see `reconnect_all_known_now`). All three call this one function.
@@ -787,9 +786,8 @@ impl P2PCore {
             Some(a) => a,
             None => return,
         };
-        // The address is the stable onion and PeerId: it does not change with the network. But every network change sent a signed packet
-        // (and a server deposit) to every contact device. Now it is sent only when the address actually changed, or once a day to a device that
-        // missed it.
+        // The address is the stable onion and PeerId: it does not change with the network. It is sent only when the address actually changed,
+        // or once a day to a device that missed it, since every send is a signed packet (and a server deposit) to every contact device.
         let now = current_time_ms();
         let last = self.meta_str("last_announced_addr");
         let unchanged = last.as_deref().and_then(|v| v.rsplit_once('|')).map_or(false, |(a, t)| {
@@ -997,7 +995,7 @@ impl P2PCore {
         self.wb_delete_board(None, Some(&contact.trusted_identity_id));
         for fp in &fingerprints {
             // Also closes the live connection and drops what is queued for the
-            // device: a queued IdentityExchange, answered by the peer, used to
+            // device: a queued IdentityExchange, answered by the peer, would
             // bring the deleted contact back by TOFU within seconds.
             self.drop_device_sessions(fp);
             // The trusted keys go too: pairing again must start from a code.
@@ -1136,15 +1134,14 @@ impl P2PCore {
     }
 
     /// A chat is archived under the contact's canonical device (`canonical_device_for_identity`). When that device changes (it was revoked, or an older one came back),
-    /// the rows move with it. Before, the chat opened empty, because its history was left under the old fingerprint.
+    /// the rows move with it, so the chat keeps its history under the new fingerprint.
     /// ponytail: message rows only. Attachment rows (`files`) stay under the device that offered them. Move them too if the attachment list of such a chat matters.
     pub(crate) fn rekey_archive_to_canonical(&self, identity_id: &str) {
         let Some(canon) = self.canonical_device_for_identity(identity_id) else { return };
         let Some(contact) = self.identity_to_contact.get(identity_id).and_then(|cid| self.contacts.get(cid)) else { return };
         let Some(conn) = &self.db else { return };
-        // Also the identity's devices outside the contact list: before the
-        // contact existed, `canonical_device_for_identity` picked among those
-        // (by fingerprint only), and that half of the chat stayed behind.
+        // Also the identity's devices outside the contact list: `canonical_device_for_identity`
+        // can pick among those (by fingerprint only), so their rows move too.
         let mut fps: Vec<&str> = contact.known_devices.iter().map(|d| d.device_fingerprint.as_str()).collect();
         fps.extend(self.known_remote_devices.values().filter(|d| d.identity_id == identity_id).map(|d| d.device_fingerprint.as_str()));
         fps.sort_unstable();
@@ -1193,8 +1190,7 @@ impl P2PCore {
 
     /// The REAL live connection status. Unlike `has_active_session` (which only answers "has a ratchet session been set up?". It stays true
     /// forever once set up, and is a cryptographic state independent of the network connection), this function checks the `Swarm`'s OWN live
-    /// connection table (`is_connected`). Before, the ChatActivity status line used `has_active_session`, so even when the other side was actually
-    /// unreachable (after the ratchet was set up once), it always showed "Connected". Returns `false` if there is no record for the device in
+    /// connection table (`is_connected`). Returns `false` if there is no record for the device in
     /// `device_to_peer_id` (no packet from that device has been received during this process).
     pub(crate) fn is_peer_connected(&self, peer_device_fingerprint: &str) -> bool {
         let peer_id = match self.device_to_peer_id.get(peer_device_fingerprint) {
@@ -1342,11 +1338,11 @@ impl P2PCore {
         self.deferred_incoming.clear();
         self.download_request_ids.clear();
 
-        // Fix: the memory side of the device-revoke cleanup had been left half done. The following remained, and two of them are direct KEY MATERIAL:
+        // The device-revoke cleanup clears the memory side too, including the following. Two of them are direct KEY MATERIAL:
         // * `pending_secret_bundle`: the block with the device's RAW private keys (it may be waiting to be handed to Kotlin). Leaving it in memory on a remotely
-        //   revoked device was exactly what the delete must prevent.
-        // * `skipped_key_encryption_key`: the key that decrypts ratchet states, skipped message keys, file keys and the server archive queue. `history_key` was cleared
-        //   but this was not, which was inconsistent.
+        //   revoked device is what the delete must prevent.
+        // * `skipped_key_encryption_key`: the key that decrypts ratchet states, skipped message keys, file keys and the server archive queue. Like `history_key`,
+        //   it is cleared.
         // The rest leaked identity and contact pairing data: which fingerprint we saw at which network address, from whom and when we received a handshake, and which
         // contacts we were waiting on alerts for.
         {

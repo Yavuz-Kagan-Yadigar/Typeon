@@ -18,7 +18,7 @@ impl ChatView {
         let own_identity = self.app().own_identity_id.borrow().clone();
         let view = self.clone();
         // The core lock is shared with the poll thread; on the GTK thread this
-        // read froze the window whenever a poll round was running.
+        // read would freeze the window whenever a poll round is running.
         crate::app::run_in_background(
             move || fetch_page(&conversation, &own_identity, None, 0, None),
             move |page| {

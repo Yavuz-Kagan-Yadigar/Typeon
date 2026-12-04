@@ -49,7 +49,7 @@ impl P2PCore {
     }
 
     /// The pairing generation of this contact (0 = never; `contact_next_gen`).
-    /// Rows written before generations held a time in ms: still ordered right.
+    /// A generation stored without a time in ms still orders correctly.
     pub(crate) fn contact_added_at(&self, identity_id: &str) -> u64 {
         self.meta_u64(&format!("cadd:{}", identity_id))
     }
@@ -123,7 +123,7 @@ impl P2PCore {
     /// `primary_fp` (single device, the existing behaviour).
     ///
     /// A device unseen for `STALE_PEER_RETRY_HORIZON_MS` is left out, the same as `sibling_active_devices` does. The reason: a contact's abandoned
-    /// old phone made every message (and every call invite) also go to its server mailbox, which filled up to its 5000-item cap. If that leaves
+    /// old phone would otherwise get every message (and every call invite) too, filling its server mailbox up to the 5000-item cap. If that leaves
     /// nobody, every active device is kept.
     pub(crate) fn fanout_targets(&self, primary_fp: &str) -> Vec<String> {
         match self.known_remote_devices.get(primary_fp).map(|d| d.identity_id.clone()) {
@@ -149,7 +149,7 @@ impl P2PCore {
     /// new device, account deleted): per contact its Active devices seen
     /// within `STALE_PEER_RETRY_HORIZON_MS`, or all its Active devices if none
     /// was, the same rule as `fanout_targets`. A contact's abandoned phone
-    /// used to get each of these too (an avatar is up to 256 KB), retried and
+    /// would otherwise get each of these too (an avatar is up to 256 KB), retried and
     /// deposited for days.
     pub(crate) fn contact_device_targets(&self) -> Vec<String> {
         let my_id = self.my_identity_id();
@@ -244,8 +244,8 @@ impl P2PCore {
     /// to everyone (in each plaintext IdentityExchange) was also a valid DeviceRevoke of that secondary: any contact could send it back and wipe the
     /// device.
     ///
-    /// Domain tag + length-framed fields (NUL-joined fields were ambiguous). Every DeviceAdd / DeviceRevoke signed before this format does not
-    /// verify any more: devices must be re-linked.
+    /// Domain tag + length-framed fields (NUL-joined fields were ambiguous). Signatures made in any other format do not
+    /// verify: devices must be re-linked.
     pub(crate) fn device_auth_signing_bytes(identity_id: &str, subject_fp: &str, actor_fp: &str, revoke: bool) -> Vec<u8> {
         let mut b = Vec::with_capacity(32 + identity_id.len() + subject_fp.len() + actor_fp.len());
         b.extend_from_slice(b"typeon-device-auth-v1");
@@ -382,7 +382,7 @@ impl P2PCore {
             // mailbox made from this nonce.
             self.server_sweep_at = 0;
         }
-        // See the packet.rs DeviceLinkRequest docs: fingerprint only. The public keys are no longer carried, because they exceeded the QR capacity.
+        // See the packet.rs DeviceLinkRequest docs: fingerprint only. The public keys are not carried: they exceed the QR capacity.
         let req = DeviceLinkRequest {
             version: DeviceLinkRequest::CURRENT_VERSION,
             device_name: rec.device_name,
@@ -430,7 +430,7 @@ impl P2PCore {
 
         // The device may first have been paired as a contact, under the identity it had before the link (its own fingerprint). That contact would
         // stay behind as a ghost whose only device is now a sibling. A device belonging to any OTHER contact is not ours to link.
-        // Every contact listing it is checked (only the first match used to be looked at).
+        // Every contact listing it is checked.
         // The ghost is deleted only once the device consents (see the `is_pending_link` arm of `process_identity_exchange`), so scanning the wrong
         // QR cannot cost a contact.
         let foreign = self.contacts.values()

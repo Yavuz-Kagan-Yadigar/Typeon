@@ -346,8 +346,8 @@ object ThemePrefs {
     }
 
     /**
-     * Several custom fonts can be imported, and each one appears in the list under its own name. So instead of
-     * one fixed file, there is a list of IDENTIFIED fonts. `id` is a string from `newCustomFontId()`
+     * Several custom fonts can be imported, and each one appears in the list under its own name. So there is a
+     * list of IDENTIFIED fonts, not one fixed file. `id` is a string from `newCustomFontId()`
      * (sortable, a 13-digit epoch-ms value). The display name is stored separately. It is the real file name
      * given by SAF (see `SettingsFragment.onFontPicked`).
      */
@@ -446,8 +446,8 @@ object ThemePrefs {
                 null
             }
             if (bitmap != null) {
-                // The bitmap is decoded at the screen's sampled size. The full-resolution file used to be
-                // decoded on the UI thread at every onCreate and onResume of both chat screens. One bitmap,
+                // The bitmap is decoded at the screen's sampled size, not at full resolution on every
+                // onCreate and onResume of both chat screens. One bitmap,
                 // refreshed only when the wallpaper file itself changes, is all this view needs.
                 chatWallpaperCache = bitmap
                 chatWallpaperKey = key

@@ -7,10 +7,8 @@ impl P2PCore {
     /// (first attempt) and the retry loop in `poll_events` (later attempts).
     ///
     /// Reliability: the error is typed. An oversized envelope is permanent: the same bytes can never succeed, however often they are
-    /// retried. Before, every error counted as transient and was retried for up to 2 days,
-    /// and the user was never told "failed". Also, while `swarm` did not exist yet, publish
-    /// silently returned `Ok(())`, marking messages sent without publishing anything. It now
-    /// returns a Transient error honestly, and the retry queues take over.
+    /// retried. While `swarm` does not exist yet, publish returns a Transient error, so the
+    /// retry queues take over instead of marking the message sent.
     ///
     /// `first_attempt_at`: time of this envelope's first publish attempt. The server path
     /// carries it into `ServerInflight::Deposit`, so after a server error the envelope
@@ -118,9 +116,7 @@ impl P2PCore {
         // mailbox id. So both exceptions above carry over to the server path as well.
         let topic_str = topic;
         // If a live libp2p connection exists (LAN, Tor or relay), try that path first. The server copy is kept only if the envelope is
-        // still unacknowledged at the first retry (`ACK_RETRY_INITIAL_MS`). Before, with a server configured, two phones on the same LAN
-        // uploaded every message over Tor to the server for the first 30 s (about 15 KB per message plus a Tor round trip).
-        // The guarantee is unchanged: without an Ack, the envelope falls back to the server.
+        // still unacknowledged at the first retry (`ACK_RETRY_INITIAL_MS`). Without an Ack, the envelope falls back to the server.
         // Handshake, IdentityExchange and rotation announcements always go by both paths (`critical` below).
         let direct = self.direct_peer_for(target_device_fingerprint, envelope)
             .map_or(false, |p| self.swarm.as_ref().map_or(false, |s| s.is_connected(&p)));
@@ -217,9 +213,8 @@ impl P2PCore {
     ///
     /// `original_sent_at_override` and `retry_interval_ms_override` are `Some` ONLY when called from a `regen_content` regeneration
     /// (see the age branch of `retry_unconfirmed_messages`). They keep the message's first queue time and the backoff reached so far.
-    /// Without them, each 25-minute regeneration reset `retry_interval_ms` to `ACK_RETRY_INITIAL_MS` (15 s). A peer offline for days would
-    /// then see a 15 s, 30 s, 60 s, 120 s burst every 25 minutes. A message already at the `ACK_RETRY_MAX_MS` (120 s) ceiling now stays
-    /// there across regenerations: a steady, predictable pulse of about two minutes.
+    /// Without them, each 25-minute regeneration would reset `retry_interval_ms` to `ACK_RETRY_INITIAL_MS` (15 s). A message
+    /// at the `ACK_RETRY_MAX_MS` (120 s) ceiling stays there across regenerations: a steady pulse of about two minutes.
     pub(crate) fn publish_with_ack_tracking(
         &mut self,
         target_device_fingerprint: &str,
@@ -341,9 +336,7 @@ impl P2PCore {
         // `PendingConfirmation`, so sorting `due_ids` by it is enough. A `BTreeMap` would have touched every `.get`, `.get_mut`, `.remove` and
         // `.insert` call site.
         //
-        // Fix: the chain generation stamp (see `PendingConfirmation.chain_stamp`) was checked only for in-order packets. A packet whose generation
-        // had changed stayed in retry with ciphertext the peer could no longer decrypt, until its backoff (up to 2 minutes) expired. Refreshing
-        // right away on a generation change now works as intended.
+        // A packet whose chain generation changed is refreshed at once: its ciphertext could no longer be decrypted by the peer.
         //
         // The stamp is computed once per peer (one HKDF step, `topic_for_root_key`), not once per message.
         let mut stamp_cache: HashMap<String, String> = HashMap::new();
@@ -362,9 +355,8 @@ impl P2PCore {
                 stamp_cache.insert(fp, stamp);
             }
         }
-        // Radio saver: retries wait for the window like every other periodic job. They used to run on their own clock (5 s doubling to 120 s), so
-        // one connected peer that never acks kept the LTE radio up all the time: an 8 KB envelope re-sent every minute or two, for days (measured:
-        // radio 74 % of a 10-minute screen-off run). A packet queued in the last minute is still sent at once.
+        // Radio saver: retries wait for the window like every other periodic job, so a peer that never acks cannot keep the
+        // LTE radio up. A packet queued in the last minute is still sent at once.
         let hold_retries = self.radio_saver() && !self.radio_window_open;
         let mut due_ids: Vec<(String, u64)> = self.awaiting_confirmation.iter()
             .filter(|(_, p)| {
@@ -412,8 +404,7 @@ impl P2PCore {
             // The real give-up limit is `original_sent_at` (when the message first entered the queue, stable across refreshes).
             let give_up_for_real = now.saturating_sub(original_sent_at) > TEXT_RETRY_GIVE_UP_MS;
             // Age alone, same chain generation: the peer can still open these bytes (it keeps a replaced receive chain for 7 days), and
-            // the server already holds them. They are offered again unchanged. Re-encrypting here made a new signed copy and a new server
-            // deposit every 25 minutes for 7 days. A peer that cannot open them asks for a fresh copy (`ResendRequest`).
+            // the server already holds them. They are offered again unchanged, not re-encrypted. A peer that cannot open them asks for a fresh copy (`ResendRequest`).
             // Only a lost handshake needs a new session: `maybe_redo_handshake` checks that (it throttles itself) and regenerates every
             // pending packet of the peer when it really replaced the session.
             if !stale_chain && !give_up_for_real && now.saturating_sub(first_sent_at) > MAX_UNCONFIRMED_AGE_MS {
@@ -445,10 +436,8 @@ impl P2PCore {
                             peer_fp.clone(), &content, None,
                             Some(message_id.clone()), Some(original_sent_at), Some(retry_interval_ms),
                         ) {
-                            // Fix: the log said "permanently given up", but nothing was given up. The entry stayed due, because
-                            // `next_retry_at <= now`, and every `poll_events` turn (once a second) tried to regenerate it again.
-                            // That went on for two days, with a ratchet step on every turn. Now the backoff is pushed forward: retries
-                            // continue at a reasonable pace, and the `TEXT_RETRY_GIVE_UP_MS` ceiling still applies.
+                            // The backoff is pushed forward, so retries continue at a reasonable pace and the
+                            // `TEXT_RETRY_GIVE_UP_MS` ceiling still applies.
                             error!("Refresh send attempt failed, will retry with backoff: {}", e);
                             if let Some(pending) = self.awaiting_confirmation.get_mut(&message_id) {
                                 pending.retry_interval_ms =
@@ -472,7 +461,7 @@ impl P2PCore {
                 // Failed. The user can resend them manually.
                 if let NetworkEnvelope::Message(m) = &envelope {
                     self.set_message_status(&m.header.message_id, MessageSendStatus::Failed);
-                    // Same fix as the Ack arm: resolve the real target from regen_content.
+                    // Resolve the real target from regen_content.
                     if let Some(content) = &regen_content {
                         self.note_group_copy_failed(content, &peer_fp);
                     }
@@ -581,7 +570,7 @@ impl P2PCore {
 
     /// The peer decrypted `message_id` but could not take it yet, or cannot decrypt our copy (its key is spent): it asks for a fresh copy
     /// (`MessageContent::ResendRequest`). A byte-identical retry can never decrypt again. The gap grows with the message's age (a quarter of
-    /// it, 30 s to 25 min), so a packet the peer keeps refusing is re-encrypted no more often than the old fixed 25-minute refresh.
+    /// it, 30 s to 25 min), so a packet the peer keeps refusing is re-encrypted at most once per gap.
     pub(crate) fn regen_on_request(&mut self, peer_fp: &str, message_id: &str) {
         let now = current_time_ms();
         let Some(p) = self.awaiting_confirmation.get(message_id) else { return };
@@ -603,10 +592,9 @@ impl P2PCore {
         }
     }
 
-    /// Fix for "messages that cross a rotation stay stuck for 25 minutes": a DH or KEM rotation just happened in the session with this peer,
+    /// A DH or KEM rotation just happened in the session with this peer,
     /// either triggered by us or as a reply to the peer's rotation. Every packet still pending in `awaiting_confirmation` for this peer was
-    /// encrypted under the OLD chain and can no longer be decrypted (see `MAX_UNCONFIRMED_AGE_MS`). Before, those packets were resent
-    /// unchanged until the 25-minute age limit. Now the rotation takes effect at once. Packets carrying `regen_content` are re-encrypted
+    /// encrypted under the OLD chain and can no longer be decrypted (see `MAX_UNCONFIRMED_AGE_MS`). The rotation takes effect at once. Packets carrying `regen_content` are re-encrypted
     /// under the fresh chain right away, keeping the same `message_id`, `original_sent_at` and backoff. Packets without it (Ack, Seen,
     /// HistorySyncResponse) cannot be regenerated, and losing them is harmless: an unacknowledged original is resent anyway, and a response
     /// is refreshed when the request is retried. They are dropped quietly.
@@ -717,7 +705,6 @@ impl P2PCore {
         self.cancel_server_deposit(message_id);
         if let NetworkEnvelope::Message(m) = &pending.envelope {
             self.set_message_status(&m.header.message_id, MessageSendStatus::Failed);
-            // Same fix as the Ack arm.
             if let Some(content) = &pending.regen_content {
                 self.note_group_copy_failed(content, &pending.peer_device_fingerprint);
             }

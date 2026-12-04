@@ -121,7 +121,7 @@ object CallMedia {
         oldLanes.forEach { it.alive = false }
         val oldAudio = audioSinks.values.toList()
         audioSinks.clear()
-        // Video sinks now: their Surface goes away with the screen.
+        // Video sinks: their Surface goes away with the screen.
         videoSinks.values.forEach { it.release() }
         videoSinks.clear()
         val encoder = videoEncoder
@@ -240,8 +240,8 @@ object CallMedia {
                 while (read < pcm.size && running) {
                     val n = rec.read(pcm, read, pcm.size - read)
                     if (n > 0) { read += n; dry = 0; continue }
-                    // It used to spin here 100 times a second until the call
-                    // ended, silent and without a log line.
+                    // A stalled mic (100 empty reads in a row) throws CaptureStalled
+                    // instead of spinning silently until the call ends.
                     if (++dry > 100) throw CaptureStalled("AudioRecord.read = $n")
                     Thread.sleep(10)
                 }
@@ -585,9 +585,8 @@ object CallMedia {
             .also {
                 // A stream track only starts once this much is queued, and
                 // the default is the WHOLE buffer — while the jitter cap
-                // above stops writing below that: the track never started and
-                // every packet was dropped (measured: 100 % "overflow" drops,
-                // total silence). Below API 31 the cap is off instead and a
+                // above stops writing below that, so the track would never start and
+                // every packet would be dropped. Below API 31 the cap is off instead and a
                 // full buffer just makes the non-blocking write come up short.
                 if (android.os.Build.VERSION.SDK_INT >= 31) it.setStartThresholdInFrames(outRate * START_MS / 1000)
                 it.play()
@@ -1081,7 +1080,7 @@ object CallMedia {
             if (codec == null || fw != w || fh != h || r != rot || m != mime) {
                 if (!key) { askKeyframe(); return }
                 // One new decoder a second per slot, whatever the peer's
-                // keyframes claim: alternating sizes used to churn hardware
+                // keyframes claim: alternating sizes would churn hardware
                 // decoders at frame rate.
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - createdAt < 1000) return

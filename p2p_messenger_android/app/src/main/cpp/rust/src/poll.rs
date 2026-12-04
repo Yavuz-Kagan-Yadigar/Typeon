@@ -346,9 +346,8 @@ impl P2PCore {
                                 connections_established.push(peer_id);
                             }
                             // Every connection after the first is "extra". When the transfer ends, exactly these are closed (see `extra_conns`). Only
-                            // connections WE opened count. Extra inbound connections were opened by the other side for its own download. Before this,
-                            // the sending side treated them as "no transfer of mine" and closed them during the transfer, so chunk requests failed
-                            // with ConnectionClosed.
+                            // connections WE opened count. Extra inbound connections were opened by the other side for its own download. The sending
+                            // side must not close them as "no transfer of mine" during the transfer, or chunk requests fail with ConnectionClosed.
                             if num_established.get() > 1 && endpoint.is_dialer() {
                                 new_extra_conns.push((peer_id, connection_id));
                             }
@@ -375,11 +374,10 @@ impl P2PCore {
                         libp2p::swarm::SwarmEvent::ConnectionClosed { peer_id, cause, num_established, connection_id, .. } => {
                             info!("libp2p connection closed: peer={} cause={:?} remaining_connections={}", crate::log_id(&peer_id), cause, num_established);
                             closed_conns.push((peer_id, connection_id));
-                            // See `connections_lost`. Before, this event only logged.
+                            // See `connections_lost`.
                             //
                             // Multiple connections: this event fires for EVERY connection that closes. Several connections to one peer are
-                            // common (mDNS direct, Tor and relay). Before, closing ONE of them removed the keepalive state while the peer was still connected.
-                            // A new `ConnectionEstablished` never came for the rest, so the entry was never re-created, and the code redialed for nothing.
+                            // common (mDNS direct, Tor and relay), so closing ONE of them must not drop the keepalive state of a peer still connected.
                             // A peer counts as truly "lost" only when its LAST connection closes (`num_established == 0`).
                             if num_established == 0 {
                                 connections_lost.push(peer_id);
@@ -393,8 +391,8 @@ impl P2PCore {
                         // The consecutive-failure rule is kept this way.
                         //
                         // `UnsupportedProtocols` is a DIFFERENT category. It occurs only when the peer does not know this protocol at all (an older version
-                        // without this keepalive). It is not a sign of a half-open connection. This is the same reasoning as the old `ping::Failure::Unsupported`
-                        // arm. Forcing a close here caused needless disconnect and reconnect loops on healthy connections. So it is only logged. It does not
+                        // without this keepalive). It is not a sign of a half-open connection. This is the same reasoning as `ping::Failure::Unsupported`
+                        // arm. Forcing a close here would cause needless disconnect and reconnect loops on healthy connections. So it is only logged. It does not
                         // count toward the failure counter, and the connection is NOT closed.
                         libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Keepalive(rr_event)) => {
                             let answered = match &rr_event {
@@ -585,9 +583,8 @@ impl P2PCore {
                 .map(|v| v.iter().copied().filter(|c| c != cid).collect())
                 .unwrap_or_default();
             if surplus_dials.contains(cid) && !suspect && !others.is_empty() {
-                // The existing connection is not in doubt, so one of them goes. Keep the better path. Before this, the new one was always closed: an
-                // early relay circuit through the server beat the direct onion connection that came up seconds later, and all traffic took the extra
-                // hop and the circuit's limits.
+                // The existing connection is not in doubt, so one of them goes. Keep the better path: an early relay circuit through the
+                // server must not beat the direct onion connection that comes up seconds later, or all traffic takes the extra hop and the circuit's limits.
                 let rank = |c: &libp2p::swarm::ConnectionId| self.conn_rank.get(c).copied().unwrap_or(0);
                 let new_rank = rank(cid);
                 let bulk: Vec<libp2p::swarm::ConnectionId> = self.extra_conns.get(peer).cloned().unwrap_or_default();
@@ -653,7 +650,7 @@ impl P2PCore {
         }
         // An expired address goes (a dropped relay reservation) and none is
         // listed twice: the list only grew.
-        // a dead relay's listener id no longer blocks a new
+        // a dead relay's listener id does not block a new
         // reservation for `RELAY_RESERVATION_RETRY_MS`.
         if !closed_listener_ids.is_empty() {
             self.relay_listeners.retain(|_, (lid, _)| !closed_listener_ids.contains(lid));
@@ -665,7 +662,7 @@ impl P2PCore {
             }
         }
         // A device added from the other side's IdentityExchange (not from a code) had no onion address. It could reach the peer only through a relay,
-        // which first needs its own Tor connection to the server: about 40 s after mobile data came back. Peers now announce their onion address
+        // which first needs its own Tor connection to the server. Peers announce their onion address
         // over identify (see `advertised_onion`).
         for (pid, addr) in new_peer_onions {
             // An address that names another peer is not this peer's onion.
@@ -694,8 +691,8 @@ impl P2PCore {
             if is_loopback_multiaddr(&addr) {
                 continue;
             }
-            // a peer-supplied clearnet address (identify) no longer
-            // replaces the onion address we dialed — the node is onion-only.
+            // a peer-supplied clearnet address (identify) does not
+            // replace the onion address we dialed — the node is onion-only.
             if !is_onion_multiaddr(&addr) && self.peer_id_to_addr.get(&pid).map_or(false, |a| is_onion_multiaddr(a)) {
                 continue;
             }
@@ -797,7 +794,7 @@ impl P2PCore {
             for fp in &fps {
                 self.meta_del(&format!("parked:{}", fp));
             }
-            // Reset the retry backoff for this device. Before, nothing reset the backoff when a connection came up. The queue grows exponentially up to
+            // Reset the retry backoff for this device when a connection comes up. The queue grows exponentially up to
             // `ACK_RETRY_MAX_MS` (120 s), so a sibling device that had been offline stayed in the queue for minutes even though it was connected.
             // A connection being up is the strongest signal for "try now". The interval is also reset to the initial value, since the mesh may still not
             // be ready. If the first attempt fails, the next should come after 15 s, not 120 s.
@@ -1081,7 +1078,7 @@ impl P2PCore {
         self.drive_anon_conns();
 
         // UI events collect in `self.attachment_events` and are taken only at
-        // the end: a panic in this turn no longer loses the ones gathered so
+        // the end: a panic in this turn does not lose the ones gathered so
         // far, they go out with the next turn.
         // see `DOWNLOAD_STALL_TIMEOUT_MS` — `file_failed` events of this call
         // go out in this turn.
@@ -1139,7 +1136,7 @@ impl P2PCore {
         // delete, group update, ...) is retried here on every poll turn. `try_publish_raw` is used (the raw version that does NOT queue), because otherwise
         // `publish_envelope` would queue the same entry again on every failed attempt, and the timeout would never fire. For a `Message` envelope, the
         // success or timeout state is reported to the UI as a "status" event through `message_status` (see MessageSendStatus).
-        // At most once a second. Before, every turn encoded and published every queued envelope again (a Handshake to an offline peer, for 5 minutes).
+        // At most once a second.
         if !self.pending_envelopes.is_empty()
             && mono_ms().saturating_sub(self.last_pending_flush_at) >= 1_000
         {
@@ -1153,9 +1150,8 @@ impl P2PCore {
                     continue;
                 }
                 let (peer_fp, envelope, first_attempt_at) = (queued.target.clone(), &queued.envelope, queued.first_attempt_at);
-                // A panic here used to lose every envelope after this one
-                // (`pending` is already taken out of `self`). Now it costs
-                // the one envelope that caused it.
+                // A panic here costs only the envelope that caused it, not
+                // every envelope after it (`pending` is already taken out of `self`).
                 let published = catch_panic(|| self.try_publish_raw(&peer_fp, envelope, first_attempt_at));
                 let Ok(published) = published else {
                     // a Handshake/IdentityExchange has no other carrier
@@ -1432,8 +1428,8 @@ impl P2PCore {
         });
     }
 
-    /// See `early_handshakes`. Called as soon as `process_identity_exchange` adds the sender device to `known_remote_devices`. A buffered `HandshakeInit` can now be
-    /// processed (its signature can be verified now).
+    /// See `early_handshakes`. Called as soon as `process_identity_exchange` adds the sender device to `known_remote_devices`. A buffered `HandshakeInit` can be
+    /// processed (its signature can be verified then).
     pub(crate) fn replay_early_handshake(&mut self, sender_fp: &str) {
         let Some(buf) = self.early_handshakes.remove(sender_fp) else { return };
         // Each buffered init in turn: the first one that verifies wins.
@@ -1520,7 +1516,6 @@ impl P2PCore {
             RateVerdict::Defer
         } else {
             // Over its own cap and not a device we know: the connection goes
-            // (it kept its slot for the whole unknown-peer grace before).
             // Once per window, at the first packet over the cap.
             if entry.1 == max_per_window + 1 && !self.is_known_device_peer(peer) && !self.is_server_peer(&peer) {
                 if let Some(swarm) = &mut self.swarm {
@@ -1660,7 +1655,7 @@ impl P2PCore {
     pub(crate) fn process_incoming_envelope_inner(&mut self, source: Option<PeerId>, raw: &[u8]) -> Result<Option<String>, String> {
         // See `rate_verdict`. Checked at the cheapest point, before expensive work such as signature verification and ratchet decryption. `source: None` (a packet
         // that did not come from a real network connection, such as a buffered replay) is NOT subject to the rate limit, since it was already counted once.
-        // The rate limit now lives in the incoming loop of `poll_events`, not here, because a "defer" outcome (see `RateVerdict::Defer`) needs the packet put back in the
+        // The rate limit lives in the incoming loop of `poll_events`, not here, because a "defer" outcome (see `RateVerdict::Defer`) needs the packet put back in the
         // queue, and that is the loop's job.
         let envelope = NetworkEnvelope::from_cbor(raw)?;
         // See `blocked_identities`. NO packet from a blocked person is processed: no message, no handshake, no identity announcement. No alert is produced either,
@@ -1692,7 +1687,7 @@ impl P2PCore {
             }
             NetworkEnvelope::Handshake(h) => {
                 let sender_fp = h.sender_device_fingerprint.clone();
-                // See the IdentityExchange note above. `process_handshake_init` now records the sender itself, after the signature is verified.
+                // See the IdentityExchange note above. `process_handshake_init` records the sender itself, after the signature is verified.
                 match self.process_handshake_init(source, &h) {
                     Ok(()) => {}
                     // the state itself, not the error text.

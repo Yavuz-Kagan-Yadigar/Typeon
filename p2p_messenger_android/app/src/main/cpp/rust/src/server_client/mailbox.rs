@@ -236,8 +236,7 @@ impl P2PCore {
                 self.server_rt
                     .get(&s.server_id)
                     .map(|r| r.connected && r.enrolled && now_ms >= r.deposit_backoff_until
-                        // The server's own item limit. Over it the answer is TooLarge, which used to back off
-                        // every deposit.
+                        // The server's own item limit. Over it the answer is TooLarge.
                         && r.limits.as_ref().map_or(true, |l| sealed.len() as u64 <= l.max_item_bytes as u64))
                     .unwrap_or(false)
             })
@@ -312,7 +311,7 @@ impl P2PCore {
             if self.anon_send(&server_id, req, inflight) {
                 // Mark NOW, before the reply. The reply over Tor takes seconds, and in that window
                 // `awaiting_confirmation` deposited the same envelope again (measured on a device: the same message_id
-                // twice, 5.7 s apart). If the deposit fails, `handle_server_failure` reverts the mark. The mark is now
+                // twice, 5.7 s apart). If the deposit fails, `handle_server_failure` reverts the mark. The mark is
                 // independent of the envelope type (see `deposit_dedup_key`).
                 self.note_server_deposit(&server_id, &dedup_key);
                 any = true;
@@ -375,15 +374,13 @@ impl P2PCore {
     /// `already_deposited`
     /// looked only at `message_id`, not at the ciphertext. A regenerated copy (see `retry_unconfirmed_messages` and
     /// `regen_pending_for_peer`) keeps the SAME `message_id` but has a COMPLETELY NEW ciphertext. The old memory
-    /// therefore blocked that fresh copy from the server for up to 7 days (see `SERVER_DEPOSIT_MEMORY_MS`). The server,
-    /// where the recipient could reach it while offline, kept only the OLD copy, which could no longer be decrypted
-    /// after a ratchet rotation. The fresh copy went only over the direct path, which fails when the recipient is offline.
-    /// Clearing the memory on regeneration lets the new ciphertext reach the mailbox. If the recipient gets both
+    /// therefore cleared on regeneration: otherwise it would block that fresh copy from the server for up to 7 days (see `SERVER_DEPOSIT_MEMORY_MS`).
+    /// Clearing it lets the new ciphertext reach the mailbox. If the recipient gets both
     /// copies, `message_exists_with_id` deduplicates them.
     ///
     /// When a user cancels a pending message, the server copy is also WITHDRAWN.
-    /// Before, cancel cleared only the local queue. If the packet had been deposited, it stayed on the server for
-    /// up to 14 days (the mailbox TTL) while the recipient was offline and was eventually delivered. So "I changed my mind" had no effect.
+    /// Cancel must also clear the server copy: otherwise it would stay on the server for up to 14 days (the mailbox TTL)
+    /// and still be delivered to an offline recipient.
     /// The server deletes the row only for the cancel secret its `Deposit` committed to, so nobody else can delete it.
     pub(crate) fn cancel_server_deposit(&mut self, message_id: &str) {
         // No location yet for a Deposit still in flight: flag it, and the `Deposited` arm withdraws it.
@@ -493,8 +490,8 @@ impl P2PCore {
         };
         if let Some(id) = self.send_server_request(peer_id, req) {
             self.server_inflight.insert(id, ServerInflight::Fetch { server_id: server_id.to_string() });
-            // Set only for a request that actually went out. Set before a failed send, it stayed true, and nothing was
-            // fetched until the next reconnect.
+            // Set only for a request that actually went out. A flag set before a failed send would stay true, and nothing
+            // would be fetched until the next reconnect.
             if let Some(rt) = self.server_rt.get_mut(server_id) {
                 rt.fetch_inflight = true;
             }
@@ -750,11 +747,9 @@ pub(super) fn mailbox_log_id(id: &str) -> String {
 /// Short type name of an envelope, for logging. See `try_server_deposit`.
 /// The "have I already deposited this envelope to this server?" key.
 ///
-/// Before this was fixed, `already_deposited` and `note_server_deposit` recognized only the `NetworkEnvelope::Message` arm (`m.header.message_id`)
-/// and returned `false` for every other type. `Handshake` and `IdentityExchange` cannot enter `awaiting_confirmation`, so their only safety net was
-/// the `pending_envelopes` queue, which is retried on EVERY poll turn. They were re-deposited to the server about once a second. Each was about 15 KB,
-/// so the depositor's `bytes_mail` quota (256 MB) filled within a few hours. From then on every server delivery of that device, to ANY peer, got
-/// `QuotaExceeded`. Secondary devices were hit hardest, since reaching them almost always goes through a fresh handshake or the server.
+/// `already_deposited` and `note_server_deposit` cover every envelope type, not only the `NetworkEnvelope::Message` arm (`m.header.message_id`).
+/// `Handshake` and `IdentityExchange` cannot enter `awaiting_confirmation`, so their safety net is the `pending_envelopes` queue, which is
+/// retried on EVERY poll turn. Without this key they would be re-deposited about once a second, and the `bytes_mail` quota would fill.
 ///
 /// For `Message` the key is still the `message_id` (so the same message re-serialized is also deduplicated). For other types it is a digest of the
 /// envelope bytes, which is stable because the queue retries by cloning the same envelope.

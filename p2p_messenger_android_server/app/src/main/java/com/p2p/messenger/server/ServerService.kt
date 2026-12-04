@@ -40,15 +40,15 @@ class ServerService : Service() {
         const val PREFS_NAME = "typeon_server_settings"
         private const val KEY_NODE = "node_mode"
         private const val KEY_ENABLED = "server_enabled"
-        // Holds the BLOB dir. The stored key keeps its old name; identity,
-        // database and Tor state never move (see `dataDir`).
+        // Holds the BLOB dir only. Identity, database and Tor state never move
+        // (see `dataDir`).
         private const val KEY_BLOB_DIR = "data_dir"
 
         /**
          * Every native start and stop runs here, one at a time and in order,
          * so a stop always queues behind a start that is still initialising.
-         * On separate threads the stop was a no-op and the server then came
-         * up with no service, no wake lock and the switch off.
+         * On separate threads a stop could be a no-op, leaving the server
+         * running with no service and the switch off.
          */
         val core: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -63,7 +63,7 @@ class ServerService : Service() {
         private const val UPDATE_FIRST_MS = 5 * 60_000L
         private const val WATCHDOG_MAX_MS = 30 * 60_000L
 
-        /** Network pokes run here, coalesced: a flapping network used to spawn a thread per callback. */
+        /** Network pokes run here, coalesced: a flapping network would otherwise spawn a thread per callback. */
         private val poker: ExecutorService = Executors.newSingleThreadExecutor()
         private val pokePending = AtomicBoolean(false)
 
@@ -113,9 +113,9 @@ class ServerService : Service() {
             val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_BLOB_DIR, null)
             // A chosen dir is never replaced silently. With the SD card not
-            // mounted the server used to start on an empty internal dir:
-            // every stored attachment failed and new uploads were orphaned.
-            // The service checks `blobDirUsable` and refuses to start instead.
+            // mounted, starting on an empty internal dir would fail every stored
+            // attachment and orphan new uploads. The service checks
+            // `blobDirUsable` and refuses to start instead.
             if (!saved.isNullOrEmpty()) return java.io.File(saved)
             // Created here: `StatFs` throws on a path that does not exist.
             return java.io.File(context.filesDir, "blobs").apply { mkdirs() }
@@ -154,7 +154,7 @@ class ServerService : Service() {
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     /**
-     * Wake lock and Wi-Fi lock. A server that is up needs both. Screen-off Wi-Fi power save dropped the Tor circuits in an earlier test, and
+     * Wake lock and Wi-Fi lock. A server that is up needs both. Screen-off Wi-Fi power save drops the Tor circuits, and
      * `WIFI_MODE_FULL_LOW_LATENCY` only works in the foreground. So they are held while it runs. They are released while the core is failing to start.
      */
     @Synchronized
@@ -282,8 +282,8 @@ class ServerService : Service() {
 
     /**
      * The native loop can end on its own (a panic inside it). Nobody else
-     * notices with the screen off: the service kept the wake lock and the
-     * Wi-Fi lock for a server that was gone. Start it again.
+     * notices with the screen off, and the service would keep the wake lock
+     * and the Wi-Fi lock for a server that is gone. Start it again.
      */
     private val watchdogTick = object : Runnable {
         override fun run() {
@@ -341,7 +341,7 @@ class ServerService : Service() {
                 lastError = result
                 setLocks(false)
                 // Each lock outlasts the gap to the next tick, so holding one
-                // on every failure kept the CPU awake for good. Transient
+                // on every failure would keep the CPU awake for good. Transient
                 // causes (SD card mount, old loop closing) clear within the
                 // first retries; after that the watchdog retries whenever the
                 // phone is awake anyway.
@@ -359,8 +359,8 @@ class ServerService : Service() {
 
     override fun onDestroy() {
         isRunning = false
-        // Really stop the Rust core too. Before, only the wake lock was released here. The server kept running in the process. Even with the switch showing
-        // "off", it went on accepting mail.
+        // Really stop the Rust core too. Releasing only the wake lock would leave the server
+        // accepting mail with the switch showing "off".
         core.execute {
             try {
                 val r = ServerLib.stopServer()
@@ -440,7 +440,7 @@ class ServerService : Service() {
      * The server's disk budget: the blobs it ALREADY stores, plus HALF of the currently FREE space, capped at 8 GB.
      *
      * The half is left for the phone's own use (updates, photos, installs). What the server already stores is added back. Half of the free space alone shrank on
-     * every start as the server filled up. It fell below current usage, and then every deposit was refused while space was still left.
+     * every start as the server filled up, and deposits would be refused while space was still left.
      * Free space is the smaller of the blob directory's and the internal data directory's volume. Mail and the archive live in the database on internal storage.
      */
     private fun storageBudgetBytes(blobs: java.io.File): Long {

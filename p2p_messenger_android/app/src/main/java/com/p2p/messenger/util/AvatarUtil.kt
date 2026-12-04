@@ -31,8 +31,8 @@ object AvatarUtil {
     )
 
     /**
-     * `renderInto`, and therefore `decodeCircularSquare` (BitmapFactory decode, square crop, scale, circle mask), used to run from scratch in every
-     * `RecyclerView.onBindViewHolder` (chat list, contact list, EVERY message bubble). The same person's avatar was decoded again and again while a
+     * `renderInto`, and therefore `decodeCircularSquare` (BitmapFactory decode, square crop, scale, circle mask), must not run from scratch in every
+     * `RecyclerView.onBindViewHolder` (chat list, contact list, EVERY message bubble). Otherwise the same person's avatar is decoded again and again while a
      * list scrolled, which could cause visible jank. This is a simple in-memory cache. The key is a 64-bit fingerprint of the bytes (contentHashCode
      * plus an independent FNV-1a pass). A plain 32-bit hash could collide: one person's JPEG could match another's input and show the WRONG face.
      * It prevents decoding the same photo again and again. `LruCache` is synchronised internally, so it is safe to call from several RecyclerViews and

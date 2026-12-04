@@ -121,7 +121,7 @@ class QrScanActivity : AppCompatActivity() {
                 cameraProvider.unbindAll()
                 val camera = cameraProvider.bindToLifecycle(this, cameraSelector, preview, imageAnalysis)
                 // If the camera cannot open (privacy switch or ERROR_CAMERA_DISABLED, another app is using it, or a hardware fault),
-                // the preview stayed black and the user was told nothing. Show the error and close the screen.
+                // otherwise the preview stays black and the user is told nothing. Show the error and close the screen.
                 camera.cameraInfo.cameraState.observe(this) { st ->
                     val err = st.error ?: return@observe
                     if (err.type == androidx.camera.core.CameraState.ErrorType.CRITICAL ||
@@ -161,8 +161,8 @@ class QrScanActivity : AppCompatActivity() {
 
         try {
             val bytes = imageProxy.planes[0].buffer.toByteArray()
-            // The plane's row stride is the data width. With padded rows (stride wider than the image), the picture was sheared
-            // and never decoded.
+            // The plane's row stride is the data width. With padded rows (stride wider than the image), the picture would be sheared
+            // and not decoded.
             val source = PlanarYUVLuminanceSource(
                 bytes, imageProxy.planes[0].rowStride, imageProxy.height,
                 0, 0, imageProxy.width, imageProxy.height, false
@@ -176,8 +176,8 @@ class QrScanActivity : AppCompatActivity() {
         // No QR found in this frame. That is normal, so wait for the next frame.
         } catch (e: Exception) {
             // A short or corrupt Y plane makes ZXing throw ArrayIndexOutOfBoundsException or IllegalArgumentException. This frame is
-            // discarded. If the exception left the analysis thread, the process died, and the ImageProxy that was not closed kept
-            // the KEEP_ONLY_LATEST stream blocked for good.
+            // discarded. If the exception left the analysis thread, the process would die, and an ImageProxy that is not closed would keep
+            // the KEEP_ONLY_LATEST stream blocked.
             com.p2p.messenger.util.Log.w("QrScan", "Frame analysis failed, skipping frame", e)
         } finally {
             reader.reset()
@@ -299,7 +299,7 @@ class QrScanActivity : AppCompatActivity() {
                 rearmLater()
             } else {
                 // The first pairing (a real dial and Noise / IdentityExchange handshake) can take a long time. Showing a toast and
-                // closing this screen used to leave the user with no progress indicator. Now the user goes straight to the new contact's
+                // closing this screen would leave the user with no progress indicator. The user goes straight to the new contact's
                 // chat screen. That screen already shows a "Connecting..." indicator from `hasActiveSession` and `isPeerConnected`
                 // (see ChatActivity sessionPollRunnable, layoutConnecting, dotPeerStatus), so the pairing still in progress is visible.
                 openChatOrFallback(result)
@@ -309,7 +309,7 @@ class QrScanActivity : AppCompatActivity() {
 
     /** See `handleScannedText`. This parses the JSON returned by `P2PLib.processQrPacket`
      *  (`{"identity_id":...,"device_fingerprint":...,"device_name":...}`) and opens the new contact's chat screen. If parsing fails
-     *  (an unexpected case), it falls back to the old behaviour: toast and close. */
+     *  (an unexpected case), it falls back to a toast and close. */
     private fun openChatOrFallback(resultJson: String) {
         val deviceFingerprint: String?
         val deviceName: String

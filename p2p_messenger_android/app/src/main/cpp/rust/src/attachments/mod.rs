@@ -43,22 +43,15 @@ pub fn chunk_size_ok(chunk_size: usize) -> bool {
 
 /// Chunk size for NEW files.
 ///
-/// Currently 256 KiB, the same as the legacy size. This is a MEASURED decision, not a placeholder.
+/// 256 KiB. This is a MEASURED decision, not a placeholder. The legacy size (files without a stored per-file size) is also 256 KiB.
 ///
-/// The theory was reasonable: each chunk costs one `request_response` round trip, so doubling the chunk size halves the number of round trips.
-/// Measured with the same setup and the same files, after the fix below:
-///   256 KiB -> median 199 KB/s (n=4, 121-291), no timeouts
-///   512 KiB -> median 157 KB/s (n=3, 134-195), one of the four runs never finished
-/// The reason: the round trip also doubles with the chunk (no gain), and on a timeout the WHOLE chunk is sent again. So a failure costs
-/// twice as much, and the risk of never completing is real.
-///
-/// Note: this decision was first made with WRONG data. In that measurement the server computed the chunk position from its own constant
-/// (`chunk_index * (256 KiB + 16)`), so every 512 KiB chunk was written to the wrong place. The file was corrupted, and the blob was rejected
-/// forever. What was measured was a broken merge, not the chunk size. That bug was fixed first (the step now travels on the wire as
-/// `BlobPut.chunk_size`), and then the measurement was repeated. The numbers above are AFTER the fix.
+/// Each chunk costs one `request_response` round trip, so a bigger chunk should halve the round trips. It does not pay off here:
+/// measured with the same setup and files, 256 KiB gave a median of 199 KB/s (n=4, 121-291) with no timeouts, and 512 KiB gave
+/// 157 KB/s (n=3, 134-195) with one of the four runs never finished. The round trip also doubles with the chunk, and on a timeout
+/// the WHOLE chunk is sent again, so a failure costs twice as much.
 ///
 /// The mechanism (chunk size per file, carried in the offer, the `files.chunk_size` column, `BlobPut.chunk_size`) is kept on purpose:
-/// it is correct, backward compatible, and retrying a different size now means changing a single constant. The ceiling is
+/// it is correct, and retrying a different size means changing a single constant. The ceiling is
 /// `server_proto::MAX_BLOB_CHUNK_BYTES`.
 pub const FILE_CHUNK_SIZE_V2: usize = 256 * 1024;
 
@@ -160,7 +153,7 @@ pub fn chunk_hashes_of(enc_path: &Path, total_chunks: u32, chunk_size: usize) ->
     Ok(out)
 }
 
-/// `chunk_size` 0 = the legacy fixed size (files from before per-file sizes).
+/// `chunk_size` 0 = the legacy fixed size (files without a stored per-file size).
 fn chunk_or_default(chunk_size: usize) -> usize {
     if chunk_size == 0 { FILE_CHUNK_SIZE } else { chunk_size }
 }
@@ -363,7 +356,7 @@ impl std::fmt::Display for ChunkAppendError {
 /// This is safe because the `.enc` format has a FIXED STEP: `read_chunk_from_disk_with` already reads with exactly this arithmetic. The last
 /// chunk may be shorter, but it has the highest index, so it stays at the end of the file.
 ///
-/// CRITICAL PROPERTY, KEPT: the AEAD check runs BEFORE the write. On an `Auth` error nothing is written to disk, so the caller can safely
+/// CRITICAL PROPERTY: the AEAD check runs BEFORE the write. On an `Auth` error nothing is written to disk, so the caller can safely
 /// request the same chunk from another source (see `ChunkAppendError`).
 pub fn write_verified_chunk_at_with(dest_enc_path: &Path, chunk_index: u32, ciphertext: &[u8], file_key: &[u8; 32], chunk_size: usize) -> Result<usize, ChunkAppendError> {
     let chunk_size = chunk_or_default(chunk_size);

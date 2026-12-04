@@ -9,7 +9,7 @@ impl P2PCore {
     /// No separate `attachment_key` is generated. We reuse `skipped_key_encryption_key` (see its docs), which is always loaded regardless
     /// of node mode. This lets the sender keep its own encrypted copy of the file (the `file_key` is always stored encrypted on disk, even
     /// with node mode off) without a new Keystore key or lifecycle class on the Kotlin side. The same KEK keeps wrapping other small secrets
-    /// (skipped message keys, ratchet state, and now file keys) with fresh nonces.
+    /// (skipped message keys, ratchet state, and file keys) with fresh nonces.
     pub(crate) fn wrap_file_key(&self, file_key: &[u8; 32]) -> Result<(Vec<u8>, Vec<u8>), String> {
         let enc_key = self.skipped_key_encryption_key.ok_or("File key not loaded yet")?;
         let (encrypted, nonce_bytes) = seal_with(&enc_key, file_key.as_slice()).ok_or("File key encryption failed")?;
@@ -114,7 +114,7 @@ impl P2PCore {
                     caption, reply_to_message_id, reply_to_preview, sticker, sticker_origin.clone(), chunk_hashes,
                 ],
             );
-            // See the note above: this INSERT used to fail silently. The failure is logged now, so it cannot slip by unnoticed.
+            // A failed INSERT is logged, so it cannot slip by unnoticed.
             // Without the row we cannot serve the file: sending the offer anyway gave the recipient an attachment it could never download.
             if let Err(e) = res {
                 error!("finish_outgoing_file: could not write `files` row (file_id={}): {}", file_id, e);
@@ -470,7 +470,7 @@ impl P2PCore {
 
     /// Restarts downloads for files from `reconnected` devices whose download is partial or failed, so the file arrives once the source is back. Only received files in state 'downloading' that are no longer in `active_downloads` (the process died or gave up), or 'failed', are touched. 'offered' files the user has not started are left alone.
     /// `server_back`: a server was just enrolled, so any partial download may have its blob there, and every row is a candidate.
-    /// A row without chunk hashes (an offer made before they existed) is never a candidate: `download_file` refuses it every time.
+    /// A row without chunk hashes (an offer that carries none) is never a candidate: `download_file` refuses it every time.
     pub(crate) fn resume_incomplete_downloads_for(&mut self, reconnected: &std::collections::HashSet<String>, server_back: bool) {
         if reconnected.is_empty() && !server_back { return; }
         let candidates: Vec<(String, String, u64)> = {
@@ -538,7 +538,7 @@ impl P2PCore {
         ).ok();
         let (total_size, encrypted_key, key_nonce, status, owner_fp, group_id, chunk_hashes) = row.ok_or("Unknown file_id")?;
         let chunk_hashes = chunk_hashes.unwrap_or_default();
-        // Multi-device (1.7.1): download from the REAL owner (the sender device stored in the row). The caller may have passed the chat's CANONICAL
+        // Multi-device: download from the REAL owner (the sender device stored in the row). The caller may have passed the chat's CANONICAL
         // device, but the file may have come from another device of that person, which does not have it. A request to the canonical device's PeerId
         // would then be wasted. If the owner in the row is empty, fall back to the caller.
         let peer_device_fingerprint = if owner_fp.is_empty() { peer_device_fingerprint } else { owner_fp };
@@ -577,8 +577,8 @@ impl P2PCore {
         // we must use the SAME step as the sender (see `file_chunk_size`).
         let chunk_size = self.file_chunk_size(&file_id);
         let total_chunks = attachments::total_chunks_with(total_size, chunk_size);
-        // A row without the offer's chunk hashes (an offer from before they
-        // existed) cannot be checked chunk by chunk: not downloaded.
+        // A row without the offer's chunk hashes (an offer that carries none)
+        // cannot be checked chunk by chunk: not downloaded.
         if chunk_hashes.len() != attachments::chunk_hashes_len(total_chunks) {
             return Err("Chunk hash list not found for this file, request again from sender".to_string());
         }
@@ -680,7 +680,7 @@ impl P2PCore {
     /// Requests the next missing chunks, up to the window size. When every chunk is received, the download is finalized. Each request id is
     /// stored in `download_request_ids`, so a reply is matched to its own chunk (see poll.rs).
     pub(crate) fn request_next_chunk(&mut self, file_id: &str) {
-        // The completion condition now looks at the number of chunks RECEIVED. `next_chunk_index` is only the contiguous water level (see `received_chunks`).
+        // The completion condition looks at the number of chunks RECEIVED. `next_chunk_index` is only the contiguous water level (see `received_chunks`).
         let done = match self.active_downloads.get(file_id) {
             Some(s) => s.received_chunks.len() as u32 >= s.total_chunks,
             None => return,
@@ -689,7 +689,7 @@ impl P2PCore {
             self.finalize_download(file_id);
             return;
         }
-        // Fill the pipeline: request the first `window` missing chunks at once. With a single chunk in flight, speed was locked to the round-trip
+        // Fill the pipeline: request the first `window` missing chunks at once. A single chunk in flight would lock the speed to the round-trip
         // time. A fixed, too-deep window, on the other hand, choked the pipe (see `DOWNLOAD_WINDOW_START`).
         let (want, peer): (Vec<u32>, PeerId) = match self.active_downloads.get(file_id) {
             Some(s) => {
@@ -770,8 +770,8 @@ impl P2PCore {
         self.handle_chunk_response(file_id, chunk_index, response);
     }
 
-    /// One chunk request got no answer. Before, a single network error (for example a brief Tor circuit drop) failed
-    /// the download at once. Now the same chunk is retried for up to `DOWNLOAD_GIVE_UP_TIMEOUT_MS` (10 min).
+    /// One chunk request got no answer. The same chunk is retried for up to `DOWNLOAD_GIVE_UP_TIMEOUT_MS` (10 min),
+    /// so a single network error (for example a brief Tor circuit drop) does not fail the download.
     pub(crate) fn chunk_request_failed(&mut self, file_id: &str, chunk_index: u32) {
         // Drop it from the in-flight set. `retry_or_give_up_download` refills the window.
         if let Some(s) = self.active_downloads.get_mut(file_id) {
@@ -1081,7 +1081,7 @@ impl P2PCore {
                     None if from_server => {
                         // Time-limited retry (see `DOWNLOAD_GIVE_UP_TIMEOUT_MS`, 10 min): if the upload finishes, the download recovers on its own. If not, it
                         // still gives up. We do not treat this as a permanent error.
-                        // Not at once: the server answers in about a second, and that caused a request loop at round-trip rate for the whole 10 min. One probe
+                        // Not at once: the server answers in about a second, and that would cause a request loop at round-trip rate for the whole 10 min. One probe
                         // request is sent every `DOWNLOAD_RETRY_DELAY_MS` (`check_stalled_downloads`). The window grows again with the first chunk.
                         if let Some(s) = self.active_downloads.get_mut(file_id) {
                             s.inflight_chunks.remove(&chunk_index);
@@ -1221,7 +1221,7 @@ impl P2PCore {
                 }
             }
             if !duplicate || (per_hash > 1 && verified.is_empty()) {
-                // `next_chunk_index` is now the CONTIGUOUS water level. With out-of-order chunks, "highest + 1" would silently skip a gap.
+                // `next_chunk_index` is the CONTIGUOUS water level. With out-of-order chunks, "highest + 1" would silently skip a gap.
                 while state.received_chunks.contains(&state.next_chunk_index) {
                     state.next_chunk_index += 1;
                 }
@@ -1267,7 +1267,7 @@ impl P2PCore {
     /// Allowed:
     /// - Our configured servers: we upload blobs there and they re-serve them to other members (see `server_flush_blobs`). Blocking them here
     ///   would break our own store-and-forward path.
-    /// - Sibling devices of our own identity (multi-device, 1.7).
+    /// - Sibling devices of our own identity (multi-device).
     /// - Group attachment: the requester's identity must be a MEMBER of that group (a removed member loses access immediately).
     /// - 1:1 attachment: the requester's identity must be the SAME as the other party's identity in the row (that person may also have another device).
     ///
@@ -1403,7 +1403,7 @@ impl P2PCore {
             Some(c) => c,
             None => return Vec::new(),
         };
-        // Multi-device (1.7.1): a contact's attachments may have come from ANY of that person's devices, so they are merged under ONE chat. Instead of
+        // Multi-device: a contact's attachments may have come from ANY of that person's devices, so they are merged under ONE chat. Instead of
         // an exact match on `peer_device_fingerprint`, ALL known device fingerprints of that identity are accepted. For a single-device contact this
         // reduces to that one fingerprint, so behaviour is unchanged. Download still goes to the file's REAL owner (see download_file: it downloads
         // from the owning device in the row).

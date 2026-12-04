@@ -145,8 +145,8 @@ pub(crate) fn seal_recovery_file(plaintext: &[u8], passphrase: &str) -> Result<V
     let mut nonce_bytes = [0u8; 12];
     rng.fill(&mut nonce_bytes).map_err(|_| "RNG failed")?;
 
-    // Passphrase-based key derivation is now Argon2id (memory-hard). It used to be HKDF-SHA256, a single HMAC. This file holds every long-term
-    // secret key, so with HKDF a weak passphrase could be brute-forced offline in seconds. The parameters are stored in the file, so a future
+    // Passphrase-based key derivation is Argon2id (memory-hard), not a single HMAC pass. This file holds every long-term
+    // secret key, and with one HMAC pass a weak passphrase could be brute-forced offline in seconds. The parameters are stored in the file, so a future
     // import can re-derive the same key (the format describes itself and does not depend on fixed parameters).
     // 64 MiB (OWASP baseline is 19 MiB): the file holds every long-term secret key and only an empty
     // passphrase is refused, so the cost per guess is the whole defence.
@@ -232,7 +232,7 @@ pub(crate) fn open_recovery_file(file_bytes: &[u8], passphrase: &str) -> Result<
 
 impl P2PCore {
 
-    /// The counterpart of `export_recovery`. Before it existed there was no such function. The file format describes itself for this purpose:
+    /// The counterpart of `export_recovery`. The file format describes itself for this purpose:
     /// KDF, Argon2 parameters, salt and nonce are stored in the file, not assumed as constants. It is called on a new or reset device (with NO
     /// identity yet). Instead of generating random keys, `create_identity` restores the SAME keys deterministically from this file.
     /// The Kotlin side then continues exactly as with `createIdentity`: it fetches `secret_bundle_bytes` from the return value via
@@ -268,13 +268,13 @@ impl P2PCore {
         struct ExportedIdentity {
             identity_id: String,
             devices: Vec<SecretKeyBundle>,
-            /// See `export_recovery`. `#[serde(default)]`: recovery files made BEFORE this field existed must still be importable.
+            /// See `export_recovery`. `#[serde(default)]`: a file without this field still imports, with `None`.
             #[serde(default)]
             archive_root_key: Option<Vec<u8>>,
             #[serde(default, with = "serde_bytes")]
             data: Vec<u8>,
-            // Required: a file from before these fields restored a secondary
-            // that no peer accepts (owner: old backups are not supported).
+            // Required: without these fields a restored secondary is one that
+            // no peer accepts. Old backups are not supported.
             own_device_add: Option<DeviceAdd>,
             own_revokes: Vec<DeviceRevoke>,
         }

@@ -125,7 +125,7 @@ fn fetch_respects_byte_and_item_caps() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     for i in 0..10 {
-        // The bytes differ per deposit: `deposit` now de-duplicates identical copies (see there), and in practice
+        // The bytes differ per deposit: `deposit` de-duplicates identical copies (see there), and in practice
         // two separate envelopes never have the same ciphertext.
         let mut body = vec![b'x'; 100];
         body[0] = i as u8;

@@ -161,7 +161,7 @@ object FontOverride {
         }
     }
 
-    /** Back to the system font without a process restart. Until then, every view with no explicit `fontFamily` kept the old custom font. */
+    /** Back to the system font without a process restart. Until then, every view with no explicit `fontFamily` keeps the custom font. */
     private fun restoreOriginals() {
         current = null
         for ((name, typeface) in originalStatics ?: return) replaceStaticField(name, typeface)

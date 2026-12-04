@@ -58,10 +58,10 @@ fn fetch_history_label() -> &'static str {
     t("Fetch older history")
 }
 /// Hard cap on bubble width, in pixels.
-/// A wrapping GtkLabel's `max-width-chars` turned out not to bound the
-/// allocation here — measured naturals of ~310px were still being allocated
-/// 872px, so long messages stretched the full width of the window and ran off
-/// the edge. AdwClamp caps the natural width outright, which is exactly the
+/// A wrapping GtkLabel's `max-width-chars` does not bound the allocation
+/// here — measured naturals of ~310px are still allocated 872px, so long
+/// messages would stretch the full width of the window and run off the
+/// edge. AdwClamp caps the natural width outright, which is exactly the
 /// guarantee a chat bubble needs.
 const BUBBLE_MAX_WIDTH: i32 = 460;
 /// Messages from the same sender that arrive within this window merge into one visual group, like the Android
@@ -171,9 +171,9 @@ struct Bubble {
     /// The attachment card/voice-player row itself — kept so `apply_delete`
     /// can hide it and reveal `text` (built, but not shown, for an attachment
     /// bubble until this happens) in its place. Without this, a deletion of
-    /// an attachment message updated `text` correctly but `text` was never in
-    /// the bubble's widget tree to begin with, so nothing on screen changed —
-    /// the card just sat there as if the delete had never arrived.
+    /// an attachment message updates `text`, but `text` is not in the bubble's
+    /// widget tree, so nothing on screen changes — the card would sit there as
+    /// if the delete had not arrived.
     attachment_widgets: Option<gtk::Box>,
     order_key: u64,
     mine: bool,
@@ -204,7 +204,7 @@ struct Bubble {
 /// Live, mutable state for one attachment bubble, plus the widgets `file_*`
 /// events update.
 /// This exists (rather than the click handlers simply closing over a cloned
-/// `Attachment`, as they used to) so a click on the action button always sees
+/// `Attachment`) so a click on the action button always sees
 /// the *current* status. A closure capturing a snapshot from build time would
 /// still think a since-completed download was "offered" the moment the user
 /// clicked "Open" — the button's label had moved on, but its handler had not,
@@ -286,9 +286,8 @@ struct ChatView {
     subtitle: gtk::Label,
     composer: gtk::TextView,
     /// A bubble-styled "X is typing…" row, shown just above the reply bar —
-    /// the same position `layoutTypingIndicator` sits in on Android. Before
-    /// this it only ever showed as a change to the small header subtitle,
-    /// which was too easy to miss for something meant to be a live signal.
+    /// the same position `layoutTypingIndicator` sits in on Android. A change
+    /// to the small header subtitle alone is too easy to miss for a live signal.
     typing_indicator: gtk::Revealer,
     typing_indicator_label: gtk::Label,
     /// The pending auto-hide timeout — cleared on every new `typing` event
@@ -395,8 +394,7 @@ impl ChatView {
 
 pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationPage {
     // 0 px between rows (a run of bubbles touches); a bubble that starts a run adds 6 px of its own
-    // margin (see `build_bubble`). GTK CSS rejects negative margins, so the
-    // old "-4px" on grouped rows never took effect.
+    // margin (see `build_bubble`). GTK CSS rejects negative margins.
     let messages = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
@@ -768,8 +766,7 @@ pub fn demo_bubbles() -> gtk::Widget {
         .hexpand(true)
         .build();
 
-        // Debugging helper. A user reported that none of five consecutive "mine" bubbles joined, on a screenshot. The first five
-        // examples imitate that same short, consecutive "mine" layout. The point is to check in isolation that the
+        // Debugging helper. The first five examples imitate a short, consecutive "mine" layout. The point is to check in isolation that the
         // seam notch really renders, without clicking through the real chat screen. The grouping logic itself
         // (`insert_entry`) and the corner classes (`mark_group_seam`) are NOT here. Only the notch is applied by hand.
     let samples: [(bool, &str); 8] = [

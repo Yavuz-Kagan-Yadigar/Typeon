@@ -24,15 +24,14 @@ import kotlinx.coroutines.withContext
 /**
  * Long-pressing a message opens the full SYSTEM emoji picker, as in WhatsApp.
  *
- * The first version had a fixed row of six emojis. That was removed. In its place is `androidx.emoji2.emojipicker.EmojiPickerView`, a full grid with categories,
+ * The picker is `androidx.emoji2.emojipicker.EmojiPickerView`, a full grid with categories,
  * a search bar, "recently used", and skin-tone variants.
  *
  * SCOPE LIMIT: Android has no public API that lets an app open the keyboard's OWN emoji panel directly. No such intent or `InputMethodManager` call exists.
  * `EmojiPickerView` is the official picker that uses the platform's own emoji data (emoji2), and it is the closest equivalent.
  *
- * PRESENTATION: a centred `AlertDialog`. A `BottomSheetDialog` was tried first. The user reported that it opened strangely and far too low, and that was right:
- * on wide screens Material's bottom sheet is capped at a maximum width. On tablets it appeared as a narrow, floating panel at the bottom centre, with its
- * bottom cut off. A centred dialog is predictable on both form factors: a fixed box in the middle of the screen, scaled to the screen.
+ * PRESENTATION: a centred `AlertDialog`. A `BottomSheetDialog` is not used: on wide screens Material's bottom sheet is capped at a maximum
+ * width, so on tablets it floats as a narrow panel at the bottom centre, with its bottom cut off. A centred dialog is predictable on both form factors: a fixed box in the middle of the screen, scaled to the screen.
  */
 object ReactionPicker {
 

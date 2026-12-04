@@ -156,8 +156,8 @@ pub struct ArchivedMessage {
     /// receive time) is kept separately for sync and paging. Kotlin sorts bubbles by this value, so a delayed message appears at its SEND position, not its
     /// receive position.
     pub sent_at_ms: u64,
-    /// Send status is persisted now: `Some("pending"|"sent"|"error")` for a row we sent. `None` for received messages. Older rows (written before this
-    /// column existed) also have `None`, and Kotlin treats `None` as "sent" (the safest assumption for old rows; otherwise they would show "pending"
+    /// Send status is persisted: `Some("pending"|"sent"|"error")` for a row we sent. `None` for received messages and for rows without a status,
+    /// and Kotlin treats `None` as "sent" (the safest assumption for those; otherwise they would show "pending"
     /// forever).
     pub status: Option<String>,
     /// Filled ONLY for group messages. In a group there can be several senders (unlike 1:1, where `direction` alone is enough). GroupChatActivity needs this
@@ -187,9 +187,8 @@ pub struct ArchivedMessage {
     /// without a separate query (see `reactions_summary`).
     #[serde(default)]
     pub reactions: String,
-    /// Who has seen this message: the same "embedded summary" pattern as `reactions` (see `seen_by_json`), `[{"identity_id":..,"seen_at_ms":..}]`. Before,
-    /// this information was NEVER persisted. It was a live event that existed only while the chat screen was open, so every "seen" notice arriving while the
-    /// screen was closed or in the background was lost for good.
+    /// Who has seen this message: the same "embedded summary" pattern as `reactions` (see `seen_by_json`), `[{"identity_id":..,"seen_at_ms":..}]`. It is persisted,
+    /// so a "seen" notice arriving while the chat screen is closed or in the background is not lost.
     #[serde(default)]
     pub seen_by: String,
     /// Group rows: the identity id of the member whose history answer brought this row, which its author has not confirmed
@@ -363,8 +362,7 @@ pub(crate) enum FileChunkEventLocal {
     OutboundFailure { request_id: request_response::OutboundRequestId },
 }
 
-/// See `try_publish_raw`. It lets callers tell whether a publish error is worth retrying. (Fix: permanent errors such as `MessageTooLarge` were
-/// retried for up to 2 days for nothing.)
+/// See `try_publish_raw`. It lets callers tell whether a publish error is worth retrying. (Permanent errors such as `MessageTooLarge` are not retried.)
 #[derive(Debug)]
 pub(crate) enum PublishFailure {
     /// Temporary (the mesh is not formed yet, no subscriber, network not started). Retrying makes sense.
@@ -435,7 +433,7 @@ pub(crate) struct PendingConfirmation {
     /// User feedback ("the give-up time could cause problems in some places; what if someone does not open the internet for 6 hours?"): once
     /// `MAX_UNCONFIRMED_AGE_MS` passes, re-sending the SAME (probably undecryptable) encrypted packet makes no sense. But GIVING UP is wrong too for some content
     /// types. The right behaviour there is to re-encrypt the original plaintext fresh (a new ratchet step, under the SAME message_id, see the
-    /// `message_id_override` in `send_message_content_inner`), and keep retrying up to `TEXT_RETRY_GIVE_UP_MS`. Scope: Edit/Delete/GroupUpdate, and now,
+    /// `message_id_override` in `send_message_content_inner`), and keep retrying up to `TEXT_RETRY_GIVE_UP_MS`. Scope: Edit/Delete/GroupUpdate, and
     /// at the user's request, plain `Text` too (1:1 and group fan-out copies). Because the SAME `message_id` is kept, the UI bubble and the `awaiting_confirmation`
     /// entry stay continuous. It does not clash with the manual resend flow (`retryMessage(oldId,newId,status)`), which is still for messages that are really
     /// `Failed` (past the 7-day limit).

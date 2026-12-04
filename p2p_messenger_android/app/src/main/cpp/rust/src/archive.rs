@@ -327,8 +327,7 @@ impl P2PCore {
         let key = match &self.history_key {
             Some(k) => *k,
             None => {
-                // Silently dropping this caused a real bug. On the Linux client, incoming messages were decrypted without error but were never written to the archive, so
-                // the UI showed "No messages yet" and the chat did not even open. Finding the cause took hours, because this line was missing.
+                // This must not be dropped silently: the message would be decrypted but never written to the archive, and the chat would look empty.
                 warn!(
                     "History key not loaded — message NOT written to archive (peer={}, direction={})",
                     crate::log_id(&peer_device_fingerprint), direction
@@ -628,11 +627,8 @@ impl P2PCore {
     }
 
     /// Adds a group message to the local archive: the group counterpart of `archive_message`. `peer_device_fingerprint` is deliberately written as an empty string
-    /// (a "this is not a DM" marker that keeps the NOT NULL constraint); the real key is `group_id`. Before, group messages were either NEVER archived (received ones,
-    /// see the receive_message Text/group_id note), or archived under the WRONG key (sent ones: each recipient's 1:1 `peer_device_fingerprint`, a SEPARATE row for each
-    /// copy of the N-way fan-out). The second could never be read back as real group history, and if that recipient was also a 1:1 contact, it leaked into that
-    /// contact's DM history (`load_message_history` filters ONLY by `peer_device_fingerprint`). Now EVERY group message (sent or received) is archived as ONE row,
-    /// keyed by `group_id`.
+    /// (a "this is not a DM" marker that keeps the NOT NULL constraint); the real key is `group_id`. Every group message (sent or received) is archived as ONE row,
+    /// keyed by `group_id`. Never keyed by a member's 1:1 fingerprint: `load_message_history` filters ONLY by `peer_device_fingerprint`, so such a row would leak into that DM history.
     /// `reply_to_message_id` / `reply_to_preview` / `reply_to_sender_identity_id`: same note as `archive_message`. The group counterpart also carries the
     /// replied-to message's sender `identity_id` (see the packet.rs `reply_to_sender_identity_id` note).
     pub(crate) fn archive_group_message(&mut self, group_id: &str, sender_identity_id: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, reply_to_sender_identity_id: Option<&str>, sent_at_ms: u64, relayed_by: Option<&str>) -> Result<(), String> {
@@ -1193,7 +1189,7 @@ impl P2PCore {
             }
         }
         // Replies that quote it kept its text in `reply_to_preview`, here and in their archived copies.
-        // In this chat only: the id is the peer's choice, and in 1:1 this used to run over every chat (previews of replies to a same-id message elsewhere).
+        // In this chat only: the id is the peer's choice. In 1:1 the match is also limited to that peer, so a same-id message elsewhere is not touched.
         let quoting: Vec<(String, String)> = conn
             .prepare("SELECT message_id, peer_device_fingerprint FROM messages WHERE reply_to_message_id = ?1 AND group_id IS ?2 AND (?2 IS NOT NULL OR peer_device_fingerprint = ?3) AND reply_to_preview IS NOT NULL AND message_id IS NOT NULL")
             .and_then(|mut st| st.query_map(params![target_message_id, group_id, peer_device_fingerprint], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.flatten().collect()))
@@ -1401,7 +1397,7 @@ impl P2PCore {
 
     /// The timestamp of the newest message ARCHIVED locally for this peer (`None` if the archive is empty or there is no DB). Used while processing a
     /// `HistorySyncResponse`, to avoid archiving AGAIN the messages we already have (see the receive_message note). Otherwise the same rows would be duplicated on every
-    /// chat open (sync is always attempted now). Does not need `history_key`: only the timestamp is read, the encrypted content is not decrypted.
+    /// chat open (sync is always attempted). Does not need `history_key`: only the timestamp is read, the encrypted content is not decrypted.
     pub(crate) fn latest_archived_timestamp(&self, peer_device_fingerprint: &str) -> Option<i64> {
         let conn = self.db.as_ref()?;
         conn.query_row(
@@ -1411,8 +1407,7 @@ impl P2PCore {
         ).ok().flatten()
     }
 
-    /// Decrypts and returns a group's message history: the group counterpart of `load_message_history`, filtering by `group_id` (see the `archive_group_message` note: it is
-    /// no longer filtered WRONGLY by `peer_device_fingerprint`).
+    /// Decrypts and returns a group's message history: the group counterpart of `load_message_history`, filtering by `group_id` (see the `archive_group_message` note).
     pub(crate) fn load_group_message_history(&self, group_id: &str, limit: u32, before_timestamp: Option<i64>) -> Vec<ArchivedMessage> {
         self.load_group_message_history_opt(group_id, limit, before_timestamp, true)
     }
@@ -1672,8 +1667,8 @@ impl P2PCore {
                     if let Ok(text) = String::from_utf8(plaintext) {
                         // Compute the digests first: `message_id` is MOVED inside the push.
                         let reactions_for_row = if with_marks { self.reactions_summary(message_id.as_deref().unwrap_or("")) } else { String::new() };
-                        // See `ArchivedMessage.seen_by`. Especially important for GROUPS (user: "not reliable, especially in groups"): the multi-member "who saw it" list
-                        // is now read fresh here, from the persistent `message_seen` table.
+                        // See `ArchivedMessage.seen_by`. Especially important for GROUPS: the multi-member "who saw it" list
+                        // is read fresh here, from the persistent `message_seen` table.
                         let seen_by_for_row = if with_marks { self.seen_by_json(message_id.as_deref().unwrap_or("")) } else { String::new() };
                         results.push(ArchivedMessage {
                             direction,
@@ -1734,7 +1729,7 @@ impl P2PCore {
 
     /// Encrypts a skipped key (the key for a message number skipped in a device-pair session) with the key loaded from the Keystore, and writes it to the DB. Called when
     /// the "Greater" branch of `ratchet.rs decrypt` produces a new skipped key. If the key is not loaded (Kotlin has not called `setSkippedKeyEncryptionKey` yet), it is
-    /// silently skipped. In that case the skipped key stays in memory only (the old behaviour).
+    /// silently skipped. In that case the skipped key stays in memory only.
     pub(crate) fn persist_skipped_key(&self, peer_device_fingerprint: &str, message_number: u32, key: &[u8; 32]) -> Result<(), String> {
         let enc_key = match &self.skipped_key_encryption_key {
             Some(k) => *k,

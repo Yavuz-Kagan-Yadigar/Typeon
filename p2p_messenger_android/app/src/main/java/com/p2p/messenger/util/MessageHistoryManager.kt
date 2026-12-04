@@ -8,10 +8,9 @@ import java.security.SecureRandom
 /**
  * Manages the encryption key of the message history archive. It is ALWAYS loaded, regardless of node mode (see the P2PService onStartCommand note).
  *
- * Before, both loading this key AND archiving live message traffic happened ONLY while node mode was on (a user preference for the device that
- * prefers to act as a server). The user has since asked for the local chat history to be kept encrypted on EVERY device, node mode or not. Node
- * mode now affects ONLY helping peers with `HistorySyncRequest` replies (see receive.rs receive_message) and DHT routing participation. It no
- * longer decides whether this device keeps its own history (see the archive.rs `archive_message` callers, which no longer check `node_mode_enabled`).
+ * Loading this key AND archiving live message traffic happen on EVERY device, node mode or not: the local chat history is kept
+ * encrypted everywhere. Node mode affects ONLY helping peers with `HistorySyncRequest` replies (see receive.rs receive_message) and DHT
+ * routing participation. It does not decide whether this device keeps its own history (see the archive.rs `archive_message` callers).
  *
  * The key lifecycle follows the same pattern as IdentityManager:
  * - On first start, a random 256-bit history data key is generated. It is encrypted with a SEPARATE wrap key in the Keystore and written to disk.
@@ -71,7 +70,7 @@ object MessageHistoryManager {
             P2PLib.setHistoryKey(dataKey)
         } catch (e: Exception) {
             // Keystore or disk failure: this runs on unguarded start-up
-            // paths and took the process down before the network started.
+            // paths and would take the process down before the network started.
             com.p2p.messenger.util.Log.e(TAG, "Anahtar uretilemedi", e)
             KeystoreCrypto.reportKeyFailure(context)
         } finally {

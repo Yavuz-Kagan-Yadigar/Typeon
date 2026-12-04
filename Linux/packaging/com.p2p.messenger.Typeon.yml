@@ -36,8 +36,8 @@ finish-args:
     # verified release bundle, then `flatpak run` again. This lets the app run host commands (a sandbox
     # hole); it is the price of updating without the user.
   - --talk-name=org.freedesktop.Flatpak
-    # The well-known name alone is NOT enough. Verified on a real device: with only
-    # `org.freedesktop.secrets` granted, the app refused to start, reporting "No system
+    # The well-known name alone is NOT enough: with only
+    # `org.freedesktop.secrets` granted, the app refuses to start, reporting "No system
     # keyring found — Neither KDE Wallet nor GNOME Keyring is installed".
     #
     # The reason is in the file header note of `keyring.rs`. On KDE,

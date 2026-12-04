@@ -204,7 +204,7 @@ pub(crate) const RECOVERY_TRIMMED_MESSAGES: usize = 6500;
 
 /// Maximum length of an account name, in CHARACTERS (not bytes).
 ///
-/// The name is now incoming network data: the peer chooses it, and it is written into the contact list. An unbounded name could overflow
+/// The name is incoming network data: the peer chooses it, and it is written into the contact list. An unbounded name could overflow
 /// the contact row or be used to spoof notification text.
 pub(crate) const MAX_DISPLAY_NAME_CHARS: usize = 48;
 
@@ -538,10 +538,9 @@ pub(crate) fn ciborium_bytes_secret<T: Serialize>(value: &T) -> Result<zeroize::
     Ok(buf)
 }
 
-/// CRITICAL: `start_network` used to generate a RANDOM, temporary libp2p identity (and therefore a new `PeerId`) with
-/// `Keypair::generate_ed25519()` on every process start. That was one root cause of "after a full restart I have to scan the QR again":
-/// a known contact's `PeerId` (see `device_to_peer_id`) became invalid on every restart, because the other side had changed its own `PeerId` too.
-/// The identity is now persisted at `{app_files_dir}/libp2p_identity.key` (protobuf encoding), generated once and kept.
+/// CRITICAL: the libp2p identity must survive restarts. A random identity (a new `PeerId` on every process start) would make
+/// every known contact's `PeerId` (see `device_to_peer_id`) invalid on every restart, and the QR would have to be scanned again.
+/// The identity is persisted at `{app_files_dir}/libp2p_identity.key` (protobuf encoding), generated once and kept.
 /// This file is not encrypted (unlike the Android Keystore). That is a deliberate scope decision: it is a transport identity only,
 /// separate from the E2E identity and session keys that protect message content (see IdentityManager). Leaking it does not expose message content.
 /// It only allows impersonating the device at the network layer. It sits in app-private storage, at the same trust level as the public keys
@@ -601,8 +600,7 @@ pub(crate) fn conn_path_rank(addr: &Multiaddr) -> u8 {
         Protocol::Onion(..) | Protocol::Onion3(_) => true,
         _ => false,
     });
-    // Onion-only: a direct clearnet path is NO LONGER preferred.
-    // Clearnet used to be 2 and onion 1 (the real IP was preferred for speed). Now only onion (and loopback from our own onion service)
+    // Onion-only: a direct clearnet path is not preferred. Only onion (and loopback from our own onion service)
     // is preferred, and clearnet drops to the same lowest level as relay (0). With no TCP transport, clearnet connections are never made at all.
     // This level only guarantees that a clearnet path, if one appears anyway, never ranks above onion.
     if onion || is_loopback_multiaddr(addr) { 1 } else { 0 }
@@ -641,7 +639,7 @@ pub(crate) fn is_private_lan_multiaddr(addr: &Multiaddr) -> bool {
 
 /// Detects whether an address is a `.onion` (Tor) address. See the `device_onion_addr` field docs.
 /// The same logic as the private `onion_host_port` in tor.rs is needed here too, because that function is private to the `tor` module.
-/// Network-robustness fix: a device paired over Tor, on the same LAN as another device, could only keep talking to it through the node (not directly)
+/// A device paired over Tor, on the same LAN as another device, could only keep talking to it through the node (not directly)
 /// after switching to mobile data.
 pub(crate) fn is_onion_multiaddr(addr: &Multiaddr) -> bool {
     addr.iter().any(|p| match p {
@@ -653,8 +651,7 @@ pub(crate) fn is_onion_multiaddr(addr: &Multiaddr) -> bool {
     })
 }
 
-/// Both signature fields are now REQUIRED. Before, either could be empty and that part was silently skipped, so a classical-only or
-/// PQ-only signed packet was accepted. No caller exploited this, but the function did not enforce it. A hybrid security guarantee
+/// Both signature fields are REQUIRED: a classical-only or PQ-only signed packet is refused. A hybrid security guarantee
 /// must not silently fall back to classical signatures if a caller ever passes an empty `sig_pq` by mistake.
 pub(crate) fn verify_hybrid_signature(message: &[u8], sig_classical: &[u8], sig_pq: &[u8], sender: &DeviceRecord) -> Result<(), String> {
     verify_hybrid_signature_with(message, sig_classical, sig_pq, &sender.sign_pubkey_ed25519, &sender.sign_pubkey_mldsa)
@@ -682,8 +679,7 @@ pub(crate) fn verify_hybrid_signature_with(message: &[u8], sig_classical: &[u8],
 /// The bytes covered by a `GroupUpdate` signature: one CBOR tuple with a domain tag. The name, member list, and member keys are included
 /// (a relay could otherwise change them), and so are the signer fields.
 ///
-/// Protocol break: earlier versions concatenated the fields with no length prefixes, and `signed_by` / `signed_by_device` were not signed.
-/// A client with the old format rejects updates from a new one, and the other way round.
+/// The fields are length-prefixed, and `signed_by` / `signed_by_device` are signed as well. Older formats are not accepted.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn group_update_signing_input(
     group_id: &str,
@@ -725,8 +721,8 @@ pub(crate) fn sign_group_update(
     let to_sign = group_update_signing_input(
         group_id, new_version, change, group_name, members, member_devices, signed_by, signed_by_device,
     )?;
-    // GroupUpdate now uses the SAME hybrid signature model (Ed25519 + ML-DSA) as MessagePacket and HandshakeInit.
-    // Before, it was signed ONLY with classical Ed25519, so a quantum-capable attacker could forge the founder's authority
+    // GroupUpdate uses the SAME hybrid signature model (Ed25519 + ML-DSA) as MessagePacket and HandshakeInit.
+    // Classical Ed25519 alone would let a quantum-capable attacker forge the founder's authority
     // (adding and removing members, renaming, changing the avatar).
     let sig_classical: Ed25519Signature = own_keys.sign_sk_ed25519.sign(&to_sign);
     let sig_pq: MlDsaSignature<MlDsa87> = own_keys.sign_sk_mldsa.sign(&to_sign);

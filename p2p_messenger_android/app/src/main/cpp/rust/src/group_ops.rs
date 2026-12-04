@@ -631,7 +631,7 @@ impl P2PCore {
         if self.deleted_identities.contains(member_identity_id) {
             return (false, false);
         }
-        // Multi-device (1.7.1): send to ALL of the member's active devices separately. Otherwise a member's secondary device would never see group
+        // Multi-device: send to ALL of the member's active devices separately. Otherwise a member's secondary device would never see group
         // messages. On the receiving side the group archive is keyed by `group_message_local_id`, so there is no duplication or conflict between devices.
         let devices = self.active_devices_for_identity(member_identity_id);
         if !devices.is_empty() {
@@ -712,7 +712,7 @@ impl P2PCore {
 
     /// Tries to send a `GroupUpdate` to one member. If the target's active device is not yet known (see `pending_group_syncs`), the update is added
     /// to the pending list for this (group_id, identity_id) pair instead of being dropped. `group_sync_sweep` retries periodically until the device
-    /// can be resolved. This gathers the block that was repeated in the fan-out loops of `invite_to_group`, `remove_from_group`, `set_group_avatar` and `delete_group`.
+    /// can be resolved.
     pub(crate) fn send_group_update_to_member(&mut self, group_id: &str, member_identity_id: &str, update: &GroupUpdate) {
         // Multi-device: send to ALL of the member's active devices. Otherwise a member's secondary device would keep a stale group membership, name and avatar.
         let devices = self.active_devices_for_identity(member_identity_id);
@@ -1023,8 +1023,8 @@ impl P2PCore {
             &update.group_id, update.new_version, &update.change, &update.group_name,
             &update.members, &update.member_devices, &update.signed_by, &update.signed_by_device,
         )?;
-        // Now the same hybrid (Ed25519 + ML-DSA) model as MessagePacket/HandshakeInit. See `sign_group_update` and the packet.rs
-        // `GroupUpdate.signature_pq` note (security fix).
+        // The same hybrid (Ed25519 + ML-DSA) model as MessagePacket/HandshakeInit. See `sign_group_update` and the packet.rs
+        // `GroupUpdate.signature_pq` note.
         verify_hybrid_signature(&to_verify, &update.signature, &update.signature_pq, &signer)
             .map_err(|_| "GroupUpdate signature verification failed".to_string())?;
         // Stored, and returned by every `list_groups`.
@@ -1086,8 +1086,7 @@ impl P2PCore {
         if let Some(last) = walked.last() {
             // Only on the working copy. The stored group takes the new
             // founder further down, once the update itself has passed
-            // `validate_group_update`: it used to be persisted here, so a
-            // rejected update still changed the founder.
+            // `validate_group_update`, so a rejected update cannot change the founder.
             group_ref.founder_identity_id = last.to_identity.clone();
         }
 
@@ -1181,7 +1180,7 @@ impl P2PCore {
             return Err(format!("{:?}", e));
         }
 
-        // Gap detection: if one or more intermediate updates were missed (e.g. Add/Remove), the local member list may lag behind the latest. We no longer
+        // Gap detection: if one or more intermediate updates were missed (e.g. Add/Remove), the local member list may lag behind the latest. We do not
         // deadlock (see the `StaleOrOutOfOrderVersion` note in group.rs), but we make this visible.
         if gap {
             error!(
@@ -1274,9 +1273,8 @@ impl P2PCore {
             apply_change(g, &change, update.new_version, current_time_ms());
             // Keep the name in sync on every update (self-healing), not only on an explicit Rename change.
             g.name = update.group_name.clone();
-            // Sync to the FULL member list from the founder (see `GroupUpdate.members`). Without this, a member added later never learned about members
-            // added BEFORE it (it thought the group was [founder, me]). For compatibility with an older sender that sends no members list, the list is not
-            // touched when it is empty, and the old behaviour stays in that case. (Applied above, before `apply_change`.)
+            // Sync to the FULL member list from the founder (see `GroupUpdate.members`). Without this, a member added later would not learn about members
+            // added BEFORE it (it would think the group was [founder, me]). An empty list (a sender that sends no members list) leaves it untouched. (Applied above, before `apply_change`.)
         }
         if matches!(change, GroupChange::AvatarUpdate(_)) {
             self.set_group_avatar_version(&update.group_id, update.new_version);
@@ -1641,7 +1639,7 @@ impl P2PCore {
                 );
             }
         }
-        // Multi-device (1.7): echo to my sibling devices, so my group message shows there too. My own message is not part of the fan-out, so the echo
+        // Multi-device: echo to my sibling devices, so my group message shows there too. My own message is not part of the fan-out, so the echo
         // does not create a duplicate record.
         self.echo_group_to_siblings(group_id, SiblingEchoBody::Text {
             message_id: local_id.clone(), text: plaintext.to_string(), sent_at_ms,

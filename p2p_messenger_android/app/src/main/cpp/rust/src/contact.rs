@@ -19,9 +19,7 @@ pub struct KnownDevice {
     pub status: KnownDeviceStatus,
     /// Whether this device was recognised through an in-person QR or manual pairing, or added through a signed `DeviceAdd` chain.
     ///
-    /// A `verified: bool` field used to exist here. BOTH add paths wrote it as `false`, and nothing ever read it. The two add functions
-    /// (`add_device_unverified` / `add_device_via_signed_chain`) also had identical bodies, so the distinction their names implied did not
-    /// exist in the code. The field now really carries that distinction. It is the signal for `canonical_device_for_identity` and for the
+    /// It is the signal for `canonical_device_for_identity` and for the
     /// "not verified" warning in the UI.
     #[serde(default)]
     pub via_signed_chain: bool,
@@ -53,7 +51,7 @@ pub struct Contact {
     /// Whether this contact was added DIRECTLY (in-person QR or manual pairing, TOFU): `false`. Or through a group, on the strength of the
     /// FOUNDER'S VOUCH: `true`. The second is a weaker trust model (it rests on the founder's word), so the UI shows a warning for it
     /// (see the security note on `GroupUpdate.member_devices` in packet.rs).
-    /// `#[serde(default)]`: contacts saved before this field existed count as added directly (`false`).
+    /// `#[serde(default)]`: a contact stored without this field counts as added directly (`false`).
     #[serde(default)]
     pub added_via_group: bool,
 }
@@ -126,7 +124,7 @@ impl Contact {
             if self.known_devices.iter().filter(|d| !d.owner_revoked).count() >= MAX_KNOWN_DEVICES {
                 // Full: make room by dropping the oldest device the local
                 // user revoked. With 64 live devices the new one is refused
-                // (logged: it used to vanish without a trace).
+                // (logged, so the refusal is not silent).
                 match self.known_devices.iter().enumerate()
                     .filter(|(_, d)| !d.owner_revoked && d.status == KnownDeviceStatus::Revoked)
                     .min_by_key(|(_, d)| d.first_seen)

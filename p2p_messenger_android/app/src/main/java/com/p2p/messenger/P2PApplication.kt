@@ -48,7 +48,7 @@ class P2PApplication : Application() {
         super.onCreate()
         // The short-lived restart process (util/RestartActivity) must not touch files, the core or the service.
         if (processName().endsWith(com.p2p.messenger.util.RestartActivity.PROCESS_SUFFIX)) return
-        // A logout / account delete / revoke left the marker: wipe again before anything opens a file.
+        // A logout / account delete / revoke leaves the marker when it is interrupted: wipe again before anything opens a file.
         com.p2p.messenger.util.LocalWipe.finishPending(this)
         if (!BuildConfig.DEBUG) try { P2PLib.hardenProcess() } catch (e: Throwable) {}
         // Plaintext left behind by a killed process: a recording or an outgoing copy that was never sent.
@@ -130,10 +130,9 @@ class P2PApplication : Application() {
                     activity.theme.applyStyle(fontChoice.overlayStyleRes, true)
                 }
                 // Activities re-apply the font overrides before they are created, because `FontOverride` changes
-                // process-wide Typeface statics. Those were set once in Application.onCreate. The override is undocumented,
-                // so on some ROMs or configuration changes the statics can be rebuilt. Screens opened after that drew in the
-                // default font. Re-applying it here, before every Activity is created (both on a screen change and on a
-                // process restart), is idempotent and cheap (a few reflection Field.set calls). The lasting fix is on the
+                // process-wide Typeface statics, and some ROMs or configuration changes can rebuild them. The override
+                // is undocumented. Re-applying it here, before every Activity is created (on a screen change and on a
+                // process restart), is idempotent and cheap (a few reflection Field.set calls). The main fix is on the
                 // theme side (`android:textViewStyle`, see themes.xml). This is the fallback for views that never read that attribute.
                 //
                 // ORDER MATTERS: this must come AFTER `applyScalePreferences`, which calls `Resources.updateConfiguration`
@@ -168,8 +167,7 @@ class P2PApplication : Application() {
                     return
                 }
                 val config = Configuration(res.configuration)
-                // Back to the default after a non-default value: the shared Resources were changed for good and stayed scaled
-                // until a restart.
+                // The default is set explicitly: the shared Resources keep a changed value otherwise.
                 config.fontScale = if (atDefault) system.configuration.fontScale else textScale
                 val metrics = res.displayMetrics
                 // `activity.resources` is in most cases ONE Resources object shared by the whole process. The
@@ -237,9 +235,9 @@ class P2PApplication : Application() {
                         if (identityKnown || P2PLib.hasStoredIdentity()) {
                             identityKnown = true
                             P2PLib.retryAllPendingNow()
-                            // The service used to start only from MainActivity.onResume. If the system stopped the service and the
-                            // user came straight back into ChatActivity (task restore or a notification), message receipt never
-                            // restarted. The start is idempotent (see onStartCommand).
+                            // The service starts here as well as from MainActivity.onResume. Otherwise a service the system stopped
+                            // stays down when the user comes straight back into ChatActivity (task restore or a notification).
+                            // The start is idempotent (see onStartCommand).
                             try {
                                 androidx.core.content.ContextCompat.startForegroundService(
                                     this@P2PApplication,
@@ -278,7 +276,7 @@ class P2PApplication : Application() {
                 // `startedActivityCount`). The password is asked again on the next return. `isChangingConfigurations` covers
                 // `recreate()` (scale, font, language, colour and theme settings) and rotation: they stop and restart the
                 // activity, so the count drops to 0 briefly, but the app did NOT go to the background. Without this check,
-                // every appearance change asked for the password.
+                // every appearance change would ask for the password.
                 if (startedActivityCount == 0 && !activity.isChangingConfigurations) {
                     AppLock.lock()
                     com.p2p.messenger.service.P2PService.setAppVisible(false)

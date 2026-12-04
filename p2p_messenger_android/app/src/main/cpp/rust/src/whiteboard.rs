@@ -344,7 +344,7 @@ impl P2PCore {
         self.wb_insert_counted(board, stroke, author, &mut used)
     }
 
-    /// Stored stroke bytes of a page. `LENGTH` of the sealed blob, as before.
+    /// Stored stroke bytes of a page. `LENGTH` of the sealed blob.
     fn wb_page_used(&self, board: &str, page: u8) -> usize {
         self.db.as_ref().map_or(0, |conn| {
             conn.query_row(

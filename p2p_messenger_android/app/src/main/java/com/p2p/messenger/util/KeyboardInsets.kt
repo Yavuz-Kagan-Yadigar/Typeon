@@ -14,14 +14,12 @@ import androidx.recyclerview.widget.RecyclerView
  * measured with `adb shell dumpsys window`. Even with `adjustResize` declared, the window was not really resized. The manifest entry is still
  * REQUIRED: otherwise the default `adjustPan` takes effect, which pans the whole window, and it overlaps the padding this code adds.
  *
- * ONE MEASUREMENT SOURCE: `WindowInsetsCompat.Type.ime()`. As a fallback, `getWindowVisibleDisplayFrame` (the area of the window not covered
- * by the keyboard) was tried on a real device and then removed. On this screen that metric returned meaningless large values for the window
- * height and broke the layout completely: the input bar jumped to the top of the screen. Heuristics of this kind had failed in this project
- * before. Insets are the only correct source. The reason it did not work on the phone was not the measurement. It was the missing
- * `adjustResize`, which made the window PAN.
+ * ONE MEASUREMENT SOURCE: `WindowInsetsCompat.Type.ime()`. `getWindowVisibleDisplayFrame` (the area of the window not covered by the
+ * keyboard) is not used: on this screen it returns meaningless large values for the window height, and the input bar jumps to the top of
+ * the screen. Insets are the only correct source.
  *
- * SCROLLING: not "scroll to the bottom". The first version did that, and on the device it was wrong. Opening the keyboard while the user had
- * scrolled up threw the list to the very bottom. The right behaviour is COMPENSATION. The content scrolls by exactly as much as the list shrank.
+ * SCROLLING: not "scroll to the bottom". Opening the keyboard while the user had scrolled up would throw the list to the very bottom.
+ * The right behaviour is COMPENSATION. The content scrolls by exactly as much as the list shrank.
  * The message at the bottom of the screen stays at the bottom. When the keyboard closes (negative delta), it is taken back automatically.
  * See the `addOnLayoutChangeListener` comment for the details, and for why the insets delta is NOT used.
  */
@@ -66,13 +64,11 @@ object KeyboardInsets {
         /*
          * The compensation is derived from the REAL size change of the list, not from the insets delta.
          *
-         * An earlier version said "scroll by as much as the keyboard opened" and did not work on the device. The user showed it with a
-         * screenshot: the input bar moved up, but the list did not scroll, and the bottom messages were cut off. The cause was timing. The
-         * scroll amount was accumulated when the padding was assigned. But a layout pass triggered while the list size had NOT changed yet
-         * came in between. The scroll was consumed there, and when the real shrink happened, the layout manager restored its anchor and
-         * cancelled the effect.
+         * Accumulating a "scroll by as much as the keyboard opened" amount when the padding is assigned does not work: a layout pass
+         * that runs while the list size has NOT changed yet consumes the scroll, and when the real shrink happens, the layout manager
+         * restores its anchor and cancels the effect.
          *
-         * This version has no "pending amount" ledger. Whenever the list shrinks by N pixels, the content scrolls by exactly N pixels at that
+         * This has no "pending amount" ledger. Whenever the list shrinks by N pixels, the content scrolls by exactly N pixels at that
          * moment (it scrolls the other way if it grows). By definition, this keeps "the message at the bottom of the screen stays at the
          * bottom", and it needs no separate branch for opening or closing the keyboard.
          */
@@ -88,7 +84,7 @@ object KeyboardInsets {
                 // opens), that self-compensation does NOT happen. The LayoutManager keeps the top anchor fixed and silently clips the content
                 // below. So a pixel delta is really needed there (the `else` branch below).
                 // But if we also apply the same pixel delta on GROW while at the bottom, it stacks on top of the LayoutManager's own compensation.
-                // That dragged the list up beyond the real bottom, which was the reported bug. So while at the bottom on grow, the list is pinned
+                // That would drag the list up beyond the real bottom. So while at the bottom on grow, the list is pinned
                 // straight to the bottom, instead of doing pixel work. It uses the same two-pass pattern (scrollToPosition, then the remaining
                 // difference) as `ChatActivity.onNewIncomingItemAdded`.
                 recycler.post {

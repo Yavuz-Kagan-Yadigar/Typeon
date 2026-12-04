@@ -80,7 +80,7 @@ pub struct BlobState {
     pub received_chunks: u32,
     pub byte_len: i64,
     pub complete: bool,
-    /// Blob stride the blob was written with. 0 means the legacy 256 KiB.
+    /// Blob stride the blob was written with. 0 means 256 KiB.
     pub chunk_size: u32,
 }
 

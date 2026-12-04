@@ -4,7 +4,7 @@
     android:layout_height="match_parent">
 
         <!-- The PARENT takes focus. When the content refreshes (device rows, invite QR), the
-         ScrollView used to look for a focusable child and scroll to it, so the screen jumped up
+         ScrollView would look for a focusable child and scroll to it, so the screen jumps up
          on its own. beforeDescendants and focusableInTouchMode stop that automatic scrolling,
          and do not change how the buttons respond to touch. -->
     <LinearLayout

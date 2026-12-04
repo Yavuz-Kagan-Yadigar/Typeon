@@ -358,14 +358,14 @@ impl P2PCore {
         let own_fp = self.get_active_own_device_fingerprint().ok();
         if let Some(my) = &my_id {
             // A rename made on a sibling device arrives here. ONLY the name is adopted. Keys and active state are still NEVER overwritten
-            // (the `continue` rules below are unchanged). The name is not security data and already belongs to the identity (see `adopt_own_device_name`).
+            // (see the `continue` rules below). The name is not security data and already belongs to the identity (see `adopt_own_device_name`).
             // Not adopting it would leave the old name on this device, and it would be spread back to contacts at the first opportunity.
             let sibling_names: Vec<String> = sync.siblings.iter()
                 .filter_map(|sd| sanitize_display_name(&sd.device_name))
                 .collect();
             // A sync has no order: one queued before a rename here arrived
             // after it and put the old name back. The name is taken only from
-            // a sync whose rename is newer than ours (0 = a version without
+            // a sync whose rename is newer than ours (0 = a sync without
             // the stamp, taken only while we have none either).
             // Clamped: a sibling stamp in the future pinned its name for good.
             let theirs = sync.name_changed_at_ms.min(now);
@@ -373,7 +373,7 @@ impl P2PCore {
             let newer = theirs > ours || (theirs == 0 && ours == 0);
             if let Some(n) = sibling_names.first().filter(|_| newer) {
                 // Stamp 1 after a 0/0 adoption: two never-renamed devices
-                // swapped names on every sync; now the other side adopts the
+                // swapped names on every sync; the other side adopts the
                 // (same) name back once and both stop.
                 self.meta_put("name_changed_at", &theirs.max(1).to_string());
                 if self.own_display_name().as_deref() != Some(n.as_str()) {
@@ -553,11 +553,11 @@ impl P2PCore {
 
     /// Emits a "read boundary" packet (`read_at_ms`) when a chat is read on THIS device. It goes to two targets:
     ///   1. Sibling devices, so they also count the chat as read.
-    ///   2. **The counterpart / group members.** This is now the reliable path for 1:1 read receipts. One packet says "I have read up to here".
+    ///   2. **The counterpart / group members.** This is the reliable path for 1:1 read receipts. One packet says "I have read up to here".
     ///      It is idempotent (the timestamp only moves forward). `needs_delivery_confirmation` and `regen_content` persist it to disk, re-encrypt
     ///      it after a ratchet rotation, leave it on the server if the counterpart is offline, and retry until acknowledged (for up to 7 days).
     ///      The single `Seen` packet is fragile (9 in-memory attempts, not persisted, lost on restart or rotation, never sent for messages loaded
-    ///      from history). It now serves only as a fast, fine-grained signal. Durability is handled here.
+    ///      from history). It serves only as a fast, fine-grained signal. Durability is handled here.
     ///
     /// `peer_fp`: the counterpart device of a 1:1 chat (empty for a group).
     /// `group_id`: the group chat (empty for 1:1).
@@ -636,8 +636,8 @@ impl P2PCore {
             }
         } else if self.known_remote_devices.contains_key(peer_fp) {
             // Every live device of the contact, as a message goes. The
-            // canonical device alone is the OLDEST one: after the contact
-            // changed phones the watermark went only to the dead one.
+            // canonical device alone would be the OLDEST one: after the
+            // contact changes phones, the watermark would reach only the dead one.
             targets.extend(self.fanout_targets(peer_fp));
         }
         targets.sort();

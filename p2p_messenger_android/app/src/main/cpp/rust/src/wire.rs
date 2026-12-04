@@ -16,8 +16,7 @@ pub struct KeepAliveRequest {
 /// probe me again for this long". Without it a phone on mobile data could
 /// quiet its own timers but every peer's 20-60 s probe still woke its radio.
 ///
-/// Wire: `None` is encoded as CBOR null — byte-identical to the old unit
-/// struct, so older peers keep working; the hint is a one-field map, sent
+/// Wire: `None` is encoded as CBOR null, so older peers keep working; the hint is a one-field map, sent
 /// only in radio-saver mode. Both forms decode.
 #[derive(Debug, Clone, Default)]
 pub struct KeepAliveResponse {
@@ -73,7 +72,7 @@ pub struct EnvelopeResponse;
 /// See the `P2PCore.keepalive_state` field docs.
 pub(crate) struct KeepAliveState {
     /// The connection may be dead (the network changed, or one of our packets was not acknowledged quickly). It is probed immediately, and
-    /// closed on a SINGLE failure. Before, a half-open connection was detected only after 3 consecutive timeouts (about 25-60 s). During that
+    /// closed on a SINGLE failure, so a half-open connection is not left in place for 3 consecutive timeouts (about 25-60 s). During that
     /// time, messages were written to a dead socket (measured on the device: on a Wi-Fi to mobile switch, the other side did not notice for 35 s).
     pub(crate) suspect: bool,
     /// When this connection was last established or re-established. It is used ONLY to compute the `KEEPALIVE_STABILIZE_MS` threshold. It is NOT
@@ -259,15 +258,11 @@ pub(crate) struct P2PBehaviour {
     /// state can only be chosen at initialization. That matches the existing limit of `set_node_mode` exactly (no live toggle: the change takes
     /// effect at the next `start_network`), so it restricts nothing new.
     ///
-    /// Before, this was ALWAYS built as `Some`, regardless of `node_mode`. Capacity was set to zero (`max_reservations` / `max_circuits`), which
-    /// disabled it in practice. But libp2p-relay's HOP handler (`behaviour/handler.rs::listen_protocol`) advertises the HOP protocol as a substream
-    /// WITHOUT looking at `Config`. So identify reported EVERY device as speaking the "relay HOP protocol", even when `node_mode=false` (see the
-    /// `known_relay_peers` / `record_known_relay` filter: `info.protocols.iter().any(|p| *p == relay::HOP_PROTOCOL_NAME)`). As a result, every device in
-    /// the fleet, whether or not node mode was on, was recorded as a fake "relay candidate". `dial_with_relay_fallback` dialed some of them and failed
-    /// with "Remote reported resource limit exceeded". Real relay candidates (node mode on) had to compete with these fake ones for the fixed
-    /// `MAX_KNOWN_RELAYS` capacity. With `Toggle::from(None)` the HOP handler is not registered at all, and identify never reports the protocol. So
-    /// `known_relay_peers` now contains ONLY devices that can really serve (`node_mode=true`).
+    /// Built only with `node_mode`. With `Toggle::from(None)` the HOP handler is not registered at all, so identify never reports
+    /// the protocol. libp2p-relay's HOP handler (`behaviour/handler.rs::listen_protocol`) advertises HOP without looking at `Config`,
+    /// and without this gate every device would be recorded as a relay candidate and fail with "Remote reported resource limit exceeded".
+    /// So `known_relay_peers` contains ONLY devices that can really serve (`node_mode=true`).
     pub(crate) relay: Toggle<relay::Behaviour>,
-    // mDNS, UPnP and dcutr were removed: onion-only transport, loopback-only
-    // listener — mDNS beaconed our PeerId on the LAN and UPnP had nothing to map.
+    // mDNS, UPnP and dcutr are not used: onion-only transport, loopback-only
+    // listener. mDNS would beacon our PeerId on the LAN, and UPnP has nothing to map.
 }

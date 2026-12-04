@@ -659,7 +659,7 @@ impl ChatView {
             generation: Cell::new(0),
         });
         // The only strong reference: every other closure holds the picker weakly. Without it the
-        // picker was dropped when this function returned, so the loader stopped and the grid stayed empty.
+        // picker would be dropped when this function returns, so the loader would stop and the grid would stay empty.
         {
             let keep = RefCell::new(Some(picker.clone()));
             popover.connect_closed(move |_| {

@@ -121,7 +121,6 @@ class ContactsFragment : Fragment() {
         }
 
         // The own QR code is shown directly on this tab, with no separate "My QR" button or screen.
-        // The generation logic was moved here unchanged from the former QrDisplayActivity (now deleted).
         imgOwnQr = view.findViewById(R.id.imgOwnQr)
         // Not a hardcoded size, and not a fraction of the raw screen size. `resources.displayMetrics` covers
         // the whole display, including the status bar, the system navigation bar and this app's own top
@@ -183,7 +182,7 @@ class ContactsFragment : Fragment() {
 
     /** See the file header: if `getNodeAddress()` is empty, it is retried at short intervals (a fixed
      *  0.0.0.0/tcp/0 can never be dialled). The chain is a SINGLE chain: `qrChainRunning` stops a second
-     *  chain from starting (each retry used to open a new thread). */
+     *  chain from starting. */
     private fun startQrChain(attemptsLeft: Int) {
         if (!isAdded || qrChainRunning) return
         qrChainRunning = true
@@ -193,7 +192,7 @@ class ContactsFragment : Fragment() {
     /** One step of the chain. The next step is scheduled from the main thread. */
     private fun qrChainStep(attemptsLeft: Int) {
         // Two JNI calls and a 1200x1200 QR bitmap run off the main thread, on the ONE worker thread.
-        // A new thread per attempt used to be spawned every 500 ms while the node address was unknown.
+        // Attempts run on the worker, not on a new thread per attempt while the node address is unknown.
         runOnWorker {
             val nodeAddress = try {
                 P2PLib.getNodeAddress()
@@ -222,7 +221,7 @@ class ContactsFragment : Fragment() {
                     return@post
                 }
                 // Tor is not ready after the fast retries: show what is available, but keep trying.
-                // A code without the rendezvous address was never refreshed, and pairing from it hung.
+                // Keep retrying: a code without the rendezvous address makes pairing hang.
                 if (nodeAddress.isEmpty()) {
                     qrRetryHandler.postDelayed({ qrChainStep(0) }, 3000)
                     return@post
@@ -235,9 +234,8 @@ class ContactsFragment : Fragment() {
     }
 
     /**
-     * Shows a fresh pairing packet and its QR bitmap. The core accepts a pairing code only for 30 minutes, and the
-     * code on screen did not match the packet stored in the core: the previous `onResume` produced a new packet
-     * and threw the result away. The packet is now used and shown. JNI calls do not run on the main thread.
+     * Shows a fresh pairing packet and its QR bitmap. The core accepts a pairing code only for 30 minutes, so the
+     * code shown is the packet the core stores. JNI calls do not run on the main thread.
      */
     private fun refreshOwnQrCode() {
         val address = ownNodeAddress
@@ -376,7 +374,7 @@ class ContactsFragment : Fragment() {
 
     /**
      * Gives FULL trust to a contact met through a group. It removes the "added via group, not verified" mark.
-     * The encryption was the same before; only the trust indicator changes.
+     * The encryption is the same; only the trust indicator changes.
      */
     private fun confirmTrustContact(message: ChatAdapter.ChatMessage) {
         if (message.realContactId.isEmpty()) return
@@ -580,7 +578,7 @@ class ContactsFragment : Fragment() {
         } catch (e: Exception) {
             JSONArray()
         }
-        // The fallback is the same in both tabs (it used to be "Unknown" here and another text in the chats tab).
+        // The fallback is the same in both tabs.
         val duplicateNames = com.p2p.messenger.util.ContactNames.duplicates(
             (0 until array.length()).map { array.getJSONObject(it).optString("display_name", unknownLabel) }
         )
@@ -659,7 +657,7 @@ class ContactsFragment : Fragment() {
         intent.putExtra(ChatActivity.EXTRA_PEER_DEVICE_FINGERPRINT, deviceFingerprint)
         intent.putExtra(ChatActivity.EXTRA_PEER_DISPLAY_NAME, deviceName.ifEmpty { deviceFingerprint.take(8) })
         // The pending share is also attached to this chat, as in every other open path. Otherwise shared content
-        // was lost after the browser or manual add path and later stuck to an unrelated chat.
+        // could stick to an unrelated chat later, after the browser or manual add path.
         startActivity(com.p2p.messenger.util.ShareIntake.attachTo(intent))
     }
 
@@ -689,8 +687,8 @@ class ContactsFragment : Fragment() {
     }
 
     /** See `btn_copy_own_address`. It copies the SAME `getManualAddCode` format as `copyManualAddCode`, so the text
-     *  copied with "Copy my address" pastes directly into "Add Manually" on the other phone. Earlier it copied a bare
-     *  multiaddr, which did not match the pipe-separated format `processManualEntry` expects. */
+     *  copied with "Copy my address" pastes directly into "Add Manually" on the other phone. A bare multiaddr
+     *  would not match the pipe-separated format `processManualEntry` expects. */
     private fun copyOwnAddress() {
         if (ownNodeAddress.isEmpty()) {
             Toast.makeText(requireContext(), R.string.error_address_not_ready, Toast.LENGTH_SHORT).show()

@@ -86,8 +86,8 @@ const AUDIO_HOLD_BELOW_MS: u32 = 150;
 /// (a stale baseline must not mute a call).
 const AUDIO_HOLD_MAX_MS: u64 = 5_000;
 /// Received frames waiting for Kotlin. ~1 s of a 3-way video call: a slow
-/// decoder must shed old frames, never let them pile up (256 here once meant
-/// 4-5 s of delay on a phone decoding two videos).
+/// decoder must shed old frames, never let them pile up (a queue of 256 would
+/// mean 4-5 s of delay on a phone decoding two videos).
 const INBOX_MAX: usize = 64;
 /// Ring timeout, both directions.
 const RING_TIMEOUT_MS: u64 = 45_000;

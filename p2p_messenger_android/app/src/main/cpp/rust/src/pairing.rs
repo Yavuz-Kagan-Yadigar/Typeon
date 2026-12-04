@@ -273,7 +273,7 @@ impl P2PCore {
 
     pub(crate) fn get_active_own_device_fingerprint(&self) -> Result<String, String> {
         let identity_id = self.identity.as_ref().ok_or("No identity yet")?.identity_id.clone();
-        // Multi-device fix: the device returned must be THIS physical device (the one whose secret keys we hold). On the primary, `own_devices` may also contain
+        // The device returned must be THIS physical device (the one whose secret keys we hold). On the primary, `own_devices` may also contain
         // the sibling (secondary) device's PUBLIC record. We have no secret for it and cannot sign with it, so membership in `own_device_keys` is REQUIRED.
         self.own_devices
             .iter()
@@ -958,8 +958,7 @@ impl P2PCore {
     pub(crate) fn process_identity_exchange(&mut self, source: Option<PeerId>, exchange: &IdentityExchange) -> Result<(), String> {
         // Did we already know this device BEFORE this packet arrived? The only stop condition of the mutual-reply block below is this (see `last_identity_exchange_reply`).
         let knew_device_before = self.known_remote_devices.contains_key(&exchange.device_fingerprint);
-        // Our own packet, reflected back: with its signed DeviceAdd it used to
-        // be stored as a sibling of ourselves.
+        // Our own packet, reflected back: never store it as a sibling of ourselves.
         if self.own_device_keys.contains_key(&exchange.device_fingerprint) {
             return Err("IdentityExchange from our own device, unknown sender, ignored".to_string());
         }
@@ -975,7 +974,7 @@ impl P2PCore {
         }
         // Signed by the device itself: the packet travels unsealed, and the
         // fingerprint covers neither `device_name` nor `identity_id`. A
-        // version before this one sends no signature and cannot pair with us.
+        // packet without this signature cannot pair with us.
         // The signature also names this device as the recipient.
         let own_fp = self.get_active_own_device_fingerprint()?;
         verify_hybrid_signature_with(
@@ -1123,9 +1122,8 @@ impl P2PCore {
                 if outcome == DeviceCheckOutcome::UnverifiedNewDeviceAlert {
                     return Ok(());
                 }
-                // Stored only for a device that was accepted: written before
-                // that check, any stranger with a self-made root filled
-                // `app_meta` with `da:` rows (10 KB each, never deleted).
+                // Stored only for an accepted device, so a stranger with a
+                // self-made root cannot fill `app_meta` with `da:` rows (10 KB each, never deleted).
                 if !signed && exchange.identity_id != fp {
                     if let Some(da) = &exchange.device_add {
                         self.remember_device_add(da);
@@ -1327,10 +1325,10 @@ impl P2PCore {
             // identical bytes were deposited before.
             let we_initiated = self.pairing_mailbox_subs.contains_key(&exchange.device_fingerprint);
             // An IdentityExchange is plaintext and byte-identical on every
-            // send, so a captured one can be replayed. Each replay of a known
-            // contact's packet used to clear the deposit dedup: one server
-            // deposit a minute per contact, past the deposit-storm guard. The
-            // dedup is now cleared at most once per handshake-redo interval;
+            // send, so a captured one can be replayed. A replay of a known
+            // contact's packet must not clear the deposit dedup each time, or
+            // it would be one server deposit a minute per contact. The
+            // dedup is cleared at most once per handshake-redo interval;
             // in between the reply still goes out, deduplicated.
             let fresh = !we_initiated
                 && (first_contact || since_last_reply.map_or(true, |d| d > HANDSHAKE_REDO_MIN_INTERVAL_MS));
@@ -1488,9 +1486,9 @@ impl P2PCore {
             // A known identity. Only a device this contact already lists can
             // come back here (one the user revoked, or whose alert they
             // rejected: scanning its code again is the consent). An unknown
-            // fingerprint used to be added as an Active device with no
-            // DeviceAdd: a code with a known contact's (public) identity id
-            // and the attacker's own fingerprint made the attacker that
+            // An unknown fingerprint is not added as an Active device without
+            // a DeviceAdd: a code with a known contact's (public) identity id
+            // and the attacker's own fingerprint would make the attacker that
             // contact. A real new device arrives with a signed DeviceAdd in
             // its IdentityExchange.
             let contact = self.contacts.get_mut(&contact_id).ok_or("Contact not found")?;
@@ -1529,7 +1527,7 @@ impl P2PCore {
     /// The id for a NEW contact: `contact-` + the first 16 characters of its
     /// identity id. `identity_id` is an unsigned claim, and `persist_contact`
     /// is `INSERT OR REPLACE`: an identity that shares those 16 characters
-    /// with a known contact used to replace that contact (devices, name,
+    /// with a known contact would replace that contact (devices, name,
     /// trusted identity). If the short id is taken, the full identity id is used.
     pub(crate) fn new_contact_id(&self, identity_id: &str) -> String {
         // Truncate by char count: byte-slicing can panic mid-UTF8-char.

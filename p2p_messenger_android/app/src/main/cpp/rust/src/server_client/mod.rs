@@ -320,9 +320,8 @@ pub(crate) enum ServerInflight {
     /// `message_id`, if any. Used to fall back to the direct path when delivery fails.
     ///
     /// `first_attempt_at`: time of the envelope's FIRST publish attempt. It is kept when the envelope goes back
-    /// to the queue after a server error. The earlier code called `publish_envelope`, which stamped the entry
-    /// with `current_time_ms()`. Every server round trip then reset the `PENDING_ENVELOPE_TIMEOUT_MS` /
-    /// `PENDING_HANDSHAKE_TIMEOUT_MS` clock, so the envelope never expired and the queue cycled forever.
+    /// to the queue after a server error, so the `PENDING_ENVELOPE_TIMEOUT_MS` / `PENDING_HANDSHAKE_TIMEOUT_MS` clock
+    /// keeps counting from the first attempt.
     ///
     /// `dedup_key`: see `deposit_dedup_key`. Used to undo the "already deposited" mark on failure.
     Deposit {
@@ -518,7 +517,7 @@ impl P2PCore {
         // The server an upload goes to. Without it, every restart started the upload over from chunk 0
         // (see `server_flush_blobs`).
         let _ = conn.execute("ALTER TABLE server_blob_uploads ADD COLUMN server_id TEXT", []);
-        // Rows from before upload secrets existed cannot prove their blob any more.
+        // Rows without an upload secret cannot prove their blob.
         if conn.execute("ALTER TABLE server_blob_uploads ADD COLUMN upload_secret BLOB", []).is_ok() {
             let _ = conn.execute("DELETE FROM server_blob_uploads", []);
         }
@@ -562,7 +561,7 @@ impl P2PCore {
         drop(stmt);
         self.servers = loaded;
 
-        // Older rows (created before the server side started filtering) may hold private LAN addresses. See
+        // Stored rows may still hold private LAN addresses. See
         // `add_server`. They are cleaned on load and the clean form is written back, or every start would fall
         // back to the LAN.
         let mut cleaned: Vec<ServerRecord> = Vec::new();
@@ -656,11 +655,8 @@ impl P2PCore {
                     next_chunk,
                     total_chunks: r.get::<_, i64>(2)? as u32,
                     inflight: HashSet::new(),
-                    // `done` used to start empty, but `server_flush_blobs` chooses the next chunk only from
-                    // `done`/`inflight`. So the `next_chunk` watermark read from disk had no effect, and the WHOLE
-                    // file was uploaded again on every start. The server accepted repeats idempotently, so the upload
-                    // finished, but it cost gigabytes of pointless Tor traffic. If the app was killed regularly, a
-                    // large file might never finish. Chunks below the watermark are known to be on the server:
+                    // `server_flush_blobs` chooses the next chunk only from `done`/`inflight`, so `done` starts from the
+                    // `next_chunk` watermark read from disk. Chunks below the watermark are known to be on the server:
                     // `advance_blob_upload` moves `next_chunk` only when the whole range 0..n is acknowledged.
                     done: (0..next_chunk).collect(),
                     window: BLOB_WINDOW_START,
@@ -736,9 +732,9 @@ impl P2PCore {
     /// Adds a server from an invite code.
     pub(crate) fn add_server(&mut self, invite_code: &str) -> Result<String, String> {
         let invite = server_proto::parse_server_invite(invite_code)?;
-        // Private network addresses must never enter the code (the server side filters them). Old invites still
+        // Private network addresses must never enter the code (the server side filters them). An invite may still
         // carry them, though, and libp2p dials all addresses at once and the LAN wins. Traffic meant "through the
-        // server" then silently flowed over the local network. Filter here as well, so pasting an old code does
+        // server" would then silently flow over the local network. Filter here as well, so pasting such a code does
         // not do this (see `server_proto::public_server_addrs`).
         let addrs = server_proto::public_server_addrs(&invite.addrs);
         if addrs.is_empty() {
@@ -762,14 +758,13 @@ impl P2PCore {
         }
         let server_id = peer_id.to_string();
 
-        // A fresh invite for a server already added means "renew my enrollment". It used to be refused outright.
-        // When the operator revoked the enrollment, or it never completed, the user's only way out was to remove
-        // the server and add it again. But removal also deletes the archive on that server (see `remove_server`),
-        // so a user who only wanted to re-enroll lost their history. With a working enrollment the behaviour is
-        // unchanged: do not generate new keys for no reason.
+        // A fresh invite for a server already added means "renew my enrollment". When the operator revoked the
+        // enrollment, or it never completed, the user's only way out is to remove the server and add it again. Removal
+        // also deletes the archive on that server (see `remove_server`), so the re-enroll path must not go through it.
+        // With a working enrollment, do not generate new keys for no reason.
         if let Some(existing) = self.servers.iter().find(|s| s.server_id == server_id).cloned() {
             // A fresh token means "re-enroll", and the user asked for it explicitly. We do NOT check whether the
-            // enrollment works right now. Checking would bring back the trap being fixed: the client learns a
+            // enrollment works right now. Checking would reintroduce the trap: the client learns a
             // revoked enrollment only by sending a request and getting `Revoked`. If we had refused the new code
             // because the server "already exists", the user would still be stuck.
             //

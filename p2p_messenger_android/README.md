@@ -34,14 +34,12 @@ This implementation follows the P2P Messaging Protocol v0.2 as defined in `Descr
   - Signed `GroupUpdate` packets
 
 - **Multi-Device Sync**
-  - `SyncPayload` for contacts, groups, ratchet states
+  - `SyncPayload` for contacts, groups and settings (each device pair has its own ratchet)
   - Read receipts synced across devices
-  - Optional message history sync
+  - Message history fetched from sibling devices on request
 
 - **Recovery File**
-  - ChaCha20-Poly1305 encrypted backup, key derived with Argon2id from the password
-  - Password-protected master seed
-  - Base32 encoded text format
+  - All secret keys, ChaCha20-Poly1305 encrypted, key derived with Argon2id from the password
 
 ## Project Structure
 
@@ -185,11 +183,6 @@ The exact layout is in `app/src/main/cpp/rust/src/recovery.rs`; the old
 3. **Backup recovery file** immediately after setup
 4. **Keep password secret** - no recovery without it
 5. **Update regularly** for security patches
-
-## Limitations
-
-The old v0.1 prototype list (no network, no persistence, no file transfer, no calls) was
-removed: all of those now exist.
 
 ## License
 

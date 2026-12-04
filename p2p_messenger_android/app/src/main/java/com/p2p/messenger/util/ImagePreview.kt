@@ -9,7 +9,7 @@ import java.io.InputStream
 
 /**
  * Image downscaling and compression. Both chat attachment previews (480p, 85%, see ChatActivity) and profile photos (720p, 85%, see SettingsFragment)
- * use the SAME logic, with only the target size different. This logic used to be private to ChatActivity. It was moved here when profile photos were added.
+ * use the SAME logic, with only the target size different. The logic lives here so that all callers share it.
  */
 object ImagePreview {
     /** To avoid loading large images at full resolution, it first reads the bounds (`inJustDecodeBounds`) and computes a suitable `inSampleSize`. Then

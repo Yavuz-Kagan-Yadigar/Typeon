@@ -127,7 +127,7 @@ impl TorHandle {
         let status = self.status.clone();
         let running = self.rebootstrapping.clone();
         tokio::spawn(async move {
-            // Retries like the launch loop. Before, one failed attempt left the status at "bootstrapping" until the next network change,
+            // Retries like the launch loop. A failed attempt must not leave the status at "bootstrapping" until the next network change,
             // even after arti had recovered by itself.
             let mut delay = std::time::Duration::from_secs(2);
             loop {
@@ -231,8 +231,7 @@ impl TorHandle {
             *onion_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(hsid.to_string());
         }
 
-        // Background: bootstrap with retries. Before, bootstrap was tried ONCE, and on failure the status stayed `Failed` forever. Only an app restart
-        // or a Tor off/on cycle recovered it, so a temporary network problem caused a permanent "Tor not working" state. Now it retries with exponential
+        // Background: bootstrap with retries. A temporary network problem must not leave a permanent "Tor not working" state, so it retries with exponential
         // backoff (starting at 2 s, capped at 60 s) until it SUCCEEDS. `bootstrap()` is idempotent (arti documents a no-op if already bootstrapped),
         // so calling it repeatedly is harmless.
         {

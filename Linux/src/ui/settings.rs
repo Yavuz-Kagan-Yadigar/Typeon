@@ -1798,7 +1798,7 @@ pub fn apply_theme(app: &Rc<App>) {
         // provider (the desktop's system accent), and it sits above
         // APPLICATION — so at that priority the palette reached hand-styled
         // widgets like the chat bubbles but stock ones such as switches and
-        // check buttons kept the system accent, which looked like a bug.
+        // check buttons keep the system accent.
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,

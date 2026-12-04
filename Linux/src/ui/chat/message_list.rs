@@ -635,7 +635,7 @@ pub(super) fn place_bubble(column: &gtk::Box, mine: bool) -> (gtk::Overlay, gtk:
     // Only this widget's own `halign`; its children keep the language's direction.
     clamp.set_direction(gtk::TextDirection::Ltr);
 
-        // Each bubble is now inside an `Overlay`. It is normally empty and keeps the child's (Clamp) size and alignment exactly, at
+        // Each bubble sits inside an `Overlay`. It is normally empty and keeps the child's (Clamp) size and alignment exactly, at
         // no extra cost. It is here so that `mark_group_seam` can later add a small notch to this bubble, when it is found to be in
         // the same group as a NEXT message.
     let overlay = gtk::Overlay::builder().child(&clamp).build();

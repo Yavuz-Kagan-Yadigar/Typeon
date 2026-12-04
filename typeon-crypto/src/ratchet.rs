@@ -283,8 +283,8 @@ pub struct SerializableRatchetState {
     pub prev_chain_length: u32,
     pub last_rotation: u64,
     pub has_responded_to_peer_key: bool,
-    /// See `DeviceRatchetState.pending_rotation_ct`. `#[serde(default)]`: state written before this field
-    /// existed has no such key, and it loads as `None`.
+    /// See `DeviceRatchetState.pending_rotation_ct`. `#[serde(default)]`: state without this field
+    /// has no such key, and it loads as `None`.
     #[serde(default, with = "serde_bytes")]
     pub pending_rotation_ct: Option<Vec<u8>>,
     #[serde(default)]
@@ -718,7 +718,7 @@ impl DeviceRatchetState {
         self.own_x25519_secret = new_x25519_secret;
         self.own_kyber_secret = new_kyber_secret;
         // Encapsulated against the peer's previous (pre-rotation) public key. That counts as having answered.
-        // The next rotation right is now the peer's.
+        // The next rotation right is the peer's.
         self.has_responded_to_peer_key = true;
         // See `pending_rotation_ct`. The announcement is re-attached to every outgoing packet until the peer
         // is seen to have applied the rotation.
@@ -853,8 +853,8 @@ impl DeviceRatchetState {
     }
 
     /// Nothing from the peer has decrypted in this session yet, so it may never have processed our handshake. A
-    /// rotation resets `recv_message_number`, so the chain before it counts too. (A state stored before `old_recv`
-    /// existed has none. There, any rotation counts as "heard".)
+    /// rotation resets `recv_message_number`, so the chain before it counts too. (A state stored without `old_recv`
+    /// has none. There, any rotation counts as "heard".)
     pub fn never_heard(&self) -> bool {
         self.recv_message_number == 0
             && match &self.old_recv {

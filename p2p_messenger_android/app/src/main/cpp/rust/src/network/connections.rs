@@ -6,9 +6,8 @@ impl P2PCore {
     /// Adds a candidate to `known_relay_peers` (see SECURITY.md, cross-network connectivity). When `MAX_KNOWN_RELAYS` is full, the least recently
     /// seen entry is evicted. It is an opportunistic cache and is not persisted: each process refills it from what it sees.
     pub(crate) fn record_known_relay(&mut self, peer_id: PeerId, addr: Multiaddr) {
-        // LRU eviction: the entry with the oldest last-seen time is removed. (Earlier,
-        // `keys().next()` picked an arbitrary entry, and a working relay could be evicted
-        // while dead ones stayed.) identify calls this on every encounter, so timestamps
+        // LRU eviction: the entry with the oldest last-seen time is removed (not an arbitrary one,
+        // so a working relay is not evicted while dead ones stay). identify calls this on every encounter, so timestamps
         // refresh naturally.
         if !self.known_relay_peers.contains_key(&peer_id) && self.known_relay_peers.len() >= MAX_KNOWN_RELAYS {
             if let Some(evict) = self.known_relay_peers.iter()
@@ -170,12 +169,11 @@ impl P2PCore {
 
     /// Records a chunk timeout and, if needed, lowers parallelism one step (see `BulkHealth`).
     ///
-    /// The earlier behaviour closed all extra connections at the first timeout, which was
-    /// wrong twice. (a) Over Tor one timeout is noise, not a reason to drop three
-    /// circuits. (b) If the path is persistently bad, opening and closing circuits makes
-    /// it worse, since each build takes 5-15 s and competes with data traffic.
+    /// It steps down rather than closing all extra connections at the first timeout. Over Tor one timeout is
+    /// noise, not a reason to drop three circuits. And if the path is persistently bad, opening and closing circuits
+    /// makes it worse, since each build takes 5-15 s and competes with data traffic.
     ///
-    /// Now it steps down. Once enough timeouts pile up in the window, ONE circuit is
+    /// Once enough timeouts pile up in the window, ONE circuit is
     /// dropped (3, then 2, then 1). Each step doubles the retry wait. When the step count
     /// passes the ceiling, parallelism is abandoned for this transfer.
     pub(crate) fn note_bulk_timeout(&mut self, peer: PeerId) {
@@ -257,7 +255,7 @@ impl P2PCore {
                 .flatten()
             })
             .map(|v| v as usize)
-            // Rows stored before `receive_file_offer` checked the size.
+            // Rows stored without the size check of `receive_file_offer`.
             .filter(|v| attachments::chunk_size_ok(*v))
             .unwrap_or(attachments::FILE_CHUNK_SIZE)
     }
@@ -294,12 +292,10 @@ impl P2PCore {
     /// libp2p connection and a persistent address hint (`device_last_addr`), it calls
     /// `try_reconnect_device`.
     ///
-    /// This is the broadest network safety net. It grew over time. First came this
-    /// periodic scan (before it, reconnecting relied on the QR being rescanned by hand).
-    /// Then keepalive (see `P2PBehaviour.keepalive`) and the `ConnectionClosed` event were
-    /// added. `poll_events` now triggers `try_reconnect_device` at once through
+    /// This is the broadest network safety net. Keepalive (see `P2PBehaviour.keepalive`) and the
+    /// `ConnectionClosed` event sit on top of this periodic scan. `poll_events` triggers `try_reconnect_device` at once through
     /// `connections_lost`, so a disconnect is repaired within seconds, not at the next scan
-    /// (up to 15 s). Today this function is a SAFETY NET, not the main recovery. It catches
+    /// (up to 15 s). This function is a SAFETY NET, not the main recovery. It catches
     /// cases where keepalive or ConnectionClosed missed something, or where the process
     /// started before a connection existed.
     ///
@@ -396,8 +392,7 @@ impl P2PCore {
         // dial. `try_reconnect_device` does not require membership in `known_remote_devices`
         // (it reads only `device_last_addr`, written by `remember_device_addr`), so the pending
         // target is also tried here directly. See `PENDING_LINK_RETRY_HORIZON_MS`: it stops
-        // unbounded dial and resend for a link that never completes. Behaviour inside that
-        // horizon is unchanged.
+        // unbounded dial and resend for a link that never completes.
         let link_within_horizon = current_time_ms().saturating_sub(self.pending_link_started_at) <= PENDING_LINK_RETRY_HORIZON_MS;
         if let Some(fp) = self.pending_link_target.clone().filter(|_| link_within_horizon) {
             self.try_reconnect_device(&fp, false);

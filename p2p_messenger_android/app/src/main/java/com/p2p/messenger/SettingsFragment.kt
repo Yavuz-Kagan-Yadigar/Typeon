@@ -104,9 +104,9 @@ class SettingsFragment : Fragment() {
         }
 
         /**
-         * The text and interface size sliders used to use a bare decimal `stepSize` (0.05f). 0.05 cannot be represented exactly in binary floating point.
+         * The text and interface size sliders must not use a bare decimal `stepSize` (0.05f): 0.05 cannot be represented exactly in binary floating point.
          * The Material Slider's own `validateValues()` check (run on every `onSizeChanged`) requires a value read back from SharedPreferences to be exactly
-         * 'valueFrom plus a multiple of stepSize'. A tiny floating-point error there threw `IllegalStateException` and crashed the app.
+         * 'valueFrom plus a multiple of stepSize'. A tiny floating-point error there throws `IllegalStateException` and crashes the app.
          * Fix, using the same pattern as `history_storage_limit_slider`: the slider works ONLY on whole-number indices (`valueFrom=0, stepSize=1`, so no
          * floating-point precision is involved), and the real scale value is looked up from these constant arrays.
          */
@@ -299,7 +299,7 @@ class SettingsFragment : Fragment() {
         historyStorageLimitValue.text = formatStorageLimit(HISTORY_STORAGE_LIMIT_STEPS_BYTES[closestStepIndex(currentLimitBytes)])
         setHistoryStorageLimitVisible(nodeModeSwitch.isChecked)
         historyStorageLimitSlider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            // Applied only on release: every step of a drag used to evict received files down to that limit.
+            // Applied only on release, so a drag does not evict received files at every step.
             private var tracking = false
             override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
                 val bytes = HISTORY_STORAGE_LIMIT_STEPS_BYTES[progress]
@@ -442,7 +442,7 @@ class SettingsFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         startTorStatusPolling()
-        // A linked device changed or removed my picture: redraw it (it was read only when the screen was created).
+        // A linked device changed or removed my picture: redraw it (it is read only when the screen is created).
         refreshOwnAvatar()
         P2PService.addMessageListener(ownProfileListener)
     }

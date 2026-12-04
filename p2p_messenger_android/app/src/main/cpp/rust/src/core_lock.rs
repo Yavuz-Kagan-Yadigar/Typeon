@@ -11,7 +11,7 @@ pub(crate) static CORE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// A `catch_panic` caught a panic; `poll_events` reports it once.
 pub(crate) static CORE_PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Every JNI export takes `CORE.lock()`. Calling `.unwrap()` on it directly (the old form) was fragile. A `std::sync::Mutex` becomes
+/// Every JNI export takes `CORE.lock()`. Calling `.unwrap()` on it directly is fragile. A `std::sync::Mutex` becomes
 /// permanently POISONED if it panics while HELD. `catch_panic` (in `jni_exports/mod.rs`) contains a panic in ONE
 /// JNI call, but once the lock itself is poisoned, EVERY later `core_lock()` call panics immediately, which means every JNI export including
 /// pollNetwork. So a single panic anywhere (for example in new code added to a wide surface) could silently stop ALL network and messaging work
@@ -93,7 +93,7 @@ pub(crate) mod lock_watch {
         HELD_SINCE.store(crate::current_time_ms(), Ordering::SeqCst);
         STARTED.call_once(|| {
             // One log line per doubling of the stall (10 s, 20 s, 40 s, ...), not one every 5 s for the whole stall. The thread sleeps until
-            // the next log is due, and parks while nobody holds the lock. Before this it woke every 5 s for the life of the process.
+            // the next log is due, and parks while nobody holds the lock.
             if let Ok(h) = std::thread::Builder::new().name("core-lock-watch".into()).spawn(|| {
                 let (mut stall_since, mut next_log_ms) = (0u64, 0u64);
                 loop {
@@ -163,9 +163,8 @@ impl Drop for CoreGuard {
 }
 
 /// The poll loop calls this instead of waking every second. It waits until something happens in the swarm (incoming bytes, a new connection,
-/// a timer), another caller asks for or releases the core, or `timeout_ms` runs out. Before this, the network stack advanced ONLY when
-/// `poll_events` was called. An outgoing message left the phone only on the next turn, and incoming ones were not processed. Measured on the
-/// device: about 1-2 s of extra latency per message over Tor.
+/// a timer), another caller asks for or releases the core, or `timeout_ms` runs out. The network stack must advance on every such event,
+/// not only when `poll_events` is called: otherwise an outgoing message waits for the next turn, which measured about 1-2 s of extra latency per message over Tor.
 pub(crate) fn wait_for_network_activity(timeout_ms: u64) {
     use std::sync::atomic::Ordering;
     let notified = NET_WAKE.notified();

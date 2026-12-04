@@ -260,8 +260,8 @@ impl App {
         // and tell the user once per process.
         if kind == "core_panic" {
             log::error!("core caught a panic (see the core log)");
-                        // On Android the service restarts a dead core. Here the window kept looking alive while sends, receives and downloads were silently
-                        // dead until a manual restart. So the failure is shown, once per process and prominently.
+                        // On Android the service restarts a dead core. Here the window would keep looking alive while sends, receives and downloads sat
+                        // silently dead until a manual restart. So the failure is shown, once per process and prominently.
             if !self.core_panic_reported.replace(true) {
                 post_notification(
                     &self.application,
@@ -430,8 +430,7 @@ impl App {
                     }
                 }
             }
-            // Attachments notify too — a photo arriving with no alert at all
-            // was a real gap on Android before this was added there.
+            // Attachments notify too, so a photo never arrives without an alert.
             "file_offer" => {
                 let label = shown_text(event, util::attachment_label(
                     &event.string("mime_type"),
@@ -517,8 +516,8 @@ impl App {
     /// leave the server-side archive unreadable on this machine.
     fn persist_archive_key_if_new(self: &Rc<Self>) {
         // this runs inside the event dispatcher, so `core::archive_root_key()`
-        // used to take the shared core lock on the GTK thread on every affected
-        // event — a poll round holding the lock stalled the whole UI. The key
+        // must not take the shared core lock on the GTK thread: a poll round
+        // holding the lock would stall the whole UI. The key
         // comparison and the file write are just as safe off-thread.
         let data_dir = self.data_dir.clone();
         run_in_background(
@@ -751,9 +750,9 @@ pub fn start_poll_loop(app: &Rc<App>) {
     // (Wi-Fi <-> cellular, VPN toggling) instead of waiting for the ~15s
     // periodic reconnect sweep or a ping failure to notice a dead connection
     // (see `P2PService.observeNetworkChangesForReconnect`/`notifyNetworkChanged`).
-    // This desktop client had no equivalent: without a foreground-service
-    // model to keep things warm, it relied entirely on the slower generic
-    // path, so switching networks/waking from suspend here took noticeably
+    // This desktop client has no equivalent: without a foreground-service
+    // model to keep things warm, it relies entirely on the slower generic
+    // path, so switching networks or waking from suspend takes noticeably
     // longer to recover than on Android. `gio::NetworkMonitor` is GLib's
     // idiomatic source for exactly this signal.
     let monitor = gio::NetworkMonitor::default();
@@ -773,7 +772,7 @@ pub fn start_poll_loop(app: &Rc<App>) {
             // Inline it would freeze the UI whenever a poll round holds the
             // lock at the same moment.
             // One worker at a time; events arriving meanwhile coalesce into
-            // one more run (a flapping link no longer stacks lock waiters).
+            // one more run (a flapping link does not stack lock waiters).
             use std::sync::atomic::{AtomicBool, Ordering};
             static BUSY: AtomicBool = AtomicBool::new(false);
             static AGAIN: AtomicBool = AtomicBool::new(false);

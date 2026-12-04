@@ -404,7 +404,7 @@ fn pairing_result(result: Result<Result<(String, String, String), String>, Strin
 
 // --- Multi-device ---
 
-/// The link QR is no longer shown: a grant that comes now is refused.
+/// Closes the link window: a grant that arrives now is refused.
 pub fn close_device_link_window() {
     let _ = catch_panic(|| core_lock().set_link_request_open_until(0));
 }

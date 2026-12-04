@@ -55,8 +55,7 @@
         android:visibility="gone">
 
                 <!-- The colour is set in code from the bubble's text colour (see SimpleChatAdapter
-             bindReplyQuote). ?attr/colorPrimary stayed orange on the orange outgoing bubble, so
-             it was invisible. -->
+             bindReplyQuote). ?attr/colorPrimary would be invisible on the orange outgoing bubble. -->
         <View
             android:id="@+id/viewReplyQuoteBar"
             android:layout_width="3dp"
@@ -88,13 +87,13 @@
 
     </LinearLayout>
 
-        <!-- Send time and the forwarded and read ticks are now inside the bubble, not below it
+        <!-- Send time and the forwarded and read ticks are inside the bubble, not below it
          (WhatsApp and Telegram pattern). So the bubble background (see SimpleChatAdapter
          bubbleBackground) is applied to THIS container, which wraps the text, the attachment
          and the meta row together: one background instead of three separate pieces.
          wrap_content plus the container's gravity (END or START) still decide which edge the
          bubble sits against. -->
-        <!-- Time, read ticks and send status moved out of the bubble to a side column. The bubble
+        <!-- The status tick and seen marks are in a side column, outside the bubble. The bubble
          now sits in a horizontal row: [bubble][side column]. Because the outer container's
          gravity (END or START) aligns the whole row, on our own messages the side column sits
          between the bubble and the right edge of the screen. That is the intended layout. -->
@@ -229,8 +228,7 @@
 
         </LinearLayout>
 
-                <!-- A real progress bar for downloads (previously a small 24dp circular indicator
-             inline), plus an ETA countdown. It is determinate: it reflects bytesDone and
+                <!-- A real progress bar for downloads, plus an ETA countdown. It is determinate: it reflects bytesDone and
              totalSize (see SimpleChatAdapter.bindAttachment). -->
         <com.google.android.material.progressindicator.LinearProgressIndicator
             android:id="@+id/progressAttachment"
@@ -282,7 +280,7 @@
                      the playback position after the download completes. A Slider replaces
                      LinearProgressIndicator so the user can drag to change position (touch-to-
                      seek). Material progress indicators are intentionally non-interactive, so
-                     dragging on the old bar never worked. -->
+                     dragging on a progress bar does nothing. -->
                 <com.google.android.material.slider.Slider
                     android:id="@+id/progressVoicePlayback"
                     android:layout_width="match_parent"
@@ -341,7 +339,7 @@
             android:textSize="16sp"
             android:visibility="gone" />
 
-                <!-- See the layoutBubble note. The edited label, time and status tick are now inside
+                <!-- See the layoutBubble note. The edited label, time and status tick are inside
              the bubble, at the bottom right. Their colours are set in code from the bubble's
              own text colour (see SimpleChatAdapter onColor). The fixed
              ?attr/colorOnSurfaceVariant was right for an incoming bubble, but not readable on

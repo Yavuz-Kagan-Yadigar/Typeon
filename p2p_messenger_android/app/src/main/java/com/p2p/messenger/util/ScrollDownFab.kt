@@ -9,7 +9,7 @@ import com.google.android.material.shape.MaterialShapeDrawable
 /**
  * The "scroll to bottom" button of both chat screens. Nothing new below:
  * surface fill with an accent ring. A new message below: the theme's accent
- * fill, steady (it used to blink, and the blink redrew the whole screen).
+ * fill, steady (not blinking: a blink would redraw the whole screen).
  */
 object ScrollDownFab {
     private class Accent(val fill: ColorStateList?, val icon: ColorStateList?)

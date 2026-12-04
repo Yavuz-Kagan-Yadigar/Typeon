@@ -42,18 +42,16 @@ object AppLock {
     /**
      * How long a "trusted exit" marker stays valid.
      *
-     * A user report said the app opened without a password when a notification was tapped. The cause was that the marker
-     * had no time limit. `beginTrustedExcursion()` was called, but the expected external screen never opened. An example:
-     * the POST_NOTIFICATIONS permission was denied twice on Android 13+. `launch()` then does not show the system dialog
-     * any more, it denies at once, and the app never goes to the background. The marker stayed set, and the NEXT real
-     * background transition (the user pressing Home) went through without a lock. After that the app stayed unlocked, and
-     * opening from a notification did not ask for the password.
+     * The marker needs a time limit. `beginTrustedExcursion()` can be called for an external screen that never opens, and then
+     * the marker stays set: the next real background transition (the user pressing Home) passes without a lock. Example: the
+     * POST_NOTIFICATIONS permission denied twice on Android 13+. `launch()` then denies at once without a dialog, and the app
+     * never goes to the background.
      *
      * The time window closes this structurally. An activity we really started sends us to the background within
      * milliseconds. A marker for a screen that never opened expires by itself.
      */
     private const val TRUSTED_EXCURSION_WINDOW_MS = 5_000L
-    private const val MAX_EXCURSION_MS = 60_000L  // was 3 min; same as BACKGROUND_LOCK_MS
+    private const val MAX_EXCURSION_MS = 60_000L  // same as BACKGROUND_LOCK_MS
     @Volatile private var excursionLeftAt = 0L
 
     /** If the app stays in the background longer than this, the password is asked (the screen locks at once, see `lockNow`).

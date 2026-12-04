@@ -158,7 +158,7 @@ class ChatActivity : AppCompatActivity() {
     private lateinit var peerStatusDot: PulsingStatusDot
     private lateinit var ownStatusDot: PulsingStatusDot
 
-    /** The send key is no longer a `Button` with a text glyph. It is a circular `ImageButton` that uses the app's cloud logo as a mask
+    /** The send key is a circular `ImageButton` that uses the app's cloud logo as a mask
      *  (see activity_chat.xml btnSend and drawable/ic_send_cloud). */
     internal lateinit var btnSend: ImageButton
     /** This chat's disappearing mode in seconds, 0 = off (top bar clock, see ui/Disappear.kt). */
@@ -473,8 +473,8 @@ class ChatActivity : AppCompatActivity() {
         recycler.layoutManager = chatLayoutManager
         recycler.adapter = adapter
         adapter.warmPool(recycler)
-        // Message bubbles flickered: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator cross-fades each bubble
-        // between its old and new state, so change animations are off. A new message at the bottom gets a small pop.
+        // Change animations are off: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator
+        // would cross-fade each bubble between its old and new state. A new message at the bottom gets a small pop.
         recycler.itemAnimator = MessageItemAnimator()
         // The single outer outline of merged bubbles. See MergedBubbleDecoration for why each bubble's own background is not enough.
         recycler.addItemDecoration(MergedBubbleDecoration(adapter))
@@ -698,8 +698,8 @@ class ChatActivity : AppCompatActivity() {
         false
     }
 
-    /** The avatar loaded when the chat opened. Every "seen" event used to
-     *  parse the whole contact list on the UI thread to find it again. */
+    /** The avatar loaded when the chat opened. Kept here, so a "seen" event does not
+     *  parse the whole contact list on the UI thread. */
     internal fun peerAvatar(): ByteArray? =
         if (toolbarAvatarLoaded) toolbarAvatarBytes else null // loaded off-main in the chat-open path; no JNI here
 
@@ -808,7 +808,7 @@ class ChatActivity : AppCompatActivity() {
         if (P2PService.activeConversationId == peerDeviceFingerprint) {
             P2PService.activeConversationId = null
         }
-        // Tell the sibling devices AND the other side that this chat was read (see `sync_read_state`, which now has two targets).
+        // Tell the sibling devices AND the other side that this chat was read (see `sync_read_state`, which has two targets).
         // If a debounced send is pending, cancel it and send one definitive packet now.
         readWatermarkHandler.removeCallbacks(readWatermarkRunnable)
         if (resumedUnlocked) {

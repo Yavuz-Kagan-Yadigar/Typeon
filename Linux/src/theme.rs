@@ -335,11 +335,10 @@ pub fn stylesheet(appearance: &Appearance) -> String {
 @define-color m3_error {error};
 @define-color m3_on_error {on_error};
 
-/* Two spellings on purpose. libadwaita <=1.6 resolves `@name`; 1.7+ converted
-   its palette to CSS custom properties and reads `var(--name)`, so redefining
-   only the old form left stock widgets (switches, checks, links) on the
-   desktop's system accent while hand-styled ones followed the palette. Both
-   are emitted so either vintage picks it up. */
+/* Two spellings on purpose. libadwaita <=1.6 resolves `@name`; 1.7+ reads
+   `var(--name)`. Redefining only one form leaves stock widgets (switches,
+   checks, links) on the system accent. Both are emitted so either vintage
+   picks it up. */
 :root {{
     --accent-color: {primary};
     --accent-bg-color: {primary};
@@ -407,7 +406,7 @@ button.text-button {{ padding-left: 20px; padding-right: 20px; }}
 /* `.image-button` is not a class this app adds — GTK assigns it automatically
    to *any* button whose sole child is an icon, which includes the titlebar's
    own minimize/maximize/close controls. Forcing a min-size and zero padding
-   onto every such button (an earlier version of this rule did) fought that
+   onto every such button fought that
    widget's own compact sizing and warped its buttons on hover. Only
    `.circular`, which this app adds deliberately (the send button, in-bubble
    play/pause), gets the explicit centering treatment below; `.image-button`
@@ -428,10 +427,9 @@ headerbar button.pill {{ min-height: 0; padding: 2px 12px; }}
 button.suggested-action, button.destructive-action, button.opaque {{ box-shadow: none; }}
 
 /* Surfaces have to be painted explicitly for the same reason the accent does
-   (see the note on switches): redefining libadwaita's named colours no longer
-   reaches its own widgets, so a custom background colour changed the chat
-   bubbles but left the window chrome on the stock grey — which read as "the
-   colour pickers do nothing". */
+   (see the note on switches): redefining libadwaita's named colours does not
+   reach its own widgets. Otherwise a custom background colour would change the
+   chat bubbles but leave the window chrome on the stock grey. */
 window, .background,
 window > contents,
 toolbarview, navigationview, navigationsplitview,
@@ -576,7 +574,7 @@ popover.background > contents, popover.menu > contents {{ box-shadow: none; }}
 switch {{ border-radius: 9999px; }}
 /* `background-image: none` matters: libadwaita paints the track with a
    gradient built from its own accent, which otherwise sits on top of our
-   background-color and shows through as the old colour. */
+   background-color and shows through as its own colour. */
 switch:checked {{ background-color: @m3_primary; background-image: none; }}
 switch:checked > slider {{ background-color: @m3_on_primary; }}
 check:checked, check:indeterminate,
@@ -647,7 +645,7 @@ avatar {{ border-radius: 9999px; }}
    background. With a wallpaper set (see the `wallpaper` variable) it sits over the texture as a
    flat patch. This small limit is accepted as the cost of the cheap method. */
 {fillet_css}/* Images and videos in a chat get rounded corners and a thin border, as on Android
-   (ShapeableImageView strokeWidth). Before, only the corner radius was set. */
+   (ShapeableImageView strokeWidth). */
 .attachment-preview {{
     border-radius: 14px;
     border: 1px solid @m3_outline_variant;

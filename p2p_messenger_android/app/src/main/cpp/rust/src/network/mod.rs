@@ -29,8 +29,7 @@ impl P2PCore {
     ///
     /// Security precondition: the fingerprint must be trusted. Call this only after
     /// the caller has verified the packet cryptographically (fingerprint derived from
-    /// the carried public keys, hybrid signature). Before this rule, every envelope
-    /// type set the mapping before verification. An attacker could then poison the
+    /// the carried public keys, hybrid signature). An attacker could otherwise poison the
     /// mapping and the reconnect hint (`device_last_addr`) with a forged fingerprint,
     /// even when the packet was rejected later.
     pub(crate) fn record_peer_id_if_known(&mut self, source: Option<PeerId>, device_fingerprint: &str) {

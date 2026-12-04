@@ -285,9 +285,9 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
     // Write a temp file and rename it over: truncating in place means a crash
     // or power loss mid-write leaves a half vault and the identity is gone.
-    // a temp name of its own per write (pid + random): two threads
-    // writing the same file (the archive key) used to share one ".tmp" and
-    // could rename the other's half-written file in. `create_new` (O_EXCL)
+    // a temp name of its own per write (pid + random): a shared ".tmp" name
+    // would let two threads writing the same file (the archive key) rename
+    // each other's half-written file in. `create_new` (O_EXCL)
     // still refuses a planted symlink.
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad file name")?;
     let tmp = path.with_file_name(format!("{name}.{}.{:016x}.tmp", std::process::id(), OsRng.next_u64()));

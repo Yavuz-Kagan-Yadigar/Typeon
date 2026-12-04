@@ -747,8 +747,8 @@ pub enum MessageContent {
         /// SimpleChatAdapter). This value does NOT change when `awaiting_confirmation`
         /// resends the message via `regen_content` (see types.rs). The `MessageContent`
         /// is cloned and encrypted as is, so this field keeps the FIRST write time, which
-        /// is the intent. It is not the last retry time. `#[serde(default)]`: old or queued
-        /// packets without this field still parse (0 = unknown, and the receiver skips the
+        /// is the intent. It is not the last retry time. `#[serde(default)]`: a packet
+        /// without this field still parses (0 = unknown, and the receiver skips the
         /// bracketed time).
         #[serde(default)]
         sent_at_ms: u64,
@@ -819,7 +819,7 @@ pub enum MessageContent {
         /// Ratchet replay protection already rejects a packet that was replayed from the
         /// network (a consumed message number). This field solves a different problem:
         /// it keeps the final text correct when two legitimate edits from the same sender
-        /// arrive out of order. `#[serde(default)]` (0 = unknown): old or queued packets
+        /// arrive out of order. `#[serde(default)]` (0 = unknown): a packet
         /// without this field still parse, and they are applied unconditionally because
         /// there is no order information.
         #[serde(default)]
