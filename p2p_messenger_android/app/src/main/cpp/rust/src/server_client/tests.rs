@@ -63,6 +63,83 @@ fn an_older_archive_revision_is_refused() {
     assert!(core.note_archive_rev("other", "m", 1), "the id is the peer's choice: scoped to the chat");
 }
 
+fn core_with_archive_queue() -> P2PCore {
+    let mut core = core_with_meta();
+    P2PCore::init_server_tables(core.db.as_ref().unwrap());
+    core.skipped_key_encryption_key = Some([3u8; 32]);
+    core.archive_root_key = Some([4u8; 32]);
+    core.servers.push(ServerRecord {
+        server_id: "s".into(), address: String::new(), name: String::new(), enroll_sk: Vec::new(), enroll_sk_pq: Vec::new(),
+        enrollment_id: None, token: String::new(), route_messages: true, store_history: true, added_at: 0,
+    });
+    core
+}
+
+/// The revision on the wire is no finer than the hour, and each upload of one record is one above the last.
+#[test]
+fn archive_revisions_are_coarse_and_rise_per_record() {
+    let core = core_with_archive_queue();
+    let first = core.next_archive_rev("c", "m");
+    assert_eq!(first % 3_600_000, 0);
+    assert!(first + 3_600_000 > current_time_ms());
+    assert!(core.note_archive_rev("c", "m", first));
+    assert_eq!(core.next_archive_rev("c", "m"), first + 1);
+    // Another device uploaded the original in a later hour: our edit still goes above it.
+    assert!(core.note_archive_rev("c", "m", first + 7_200_000));
+    assert_eq!(core.next_archive_rev("c", "m"), first + 7_200_001);
+    assert_eq!(core.next_archive_rev("other", "m"), first);
+}
+
+/// The same message id in two conversations makes two queue entries; neither replaces the other.
+#[test]
+fn archive_queue_is_keyed_by_conversation_and_record() {
+    let mut core = core_with_archive_queue();
+    core.queue_archive_record("g", "m", 1, b"group".to_vec());
+    core.queue_archive_record("c", "m", 1, b"chat".to_vec());
+    assert_eq!(core.server_archive_queue.len(), 2);
+    let rows: i64 = core.db.as_ref().unwrap().query_row("SELECT COUNT(*) FROM server_archive_queue", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 2);
+    // An edit of the group row replaces only the group row, with a higher revision.
+    let old = core.server_archive_queue[0].rev;
+    core.queue_archive_record("g", "m", 1, b"edited".to_vec());
+    assert_eq!(core.server_archive_queue.len(), 2);
+    let g = core.server_archive_queue.iter().find(|e| e.conv_key == "g").unwrap();
+    assert_eq!((g.rev, g.plaintext.as_slice()), (old + 1, b"edited".as_slice()));
+    let c_rev = core.server_archive_queue.iter().find(|e| e.conv_key == "c").unwrap().rev;
+    core.drop_archive_records(&[("c".into(), "m".into(), c_rev)]);
+    assert_eq!(core.server_archive_queue.len(), 1);
+    assert_eq!(core.server_archive_queue[0].conv_key, "g");
+}
+
+/// Once a server's proof budget for the window is used up, nothing more is signed or sent for it until the window ends.
+#[test]
+fn mailbox_proofs_per_server_are_bounded_per_window() {
+    let mut core = core_with_archive_queue();
+    core.servers[0].enrollment_id = Some(vec![1]);
+    core.server_rt.insert("s".into(), ServerRuntime { proof_window: (mono_ms(), MAX_MAILBOX_PROOFS_PER_WINDOW), ..Default::default() });
+    core.send_register("s", PeerId::random(), vec!["x".into()], Vec::new(), &["x".to_string()]);
+    assert!(core.server_inflight.is_empty());
+    assert_eq!(core.server_rt["s"].proof_window.1, MAX_MAILBOX_PROOFS_PER_WINDOW);
+    // The window is over: the budget starts again.
+    core.server_rt.get_mut("s").unwrap().proof_window.0 = 0;
+    core.send_register("s", PeerId::random(), vec!["x".into()], Vec::new(), &["x".to_string()]);
+    assert_eq!(core.server_rt["s"].proof_window.1, 0, "x is not our mailbox: nothing signed");
+}
+
+/// A batch with nothing that opens leaves the fetch counted as empty and triggers no immediate refetch.
+#[test]
+fn a_batch_of_junk_counts_as_empty() {
+    let mut core = core_with_archive_queue();
+    core.server_rt.insert("s".into(), ServerRuntime { fetch_due_at: 123, ..Default::default() });
+    core.server_sweep_at = 7;
+    let items = (1..=3).map(|seq| server_proto::MailItem { mailbox_id: "mb_junk".into(), seq, deposited_at_ms: 0, sealed: vec![0; 64] }).collect();
+    let mut incoming = Vec::new();
+    core.handle_server_response(ServerInflight::Fetch { server_id: "s".into() }, ServerResponse::Batch { items, more: true }, &mut incoming);
+    assert!(incoming.is_empty());
+    assert!(core.server_rt["s"].last_fetch_empty);
+    assert_eq!((core.server_rt["s"].fetch_due_at, core.server_sweep_at), (123, 7));
+}
+
 #[test]
 fn archive_ids_and_location_keys() {
     let a = archive_wire_id(&[1u8; 32], "c", "m");

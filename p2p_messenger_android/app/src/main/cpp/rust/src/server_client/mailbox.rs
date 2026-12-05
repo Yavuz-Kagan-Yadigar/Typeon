@@ -112,9 +112,16 @@ impl P2PCore {
     /// again for the rest).
     pub(super) fn send_register(&mut self, server_id: &str, peer_id: PeerId, mut add: Vec<String>, drop: Vec<String>, prove: &[String]) {
         let enrollment_id = self.servers.iter().find(|s| s.server_id == server_id).and_then(|s| s.enrollment_id.clone());
+        let now = mono_ms();
+        let allowed = self.server_rt.get_mut(server_id).map_or(0, |rt| {
+            if now.saturating_sub(rt.proof_window.0) >= MAILBOX_PROOF_WINDOW_MS {
+                rt.proof_window = (now, 0);
+            }
+            MAX_MAILBOX_PROOFS_PER_WINDOW.saturating_sub(rt.proof_window.1)
+        });
         let proofs: Vec<server_proto::MailboxProof> = match &enrollment_id {
-            // Mailbox secrets are fetched only when there is something to prove.
-            Some(eid) if !prove.is_empty() => {
+            // Mailbox secrets are fetched only when there is something to prove and the window has room.
+            Some(eid) if !prove.is_empty() && allowed > 0 => {
                 // id -> (proof secret, deposit secret). A call relay box takes no deposits.
                 let mut secrets: HashMap<String, (Vec<u8>, Option<[u8; 32]>)> = self
                     .own_server_mailboxes()
@@ -126,7 +133,7 @@ impl P2PCore {
                     .collect();
                 secrets.extend(crate::call::relay_listen_keys().into_iter().filter_map(|k| Some((key_bound_mailbox_id(&k)?, (k, None)))));
                 prove.iter()
-                    .take(server_proto::MAX_REGISTER_PROOFS)
+                    .take(server_proto::MAX_REGISTER_PROOFS.min(allowed))
                     .filter_map(|id| {
                         let (secret, deposit) = secrets.get(id)?;
                         Self::mailbox_proof(secret, id, eid, server_id, deposit.as_ref())
@@ -135,6 +142,9 @@ impl P2PCore {
             }
             _ => Vec::new(),
         };
+        if let Some(rt) = self.server_rt.get_mut(server_id) {
+            rt.proof_window.1 += proofs.len();
+        }
         // An ID that needs a proof and got none (over the cap, or no longer our mailbox) waits for the next sweep.
         // Sent bare, the server would ask for the proof again, endlessly.
         add.retain(|id| !prove.contains(id) || proofs.iter().any(|p| &p.mailbox == id));

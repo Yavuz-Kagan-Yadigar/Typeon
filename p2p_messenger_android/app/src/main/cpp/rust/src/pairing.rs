@@ -311,12 +311,6 @@ impl P2PCore {
         let own_fp = self.get_active_own_device_fingerprint()?;
         let identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
         let device_name = self.own_devices.get(&own_fp).map(|d| d.device_name.clone()).unwrap_or_default();
-
-        // Relay candidates we hold are added to the QR, so a peer can reach us through a relay when no direct dial works (different network or NAT).
-        // `known_relay_peers` entries are already full addresses (with `/p2p/<relay_peer_id>`, see `record_known_relay`), so nothing is added here.
-        // See SECURITY.md, "Cross-network connectivity".
-        let known_relays = self.freshest_relays();
-
         let nonce = self.issue_pairing_nonce()?;
         // The mailbox made from this nonce is registered now, not at the
         // next sweep: the scanner's first packet goes to it.
@@ -327,7 +321,6 @@ impl P2PCore {
             identity_id,
             device_fingerprint: own_fp,
             rendezvous_node,
-            known_relays,
             pairing_nonce: nonce,
         };
         packet.to_cbor()
@@ -451,13 +444,6 @@ impl P2PCore {
         self.link_request_nonce.len() == 16
             && self.link_request_open_until > current_time_ms()
             && ct_eq(&packet::pairing_nonce_proof(&self.link_request_nonce, &exchange.device_fingerprint), &exchange.pairing_proof)
-    }
-
-    /// The 5 relays seen last, for a pairing or link code.
-    pub(crate) fn freshest_relays(&self) -> Vec<String> {
-        let mut relays: Vec<&(Multiaddr, u64)> = self.known_relay_peers.values().collect();
-        relays.sort_by(|a, b| b.1.cmp(&a.1));
-        relays.into_iter().take(5).map(|(a, _)| a.to_string()).collect()
     }
 
     /// The nonces kept for the first-contact mailbox of `fp`: of the code we
@@ -746,7 +732,7 @@ impl P2PCore {
     /// which only fill in once the real IdentityExchange completes (that would leave them empty for the whole "pairing in progress" period).
     pub(crate) fn process_qr_packet(&mut self, cbor_data: &[u8]) -> Result<(String, String, String), String> {
         let packet = QrPacket::from_cbor(cbor_data)?;
-        self.pair_with_code(packet.identity_id, packet.device_fingerprint, &packet.device_name, &packet.rendezvous_node, &packet.known_relays, &packet.pairing_nonce)
+        self.pair_with_code(packet.identity_id, packet.device_fingerprint, &packet.device_name, &packet.rendezvous_node, &packet.pairing_nonce)
     }
 
     /// what a scanned contact code names, for the confirm step before
@@ -786,7 +772,7 @@ impl P2PCore {
     /// The contact is registered first and the function returns without
     /// waiting for the network: dial, Noise and the IdentityExchange round
     /// finish in the background, and the chat screen shows "connecting".
-    pub(crate) fn pair_with_code(&mut self, identity_id: String, device_fingerprint: String, device_name: &str, rendezvous_node: &str, known_relays: &[String], nonce: &[u8]) -> Result<(String, String, String), String> {
+    pub(crate) fn pair_with_code(&mut self, identity_id: String, device_fingerprint: String, device_name: &str, rendezvous_node: &str, nonce: &[u8]) -> Result<(String, String, String), String> {
         if nonce.len() != 16 {
             return Err("Invalid contact code (nonce)".to_string());
         }
@@ -836,7 +822,7 @@ impl P2PCore {
         }
         // Siblings that removed the contact earlier take it back from the roster (`SyncedContact.added_at_ms`).
         self.note_contact_added(&identity_id, gen);
-        self.dial_pairing_addr(&device_fingerprint, rendezvous_node, known_relays);
+        self.dial_pairing_addr(&device_fingerprint, rendezvous_node);
         // Marks the pairing, so fast polls run until the ratchet exists (see `pairing_mailbox_subs`).
         self.subscribe_pairing_mailbox(&device_fingerprint);
         // Not fatal: the contact is registered, and `publish_envelope` queues
@@ -849,26 +835,8 @@ impl P2PCore {
         Ok((identity_id, device_fingerprint, device_name))
     }
 
-    /// Dials the address a pairing or link code carries, and records its
-    /// relay candidates first so the dial can fall back to them. The one
-    /// place for any rule on addresses that come from a code.
-    pub(crate) fn dial_pairing_addr(&mut self, device_fingerprint: &str, rendezvous_node: &str, known_relays: &[String]) {
-        for relay in known_relays.iter().take(MAX_KNOWN_RELAYS) {
-            if let Ok(addr) = relay.parse::<Multiaddr>() {
-                if let Some(relay_peer_id) = extract_peer_id(&addr) {
-                    // As for identify: only a server of ours becomes a relay
-                    // candidate. A code filled the list with relays of its
-                    // maker, which we then reserved at and gave out in our code.
-                    if !self.is_server_peer(&relay_peer_id) {
-                        continue;
-                    }
-                    if let Some(swarm) = &mut self.swarm {
-                        swarm.behaviour_mut().kad.add_address(&relay_peer_id, addr.clone());
-                    }
-                    self.record_known_relay(relay_peer_id, addr);
-                }
-            }
-        }
+    /// Dials the address a pairing or link code carries. The one place for any rule on addresses that come from a code.
+    pub(crate) fn dial_pairing_addr(&mut self, device_fingerprint: &str, rendezvous_node: &str) {
         if let Ok(addr) = rendezvous_node.parse::<Multiaddr>() {
             if let Some(peer_id) = extract_peer_id(&addr) {
                 if let Some(swarm) = &mut self.swarm {
@@ -1480,7 +1448,7 @@ impl P2PCore {
             (Some(a), Some(b), Some(n), Some(c)) => (a.to_string(), b.to_string(), hex::decode(n).map_err(|_| FORMAT_ERR)?, c.to_string()),
             _ => return Err(FORMAT_ERR.to_string()),
         };
-        self.pair_with_code(identity_id, device_fingerprint, &device_name, rendezvous_node, &[], &nonce)
+        self.pair_with_code(identity_id, device_fingerprint, &device_name, rendezvous_node, &nonce)
     }
 
     pub(crate) fn register_contact_from_pairing(&mut self, identity_id: String, device_fingerprint: String, device_name: String) -> Result<(), String> {

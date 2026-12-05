@@ -303,6 +303,16 @@ impl P2PCore {
         ).is_ok())
     }
 
+    /// One unique index holds the ids of every 1:1 chat: true when a 1:1 row with this id exists, but not in the chat with
+    /// `identity_id`. Storing under it would silently do nothing.
+    pub(crate) fn one_to_one_id_taken_elsewhere(&self, message_id: &str, identity_id: &str) -> bool {
+        let Some(conn) = &self.db else { return false };
+        conn.query_row(
+            "SELECT 1 FROM messages WHERE message_id = ?1 AND COALESCE(group_id, '') = '' LIMIT 1",
+            params![message_id], |_| Ok(()),
+        ).is_ok() && !self.message_exists_with_identity(message_id, identity_id)
+    }
+
     pub(crate) fn message_exists_with_id(&self, message_id: &str) -> bool {
         let conn = match &self.db {
             Some(c) => c,
@@ -384,11 +394,8 @@ impl P2PCore {
                     expire_at_ms: None,
                 };
                 if let Ok(cbor) = ciborium_bytes(&archived) {
-                    // `rev` from our clock, as every later revision: with the
-                    // sender's clock ahead, edits and deletes were lower
-                    // revisions and the server kept the original.
                     let now = current_time_ms();
-                    self.queue_archive_record(&conv_key, mid, now, if sent_at_ms > 0 { sent_at_ms } else { now }, cbor);
+                    self.queue_archive_record(&conv_key, mid, if sent_at_ms > 0 { sent_at_ms } else { now }, cbor);
                 }
             }
         }
@@ -689,9 +696,8 @@ impl P2PCore {
                 expire_at_ms: None,
             };
             if let Ok(cbor) = ciborium_bytes(&archived) {
-                // see `archive_message`.
                 let now = current_time_ms();
-                self.queue_archive_record(group_id, mid, now, if sent_at_ms > 0 { sent_at_ms } else { now }, cbor);
+                self.queue_archive_record(group_id, mid, if sent_at_ms > 0 { sent_at_ms } else { now }, cbor);
             }
         }
         if direction == "sent" {
@@ -1063,8 +1069,8 @@ impl P2PCore {
     /// Without this, history on the server would show a new device the UNEDITED version of messages. Even a deleted message would come back. The protocol solves this
     /// with `ArchiveRecord.rev`: the server accepts only a HIGHER revision for the same `record_id`.
     ///
-    /// The `rev` is our wall clock at upload, so an edit or delete always produces a larger value than the upload before it. If two devices of
-    /// the same identity upload the same row, the higher revision wins. This is the same behaviour as the local archive's own last-write-wins rule (see `edit_ts`).
+    /// The `rev` comes from `next_archive_rev`, so an edit or delete is always one above the upload before it on this device. If two devices of
+    /// the same identity upload the same row, the higher revision wins.
     pub(crate) fn requeue_archive_row(&mut self, group_id: Option<&str>, peer_device_fingerprint: &str, target_message_id: &str) {
         let Some(key) = self.history_key else { return };
         if self.archive_root_key.is_none() {
@@ -1149,7 +1155,7 @@ impl P2PCore {
             None => self.identity_id_for_device(peer_device_fingerprint),
         };
         if let Some(conv_key) = conv_key {
-            self.queue_archive_record(&conv_key, target_message_id, current_time_ms(), sent_at_ms, cbor);
+            self.queue_archive_record(&conv_key, target_message_id, sent_at_ms, cbor);
         }
     }
 

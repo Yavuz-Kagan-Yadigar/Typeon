@@ -439,6 +439,10 @@ impl P2PCore {
         if group.founder_identity_id != own_identity_id {
             return Err("Only the founder can delete the group".to_string());
         }
+        // A linked device cannot delete a group for everyone: it cannot be undone.
+        if self.get_active_own_device_fingerprint()? != own_identity_id {
+            return Err("Only the primary device can do this".to_string());
+        }
         let update = self.sign_group_change(&group, &GroupChange::Delete)?;
 
         // Each member gets the notice through `send_group_update_to_member`, the same helper as the other group updates. If a member's device
@@ -483,6 +487,10 @@ impl P2PCore {
     /// device never gets an acknowledgement from the founder. Waiting would be pointless.
     pub(crate) fn leave_group(&mut self, group_id: &str) -> Result<(), String> {
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
+        // A linked device cannot leave: the founder would remove the whole identity, and undoing it needs a new invite.
+        if self.get_active_own_device_fingerprint()? != own_identity_id {
+            return Err("Only the primary device can do this".to_string());
+        }
         let group = self.groups.get(group_id).cloned_group()?;
         if group.founder_identity_id == own_identity_id {
             return Err("The founder cannot leave the group; they can delete it for everyone".to_string());
@@ -1522,7 +1530,7 @@ impl P2PCore {
             // Only the founder signed it, not the device. It is kept apart from `device_last_addr`/`device_onion_addr`, whose PeerIds bind a connection to
             // the device (ConnectionEstablished, `record_peer_id_if_known`). As one of those, a founder could make any PeerId "the member" and take our
             // sends to it.
-            if let Some(addr) = d.last_addr.as_deref().filter(|a| a.parse::<Multiaddr>().ok().is_some_and(|m| extract_peer_id(&m).is_some())) {
+            if let Some(addr) = d.last_addr.as_deref().filter(|a| a.parse::<Multiaddr>().ok().is_some_and(|m| is_onion_multiaddr(&m) && extract_peer_id(&m).is_some())) {
                 self.meta_put(&format!("vah:{}", d.device_fingerprint), addr);
             }
             info!(

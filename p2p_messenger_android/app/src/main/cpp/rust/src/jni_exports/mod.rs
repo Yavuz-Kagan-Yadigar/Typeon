@@ -37,7 +37,6 @@ mod device_link_code_tests {
             device_name: name.to_string(),
             device_fingerprint: "ab".repeat(32),
             rendezvous_node: String::new(),
-            known_relays: Vec::new(),
             nonce: vec![nonce; 16],
         }.to_cbor().unwrap();
         let code = device_link_code(&request(1, "a"));

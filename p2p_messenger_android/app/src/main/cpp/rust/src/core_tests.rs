@@ -185,6 +185,22 @@ mod review_oct2026_tests {
         assert_eq!(left, vec!["other"]);
     }
 
+    /// A copy of an already handled message is a duplicate either way, but
+    /// only a direct copy is acked again; a server copy is not.
+    #[test]
+    fn a_server_copy_of_a_handled_message_is_not_acked_again() {
+        let mut core = P2PCore::new();
+        let header = MessagePacketHeader {
+            sender_identity_id: String::new(), sender_device_fingerprint: "fp".into(), message_id: "m1".into(),
+            ratchet_pubkey: Vec::new(), message_number: 0, prev_chain_length: 0, rotation_kyber_ciphertext: None, sent_at_ms: 0,
+        };
+        core.recently_acked.insert("m1".into(), ("fp".into(), current_time_ms() - 10_000));
+        assert!(core.reack_if_already_handled(None, &header));
+        assert!(core.outbound_acks.is_empty());
+        assert!(core.reack_if_already_handled(Some(PeerId::random()), &header));
+        assert_eq!(core.outbound_acks.get("fp").map(|q| q.len()), Some(1));
+    }
+
     #[test]
     fn a_short_recovery_passphrase_is_refused() {
         let err = P2PCore::new().export_recovery("elevenchars".to_string()).unwrap_err();
@@ -647,6 +663,28 @@ mod recovery_tests {
         core
     }
 
+    /// A 1:1 id held in another person's chat is taken; in the sender's own chat (any of its devices) it is a duplicate.
+    #[test]
+    fn a_one_to_one_id_in_another_chat_is_taken() {
+        let dir = std::env::temp_dir().join(format!("typeon-idclash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = core_on_disk(&dir);
+        let dev = |fp: &str, id: &str| DeviceRecord {
+            device_fingerprint: fp.into(), identity_id: id.into(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        };
+        core.known_remote_devices.insert("xa".into(), dev("xa", "X"));
+        core.known_remote_devices.insert("xb".into(), dev("xb", "X"));
+        core.known_remote_devices.insert("ya".into(), dev("ya", "Y"));
+        core.archive_message("xa", "received", b"t", Some("m1"), None, None, None, 1).unwrap();
+        assert!(core.one_to_one_id_taken_elsewhere("m1", "Y"));
+        assert!(!core.one_to_one_id_taken_elsewhere("m1", "X"));
+        assert!(!core.one_to_one_id_taken_elsewhere("m2", "Y"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A contact deleted here comes back when it reads a code this device
     /// issued after the deletion, not with an older one.
     #[test]
@@ -772,7 +810,7 @@ mod recovery_tests {
     /// a history page may not forge, freeze or erase my reactions, nor
     /// react on rows the filters dropped.
     #[test]
-    fn synced_reactions_only_for_kept_rows_and_mine_only_restored() {
+    fn synced_reactions_only_for_kept_rows_and_never_in_my_name() {
         let dir = std::env::temp_dir().join(format!("typeon-syncreact-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -800,13 +838,13 @@ mod recovery_tests {
         };
         assert_eq!(all("m1"), vec![("peer".to_string(), "P".to_string())], "responder's own only; my erase refused");
         assert!(all("m2").is_empty(), "stamp in the future");
-        assert_eq!(all("m3"), vec![(me.clone(), "A".to_string())], "mine only restored, never replaced");
+        assert_eq!(all("m3"), vec![(me.clone(), "A".to_string())], "mine never replaced");
         assert!(all("m4").is_empty(), "row not kept by the filters");
         assert_eq!(event["messages"][0]["reactions"], "P");
         let mut event = serde_json::json!({"messages": [{"message_id": "m2"}]});
         let ok: HashMap<String, Vec<(String, String, u64)>> = [("m2".to_string(), vec![r(&me, "B", 5)])].into_iter().collect();
         core.apply_synced_reactions(&mut event, &ok, Some(gid.as_str()), "peer");
-        assert_eq!(all("m2"), vec![(me, "B".to_string())], "a missing one of mine is restored");
+        assert!(all("m2").is_empty(), "a contact's answer never adds a reaction in my name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1716,6 +1754,9 @@ mod keepalive_wire_tests {
         assert_eq!(plain.quiet_ms, None);
         let hinted: KeepAliveResponse = ciborium::from_reader(cbor(&KeepAliveResponse { quiet_ms: Some(240_000) }).as_slice()).unwrap();
         assert_eq!(hinted.quiet_ms, Some(240_000));
+        // Both answers fit the 64-byte response cap of their codecs.
+        assert!(cbor(&KeepAliveResponse { quiet_ms: Some(u64::MAX) }).len() <= 64);
+        assert!(cbor(&AckBatchResponse).len() <= 64);
     }
 }
 
@@ -1800,6 +1841,10 @@ mod conn_path_rank_tests {
         assert!(is_onion_multiaddr(&a));
         assert!(is_onion_multiaddr(&"/dns/abc.onion/tcp/1".parse().unwrap()));
         assert!(!is_onion_multiaddr(&"/ip4/10.0.0.1/tcp/1".parse().unwrap()));
+        let peer = "12D3KooWKyUGW1BQhQRTn6gGcidXMotu34zMsfodWjAZD6ebL1Uv";
+        let relay = "12D3KooWMYisTLof89ck4L5WmcZEQwDpZ1z85fzrBuxbf3k9pySd";
+        let circuit: libp2p::Multiaddr = format!("/dns/s.onion/tcp/42612/p2p/{relay}/p2p-circuit/p2p/{peer}").parse().unwrap();
+        assert!(!is_onion_multiaddr(&circuit), "a relay circuit is not the device's onion");
     }
 
     #[test]
@@ -2131,7 +2176,7 @@ mod fable_review_tests {
         core.register_contact_from_pairing(id.clone(), fp.clone(), "Bob".into()).unwrap();
         core.block_identity(&id).unwrap();
         let addr = "/dns/x.onion/tcp/1/p2p/12D3KooWD3eckifWpRn9wQpMG9R9hX3sD158z7EqHWmweQAJU5SA";
-        core.pair_with_code(id.clone(), fp.clone(), "Eve", addr, &[], &[7u8; 16]).unwrap();
+        core.pair_with_code(id.clone(), fp.clone(), "Eve", addr, &[7u8; 16]).unwrap();
         assert!(core.is_blocked(&id));
         assert!(!core.device_last_addr.contains_key(&fp));
         let cid = core.identity_to_contact[&id].clone();
@@ -2375,7 +2420,7 @@ mod sibling_roster_tests {
         assert!(l.contact_removed_locally(&n_id));
         std::thread::sleep(std::time::Duration::from_millis(3));
         // The root pairs again by scanning n's code; then n's keys arrive.
-        r.pair_with_code(n_id.clone(), n_id.clone(), "n", "", &[], &[5; 16]).unwrap();
+        r.pair_with_code(n_id.clone(), n_id.clone(), "n", "", &[5; 16]).unwrap();
         r.known_remote_devices.insert(n_id.clone(), n_rec);
         let roster = r.build_sync_payloads();
         let mut learned = Vec::new();
@@ -2386,7 +2431,7 @@ mod sibling_roster_tests {
         // new pairing too (the early return in `pair_with_code`).
         let first = r.contact_added_at(&n_id);
         std::thread::sleep(std::time::Duration::from_millis(3));
-        r.pair_with_code(n_id.clone(), n_id.clone(), "n", "", &[], &[6; 16]).unwrap();
+        r.pair_with_code(n_id.clone(), n_id.clone(), "n", "", &[6; 16]).unwrap();
         assert!(r.contact_added_at(&n_id) > first);
 
         // Deleted again on the sibling, after that pairing: the same (older)
@@ -2396,6 +2441,46 @@ mod sibling_roster_tests {
         l.delete_contact(&cid, false).unwrap();
         for p in &roster { assert!(l.import_sync_payload(p).is_empty()); }
         assert!(!l.identity_to_contact.contains_key(&n_id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The root does not take a contact device revoke or a group leave from a
+    /// linked device; the linked device takes both from the root.
+    #[test]
+    fn root_ignores_revoke_and_group_leave_from_a_linked_device() {
+        let dir = std::env::temp_dir().join(format!("typeon-sibauth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut r, mut l, n, root_id, l_fp, n_id) = trio(&dir);
+        let gid = "group-0123456789abcdef".to_string();
+        let other_fp = "e".repeat(64);
+        for c in [&mut r, &mut l] {
+            c.known_remote_devices.insert(n_id.clone(), n.own_devices[&n_id].clone());
+            c.register_contact_from_pairing(n_id.clone(), n_id.clone(), "n".into()).unwrap();
+            c.groups.insert(gid.clone(), Group::new(gid.clone(), "g".into(), n_id.clone(), 1));
+        }
+        let echo = |group_id: Option<String>, body: SiblingEchoBody| MessageContent::SiblingEcho { conversation_identity_id: None, group_id, body };
+        let revoke = || SiblingEchoBody::ContactDeviceRevoked { identity_id: n_id.clone(), device_fingerprint: other_fp.clone() };
+        let device = |c: &P2PCore| c.contacts[&c.identity_to_contact[&n_id]].find_device(&other_fp).map(|d| d.status.clone());
+
+        r.dispatch_received_content(None, l_fp.clone(), root_id.clone(), "m1".into(), echo(None, revoke()), 0).unwrap();
+        r.dispatch_received_content(None, l_fp.clone(), root_id.clone(), "m2".into(), echo(Some(gid.clone()), SiblingEchoBody::GroupLeft), 0).unwrap();
+        assert!(device(&r).is_none());
+        assert!(r.groups.contains_key(&gid));
+
+        // The linked device cannot start either action itself.
+        let l_contact = l.identity_to_contact[&n_id].clone();
+        assert_eq!(l.revoke_contact_device(&l_contact, &n_id), Err("Only the primary device can do this".to_string()));
+        assert_eq!(l.leave_group(&gid), Err("Only the primary device can do this".to_string()));
+        assert!(l.groups.contains_key(&gid));
+        let own_gid = "group-fedcba9876543210".to_string();
+        l.groups.insert(own_gid.clone(), Group::new(own_gid.clone(), "mine".into(), root_id.clone(), 1));
+        assert_eq!(l.delete_group(&own_gid), Err("Only the primary device can do this".to_string()));
+        assert!(l.groups.contains_key(&own_gid));
+
+        l.dispatch_received_content(None, root_id.clone(), root_id.clone(), "m3".into(), echo(None, revoke()), 0).unwrap();
+        l.dispatch_received_content(None, root_id.clone(), root_id.clone(), "m4".into(), echo(Some(gid.clone()), SiblingEchoBody::GroupLeft), 0).unwrap();
+        assert_eq!(device(&l), Some(crate::contact::KnownDeviceStatus::Revoked));
+        assert!(!l.groups.contains_key(&gid));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

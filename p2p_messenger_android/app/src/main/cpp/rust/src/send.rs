@@ -346,33 +346,20 @@ impl P2PCore {
             .unwrap_or_default()
     }
 
-    /// a history page's reactions, for the rows `event["messages"]` kept
-    /// (after the floor, direction and author checks). The responder's own
-    /// are taken. Mine only to restore one I have no row for (a new device),
-    /// on a row I have, stamped in the past: the responder could otherwise
-    /// forge, freeze (huge stamp) or erase (empty emoji) my reactions.
+    /// A contact's or member's history page's reactions, for the rows `event["messages"]` kept
+    /// (after the floor, direction and author checks). Only the responder's own are taken: reactions in our
+    /// name come from our own devices or our server archive, never from someone else's answer.
     pub(crate) fn apply_synced_reactions(&self, event: &mut serde_json::Value, reactions: &HashMap<String, Vec<(String, String, u64)>>, group_id: Option<&str>, sender_identity_id: &str) {
-        let own_id = self.my_identity_id();
-        let now = current_time_ms();
         let Some(rows) = event["messages"].as_array_mut() else { return };
         for row in rows {
             let Some(mid) = row["message_id"].as_str().map(str::to_string) else { continue };
             let Some(list) = reactions.get(&mid) else { continue };
             let mut changed = false;
             for (reactor, emoji, at) in list {
-                if emoji.len() > 64 || !self.reaction_fits_chat(&mid, group_id, sender_identity_id) {
+                if reactor != sender_identity_id || emoji.len() > 64 || !self.reaction_fits_chat(&mid, group_id, sender_identity_id) {
                     continue;
                 }
-                let take = reactor == sender_identity_id
-                    || (Some(reactor) == own_id.as_ref() && !emoji.is_empty() && *at > 0 && *at <= now + 60_000
-                        && self.db.as_ref().is_some_and(|c| c.query_row(
-                            "SELECT (EXISTS(SELECT 1 FROM messages WHERE message_id = ?1) OR EXISTS(SELECT 1 FROM files WHERE file_id = ?1))
-                               AND NOT EXISTS(SELECT 1 FROM message_reactions WHERE message_id = ?1 AND reactor_identity_id = ?2)",
-                            params![mid, reactor], |r| r.get::<_, bool>(0),
-                        ).unwrap_or(false)));
-                if take {
-                    changed |= self.apply_reaction(&mid, reactor, emoji, *at);
-                }
+                changed |= self.apply_reaction(&mid, reactor, emoji, *at);
             }
             if changed {
                 row["reactions"] = self.reactions_summary(&mid).into();
@@ -1020,13 +1007,18 @@ impl P2PCore {
         })
     }
 
-    pub(crate) fn reack_if_already_handled(&mut self, header: &MessagePacketHeader) -> bool {
+    /// Returns true when the message was already handled. The Ack goes out again only for a direct copy (`source` set): a server copy
+    /// needs no deadlock breaker (the direct path dedups), and a server could replay an old item on demand to watch for that Ack.
+    pub(crate) fn reack_if_already_handled(&mut self, source: Option<PeerId>, header: &MessagePacketHeader) -> bool {
         let peer = header.sender_device_fingerprint.clone();
         let mid = header.message_id.clone();
         let recent = self.recently_acked.get(&mid)
             .map_or(false, |(p, at)| *p == peer && current_time_ms().saturating_sub(*at) < MAX_UNCONFIRMED_AGE_MS);
         if !recent && !self.received_from_sender(&mid, &peer) && !self.packet_was_acked(&mid) {
             return false;
+        }
+        if source.is_none() {
+            return true;
         }
         // one re-ack per id per 5 s. The sender's retries are 15 s
         // apart or more; faster copies are replays (or the same packet over

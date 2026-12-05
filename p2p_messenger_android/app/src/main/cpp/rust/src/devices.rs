@@ -368,7 +368,6 @@ impl P2PCore {
         let own_fp = self.get_active_own_device_fingerprint()?;
         let rec = self.own_devices.get(&own_fp).ok_or("Missing own device record")?.clone();
         let rendezvous = self.get_node_address().ok_or("Network address not ready yet")?;
-        let known_relays = self.freshest_relays();
         // One nonce per open window: a QR drawn again (the screen retries
         // until the address is ready) must not void the code already scanned.
         if self.link_request_nonce.len() != 16 || current_time_ms() > self.link_request_open_until {
@@ -388,7 +387,6 @@ impl P2PCore {
             device_name: rec.device_name,
             device_fingerprint: own_fp,
             rendezvous_node: rendezvous,
-            known_relays,
             nonce: self.link_request_nonce.clone(),
         };
         self.set_link_request_open_until(current_time_ms() + LINK_REQUEST_WINDOW_MS);
@@ -440,7 +438,7 @@ impl P2PCore {
             return Err("This device belongs to one of your contacts".to_string());
         }
 
-        self.dial_pairing_addr(&new_fp, &req.rendezvous_node, &req.known_relays);
+        self.dial_pairing_addr(&new_fp, &req.rendezvous_node);
 
         // pending_link_target: the next IdentityExchange from this fingerprint must be processed as a SIBLING device, not as a contact, and the
         // linking flow (DeviceAdd / DeviceLinkGrant / announcement) completes there. See `PENDING_LINK_RETRY_HORIZON_MS`: the window runs from this

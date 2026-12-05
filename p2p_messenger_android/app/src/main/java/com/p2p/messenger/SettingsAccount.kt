@@ -79,7 +79,8 @@ internal fun SettingsFragment.confirmLogout() {
 }
 
 /** This device is the root of the account (its fingerprint is the identity id). */
-internal fun SettingsFragment.isRootDevice(): Boolean = try {
+/** Makes JNI calls that take the core lock: call it off the main thread. */
+internal fun isRootDevice(): Boolean = try {
     val arr = org.json.JSONArray(P2PLib.listLinkedDevices())
     (0 until arr.length()).map { arr.getJSONObject(it) }
         .any { it.optBoolean("is_this_device") && it.optString("device_fingerprint") == P2PLib.getOwnIdentityId() }

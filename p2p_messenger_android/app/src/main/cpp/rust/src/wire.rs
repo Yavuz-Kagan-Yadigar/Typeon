@@ -208,10 +208,10 @@ where
     }
 }
 
-/// `KeepAliveRequest` is a flag.
-pub(crate) type KeepAliveCodec = Capped<CborCodec<KeepAliveRequest, KeepAliveResponse>, 1024>;
-/// `ACK_BATCH_MAX` (256) message ids of about 40 bytes.
-pub(crate) type AckCodec = Capped<CborCodec<AckBatchRequest, AckBatchResponse>, { 64 * 1024 }>;
+/// `KeepAliveRequest` is a flag. The answer is at most a one-entry map (`quiet_ms`).
+pub(crate) type KeepAliveCodec = Capped<CborCodec<KeepAliveRequest, KeepAliveResponse>, 1024, 64>;
+/// `ACK_BATCH_MAX` (256) message ids of about 40 bytes. The answer is a unit.
+pub(crate) type AckCodec = Capped<CborCodec<AckBatchRequest, AckBatchResponse>, { 64 * 1024 }, 64>;
 /// Server RPC. A request keeps the library's 1 MiB. A response is at most a fetch batch (`MAX_FETCH_BATCH_BYTES`) plus
 /// one item over it (`MAX_DEPOSIT_BYTES`), not the codec's 10 MiB default.
 pub(crate) type ServerRpcCodec = Capped<CborCodec<server_proto::ServerRequest, server_proto::ServerResponse>, { 1024 * 1024 }, { 4 * 1024 * 1024 }>;

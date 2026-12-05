@@ -276,39 +276,33 @@ class ContactsFragment : Fragment() {
         // can come back with a new device. Block targets the identity, and only an in-person re-pairing lifts it.
         // A JNI call that takes the core lock: off the main thread.
         offMain({
-            message.identityId.isNotEmpty() && try {
+            isRootDevice() to (message.identityId.isNotEmpty() && try {
                 org.json.JSONArray(P2PLib.listBlockedIdentities()).let { arr ->
                     (0 until arr.length()).any { arr.optString(it) == message.identityId }
                 }
             } catch (e: Exception) {
                 false
-            }
-        }) { isBlocked -> showChatLongPressDialog(message, isBlocked) }
+            })
+        }) { (root, isBlocked) -> showChatLongPressDialog(message, isBlocked, root) }
     }
 
-    private fun showChatLongPressDialog(message: ChatAdapter.ChatMessage, isBlocked: Boolean) {
-        val options = mutableListOf(
-            getString(R.string.action_clear_chat_history),
-            getString(R.string.action_revoke_device),
-            getString(if (isBlocked) R.string.action_unblock else R.string.action_block),
-            getString(R.string.action_delete_contact),
-            getString(R.string.lbl_safety_number)
+    /** `root`: revoking a contact device is offered on the primary device only (the core refuses it on a linked device). */
+    private fun showChatLongPressDialog(message: ChatAdapter.ChatMessage, isBlocked: Boolean, root: Boolean) {
+        val items = mutableListOf<Pair<String, () -> Unit>>(
+            getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message) }
         )
+        if (root) items += getString(R.string.action_revoke_device) to { confirmRevokeDevice(message) }
+        items += getString(if (isBlocked) R.string.action_unblock else R.string.action_block) to {
+            if (isBlocked) unblockIdentity(message) else confirmBlockIdentity(message)
+        }
+        items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
+        items += getString(R.string.lbl_safety_number) to { showSafetyCode(message) }
         if (message.addedViaGroup) {
-            options.add(getString(R.string.action_trust_contact))
+            items += getString(R.string.action_trust_contact) to { confirmTrustContact(message) }
         }
         AlertDialog.Builder(requireContext())
             .setTitle(message.displayName)
-            .setItems(options.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> confirmClearChatHistory(message)
-                    1 -> confirmRevokeDevice(message)
-                    2 -> if (isBlocked) unblockIdentity(message) else confirmBlockIdentity(message)
-                    3 -> confirmDeleteContactStep1(message)
-                    4 -> showSafetyCode(message)
-                    5 -> confirmTrustContact(message)
-                }
-            }
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .show()
     }
 

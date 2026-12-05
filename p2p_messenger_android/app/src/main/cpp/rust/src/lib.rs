@@ -630,7 +630,7 @@ struct P2PCore {
     /// `HISTORY_STORAGE_SWEEP_INTERVAL_MS`.
     last_storage_sweep_at: u64,
     /// Peers confirmed by `identify` to support the relay protocol and directly reachable (see the "Cross-network connectivity" note in SECURITY.md).
-    /// They are shared in the QR packet (`QrPacket.known_relays`) and grow organically from `identify::Event::Received`. There is no fixed bootstrap list.
+    /// They grow from `identify::Event::Received`; pairing and link codes do not carry them. There is no fixed bootstrap list.
     /// This is the relay-specific form of sharing node addresses. Keeps at most `MAX_KNOWN_RELAYS`. Value: (full multiaddr, last seen or renewed time
     /// in ms). The second field drives LRU eviction (see `record_known_relay`).
     known_relay_peers: HashMap<PeerId, (Multiaddr, u64)>,

@@ -224,54 +224,7 @@ fn build_row(
         row.add_suffix(&warning);
     }
 
-    let revoke = gtk::Button::builder()
-        .icon_name("action-unavailable-symbolic")
-        .tooltip_text(t("Revoke this contact's current device"))
-        .valign(gtk::Align::Center)
-        .build();
-    revoke.add_css_class("flat");
-    if ready {
-        let app = main.app.clone();
-        let contact_id = contact.contact_id.clone();
-        let name = contact.display_name.clone();
-        let device = fingerprint.clone();
-        let refresh = refresh.clone();
-        revoke.connect_clicked(move |_| {
-            let app_inner = app.clone();
-            let contact_id = contact_id.clone();
-            let device = device.clone();
-            let refresh = refresh.clone();
-            dialogs::confirm(
-                &app,
-                t("Revoke this device?"),
-                &tf!(
-                    "Stops accepting anything from {}'s current device — for example if they \
-                     told you it was stolen. The contact and history stay; they can re-pair \
-                     from a new device.",
-                    name
-                ),
-                t("Revoke"),
-                true,
-                move || {
-                    let app_inner = app_inner.clone();
-                    let contact_id = contact_id.clone();
-                    let device = device.clone();
-                    let refresh = refresh.clone();
-                    crate::app::run_in_background(
-                        move || core::revoke_contact_device(&contact_id, &device),
-                        move |result| {
-                            match result {
-                                Ok(()) => app_inner.toast(t("Device revoked.")),
-                                Err(error) => app_inner.toast(&error),
-                            }
-                            refresh();
-                        },
-                    );
-                },
-            );
-        });
-        row.add_suffix(&revoke);
-    }
+    // Revoking a contact device is done on the phone only (the core refuses it on a linked device).
 
     // Blocking targets the identity, so no packet is accepted from any of its
     // devices. While blocked, the same spot shows an "Unblock" button.

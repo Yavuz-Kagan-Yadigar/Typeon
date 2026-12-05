@@ -33,7 +33,6 @@ struct Row {
     unread: bool,
     pinned: bool,
     avatar_hex: Option<String>,
-    is_founder: bool,
     /// Empty until the pairing handshake completes; such a contact cannot be
     /// messaged yet and the row says so instead of opening a dead chat.
     ready: bool,
@@ -255,7 +254,6 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
             subtitle,
             timestamp,
             avatar_hex: contact.avatar_hex,
-            is_founder: false,
             ready,
         });
     }
@@ -284,7 +282,6 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
             subtitle,
             timestamp,
             avatar_hex: group.avatar_hex,
-            is_founder: group.is_founder,
             ready: true,
         });
     }
@@ -443,9 +440,8 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
         action_row.set_sensitive(false);
     }
 
-    // Right-click / long-press menu: pin, plus the destructive options that
-    // differ between a contact, a group you founded and a group you only
-    // joined (a founder cannot leave — they delete for everyone).
+    // Right-click / long-press menu: pin, plus the destructive options for a
+    // contact. Leaving or deleting a group is done on the phone only.
     let gesture = gtk::GestureClick::new();
     // GDK's secondary (right) button. Spelled numerically because the
     // bindings only expose the constant through the `ffi` module.
@@ -458,7 +454,6 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
         let conversation = row.conversation.clone();
         let pin_key = row.pin_key.clone();
         let pinned = row.pinned;
-        let is_founder = row.is_founder;
         let refresh = refresh.clone();
         gesture.connect_pressed(move |_, _, x, y| {
             let Some(anchor) = anchor.upgrade() else { return };
@@ -468,7 +463,6 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
                 &conversation,
                 &pin_key,
                 pinned,
-                is_founder,
                 x,
                 y,
                 refresh.clone(),

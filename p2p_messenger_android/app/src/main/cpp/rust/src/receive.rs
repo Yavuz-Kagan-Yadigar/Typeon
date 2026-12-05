@@ -104,9 +104,9 @@ impl P2PCore {
                 // Deliberately narrow: an Ack is sent only when the archive really holds the message. If the key was truly lost (cache overflow
                 // or rotation), the message is not in the archive, no Ack is sent, and the existing behaviour (retry with fresh encryption after
                 // 25 min) stays. An undelivered message is never acked by mistake.
-                if self.reack_if_already_handled(&packet.header) {
+                if self.reack_if_already_handled(source, &packet.header) {
                     info!(
-                        "Undecryptable packet already processed (id={}) — duplicate delivery, Ack re-sent (otherwise sender retries for ~25 min for nothing)",
+                        "Undecryptable packet already processed (id={}) — duplicate delivery (Ack re-sent only on a direct copy)",
                         packet.header.message_id
                     );
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
@@ -349,6 +349,11 @@ impl P2PCore {
                 info!("Text received: id={} source={}", display_id.chars().take(8).collect::<String>(), if source.is_some() { "p2p" } else { "server" });
                 if self.message_exists_in_chat(&display_id, None, &chat_key) {
                     self.ack_text_packet(&peer_fp, &message_id, Some(&display_id));
+                    return Ok(serde_json::json!({"type": "noop"}).to_string());
+                }
+                // The id is already used in another 1:1 chat: the row could not be stored, so it is neither stored nor acked.
+                if self.one_to_one_id_taken_elsewhere(&display_id, &sender_identity_id) {
+                    warn!("1:1 message id already used in another chat, not stored or acked: {}", crate::log_id(&display_id));
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
                 // See the same note in send_message_content. Each device keeps its own history encrypted locally, regardless of node mode.
@@ -1637,6 +1642,13 @@ impl P2PCore {
                                 serde_json::json!({"type": "device_change", "identity_id": identity_id})
                             }
                         }
+                        // The root takes a contact device revoke from itself only (as for `ContactRemoved`): undoing it needs pairing in person.
+                        SiblingEchoBody::ContactDeviceRevoked { identity_id, .. }
+                            if self.get_active_own_device_fingerprint().ok() == my_id_now && my_id_now.as_deref() != Some(peer_fp.as_str()) =>
+                        {
+                            info!("Contact device revoke from a linked device not applied on the primary: {}", crate::log_id(&identity_id));
+                            serde_json::json!({"type": "noop"})
+                        }
                         SiblingEchoBody::ContactDeviceRevoked { identity_id, device_fingerprint } => {
                             match self.apply_sibling_device_revoke(&identity_id, &device_fingerprint) {
                                 Ok(()) => serde_json::json!({"type": "device_change", "identity_id": identity_id}),
@@ -1661,7 +1673,12 @@ impl P2PCore {
                                 serde_json::json!({"type": "noop"})
                             }
                         }
+                        // The root leaves a group on its own request only (as for `ContactRemoved`); a secondary follows the root.
                         SiblingEchoBody::GroupLeft => match &group_id {
+                            _ if self.get_active_own_device_fingerprint().ok() == my_id_now && my_id_now.as_deref() != Some(peer_fp.as_str()) => {
+                                info!("Group leave from a linked device not applied on the primary");
+                                serde_json::json!({"type": "noop"})
+                            }
                             Some(gid) if self.groups.contains_key(gid) => {
                                 self.remove_group_locally(gid);
                                 serde_json::json!({"type": "group_updated", "group_id": gid})

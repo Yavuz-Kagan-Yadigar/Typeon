@@ -125,6 +125,10 @@ pub(crate) const BLOB_SERVER_MOVE_MS: u64 = 30 * 60 * 1000;
 
 /// Start of the `last_error` text shown when the server's mailbox cap is reached.
 const TOO_MANY_MAILBOXES: &str = "Too many mailboxes for this server";
+/// Mailbox proofs (each one a hybrid signature) signed for one server per `MAILBOX_PROOF_WINDOW_MS`, whatever mailbox
+/// cap the server advertises. Twice the default cap, so a full first registration fits.
+pub(crate) const MAX_MAILBOX_PROOFS_PER_WINDOW: usize = 1024;
+pub(crate) const MAILBOX_PROOF_WINDOW_MS: u64 = 10 * 60 * 1000;
 
 /// Number of file chunks in flight at once (the pipeline depth).
 ///
@@ -280,6 +284,8 @@ pub(crate) struct ServerRuntime {
     /// `Registered.proof_needed` rounds in a row. Bounded (see the `Registered` arm), so a server that keeps naming
     /// ids cannot make us sign proofs at round-trip speed.
     pub proof_rounds: u32,
+    /// (window start, proofs signed in it). See `MAX_MAILBOX_PROOFS_PER_WINDOW`.
+    pub proof_window: (u64, usize),
     /// The last `Fetch` answer held no item. In radio saver mode a `Notify` then counts once per radio window.
     pub last_fetch_empty: bool,
 }
@@ -344,9 +350,9 @@ pub(crate) enum ServerInflight {
     /// deposit). `key`: its `server_deposit_locations` entry, dropped on the server's answer and kept (retried at the
     /// server sweep) when none came.
     Cancel { server_id: String, key: String },
-    /// `records`: `(record_id, rev)` carried by this batch. The queue can change while the request is in
+    /// `records`: `(conv_key, record_id, rev)` carried by this batch. The queue can change while the request is in
     /// flight, so `Ok` removes only these entries.
-    ArchivePut { server_id: String, records: Vec<(String, u64)> },
+    ArchivePut { server_id: String, records: Vec<(String, String, u64)> },
     /// `bucket_more`: bucket ID, so the older page of the same bucket can be requested when this page comes
     /// back with `more = true`.
     ///
@@ -466,6 +472,14 @@ impl P2PCore {
 
     pub(crate) fn init_server_tables(conn: &rusqlite::Connection) {
         // Same contract as the core's `init_db`: IF NOT EXISTS, and ALTER TABLE errors are ignored.
+        // The upload queue is keyed by (conv_key, record_id). A table keyed by record_id alone is renamed here and its rows
+        // are copied into the new table after the batch below creates it.
+        if conn
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'server_archive_queue'", [], |r| r.get::<_, String>(0))
+            .is_ok_and(|sql| !sql.contains("PRIMARY KEY (conv_key, record_id)"))
+        {
+            let _ = conn.execute("ALTER TABLE server_archive_queue RENAME TO server_archive_queue_old", []);
+        }
         let _ = conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS servers (
@@ -495,12 +509,13 @@ impl P2PCore {
                 PRIMARY KEY (conv_key, record_id)
             );
             CREATE TABLE IF NOT EXISTS server_archive_queue (
-                record_id  TEXT PRIMARY KEY,
+                record_id  TEXT NOT NULL,
                 conv_key   TEXT NOT NULL,
                 rev        INTEGER NOT NULL,
                 sent_at_ms INTEGER NOT NULL,
                 plaintext  BLOB NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (conv_key, record_id)
             );
             CREATE TABLE IF NOT EXISTS server_blob_uploads (
                 file_id      TEXT PRIMARY KEY,
@@ -511,6 +526,14 @@ impl P2PCore {
             );
             "#,
         );
+        // Also after a crash between the rename and the copy.
+        if conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'server_archive_queue_old'", [], |_| Ok(())).is_ok() {
+            let _ = conn.execute_batch(
+                "INSERT OR IGNORE INTO server_archive_queue (record_id, conv_key, rev, sent_at_ms, plaintext, created_at)
+                     SELECT record_id, conv_key, rev, sent_at_ms, plaintext, created_at FROM server_archive_queue_old;
+                 DROP TABLE server_archive_queue_old;",
+            );
+        }
         // Migration pattern of the core: SQLite has no `ADD COLUMN IF NOT EXISTS`, so an error from a column
         // that already exists is ignored.
         let _ = conn.execute("ALTER TABLE servers ADD COLUMN enroll_sk_pq BLOB", []);
@@ -631,14 +654,14 @@ impl P2PCore {
                             return Some(e);
                         }
                         warn!("Could not open archive queue row, skipped: {}", crate::log_id(&e.record_id));
-                        let _ = conn.execute("DELETE FROM server_archive_queue WHERE record_id = ?1", params![e.record_id]);
+                        let _ = conn.execute("DELETE FROM server_archive_queue WHERE conv_key = ?1 AND record_id = ?2", params![e.conv_key, e.record_id]);
                         None
                     })
                     .collect();
                 // Oldest first (`ORDER BY created_at`): over the cap, the head goes.
                 let over = opened.len().saturating_sub(MAX_SERVER_ARCHIVE_QUEUE);
                 for e in opened.drain(..over) {
-                    let _ = conn.execute("DELETE FROM server_archive_queue WHERE record_id = ?1", params![e.record_id]);
+                    let _ = conn.execute("DELETE FROM server_archive_queue WHERE conv_key = ?1 AND record_id = ?2", params![e.conv_key, e.record_id]);
                 }
                 self.server_archive_queue = opened;
             }

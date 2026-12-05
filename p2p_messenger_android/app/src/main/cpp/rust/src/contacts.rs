@@ -1027,6 +1027,10 @@ impl P2PCore {
     /// Revokes ONE device of a contact by setting `Contact::revoke_device` and `DeviceRecord.is_active`. It runs the same cleanup steps as `delete_contact`, but keeps the contact and its history. It stops all traffic to and from this device fingerprint (checked via `is_active` in `receive_message` and `process_handshake_init`). Other devices of the same contact are not affected.
     /// The user's revoke: my other devices stop trusting the device too (`SiblingEchoBody::ContactDeviceRevoked`).
     pub(crate) fn revoke_contact_device(&mut self, contact_id: &str, device_fingerprint: &str) -> Result<(), String> {
+        // A linked device cannot revoke: undoing it needs pairing in person.
+        if Some(self.get_active_own_device_fingerprint()?) != self.my_identity_id() {
+            return Err("Only the primary device can do this".to_string());
+        }
         self.revoke_contact_device_local(contact_id, device_fingerprint)?;
         let identity_id = self.contacts.get(contact_id).map(|c| c.trusted_identity_id.clone()).unwrap_or_default();
         self.send_to_siblings(SiblingEchoBody::ContactDeviceRevoked { identity_id, device_fingerprint: device_fingerprint.to_string() });

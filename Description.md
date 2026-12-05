@@ -110,7 +110,8 @@ QRPackage {
   identity_id: bytes[32],        // the person's identity
   device_fingerprint: bytes[32], // this device's own fingerprint
   rendezvous_node: Multiaddr,    // one known address, enough to connect
-  known_relays: [Multiaddr],     // relay addresses to dial through
+                                 // (no relay or server addresses: a code does not
+                                 // reveal which servers its maker uses)
   pairing_nonce: bytes,          // bearer secret, see 1.4
 }                                // code: version 3
 ```
@@ -154,7 +155,7 @@ When a user wants to add a second device (e.g. a laptop):
      device_fingerprint: bytes[32],
      device_name: string,
      nonce: bytes[16],                    // proves the grant answers THIS QR
-     rendezvous_node + known_relays,      // no public keys: they arrive in IdentityExchange
+     rendezvous_node,                     // no relay or server addresses; no public keys: they arrive in IdentityExchange
    }
    Both screens also show a nine-digit compare code (PBKDF2 over fingerprint + nonce).
 3. The primary (root) device READS this QR (so approval is given by the

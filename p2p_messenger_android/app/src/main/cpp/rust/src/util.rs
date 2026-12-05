@@ -641,8 +641,9 @@ pub(crate) fn is_private_lan_multiaddr(addr: &Multiaddr) -> bool {
 /// The same logic as the private `onion_host_port` in tor.rs is needed here too, because that function is private to the `tor` module.
 /// A device paired over Tor, on the same LAN as another device, could only keep talking to it through the node (not directly)
 /// after switching to mobile data.
+/// A relay circuit (`.../p2p-circuit/...`) is not the device's own onion, even when the relay is reached over one: false.
 pub(crate) fn is_onion_multiaddr(addr: &Multiaddr) -> bool {
-    addr.iter().any(|p| match p {
+    !addr.iter().any(|p| matches!(p, libp2p::multiaddr::Protocol::P2pCircuit)) && addr.iter().any(|p| match p {
         libp2p::multiaddr::Protocol::Dns(h) | libp2p::multiaddr::Protocol::Dns4(h) | libp2p::multiaddr::Protocol::Dns6(h) => {
             h.ends_with(".onion")
         }

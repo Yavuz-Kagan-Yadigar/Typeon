@@ -213,7 +213,8 @@ impl P2PCore {
                             if let Some(addr) = info.listen_addrs.iter()
                                 .find(|a| is_private_lan_multiaddr(a))
                                 .or_else(|| info.listen_addrs.iter()
-                                    .find(|a| !is_loopback_multiaddr(a) && !is_onion_multiaddr(a)))
+                                    .find(|a| !is_loopback_multiaddr(a) && !is_onion_multiaddr(a)
+                                        && !a.iter().any(|p| matches!(p, MultiaddrProtocol::P2pCircuit))))
                             {
                                 new_peer_addrs.push((peer_id, addr.clone().with(MultiaddrProtocol::P2p(peer_id))));
                             }
@@ -1632,7 +1633,7 @@ impl P2PCore {
                 // Not for a carrier proven to be someone else: its first pass was a drop, not a decrypt.
                 if let Ok(NetworkEnvelope::Message(m)) = NetworkEnvelope::from_cbor(raw) {
                     if self.carrier_is_sender(source, Some(raw), &m.header.sender_device_fingerprint) != Some(false) {
-                        self.reack_if_already_handled(&m.header);
+                        self.reack_if_already_handled(source, &m.header);
                     }
                 }
                 return Ok(None);

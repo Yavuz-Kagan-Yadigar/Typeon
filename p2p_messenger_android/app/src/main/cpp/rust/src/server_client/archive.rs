@@ -353,6 +353,21 @@ impl P2PCore {
         true
     }
 
+    /// The revision for the next upload of a record: one above any revision seen for it, and at least the current hour.
+    /// The server sees it in clear, so it carries no finer time than the hour-floored `sent_at_ms`. Every device of the
+    /// identity that applies an edit or delete uploads the row again one above its own last revision, so the edited copy
+    /// ends up highest on the server even when another device uploaded the original in a later hour.
+    pub(super) fn next_archive_rev(&self, conv_key: &str, record_id: &str) -> u64 {
+        let known: i64 = self.db.as_ref().and_then(|conn| conn
+            .query_row(
+                "SELECT rev FROM server_archive_revs WHERE conv_key = ?1 AND record_id = ?2",
+                params![conv_key, record_id],
+                |r| r.get(0),
+            ).ok())
+            .unwrap_or(-1);
+        ((known + 1).max(0) as u64).max(archive_wire_ms(current_time_ms()))
+    }
+
     /// Is history storage on the server enabled?
     pub(super) fn history_server(&self) -> Option<String> {
         self.servers
@@ -366,13 +381,12 @@ impl P2PCore {
 
     /// Called when a local archive row is written. It queues the same row for upload to the server.
     ///
-    /// `rev`: an edit or delete uploads with the SAME `record_id` and a higher revision, and the server overwrites the older
+    /// An edit or delete uploads with the SAME `record_id` and a higher revision (`next_archive_rev`), and the server overwrites the older
     /// copy. That is exactly what the existing `HistorySyncResponse` mechanism cannot do (correct a late Edit in the past).
     pub(crate) fn queue_archive_record(
         &mut self,
         conv_key: &str,
         record_id: &str,
-        rev: u64,
         sent_at_ms: u64,
         plaintext: Vec<u8>,
     ) {
@@ -387,6 +401,7 @@ impl P2PCore {
             }
             return;
         }
+        let rev = self.next_archive_rev(conv_key, record_id);
         // The server must not hand back a revision older than this one.
         self.note_archive_rev(conv_key, record_id, rev);
         let entry = PendingArchive {
@@ -411,8 +426,9 @@ impl P2PCore {
                 params![entry.record_id, entry.conv_key, entry.rev as i64, entry.sent_at_ms as i64, blob, current_time_ms() as i64],
             );
         }
-        // If an older revision of the same record is waiting in the queue, replace it.
-        if let Some(existing) = self.server_archive_queue.iter_mut().find(|e| e.record_id == entry.record_id) {
+        // If an older revision of the same record is waiting in the queue, replace it. Message ids are unique only per
+        // conversation, so the conversation is part of the key.
+        if let Some(existing) = self.server_archive_queue.iter_mut().find(|e| e.conv_key == entry.conv_key && e.record_id == entry.record_id) {
             *existing = entry;
         } else {
             self.server_archive_queue.push(entry);
@@ -497,8 +513,8 @@ impl P2PCore {
             return;
         }
         // Every consumed entry, including the ones that could not be sealed, leaves with the batch.
-        let sent: Vec<(String, u64)> =
-            self.server_archive_queue[..consumed].iter().map(|e| (e.record_id.clone(), e.rev)).collect();
+        let sent: Vec<(String, String, u64)> =
+            self.server_archive_queue[..consumed].iter().map(|e| (e.conv_key.clone(), e.record_id.clone(), e.rev)).collect();
         let req = ServerRequest::ArchivePut { bucket, records };
         if let Some(id) = self.send_server_request(peer_id, req) {
             self.server_inflight
@@ -506,14 +522,14 @@ impl P2PCore {
         }
     }
 
-    /// Removes exactly these `(record_id, rev)` entries. An entry edited while its batch was in flight carries a newer `rev` and stays queued.
-    pub(super) fn drop_archive_records(&mut self, records: &[(String, u64)]) {
-        for (record_id, rev) in records {
-            self.server_archive_queue.retain(|e| !(e.record_id == *record_id && e.rev == *rev));
+    /// Removes exactly these `(conv_key, record_id, rev)` entries. An entry edited while its batch was in flight carries a newer `rev` and stays queued.
+    pub(super) fn drop_archive_records(&mut self, records: &[(String, String, u64)]) {
+        for (conv_key, record_id, rev) in records {
+            self.server_archive_queue.retain(|e| !(e.conv_key == *conv_key && e.record_id == *record_id && e.rev == *rev));
             if let Some(conn) = &self.db {
                 let _ = conn.execute(
-                    "DELETE FROM server_archive_queue WHERE record_id = ?1 AND rev = ?2",
-                    params![record_id, *rev as i64],
+                    "DELETE FROM server_archive_queue WHERE conv_key = ?1 AND record_id = ?2 AND rev = ?3",
+                    params![conv_key, record_id, *rev as i64],
                 );
             }
         }
@@ -524,8 +540,8 @@ impl P2PCore {
         for entry in self.server_archive_queue.drain(..n) {
             if let Some(conn) = &self.db {
                 let _ = conn.execute(
-                    "DELETE FROM server_archive_queue WHERE record_id = ?1",
-                    params![entry.record_id],
+                    "DELETE FROM server_archive_queue WHERE conv_key = ?1 AND record_id = ?2",
+                    params![entry.conv_key, entry.record_id],
                 );
             }
         }

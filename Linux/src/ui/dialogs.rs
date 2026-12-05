@@ -92,7 +92,6 @@ pub fn chat_context_menu(
     conversation: &Conversation,
     pin_key: &str,
     pinned: bool,
-    is_founder: bool,
     x: f64,
     y: f64,
     // Pinning is a local `Prefs` change with no core event behind it, so
@@ -218,65 +217,8 @@ pub fn chat_context_menu(
                 ));
             }
         }
-        Conversation::Group { group_id, name } => {
-            let main = main.clone();
-            let group_id = group_id.clone();
-            let name = name.clone();
-            let conversation = conversation.clone();
-            // The founder cannot leave — for them the only exit is deleting the
-            // group for everyone (see the core's `leave_group`).
-            let label = if is_founder {
-                t("Delete group for everyone")
-            } else {
-                t("Leave group")
-            };
-            entries.push((
-                "edit-delete-symbolic",
-                label.to_string(),
-                true,
-                Box::new(move || {
-                    let main = main.clone();
-                    let group_id = group_id.clone();
-                    let conversation = conversation.clone();
-                    let body = if is_founder {
-                        tf!("\"{}\" is removed for every member. This cannot be undone.", name)
-                    } else {
-                        tf!(
-                            "You leave \"{}\". The founder is told, and the group disappears from \
-                             all your linked devices.",
-                            name
-                        )
-                    };
-                    confirm(
-                        &main.app.clone(),
-                        if is_founder { t("Delete this group?") } else { t("Leave this group?") },
-                        &body,
-                        if is_founder { t("Delete") } else { t("Leave") },
-                        true,
-                        move || {
-                            let main = main.clone();
-                            let group_id = group_id.clone();
-                            let conversation = conversation.clone();
-                            crate::app::run_in_background(
-                                move || if is_founder {
-                                    core::delete_group(&group_id)
-                                } else {
-                                    core::leave_group(&group_id)
-                                },
-                                move |result| match result {
-                                    Ok(()) => {
-                                        main.close_if_open(&conversation);
-                                        main.refresh_chats();
-                                        main.app.toast(t("Done."));
-                                    }
-                                    Err(error) => main.app.toast(&error),
-                                },
-                            );
-                        },
-                    );
-                }),
-            ));
-        }
+        // Leaving or deleting a group is done on the phone only (the core refuses both on a linked device).
+        Conversation::Group { .. } => {}
     }
 
     for (icon, label, destructive, action) in entries {

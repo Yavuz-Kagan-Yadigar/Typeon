@@ -41,7 +41,7 @@ mod bounded {
     }
 }
 
-/// Upper bound on a pairing code, which also bounds every field in it (`known_relays`,
+/// Upper bound on a pairing code, which also bounds every field in it (`device_name`,
 /// `rendezvous_node`). A QR code holds about 2.9 KB (see `DeviceLinkRequest`).
 const MAX_PAIRING_CODE_BYTES: usize = 4096;
 
@@ -105,16 +105,9 @@ pub struct QrPacket {
     pub identity_id: String,
     /// Fingerprint of the showing device.
     pub device_fingerprint: String,
-    /// One known address that is enough to connect.
+    /// One known address that is enough to connect. The code carries no other address:
+    /// the maker's servers and relays stay out of it.
     pub rendezvous_node: String,
-    /// Full addresses (including `/p2p/<peer_id>`) of a few peers that speak the
-    /// Circuit Relay v2 protocol, as known to the showing device. If
-    /// `rendezvous_node` is not reachable directly (other network or NAT), the
-    /// scanner dials through one of these (`network::dial_with_relay_fallback`).
-    /// `#[serde(default)]`: a code without this field parses, with it empty. An older
-    /// peer may ignore the field.
-    #[serde(default)]
-    pub known_relays: Vec<String>,
     /// Random nonce, issued by the device that shows the code. The scanner proves
     /// it read the code by sending `pairing_nonce_proof` in its IdentityExchange.
     /// Not named `nonce`: under that name this packet would also parse as a
@@ -412,9 +405,6 @@ pub struct DeviceLinkRequest {
     /// One known address the approving device can connect to (`get_node_address`,
     /// which is the `.onion` address when Tor is on).
     pub rendezvous_node: String,
-    /// See `QrPacket.known_relays`. Relay candidates for other networks and NATs.
-    #[serde(default)]
-    pub known_relays: Vec<String>,
     /// 16 random bytes made for this QR code. The grant must repeat them. Only the
     /// device that scanned the code knows them, so no other device with a session to
     /// the new one can claim it (v3).
@@ -1772,7 +1762,6 @@ mod parse_limit_tests {
             identity_id: "i".into(),
             device_fingerprint: "f".into(),
             rendezvous_node: "/dns/x.onion/tcp/1".into(),
-            known_relays: Vec::new(),
             pairing_nonce: vec![7; 16],
         }.to_cbor().unwrap()
     }
@@ -1786,7 +1775,7 @@ mod parse_limit_tests {
 
         let link = |version| DeviceLinkRequest {
             version, device_name: "d".into(), device_fingerprint: "f".into(),
-            rendezvous_node: "/dns/x.onion/tcp/1".into(), known_relays: Vec::new(), nonce: vec![7; 16],
+            rendezvous_node: "/dns/x.onion/tcp/1".into(), nonce: vec![7; 16],
         }.to_cbor().unwrap();
         assert!(DeviceLinkRequest::from_cbor(&link(DeviceLinkRequest::CURRENT_VERSION)).is_ok());
         // Neither encoding reads as the other.
@@ -1796,7 +1785,7 @@ mod parse_limit_tests {
         assert!(DeviceLinkRequest::from_cbor(&link(DeviceLinkRequest::CURRENT_VERSION + 1)).is_err());
 
         let mut huge = QrPacket::from_cbor(&qr(QrPacket::CURRENT_VERSION)).unwrap();
-        huge.known_relays = vec!["/dns/relay.onion/tcp/1".repeat(10); 40];
+        huge.rendezvous_node = "/dns/relay.onion/tcp/1".repeat(400);
         assert!(QrPacket::from_cbor(&huge.to_cbor().unwrap()).is_err());
     }
 

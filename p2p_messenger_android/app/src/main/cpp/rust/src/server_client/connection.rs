@@ -582,7 +582,6 @@ impl P2PCore {
                 if let Some(rt) = self.server_rt.get_mut(&server_id) {
                     rt.fetch_inflight = false;
                     rt.hello_attempts = 0;
-                    rt.last_fetch_empty = items.is_empty();
                 }
                 let index: HashMap<String, MailboxKey> =
                     self.own_server_mailboxes().into_iter().map(|(id, (_, key))| (id, key)).collect();
@@ -688,6 +687,10 @@ impl P2PCore {
                 if count > 0 {
                     info!("Fetched {} envelopes from server ({} bytes)", count, bytes);
                 }
+                // Only items that opened count: junk for boxes that are not ours, or that does not open, leaves the fetch "empty".
+                if let Some(rt) = self.server_rt.get_mut(&server_id) {
+                    rt.last_fetch_empty = count == 0;
+                }
                 // The cursor moves in memory now (no second processing). It goes to disk and to the server (`Ack`) only
                 // once `incoming` was processed: `commit_server_fetches`, then the Ack's `Ok`. Forward only: a `Push` of an
                 // old seq must not move the cursor back, or everything after it would be delivered again.
@@ -704,7 +707,8 @@ impl P2PCore {
                     }
                 }
                 // `more` with no progress would be the same `Fetch` again, immediately and for as long as the server says so.
-                if more && advanced {
+                // Nor when nothing opened: items passed over unopened would otherwise drive fetches at round-trip speed.
+                if more && advanced && count > 0 {
                     if let Some(rt) = self.server_rt.get_mut(&server_id) {
                         rt.fetch_due_at = 0;
                     }
@@ -1160,7 +1164,8 @@ impl P2PCore {
             return;
         };
         let signing_pq = MlDsaSigningKey::<MlDsa87>::from_seed(&seed);
-        let ts_ms = current_time_ms();
+        // To the nearest minute: the server's skew window is minutes wide, and an exact time would show it this clock's offset.
+        let ts_ms = (current_time_ms() + 30_000) / 60_000 * 60_000;
         let Some(me) = self.swarm.as_ref().map(|s| s.local_peer_id().to_string()) else { return };
 
         // Already enrolled (the app was reinstalled, the libp2p identity changed): reconnect without spending an invite token.

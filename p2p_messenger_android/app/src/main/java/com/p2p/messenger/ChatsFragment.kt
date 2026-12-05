@@ -189,42 +189,35 @@ class ChatsFragment : Fragment() {
      * and group rows also get pin / unpin for the chat (see `togglePin`).
      */
     private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage) {
+        // A JNI call that takes the core lock: off the main thread.
+        offMain({ isRootDevice() }) { root -> showChatLongPressMenu(message, root) }
+    }
+
+    /** `root`: leaving a group, deleting it and revoking a contact device are offered on the primary device only
+     *  (the core refuses them on a linked device). */
+    private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage, root: Boolean) {
         val pinLabel = getString(if (message.isPinned) R.string.action_unpin_chat else R.string.action_pin_chat)
+        val items = mutableListOf<Pair<String, () -> Unit>>(pinLabel to { togglePin(message) })
         // Group rows do not get the DM options (clear history, revoke device, delete contact), which make no sense
         // for a group. The founder sees "Delete group for everyone". Other members see "Leave group"
         // (see Rust `leave_group`: the founder cannot leave, only delete for everyone).
         if (message.isGroup) {
-            val destructiveLabel = getString(
-                if (message.isGroupFounder) R.string.action_delete_group else R.string.action_leave_group
-            )
-            AlertDialog.Builder(requireContext())
-                .setTitle(message.displayName)
-                .setItems(arrayOf(pinLabel, getString(R.string.action_clear_chat_history), destructiveLabel)) { _, which ->
-                    when (which) {
-                        0 -> togglePin(message)
-                        1 -> confirmClearChatHistory(message, message.contactId)
-                        2 -> if (message.isGroupFounder) confirmDeleteGroup(message) else confirmLeaveGroup(message)
-                    }
-                }
-                .show()
-            return
-        }
-        val options = arrayOf(
-            pinLabel,
-            getString(R.string.action_clear_chat_history),
-            getString(R.string.action_revoke_device),
-            getString(R.string.action_delete_contact)
-        )
-        AlertDialog.Builder(requireContext())
-            .setTitle(message.displayName)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> togglePin(message)
-                    1 -> confirmClearChatHistory(message)
-                    2 -> confirmRevokeDevice(message)
-                    3 -> confirmDeleteContactStep1(message)
+            items += getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message, message.contactId) }
+            if (root) {
+                items += if (message.isGroupFounder) {
+                    getString(R.string.action_delete_group) to { confirmDeleteGroup(message) }
+                } else {
+                    getString(R.string.action_leave_group) to { confirmLeaveGroup(message) }
                 }
             }
+        } else {
+            items += getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message) }
+            if (root) items += getString(R.string.action_revoke_device) to { confirmRevokeDevice(message) }
+            items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle(message.displayName)
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .show()
     }
 

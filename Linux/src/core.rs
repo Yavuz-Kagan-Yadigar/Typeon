@@ -326,10 +326,6 @@ pub fn delete_contact(contact_id: &str) -> Result<(), String> {
     parse_unit(api::delete_contact(contact_id))
 }
 
-pub fn revoke_contact_device(contact_id: &str, fingerprint: &str) -> Result<(), String> {
-    parse_unit(api::revoke_contact_device(contact_id, fingerprint))
-}
-
 /// Blocks the contact permanently. `revoke` shuts down a single device, and the person can come back with a new device. A block targets
 /// the identity, and only an in-person re-pairing or the user's explicit unblock lifts it.
 pub fn block_identity(identity_id: &str) -> Result<(), String> {
@@ -491,14 +487,6 @@ pub fn invite_to_group(group_id: &str, identity_id: &str) -> bool {
 
 pub fn remove_from_group(group_id: &str, identity_id: &str) -> bool {
     api::remove_from_group(group_id, identity_id)
-}
-
-pub fn delete_group(group_id: &str) -> Result<(), String> {
-    parse_unit(api::delete_group(group_id))
-}
-
-pub fn leave_group(group_id: &str) -> Result<(), String> {
-    parse_unit(api::leave_group(group_id))
 }
 
 /// The founder re-sends the current group state to every member — the fix
