@@ -179,7 +179,9 @@ pub(crate) fn wait_for_network_activity(timeout_ms: u64) {
         return;
     }
     // An anonymous deposit connection to dial, or with events already taken out: the poll handles them now.
-    if core.anon_conns.values().any(|c| !c.dialed || !c.deferred.is_empty()) {
+    if core.anon_conns.values().any(|c| !c.dialed || !c.deferred.is_empty())
+        || core.enrol_conns.values().any(|c| c.dial.is_some() || !c.deferred.is_empty())
+    {
         return;
     }
     // clamped; Long.MAX_VALUE panicked in `tokio::time::sleep` (Instant overflow).
@@ -189,10 +191,18 @@ pub(crate) fn wait_for_network_activity(timeout_ms: u64) {
     let core_ref: &mut P2PCore = &mut core;
     let event = match core_ref.swarm.as_mut() {
         Some(swarm) => {
-            // Anonymous deposit connections wake the wait too. Their event is kept for `drive_anon_conns`.
+            // Anonymous deposit and enrollment connections wake the wait too. Their event is kept for
+            // `drive_anon_conns` / `drive_enrol_conns`.
             let anon = &mut core_ref.anon_conns;
+            let enrol = &mut core_ref.enrol_conns;
             let anon_event = futures::future::poll_fn(|cx| {
                 for conn in anon.values_mut() {
+                    if let std::task::Poll::Ready(Some(ev)) = conn.swarm.poll_next_unpin(cx) {
+                        conn.deferred.push(ev);
+                        return std::task::Poll::Ready(());
+                    }
+                }
+                for conn in enrol.values_mut() {
                     if let std::task::Poll::Ready(Some(ev)) = conn.swarm.poll_next_unpin(cx) {
                         conn.deferred.push(ev);
                         return std::task::Poll::Ready(());

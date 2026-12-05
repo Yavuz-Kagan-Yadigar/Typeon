@@ -84,8 +84,7 @@ fn send_recv_through_the_static() {
     // The relay address of a direction comes from that direction's key.
     assert!(relay_listen_keys().contains(&vec![3u8; 32]));
     let m = media();
-    assert_eq!(m.targets["self"].mailbox, crate::server_client::key_bound_mailbox_id(&pair_key(&m.key, "self")[..]).unwrap().into_bytes());
-    assert_ne!(m.targets["self"].mailbox, m.targets["thief"].mailbox);
+    assert_ne!(*m.targets["self"].key, *m.targets["thief"].key);
     drop(m);
     media_on_packet(&seal_packet(&[3u8; 32], &[9u8; 8], 7, 1, b"mine"));
     assert_eq!(media_recv(0).unwrap(), b"\x01\x00mine");
@@ -202,4 +201,62 @@ fn pump_fills_tor_cells() {
         assert_eq!(done, vec![100]);
         assert!(t.elapsed() >= std::time::Duration::from_millis(200));
     });
+}
+
+/// A relay copy is its own per server: box, stream id and bytes differ, and the receiver opens it only as a copy
+/// from that server.
+#[test]
+fn relay_copies_are_scoped_per_server() {
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (key, sid) = ([7u8; 32], [6u8; 8]);
+    let (s1, s2) = (PeerId::random(), PeerId::random());
+    let box_at = |s: &PeerId| crate::server_client::key_bound_mailbox_id(&relay_key(&key, s)[..]).unwrap();
+    assert_ne!(box_at(&s1), box_at(&s2));
+    assert_ne!(box_at(&s1), crate::server_client::key_bound_mailbox_id(&key).unwrap());
+    assert_ne!(relay_sid(&sid, &s1), relay_sid(&sid, &s2));
+    media().floors.clear();
+    media_start(&[1u8; 32], [2u8; 8]);
+    media_add_remote("peer", &key, &sid);
+    let copy = seal_packet(&relay_key(&key, &s1), &relay_sid(&sid, &s1), 1, 1, b"r1");
+    media_on_packet_via(&copy, Some(s2));
+    assert!(media_recv(0).is_none(), "not a copy from the other server");
+    media_on_packet(&copy);
+    assert!(media_recv(0).is_none(), "not a direct packet");
+    media_on_packet_via(&copy, Some(s1));
+    assert_eq!(media_recv(0).unwrap(), b"\x01\x00r1");
+    media_stop();
+}
+
+/// Our copy goes to the relay the receiver reports, not to the one its frames reach us by.
+#[test]
+fn relay_via_follows_the_receivers_report() {
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (s1, s2) = (PeerId::random(), PeerId::random());
+    media().floors.clear();
+    media_start(&[3u8; 32], [9u8; 8]);
+    media_add_remote("self", &[3u8; 32], &[9u8; 8]);
+    {
+        let mut m = media();
+        for s in [s1, s2] {
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            std::mem::forget(_rx);
+            m.relays.insert(s, Link { tx, id: 0 });
+        }
+    }
+    // A frame from the peer through s1 does not choose s1 for our direction.
+    let k = relay_key(&[3u8; 32], &s1);
+    media_on_packet_via(&seal_packet(&k, &relay_sid(&[9u8; 8], &s1), 1, 1, b"a"), Some(s1));
+    assert!(media().targets["self"].relay_via.is_none());
+    // Its report names s2.
+    let mut report = [9u8; 8].to_vec();
+    report.extend_from_slice(&0u16.to_be_bytes());
+    report.push(0);
+    report.extend_from_slice(&relay_tag(&s2));
+    media_on_packet(&seal_packet(&[3u8; 32], &[9u8; 8], 2, KIND_REPORT, &report));
+    assert_eq!(media().targets["self"].relay_via.map(|(s, _)| s), Some(s2));
+    // A report naming none: every relay again.
+    report.truncate(11);
+    media_on_packet(&seal_packet(&[3u8; 32], &[9u8; 8], 3, KIND_REPORT, &report));
+    assert!(media().targets["self"].relay_via.is_none());
+    media_stop();
 }

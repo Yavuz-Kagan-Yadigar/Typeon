@@ -195,13 +195,15 @@ impl P2PCore {
                 // Cache 0: identify's address cache would feed every peer's raw listen addresses, including 127.0.0.1, into each dial.
                 // Dials then reached our own node ("Unexpected peer ID <self>"). The Identify arm below records the useful non-loopback
                 // addresses itself.
-                let identify = identify::Behaviour::new(identify::Config::new(
+                // The agent string is a constant: the library's default names its version.
+                let identify = OnionIdentify(identify::Behaviour::new(identify::Config::new(
                     "/p2pmessenger/1.0.0".to_string(),
                     keypair.public(),
                 ).with_cache_size(0)
+                .with_agent_version("typeon".to_string())
                 // The default is 5 min per peer, which woke the LTE radio about every 75 s with
                 // 3-4 peers. Addresses change rarely; push covers changes.
-                .with_interval(std::time::Duration::from_secs(3600)));
+                .with_interval(std::time::Duration::from_secs(3600))));
                 // The library default `request_timeout` (10 s) is too short over Tor for a
                 // 256 KiB file chunk (`FILE_CHUNK_SIZE`), so this uses the blob timeout (90 s).
                 // `retry_or_give_up_download` re-requests the same chunk at once on an
@@ -237,13 +239,6 @@ impl P2PCore {
                         .with_request_timeout(std::time::Duration::from_secs(KEEPALIVE_TIMEOUT_SECS))
                         .with_max_concurrent_streams(8),
                 );
-                // See `P2PBehaviour.server_rpc`: `BLOB_REQUEST_TIMEOUT_MS` (90 s). Same reason as
-                // `file_chunks`: the library's 10 s default is too short for a large payload over Tor.
-                let server_rpc: request_response::Behaviour<ServerRpcCodec> = request_response::Behaviour::new(
-                    [(StreamProtocol::new(server_proto::SERVER_PROTOCOL), request_response::ProtocolSupport::Full)],
-                    request_response::Config::default()
-                        .with_request_timeout(std::time::Duration::from_millis(server_client::BLOB_REQUEST_TIMEOUT_MS)),
-                );
                 // See `ACK_PROTOCOL`. Over a Tor circuit a round trip can take seconds.
                 // A batch over the stream cap fails and falls back to encrypted Ack packets.
                 let acks: request_response::Behaviour<AckCodec> = request_response::Behaviour::new(
@@ -258,7 +253,7 @@ impl P2PCore {
                         .with_request_timeout(std::time::Duration::from_secs(ACK_REQUEST_TIMEOUT_SECS)),
                 );
                 let stream = libp2p_stream::Behaviour::new();
-                Ok(P2PBehaviour { server_rpc, kad, identify, file_chunks, relay_client, relay, keepalive, acks, envelopes, stream })
+                Ok(P2PBehaviour { kad, identify, file_chunks, relay_client, relay, keepalive, acks, envelopes, stream })
             })(keypair_ref, relay_client)
             .map_err(|e| e.to_string())?;
         let mut swarm = Swarm::new(

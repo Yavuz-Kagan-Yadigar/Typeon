@@ -11,14 +11,16 @@ and this file differ, the code wins. Wire details and constants:
 
 These are deliberate trade-offs, each explained further down:
 
-- **Your libp2p PeerId is persistent.** Contacts and servers you connect to see
-  the same PeerId every time, and two servers can link the same device. The
+- **Your libp2p PeerId is persistent.** Contacts see the same PeerId every
+  time. Servers never see it: each server gets its own PeerId of this device,
+  and its own ids for everything, so two servers cannot link the device. The
   network is onion-only, so nobody learns your IP address from it.
 - **A store-and-forward server sees which enrolled device reads which
   mailbox, and when mail arrives.** Deposits and attachment downloads are
   anonymous, so for text and files it does not see who writes to whom, but
   timing can hint at it (see "What it can see"). Calls relayed through the
-  server are not covered: they link caller and callee. It never sees content.
+  server are not covered: they link caller and callee on that server. It never
+  sees content.
 - **The server history archive is not forward-secret.** A leaked archive key
   decrypts every record uploaded with it, and a server can serve an older
   revision of a record to a freshly linked device without it noticing.
@@ -290,8 +292,13 @@ someone they trust operates (section 6).
 - **Relays.** A device with "Node Mode" on runs a Circuit Relay v2 service,
   open to anyone, with libp2p's abuse limits (reservations, circuit count,
   duration, data caps). A relay blind-forwards Noise-encrypted bytes; it sees
-  *that* two peers talk through it, and roughly how much and when. Devices
-  remember up to 10 relay-capable peers, and QR codes carry a few of them.
+  *that* two peers talk through it, and roughly how much and when. A device
+  uses as relays only its own other devices in node mode (and a relay the user
+  adds by hand), never a server, a contact's device or a stranger.
+- **identify.** Peers learn only the device's onion address (no circuit, LAN
+  or loopback address, so no relay or server is named) and a constant agent
+  string. The radio-saver hint in keepalive answers goes only to known
+  devices.
 - **Reconnection.** The last working address of each contact device is kept
   on disk; a sweep every 15 s re-dials devices that have no live connection,
   and opening a chat or sending dials at once.
@@ -376,8 +383,19 @@ the headless `typeon-server` binary.
   a per-file key that only travels inside sealed envelopes.
 - *Who its users are.* Enrolment uses a **fresh key pair generated for that
   server alone** (Ed25519 + ML-DSA-87, both verified), never the device's
-  identity keys. The server gets an anti-Sybil gate (the join code) and a
-  revocation handle, and nothing that identifies a person.
+  identity keys, over a connection with **a libp2p identity of its own** for
+  that server (random, never the PeerId contacts dial). The server gets an
+  anti-Sybil gate (the join code) and a revocation handle, and nothing that
+  identifies a person.
+- *What other servers see.* Threat model: every operator may be hostile and
+  may share its records with other operators. Every id a server sees is
+  derived for that server alone (HKDF over the server's PeerId): enrollment
+  PeerId, mailbox ids, deposit secrets, envelope seals, archive buckets, wire
+  ids and purge secrets, blob ids, call relay boxes and relay packets. Two
+  operators that compare their databases find no common value. Purge secrets
+  go only to the server that holds the history. A sender deposits only at the
+  servers the recipient device listed (`InboundServers`), so a server never
+  receives a box it does not host.
 
 ### What it can see, and can do
 
@@ -412,8 +430,8 @@ the headless `typeon-server` binary.
     still hints.
   - **Call relay is not covered.** Call media relay frames go over the
     caller's enrollment connection to the callee's relay box. That links the
-    two ends. "The server cannot see who talks to whom" holds for text and
-    files (up to timing), not for calls.
+    two ends on that server. "The server cannot see who talks to whom" holds
+    for text and files (up to timing), not for calls.
   The deposit secret is no secret from the server (it sees it on each
   deposit); it only keeps others who learn a box id from writing to it.
 - **Who made first contact with whom, by device fingerprint.** `Handshake` and
@@ -435,9 +453,12 @@ the headless `typeon-server` binary.
 - It **cannot forge or modify** anything: a modified byte makes the envelope
   fail its AEAD tag — a denial, not a forgery. Replaying an old envelope fails
   too (consumed keys, `message_id` dedup).
-- Its operator learns your device's `PeerId`, which is the same for every
-  contact and server. A colluding contact and server operator could link an
-  enrolment to a real identity.
+- **A contact plus an operator.** A contact knows the box ids it deposits to
+  at a server (it derives them). With that operator's help it can tie the
+  enrollment that reads them to a person, and then see that enrollment's other
+  boxes and online times, on that one server only; other servers stay
+  unlinkable. Accepted: one enrollment per contact, or anonymous reads, would
+  cost a Tor circuit per contact or the server's push.
 - **Archive buckets reveal record counts.** Records are grouped into
   per-conversation, per-month buckets, so a server can count how many records
   a conversation produced each month. Bucket ids are hashes of per-bucket purge
@@ -446,6 +467,19 @@ the headless `typeon-server` binary.
 - **Blob ids and archive bucket ids are capabilities:** anyone who learns one
   can fetch it.
 - `sent_at_ms` of archive records is stored in the clear (open by decision).
+
+Residual linking that per-server ids do not remove:
+
+- **Poll timing.** One enrollment's fetches and acks can be matched in time
+  with a contact's deposits.
+- **Group burst.** A group message's deposits to one server share one
+  anonymous connection, so that server learns the set of member boxes.
+- **Group members** learn each member device's onion address and PeerId (P2P
+  dialing needs them).
+- **Contacts learn your servers.** `InboundServers` tells every contact device
+  where you read mail.
+- **A global passive adversary** watching Tor entry and exit timing is out of
+  scope, as for Tor itself.
 
 ### Is everything on the server post-quantum encrypted?
 
@@ -617,7 +651,12 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
 - Media goes over a direct libp2p stream, or through the server relay when there
   is no direct link or the direct Tor circuit stalls; the relay forwards only to
   a connected target and stores nothing. Relayed calls link caller and callee
-  for the server (section 6).
+  for that server (section 6). A relay copy is sealed per server (its own box,
+  stream id and key) and goes only to servers the receiving device listed. Each
+  receiver reports which relay it receives from; the sender then uses only that
+  one, and every allowed one again when the reports stop naming it. One
+  direction's path never chooses the other's, so a server cannot black-hole a
+  direction by passing only the reverse one.
 - Group calls are re-offered to absent members while the call runs, so they
   can join ("Attend"); `Ended` and `Joined` stop the ring on other devices.
 

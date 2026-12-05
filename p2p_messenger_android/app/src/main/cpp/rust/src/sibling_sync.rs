@@ -1420,6 +1420,7 @@ impl P2PCore {
                     sticker_origin,
                     expire_secs: None,
                     view_once: false,
+                    server_blobs: Vec::new(),
                 })),
                 reactions,
             });

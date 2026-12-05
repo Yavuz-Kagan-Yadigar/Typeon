@@ -94,9 +94,9 @@ impl P2PCore {
         use libp2p::core::transport::Transport as _;
         use libp2p::core::upgrade::Version;
         let client = self.tor.as_ref()?.client.clone();
-        let rec = self.servers.iter().find(|s| s.server_id == server_id)?;
-        let server_peer = self.server_rt.get(server_id)?.peer_id?;
-        let addrs: Vec<Multiaddr> = server_proto::public_server_addrs(rec.address.split(','))
+        let address = self.server_address(server_id)?;
+        let server_peer: PeerId = server_id.parse().ok()?;
+        let addrs: Vec<Multiaddr> = server_proto::public_server_addrs(address.split(','))
             .iter()
             .filter_map(|a| a.parse().ok())
             .collect();
@@ -253,9 +253,7 @@ impl P2PCore {
         }
         // Before the requeue below, so a backed-off server takes none of it.
         for sid in &back_off {
-            if let Some(rt) = self.server_rt.get_mut(sid) {
-                Self::back_off_deposits(rt);
-            }
+            self.back_off_server_deposits(sid);
         }
         let mut no_incoming = Vec::new();
         for (inflight, response) in done {
@@ -281,4 +279,4 @@ impl P2PCore {
 }
 
 /// Events taken from one anonymous swarm per `poll_events` turn.
-const MAX_ANON_EVENTS_PER_TURN: usize = 64;
+pub(super) const MAX_ANON_EVENTS_PER_TURN: usize = 64;

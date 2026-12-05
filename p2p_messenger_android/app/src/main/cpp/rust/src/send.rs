@@ -86,6 +86,7 @@ impl P2PCore {
                 | MessageContent::SiblingHistoryRequest { .. }
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
+                | MessageContent::InboundServers { .. }
         );
 
         // A rotation is announced only on content that is retried until acknowledged. A lost announcement would otherwise break the session for good.
@@ -262,6 +263,7 @@ impl P2PCore {
                 | MessageContent::GroupSyncRequest { .. }
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
+                | MessageContent::InboundServers { .. }
         ).then(|| content.clone());
         // See `lazy_deposit_held`. An Ack is never held: it answers a packet just received, so the radio is awake and
         // the acks of one fetch share one anonymous connection.

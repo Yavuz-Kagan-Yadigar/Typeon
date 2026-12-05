@@ -15,20 +15,23 @@ impl P2PCore {
     /// A first-contact mailbox is made from a pairing secret (`first_contact_secrets`), one mailbox per secret.
     /// Its proof key comes from this device's signing key. Someone who holds the code can compute the id but still
     /// cannot register it.
-    pub(super) fn own_server_mailboxes(&self) -> HashMap<String, (Vec<u8>, MailboxKey)> {
+    ///
+    /// The ids are those of `server_id` only (`server_seal::scoped`): no other server sees them.
+    pub(super) fn own_server_mailboxes(&self, server_id: &str) -> HashMap<String, (Vec<u8>, MailboxKey)> {
         let mut idx = HashMap::new();
+        let Some(scope) = server_scope(server_id) else { return idx };
         if let Some(fp) = &self.own_mailbox_topic_fp {
             if let Some(keys) = self.own_device_keys.get(fp) {
                 let owner_secret = keys.sign_sk_ed25519.to_bytes().to_vec();
                 for secret in self.first_contact_secrets() {
-                    idx.insert(server_seal::first_contact_mailbox_id(&secret, fp), (owner_secret.clone(), MailboxKey::FirstContact(secret)));
+                    idx.insert(server_seal::first_contact_mailbox_id(&secret, &scope, fp), (owner_secret.clone(), MailboxKey::FirstContact(secret)));
                 }
             }
         }
         for (peer_fp, state) in &self.ratchets {
             // Only the box this device reads: the peer's mail to us. Our mail to the peer goes to ITS inbound box,
             // which we never register.
-            let Some((mailbox, secret)) = self.session_mailbox(peer_fp, true) else { continue };
+            let Some((mailbox, secret)) = self.session_mailbox(peer_fp, true, &scope) else { continue };
             // Rotation window: the other side may still seal with the OLD root key if it has not applied our last
             // rotation yet.
             let mut keys = vec![state.root_handle_now()];
@@ -38,29 +41,33 @@ impl P2PCore {
         idx
     }
 
-    /// A server mailbox of the session with `peer_fp`, and its secret (proof key and deposit secret come from it).
-    /// `inbound`: the box this device reads (the peer deposits there); otherwise the peer's inbound box, where this
-    /// device deposits. Stable for the session: derived from the ratchet's `mailbox_seed` (fixed at the hybrid
-    /// handshake, see `server_seal::session_inbox_secret`), not from the rotating root key. The id is made from the
-    /// proof key (`key_bound_mailbox_id`). No session, no mailbox.
-    /// PROTOCOL BREAK: older clients used one shared box per pair.
-    pub(super) fn session_mailbox(&self, peer_fp: &str, inbound: bool) -> Option<(String, [u8; 32])> {
+    /// A server mailbox of the session with `peer_fp` at the server `scope` (`server_scope`), and its secret (proof
+    /// key and deposit secret come from it). `inbound`: the box this device reads (the peer deposits there); otherwise
+    /// the peer's inbound box, where this device deposits. Stable for the session: derived from the ratchet's
+    /// `mailbox_seed` (fixed at the hybrid handshake, see `server_seal::session_inbox_secret`), not from the rotating
+    /// root key, then scoped to the server. The id is made from the proof key (`key_bound_mailbox_id`). No session,
+    /// no mailbox.
+    pub(super) fn session_mailbox(&self, peer_fp: &str, inbound: bool, scope: &[u8]) -> Option<(String, [u8; 32])> {
         let own_fp = self.own_mailbox_topic_fp.as_ref()?;
         let seed = &self.ratchets.get(peer_fp)?.mailbox_seed;
         let (recipient, sender) = if inbound { (own_fp.as_str(), peer_fp) } else { (peer_fp, own_fp.as_str()) };
         // Memoized: one HKDF and one id derivation per session on every sweep, fetch answer and push. Keyed by the
-        // seed and both fingerprints in direction order, so a new session misses.
+        // seed, both fingerprints in direction order and the server, so a new session or another server misses.
         let tag: [u8; 32] = Sha256::new()
             .chain_update(seed)
             .chain_update(recipient.as_bytes())
             .chain_update([0u8])
             .chain_update(sender.as_bytes())
+            .chain_update([0u8])
+            .chain_update(scope)
             .finalize()
             .into();
         if let Some(hit) = SESSION_MAILBOX_MEMO.lock().ok()?.get_or_insert_with(HashMap::new).get(&tag) {
             return Some(hit.clone());
         }
-        let secret = server_seal::session_inbox_secret(seed, recipient, sender).ok()?;
+        let mut session_secret = server_seal::session_inbox_secret(seed, recipient, sender).ok()?;
+        let secret = server_seal::scoped(&session_secret, scope, "box");
+        zeroize::Zeroize::zeroize(&mut session_secret);
         let id = key_bound_mailbox_id(&secret)?;
         let mut memo = SESSION_MAILBOX_MEMO.lock().ok()?;
         let memo = memo.get_or_insert_with(HashMap::new);
@@ -124,14 +131,17 @@ impl P2PCore {
             Some(eid) if !prove.is_empty() && allowed > 0 => {
                 // id -> (proof secret, deposit secret). A call relay box takes no deposits.
                 let mut secrets: HashMap<String, (Vec<u8>, Option<[u8; 32]>)> = self
-                    .own_server_mailboxes()
+                    .own_server_mailboxes(server_id)
                     .into_iter()
                     .map(|(id, (secret, key))| {
                         let deposit = Self::own_deposit_secret(&id, &secret, &key);
                         (id, (secret, deposit))
                     })
                     .collect();
-                secrets.extend(crate::call::relay_listen_keys().into_iter().filter_map(|k| Some((key_bound_mailbox_id(&k)?, (k, None)))));
+                secrets.extend(crate::call::relay_listen_keys().into_iter().filter_map(|k| {
+                    let k = crate::call::relay_key(&k, &peer_id).to_vec();
+                    Some((key_bound_mailbox_id(&k)?, (k, None)))
+                }));
                 prove.iter()
                     .take(server_proto::MAX_REGISTER_PROOFS.min(allowed))
                     .filter_map(|id| {
@@ -165,7 +175,8 @@ impl P2PCore {
     /// Tries to deposit the envelope to every server that is routing and connected.
     ///
     /// The deposit goes over the server's anonymous connection (`anon.rs`), never the enrollment one, into the
-    /// TARGET's inbound box, with that box's deposit secret.
+    /// TARGET's inbound box at that server, with that box's deposit secret. Box, deposit secret and seal are made per
+    /// server (`server_seal::scoped`), so no two servers hold the same bytes.
     ///
     /// `true` means it was deposited to at least one server (the RPC is queued). The caller (`try_publish_raw`)
     /// counts that as sent. The end-to-end guarantee is still the peer's `Ack`.
@@ -177,113 +188,59 @@ impl P2PCore {
         bytes: &[u8],
         first_attempt_at: u64,
     ) -> bool {
-        if self.servers.is_empty() {
-            return false;
-        }
         // Checked before the seal: a held packet is retried each queue turn.
         let lazy_hold = self.lazy_deposit_held(envelope);
         if lazy_hold && self.anon_conns.is_empty() {
             return false;
         }
         // A first-contact topic names only the public fingerprint. Its mailbox ID needs the pairing secret we hold
-        // for the target. With no secret there is no server path (the direct path still applies).
-        //
-        // Everything sent to that mailbox (Handshake, IdentityExchange, and a Message before a session exists) is
-        // sealed with that secret and, when the target's device record is known, to its KEM keys. The server sees
-        // no first-contact identity metadata. A session mailbox is sealed with the session's root key. Otherwise the
-        // header's `sender_device_fingerprint` would be readable on the server.
-        // The deposit secret comes from the secret the box is made from: the pairing secret, or the session secret
-        // of the target's inbound box.
-        let sealed = if topic.starts_with("p2p_msg_") {
+        // for the target. With no secret there is no server path (the direct path still applies). Only a `Message`
+        // goes to a session topic (see `try_publish_raw_via`).
+        let fc_secret = if topic.starts_with("p2p_msg_") {
             let Some(secret) = self.first_contact_secret_for(target_fp) else { return false };
-            let mailbox = server_seal::first_contact_mailbox_id(&secret, target_fp);
-            let kem = self.known_remote_devices.get(target_fp)
-                .filter(|d| d.kem_pubkey_x25519.len() == 32 && d.kem_pubkey_mlkem.len() == 1568)
-                .map(|d| (d.kem_pubkey_x25519.as_slice(), d.kem_pubkey_mlkem.as_slice()));
-            let deposit = server_seal::deposit_secret(&secret, &mailbox);
-            let sealed = server_seal::seal_first_contact(&secret, &mailbox, kem, bytes);
-            deposit.and_then(|d| sealed.map(|s| (mailbox, d, s)))
+            Some(secret)
+        } else if matches!(envelope, NetworkEnvelope::Message(_)) {
+            None
         } else {
-            // Only a `Message` goes to a session topic (see `try_publish_raw_via`).
-            let NetworkEnvelope::Message(m) = envelope else { return false };
-            let Some((mailbox, box_secret)) = self.session_mailbox(target_fp, false) else { return false };
-            let root = self.ratchets.get(target_fp).map(|r| match &r.prev_root_key {
-                Some(prev) if m.header.rotation_kyber_ciphertext.is_some() => prev.clone(),
-                _ => r.root_handle_now(),
-            });
-            match root {
-                Some(root_key) => {
-                    let deposit = server_seal::deposit_secret(&box_secret, &mailbox);
-                    let sealed = server_seal::seal_envelope(&root_key, &mailbox, &m.header.sender_device_fingerprint, bytes);
-                    deposit.and_then(|d| sealed.map(|s| (mailbox, d, s)))
-                }
-                None => Err("no ratchet session key".to_string()),
-            }
+            return false;
         };
-        let (mailbox, deposit_secret, sealed) = match sealed {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("Could not seal envelope, skipping server: {}", e);
+
+        let now_ms = mono_ms();
+        let candidates = self.deposit_targets(target_fp, fc_secret.is_some());
+
+        let mut any = false;
+        let mut tried = false;
+        for server_id in candidates {
+            let Some(scope) = server_scope(&server_id) else { continue };
+            let (mailbox, deposit_secret, sealed) = match self.seal_for_server(target_fp, envelope, bytes, fc_secret.as_deref(), &scope) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("Could not seal envelope, skipping server: {}", e);
+                    return any;
+                }
+            };
+            if sealed.len() > MAX_DEPOSIT_BYTES {
+                // Wire cap (`typeon_crypto::server_proto::MAX_DEPOSIT_BYTES`). It is better not to try and to fall back to the direct path than to send a
+                // silently truncated, corrupt packet. The padded size is the same at every server.
+                warn!("Envelope exceeds server cap ({} bytes), direct path only", sealed.len());
                 return false;
             }
-        };
-
-        if sealed.len() > MAX_DEPOSIT_BYTES {
-            // Wire cap (`typeon_crypto::server_proto::MAX_DEPOSIT_BYTES`). It is better not to try and to fall back to the direct path than to send a
-            // silently truncated, corrupt packet.
-            warn!("Envelope exceeds server cap ({} bytes), direct path only", sealed.len());
-            return false;
-        }
-
-        // See `SERVER_DEPOSIT_BACKOFF_MS`. A server that refused a deposit for quota or rate reasons gets no new
-        // deposits for a while. Otherwise every poll turn would produce the same error, a busy loop.
-        let now_ms = mono_ms();
-        let candidates: Vec<String> = self
-            .servers
-            .iter()
-            .filter(|s| s.route_messages)
-            .filter(|s| {
-                self.server_rt
-                    .get(&s.server_id)
-                    .map(|r| r.connected && r.enrolled && now_ms >= r.deposit_backoff_until
-                        // The server's own item limit. Over it the answer is TooLarge.
-                        && r.limits.as_ref().map_or(true, |l| sealed.len() as u64 <= l.max_item_bytes as u64))
-                    .unwrap_or(false)
-            })
+            // The server's own item limit. Over it the answer is TooLarge.
+            if self.server_rt.get(&server_id).and_then(|r| r.limits.as_ref()).map_or(false, |l| sealed.len() as u64 > l.max_item_bytes as u64) {
+                continue;
+            }
             // "Not on this server" and "mailbox full here" are remembered per server, so one server's answer does not
             // close the others.
-            .filter(|s| {
-                self.server_unknown_mailboxes
-                    .get(&(s.server_id.clone(), mailbox.clone()))
-                    .map_or(true, |until| now_ms >= *until)
-            })
-            .map(|s| s.server_id.clone())
-            .collect();
-        if candidates.is_empty() {
-            // Once a minute. Every retry of every pending packet comes through here.
-            static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            if now_ms.saturating_sub(LAST_LOG_MS.load(std::sync::atomic::Ordering::Relaxed)) >= 60_000 {
-                LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
-                info!(
-                    "Server skipped (no connected+registered server for this mailbox; {} configured)",
-                    self.servers.len()
-                );
+            if self.server_unknown_mailboxes.get(&(server_id.clone(), mailbox.clone())).map_or(false, |until| now_ms < *until) {
+                continue;
             }
-            return false;
-        }
-
-        // A `Message` ID is per mailbox. A group text goes to every member under one ID, and the second member's
-        // copy was skipped as already done.
-        let dedup_key = match envelope {
-            NetworkEnvelope::Message(_) => format!("{}|{}", mailbox, deposit_dedup_key(envelope, bytes)),
-            _ => deposit_dedup_key(envelope, bytes),
-        };
-        // Withdraws this copy (`cancel_server_deposit`). Per box and message, so the server cannot match copies across
-        // boxes by it.
-        let Ok(cancel_secret) = server_seal::cancel_secret(&deposit_secret, &dedup_key) else { return false };
-        let cancel_secret = CancelSecret::new(cancel_secret);
-        let mut any = false;
-        for server_id in candidates {
+            tried = true;
+            // A `Message` ID is per mailbox. A group text goes to every member under one ID, and the second member's
+            // copy was skipped as already done.
+            let dedup_key = match envelope {
+                NetworkEnvelope::Message(_) => format!("{}|{}", mailbox, deposit_dedup_key(envelope, bytes)),
+                _ => deposit_dedup_key(envelope, bytes),
+            };
             // Already on this server's disk: re-deposit (see `P2PCore.server_deposited`). We still count it as
             // deposited. For the caller the result is the same, and the envelope is on the server.
             if self.already_deposited(&server_id, &dedup_key) {
@@ -293,41 +250,98 @@ impl P2PCore {
             if lazy_hold && !self.anon_conns.contains_key(&server_id) {
                 continue;
             }
+            // Withdraws this copy (`cancel_server_deposit`). Per box and message, so the server cannot match copies
+            // across boxes by it.
+            let Ok(cancel_secret) = server_seal::cancel_secret(&deposit_secret, &dedup_key) else { continue };
+            let cancel_secret = CancelSecret::new(cancel_secret);
             let req = ServerRequest::Deposit {
                 mailbox: mailbox.clone(),
                 deposit_secret: deposit_secret.to_vec(),
                 cancel_hash: server_proto::cancel_hash(cancel_secret.bytes()).to_vec(),
-                sealed: sealed.clone(),
+                sealed,
             };
             // The envelope TYPE goes into the log. Without it, a loop of the same two envelopes being deposited
-            // forever cannot be traced. On a real device this happened, and the type had to be guessed (handshake?
-            // IdentityExchange? DeviceAddNotice?).
-            info!(
-                "Handing to server: mailbox={} bytes={} type={}",
-                mailbox_log_id(&mailbox),
-                sealed.len(),
-                envelope_kind(envelope)
-            );
+            // forever cannot be traced.
+            info!("Handing to server: mailbox={} type={}", mailbox_log_id(&mailbox), envelope_kind(envelope));
             let inflight = ServerInflight::Deposit {
                 server_id: server_id.clone(),
-                mailbox: mailbox.clone(),
+                mailbox,
                 envelope: envelope.clone(),
                 target_fp: target_fp.to_string(),
                 first_attempt_at,
                 dedup_key: dedup_key.clone(),
-                cancel_secret: cancel_secret.clone(),
+                cancel_secret,
                 cancelled: false,
             };
             if self.anon_send(&server_id, req, inflight) {
                 // Mark NOW, before the reply. The reply over Tor takes seconds, and in that window
-                // `awaiting_confirmation` deposited the same envelope again (measured on a device: the same message_id
-                // twice, 5.7 s apart). If the deposit fails, `handle_server_failure` reverts the mark. The mark is
-                // independent of the envelope type (see `deposit_dedup_key`).
+                // `awaiting_confirmation` deposited the same envelope again. If the deposit fails,
+                // `handle_server_failure` reverts the mark. The mark is independent of the envelope type
+                // (see `deposit_dedup_key`).
                 self.note_server_deposit(&server_id, &dedup_key);
                 any = true;
             }
         }
+        if !tried {
+            // Once a minute. Every retry of every pending packet comes through here.
+            static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if now_ms.saturating_sub(LAST_LOG_MS.load(std::sync::atomic::Ordering::Relaxed)) >= 60_000 {
+                LAST_LOG_MS.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                info!("Server skipped (no ready server for this mailbox)");
+            }
+        }
         any
+    }
+
+    /// The servers a deposit for `target_fp` goes to: those the device listed (`InboundServers`), whoever runs
+    /// them. A device that never listed any, and a first-contact box (no session yet), get our own routing servers
+    /// that are up; their ids are scoped per server, so a server that does not host the box learns nothing it can use
+    /// elsewhere. A server in deposit backoff (`SERVER_DEPOSIT_BACKOFF_MS`) is skipped: otherwise every poll turn
+    /// would produce the same error, a busy loop.
+    pub(crate) fn deposit_targets(&self, target_fp: &str, first_contact: bool) -> Vec<String> {
+        let now = mono_ms();
+        let listed = if first_contact { None } else { self.peer_inbound_servers(target_fp) };
+        let ids = listed.unwrap_or_else(|| {
+            self.servers
+                .iter()
+                .filter(|s| s.route_messages && self.server_rt.get(&s.server_id).is_some_and(|r| r.connected && r.enrolled))
+                .map(|s| s.server_id.clone())
+                .collect()
+        });
+        ids.into_iter().filter(|sid| self.deposit_backoff.get(sid).map_or(true, |(until, _)| now >= *until)).collect()
+    }
+
+    /// The box at the server `scope` that the envelope for `target_fp` goes to, its deposit secret, and the envelope
+    /// sealed for that box. A first-contact box (`fc_secret`: the pairing secret held for the target) is sealed with
+    /// that secret and, when the target's device record is known, to its KEM keys: the server sees no first-contact
+    /// identity metadata. A session box is sealed with the session's root key; otherwise the header's
+    /// `sender_device_fingerprint` would be readable on the server.
+    pub(super) fn seal_for_server(
+        &self,
+        target_fp: &str,
+        envelope: &NetworkEnvelope,
+        bytes: &[u8],
+        fc_secret: Option<&[u8]>,
+        scope: &[u8],
+    ) -> Result<(String, [u8; 32], Vec<u8>), String> {
+        if let Some(secret) = fc_secret {
+            let mailbox = server_seal::first_contact_mailbox_id(secret, scope, target_fp);
+            let kem = self.known_remote_devices.get(target_fp)
+                .filter(|d| d.kem_pubkey_x25519.len() == 32 && d.kem_pubkey_mlkem.len() == 1568)
+                .map(|d| (d.kem_pubkey_x25519.as_slice(), d.kem_pubkey_mlkem.as_slice()));
+            let deposit = server_seal::deposit_secret(secret, &mailbox)?;
+            let sealed = server_seal::seal_first_contact(secret, &mailbox, kem, bytes)?;
+            return Ok((mailbox, deposit, sealed));
+        }
+        let NetworkEnvelope::Message(m) = envelope else { return Err("not a session message".to_string()) };
+        let (mailbox, box_secret) = self.session_mailbox(target_fp, false, scope).ok_or("no session mailbox")?;
+        let root_key = self.ratchets.get(target_fp).map(|r| match &r.prev_root_key {
+            Some(prev) if m.header.rotation_kyber_ciphertext.is_some() => prev.clone(),
+            _ => r.root_handle_now(),
+        }).ok_or("no ratchet session key")?;
+        let deposit = server_seal::deposit_secret(&box_secret, &mailbox)?;
+        let sealed = server_seal::seal_envelope(&root_key, &mailbox, &m.header.sender_device_fingerprint, scope, bytes)?;
+        Ok((mailbox, deposit, sealed))
     }
 
     /// See `lazy_deposit_held`. Bounded: past 1024 entries, those older than any hold are dropped.
@@ -436,8 +450,7 @@ impl P2PCore {
             .server_deposit_locations
             .iter()
             .filter(|((sid, _), loc)| {
-                loc.cancelling
-                    && self.server_rt.get(sid).map_or(false, |r| r.connected && r.enrolled && now >= r.deposit_backoff_until)
+                loc.cancelling && self.deposit_backoff.get(sid).map_or(true, |(until, _)| now >= *until)
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -611,6 +624,13 @@ impl P2PCore {
     }
 
     /// 5 min, doubling to 30 min while the server keeps refusing or not answering deposits. A `Deposited` resets it.
+    pub(super) fn back_off_server_deposits(&mut self, server_id: &str) {
+        let (until, failures) = self.deposit_backoff.entry(server_id.to_string()).or_insert((0, 0));
+        *until = mono_ms() + (SERVER_DEPOSIT_BACKOFF_MS << (*failures).min(3)).min(SERVER_DEPOSIT_BACKOFF_MAX_MS);
+        *failures = failures.saturating_add(1);
+    }
+
+    /// The same for blob uploads on the enrollment connection.
     pub(super) fn back_off_deposits(rt: &mut ServerRuntime) {
         rt.deposit_backoff_until = mono_ms()
             + (SERVER_DEPOSIT_BACKOFF_MS << rt.deposit_failures.min(3)).min(SERVER_DEPOSIT_BACKOFF_MAX_MS);

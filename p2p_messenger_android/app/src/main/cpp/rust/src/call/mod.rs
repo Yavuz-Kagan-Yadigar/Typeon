@@ -265,6 +265,25 @@ fn pair_key(master: &[u8; 32], receiver_fp: &str) -> Zeroizing<[u8; 32]> {
     key
 }
 
+/// The key of a relay copy through `server`. Its `key_bound_mailbox_id` is the relay box. Each server has its own
+/// (`server_seal::scoped`), so two servers never see the same box or the same bytes.
+pub(crate) fn relay_key(key: &[u8], server: &PeerId) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(crate::server_seal::scoped(key, &server.to_bytes(), "relay"))
+}
+
+/// The stream id a relay copy through `server` carries in the clear.
+fn relay_sid(sid: &[u8; 8], server: &PeerId) -> [u8; 8] {
+    let s = crate::server_seal::scoped(sid, &server.to_bytes(), "relay-sid");
+    s[..8].try_into().expect("8 of 32 bytes")
+}
+
+/// Names a relay server inside a `KIND_REPORT` (encrypted): the one the reporter receives our frames from.
+fn relay_tag(server: &PeerId) -> [u8; 8] {
+    use sha2::Digest as _;
+    let h = sha2::Sha256::new_with_prefix(b"typeon-relay-tag").chain_update(server.to_bytes()).finalize();
+    h[..8].try_into().expect("8 of 32 bytes")
+}
+
 fn seal_packet(key: &[u8; 32], sid: &[u8; 8], seq: u64, kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + 1 + payload.len() + TAG_LEN);
     out.push(1);
@@ -341,6 +360,8 @@ struct Remote {
     /// Link the last frame came over (`None` direct, else the relay server).
     /// A route change re-baselines `delay_min`.
     via: Option<PeerId>,
+    /// The relay server the last relayed frame came over, and when (`mono_ms`): named in our reports.
+    relay_rx: Option<(PeerId, u64)>,
     last_report_ms: u64,
     /// Our decoder for this sender lost sync (dropped frame, late join):
     /// ask for a keyframe in the next report.
@@ -359,7 +380,7 @@ impl Remote {
     fn new(fp: &str, slot: u8, key: [u8; 32], sid: [u8; 8]) -> Self {
         Remote {
             fp: fp.to_string(), slot, key: Zeroizing::new(key), sid, max_seq: 0, seen: 0, last_rx_ms: 0, last_rx: None, added: Instant::now(),
-            delay_ewma: 0.0, delay_min: 0.0, base_prev: f64::INFINITY, base_since: Instant::now(), samples: 0, win_min: f64::INFINITY, last_queue: 0, via: None, last_report_ms: 0, want_keyframe: false, want_avc: false,
+            delay_ewma: 0.0, delay_min: 0.0, base_prev: f64::INFINITY, base_since: Instant::now(), samples: 0, win_min: f64::INFINITY, last_queue: 0, via: None, relay_rx: None, last_report_ms: 0, want_keyframe: false, want_avc: false,
             muted: false, video_off: false, last_direct_ms: 0,
         }
     }
@@ -411,9 +432,10 @@ impl Remote {
 struct Target {
     /// Live connection to this device, refreshed every poll by `media_supervise`.
     peer: Option<PeerId>,
-    /// `server_client::key_bound_mailbox_id(key)` — the relay address.
-    mailbox: Vec<u8>,
-    /// `pair_key` for this device: what we seal its copy of a frame with.
+    /// The servers this device reads at (`InboundServers`), refreshed by `media_supervise`. `None`: it never said;
+    /// every relay is tried.
+    servers: Option<Vec<PeerId>>,
+    /// `pair_key` for this device: what we seal its copy of a frame with. A relay copy uses `relay_key` of it.
     key: Zeroizing<[u8; 32]>,
     /// Its audio copy held back, see [`AUDIO_HOLD_ABOVE_MS`]: decided by
     /// this device's own report, so one slow receiver mutes nobody else.
@@ -421,9 +443,9 @@ struct Target {
     /// `mono_ms` the hold began; `hold_disarmed`: released by `AUDIO_HOLD_MAX_MS`.
     hold_at: u64,
     hold_disarmed: bool,
-    /// A server its frames reached us through: both are connected there, so
-    /// our copy goes to that one server instead of to every one we use.
-    relay_via: Option<PeerId>,
+    /// The relay server this device last reported receiving our frames from (its `KIND_REPORT`), and when
+    /// (`mono_ms`). Our copy goes to that one server until the report is older than `REPORT_TTL_MS`, then to all.
+    relay_via: Option<(PeerId, u64)>,
     /// The direct link looks stalled: frames go over the relay as well, see [`STALL_MS`].
     dup: bool,
 }

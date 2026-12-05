@@ -95,14 +95,11 @@ pub(super) fn media_add_remote(fp: &str, key: &[u8], sid: &[u8]) {
     }
     m.remotes.insert(fp.to_string(), remote);
     let send_key = pair_key(&m.key, fp);
-    // Never fails (fixed-size seeds); an empty id is refused by the server.
-    let mailbox = crate::server_client::key_bound_mailbox_id(&send_key[..]).unwrap_or_default().into_bytes();
-    m.targets.insert(fp.to_string(), Target { peer: None, mailbox, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None, dup: false });
+    m.targets.insert(fp.to_string(), Target { peer: None, servers: None, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None, dup: false });
 }
 
-/// The keys the call's remotes seal our media with. Each gives the relay
-/// address its sender writes to (`server_client::key_bound_mailbox_id`), which this
-/// device registers at its servers while the call runs.
+/// The keys the call's remotes seal our media with. Each gives, per server, the relay address its sender writes
+/// to (`key_bound_mailbox_id` of `relay_key`), which this device registers at that server while the call runs.
 pub(crate) fn relay_listen_keys() -> Vec<Vec<u8>> {
     media().remotes.values().map(|r| r.key.to_vec()).collect()
 }
@@ -233,17 +230,29 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
         }
     }
     m.seq += 1;
-    let targets: Vec<(Option<PeerId>, Option<PeerId>, Vec<u8>, Vec<u8>, bool)> = m
+    let mono = mono_ms();
+    let (sid, seq) = (m.sid, m.seq);
+    // Per target: direct peer, relay servers to use, its key, the direct copy, whether the relay copy goes too.
+    let targets: Vec<(Option<PeerId>, Vec<PeerId>, Zeroizing<[u8; 32]>, Vec<u8>, bool)> = m
         .targets
         .iter()
         .filter(|(fp, t)| (kind != KIND_AUDIO || !t.audio_hold) && only.map_or(true, |o| o == fp.as_str()))
-        .map(|(_, t)| (t.peer, t.relay_via, t.mailbox.clone(), seal_packet(&t.key, &m.sid, m.seq, kind, payload), t.dup || kind == KIND_AUDIO))
+        .map(|(_, t)| {
+            // Only servers the device reads at: a relay elsewhere has no listener for it.
+            let allowed = |s: &PeerId| t.servers.as_ref().map_or(true, |l| l.contains(s));
+            // The server the device last reported receiving from, else every relay link.
+            let servers = match t.relay_via.filter(|(s, at)| m.relays.contains_key(s) && allowed(s) && mono.saturating_sub(*at) < REPORT_TTL_MS) {
+                Some((s, _)) => vec![s],
+                None => m.relays.keys().copied().filter(|s| allowed(s)).collect(),
+            };
+            (t.peer, servers, t.key.clone(), seal_packet(&t.key, &sid, seq, kind, payload), t.dup || kind == KIND_AUDIO)
+        })
         .collect();
     let mut any = false;
     let dropped_before = m.dropped;
     // Audio always goes both ways: it is small (~24 kbps), and a Tor stall on the direct link then never cuts the voice, not even for
     // the time `STALL_MS` takes to notice it. The receiver keeps whichever copy comes first.
-    for (peer, relay_via, mailbox, packet, dup) in targets {
+    for (peer, servers, key, packet, dup) in targets {
         if let Some(p) = peer {
             let res = m.direct.get(&p).map(|l| {
                 if LINK_QUEUE - l.tx.capacity() >= depth_max(kind) { Err(TrySendError::Full(Vec::new())) }
@@ -262,16 +271,14 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
                 None => {}
             }
         }
-        // The server its frames came through, else every relay link: a
-        // server without a listener for the mailbox drops the frame while
-        // `try_send` still succeeds.
-        let servers: Vec<PeerId> = match relay_via.filter(|s| m.relays.contains_key(s)) {
-            Some(s) => vec![s],
-            None => m.relays.keys().copied().collect(),
-        };
-        let frame = encode_frame(&mailbox, &packet);
+        // Sealed for each server on its own: box, stream id and bytes differ per server.
         let mut relayed = false;
         for s in servers {
+            let rk = relay_key(&key[..], &s);
+            let relay_packet = seal_packet(&rk, &relay_sid(&sid, &s), seq, kind, payload);
+            // Never fails (fixed-size seeds); an empty id is refused by the server.
+            let mailbox = crate::server_client::key_bound_mailbox_id(&rk[..]).unwrap_or_default();
+            let frame = encode_frame(mailbox.as_bytes(), &relay_packet);
             let l = &m.relays[&s];
             let r = if LINK_QUEUE - l.tx.capacity() >= depth_max(kind) { Err(TrySendError::Full(Vec::new())) } else { l.tx.try_send(frame.clone()) };
             match r {
@@ -317,19 +324,22 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
     }
     // Several remotes may claim one stream id; the AEAD key says whose it is.
     // Duplicates are opened too: a copy over the direct link proves it flows
-    // again even when the relay copy won the race (STALL_MS).
-    let Some((fp, pt)) = m
-        .remotes
-        .values()
-        .filter(|r| r.sid == sid)
-        .find_map(|r| open_packet(&r.key, &sid, seq, packet).map(|pt| (r.fp.clone(), pt)))
-    else {
+    // again even when the relay copy won the race (STALL_MS). A relay copy
+    // carries that server's own stream id and key (`relay_key`).
+    let Some((fp, pt)) = m.remotes.values().find_map(|r| {
+        let pt = match via {
+            None => (r.sid == sid).then(|| open_packet(&r.key, &sid, seq, packet)).flatten(),
+            Some(s) => (relay_sid(&r.sid, &s) == sid).then(|| open_packet(&relay_key(&r.key[..], &s), &sid, seq, packet)).flatten(),
+        };
+        pt.map(|pt| (r.fp.clone(), pt))
+    }) else {
         return;
     };
     let late = {
         let Some(r) = m.remotes.get_mut(&fp) else { return };
-        if via.is_none() {
-            r.last_direct_ms = mono_ms();
+        match via {
+            None => r.last_direct_ms = mono_ms(),
+            Some(s) => r.relay_rx = Some((s, mono_ms())),
         }
         if !r.is_new(seq) {
             return;
@@ -342,11 +352,6 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
     let sent_ms = u32::from_be_bytes([pt[1], pt[2], pt[3], pt[4]]);
     // A hostile `sent_ms` must not skew the EWMA beyond +-10 min.
     let delay = ((now as u32).wrapping_sub(sent_ms) as i32 as f64).clamp(-600_000.0, 600_000.0);
-    if let Some(server) = via {
-        if let Some(t) = m.targets.get_mut(&fp) {
-            t.relay_via = Some(server);
-        }
-    }
     let Some(r) = m.remotes.get_mut(&fp) else { return };
     let slot = r.slot;
     r.record(seq);
@@ -373,6 +378,11 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
                 m.keyframe_asked = true;
                 m.keyframe_at = now;
             }
+            // The relay it receives our frames from; none named: every relay again.
+            let named = pt.get(16..24).and_then(|tag| m.relays.keys().copied().find(|s| relay_tag(s) == tag));
+            if let Some(t) = m.targets.get_mut(&fp) {
+                t.relay_via = named.map(|s| (s, mono_ms()));
+            }
         }
         return;
     }
@@ -387,6 +397,11 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
         p.extend_from_slice(&(r.take_queue_ms().min(u16::MAX as u32) as u16).to_be_bytes());
         p.push(r.want_keyframe as u8 | (r.want_avc as u8) << 1);
         r.want_keyframe = false;
+        // The relay its frames reach us through, so the sender uses only that one (and not the one its own
+        // frames from us arrive by: the two directions may differ).
+        if let Some((s, _)) = r.relay_rx.filter(|(_, at)| mono_ms().saturating_sub(*at) < REPORT_TTL_MS) {
+            p.extend_from_slice(&relay_tag(&s));
+        }
         p
     });
     let mut out = Vec::with_capacity(pt.len() - 3);
@@ -467,31 +482,32 @@ pub fn media_recv(timeout_ms: u64) -> Option<Vec<u8>> {
 
 /// Opens the links the call needs and is missing. Called from the poll loop;
 /// the opening itself happens on tokio.
-pub(super) fn media_supervise(control: &libp2p_stream::Control, peers: Vec<(String, Option<PeerId>)>, servers: Vec<PeerId>) {
+/// `servers`: each server with the stream control of its enrollment connection.
+pub(super) fn media_supervise(control: &libp2p_stream::Control, peers: Vec<(String, Option<PeerId>, Option<Vec<PeerId>>)>, servers: Vec<(PeerId, libp2p_stream::Control)>) {
     let now = mono_ms();
     let mut m = media();
     if !m.active {
         return;
     }
-    for (fp, peer) in peers {
+    for (fp, peer, inbound) in peers {
         if let Some(t) = m.targets.get_mut(&fp) {
             t.peer = peer;
+            t.servers = inbound;
         }
     }
-    let mut wanted: Vec<(PeerId, bool)> = m
+    let mut wanted: Vec<(PeerId, bool, libp2p_stream::Control)> = m
         .targets
         .values()
         .filter_map(|t| t.peer)
         .filter(|p| !m.direct.contains_key(p))
-        .map(|p| (p, false))
+        .map(|p| (p, false, control.clone()))
         .collect();
-    wanted.extend(servers.into_iter().filter(|p| !m.relays.contains_key(p)).map(|p| (p, true)));
-    for (peer, relay) in wanted {
+    wanted.extend(servers.into_iter().filter(|(p, _)| !m.relays.contains_key(p)).map(|(p, c)| (p, true, c)));
+    for (peer, relay, control) in wanted {
         if m.opening.get(&peer).map_or(false, |until| now < *until) {
             continue;
         }
         m.opening.insert(peer, now + OPEN_TIMEOUT.as_millis() as u64 + REOPEN_BACKOFF_MS);
-        let control = control.clone();
         let generation = m.generation;
         RUNTIME.spawn(open_link(control, peer, relay, generation));
     }

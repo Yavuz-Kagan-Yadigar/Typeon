@@ -150,9 +150,10 @@ impl P2PCore {
             sticker_origin,
             expire_secs,
             view_once,
+            server_blobs: self.offer_server_blobs(&file_id, &file_key),
         };
-        // If a server is configured (see `server_client`), upload the encrypted file there too. Recipients already speak the filexfer protocol
-        // that the server serves, so nothing changes on their side: the server is just an always-on source peer.
+        // If a server is configured (see `server_client`), upload the encrypted file there too. The offer names each
+        // routing server and the blob id it holds the file under (`server_blobs`).
         self.queue_blob_upload(&file_id, &file_key, attachments::total_chunks_with(total_size, attachments::FILE_CHUNK_SIZE_V2));
         // Under the file id, as a 1:1 text goes under its bubble id: status events, the Ack and "retry now" then name the bubble.
         let (_, status) = self.send_message_content_inner(peer_device_fingerprint.clone(), &content, None, Some(file_id.clone()), None, None)?;
@@ -236,6 +237,7 @@ impl P2PCore {
             sticker_origin,
             expire_secs,
             view_once,
+            server_blobs: self.offer_server_blobs(&file_id, &file_key),
         };
         for member_identity_id in group.other_members(&own_identity_id) {
             // Like every other group send: all active devices, queued when no
@@ -550,7 +552,7 @@ impl P2PCore {
 
         // If a server is configured (see `server_client`), the file may also be there, so the download still works when the
         // original sender is offline.
-        let server_peers = self.ready_server_peers();
+        let server_peers = self.file_server_peers(&file_id);
         let peer_id = match self.device_to_peer_id.get(&peer_device_fingerprint) {
             Some(pid) => *pid,
             None => *server_peers.first().ok_or(
@@ -714,11 +716,12 @@ impl P2PCore {
         // A server source is asked over the anonymous connection (`BlobGet`), never over the enrollment connection:
         // the server would otherwise see which enrollment downloads which upload, and link the two users. Its answers
         // come back through `anon_chunk_answer`.
-        let server_id = self.server_rt.iter().find(|(_, rt)| rt.peer_id == Some(peer)).map(|(sid, _)| sid.clone());
+        let server_blob = self.file_server_blob(file_id, &peer);
         let mut issued: Vec<(Option<request_response::OutboundRequestId>, u32)> = Vec::new();
-        if let Some(server_id) = server_id {
+        if let Some(blob_id) = server_blob {
+            let server_id = peer.to_string();
             for idx in want {
-                let req = ServerRequest::BlobGet { file_id: file_id.to_string(), chunk_index: idx };
+                let req = ServerRequest::BlobGet { file_id: blob_id.clone(), chunk_index: idx };
                 let inflight = ServerInflight::BlobChunk { server_id: server_id.clone(), file_id: file_id.to_string(), chunk_index: idx };
                 // `false`: no Tor yet. The chunk stays missing; `check_stalled_downloads` asks again.
                 if !self.anon_send(&server_id, req, inflight) {
@@ -751,7 +754,7 @@ impl P2PCore {
     /// answer after a source switch belongs to the old source (the filexfer path drops those through
     /// `download_request_ids`).
     pub(crate) fn anon_chunk_answer(&mut self, server_id: &str, file_id: &str, chunk_index: u32, response: Option<ServerResponse>) {
-        let Some(peer) = self.server_rt.get(server_id).and_then(|rt| rt.peer_id) else { return };
+        let Ok(peer) = server_id.parse::<PeerId>() else { return };
         if !self.active_downloads.get(file_id).is_some_and(|s| s.peer_id == peer && s.inflight_chunks.contains(&chunk_index)) {
             return;
         }
@@ -806,7 +809,7 @@ impl P2PCore {
         // The list is built when the download starts: a server that was not
         // connected yet (the app had just started) was never tried, and a
         // file whose sender is offline retried that sender for 10 minutes.
-        let ready = self.ready_server_peers();
+        let ready = self.file_server_peers(file_id);
         let s = self.active_downloads.get_mut(file_id)?;
         if s.alt_source_peer_ids.is_empty() {
             s.alt_source_peer_ids.extend(ready.into_iter().filter(|p| *p != s.peer_id && !s.bad_sources.contains(p)));
@@ -1055,7 +1058,7 @@ impl P2PCore {
                     .active_downloads
                     .get(file_id)
                     .map(|s| s.peer_id)
-                    .map(|p| self.is_server_peer(&p))
+                    .map(|p| self.file_server_blob(file_id, &p).is_some())
                     .unwrap_or(false);
                 let old_peer = self.active_downloads.get(file_id).map(|s| s.peer_id);
                 let next_peer = self.switch_to_alt_source(file_id);
@@ -1066,7 +1069,7 @@ impl P2PCore {
                 // empty, the throttled arm below takes over.
                 if let (true, Some(_), Some(old)) = (from_server, next_peer, old_peer) {
                     let server_left = self.active_downloads.get(file_id)
-                        .map_or(true, |s| s.alt_source_peer_ids.iter().any(|p| self.is_server_peer(p)));
+                        .map_or(true, |s| s.alt_source_peer_ids.iter().any(|p| self.file_server_blob(file_id, p).is_some()));
                     if !server_left {
                         if let Some(s) = self.active_downloads.get_mut(file_id) {
                             s.alt_source_peer_ids.push_back(old);

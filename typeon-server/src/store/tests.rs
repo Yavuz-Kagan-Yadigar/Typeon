@@ -896,3 +896,12 @@ fn a_legacy_mail_table_is_dropped_even_at_user_version_zero() {
     assert_eq!(depositor, 0, "the old table is gone");
     assert_eq!(s.conn.query_row("SELECT bytes_mail FROM enrollments", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
+
+/// An enrollment belongs to the PeerId it was made from (the client's per-server key), and to no other PeerId.
+#[test]
+fn an_enrollment_is_keyed_by_its_own_peer_id() {
+    let s = Store::open_in_memory().unwrap();
+    let id = enroll(&s, b"e-per-server", "peerPerServer");
+    assert_eq!(s.enrollment_by_peer("peerPerServer").unwrap().enrollment_id, id);
+    assert!(s.enrollment_by_peer("peerMain").is_none(), "another PeerId of the same device finds nothing");
+}

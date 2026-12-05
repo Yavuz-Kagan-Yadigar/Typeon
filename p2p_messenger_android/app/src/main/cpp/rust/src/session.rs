@@ -344,6 +344,10 @@ impl P2PCore {
         let previous = self.ratchets.insert(fp.to_string(), state);
         // Keys of the replaced session must not be loaded onto the new one.
         if self.persist_ratchet_state_replacing_skipped(fp) {
+            // A new session: the device learns where to deposit for us.
+            if let Some(due) = self.inbound_servers_due.as_mut() {
+                due.insert(fp.to_string());
+            }
             return Ok(());
         }
         match previous {

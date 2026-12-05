@@ -417,7 +417,7 @@ struct P2PCore {
     server_rt: HashMap<String, server_client::ServerRuntime>,
     /// Server RPCs in flight. If a `Deposit` fails, its envelope is requeued
     /// (see `requeue_failed_deposit`).
-    server_inflight: HashMap<request_response::OutboundRequestId, server_client::ServerInflight>,
+    server_inflight: HashMap<server_client::ServerRequestKey, server_client::ServerInflight>,
     /// `(server_id, mailbox_id) -> highest processed seq`. Persistent. Without it, every
     /// restart would reprocess the whole mailbox.
     server_cursors: HashMap<(String, String), u64>,
@@ -454,6 +454,14 @@ struct P2PCore {
     /// Anonymous deposit connections, one per server, open only while there is mail to
     /// deposit (see `server_client/anon.rs`).
     anon_conns: HashMap<String, server_client::AnonConn>,
+    /// Enrollment connections, one per server, each with its own PeerId (see `server_client/enrol_conn.rs`).
+    enrol_conns: HashMap<String, server_client::EnrolConn>,
+    /// Server id -> (no deposit before this `mono_ms`, refusals in a row). For every deposit target, own servers and
+    /// the servers a contact device listed (`InboundServers`). See `SERVER_DEPOSIT_BACKOFF_MS`.
+    deposit_backoff: HashMap<String, (u64, u32)>,
+    /// Devices that get our `InboundServers` on the next poll turn: every target when the list changed, and each
+    /// device with a new session. `None` until the list was checked once after start (`flush_inbound_servers`).
+    inbound_servers_due: Option<std::collections::HashSet<String>>,
     /// `message_id` -> `mono_ms` it was first sent, for non-urgent packets (Ack, Seen, ReadStateSync, typing). They do
     /// not open an anonymous connection on their own (see `lazy_deposit_held`).
     lazy_deposits: HashMap<String, u64>,

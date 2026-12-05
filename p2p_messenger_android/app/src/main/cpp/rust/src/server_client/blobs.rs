@@ -44,6 +44,60 @@ impl P2PCore {
         Some(secret)
     }
 
+    /// The upload secret a server sees for a file: its own (`server_seal::scoped`), so no two servers hold the same
+    /// blob id.
+    pub(crate) fn server_upload_secret(upload_secret: &[u8], server_id: &str) -> Option<Vec<u8>> {
+        let scoped = server_seal::scoped(upload_secret, &server_scope(server_id)?, "blob");
+        Some(scoped[..server_proto::BLOB_UPLOAD_SECRET_LEN].to_vec())
+    }
+
+    /// `(server address, blob id)` of each of our routing servers, for a file offer (`FileOffer.server_blobs`).
+    pub(crate) fn offer_server_blobs(&self, file_id: &str, file_key: &[u8; 32]) -> Vec<(String, String)> {
+        let Some(tag) = file_id.get(..server_proto::BLOB_TAG_LEN * 2).and_then(|t| hex::decode(t).ok()) else { return Vec::new() };
+        let Some(secret) = self.blob_upload_secret(file_key, &tag) else { return Vec::new() };
+        self.servers
+            .iter()
+            .filter(|s| s.route_messages)
+            .filter_map(|s| {
+                let id = server_proto::blob_id_for_upload_secret(&Self::server_upload_secret(&secret, &s.server_id)?)?;
+                Some((s.address.clone(), id))
+            })
+            .collect()
+    }
+
+    /// Keeps the servers a file offer named (at most `MAX_INBOUND_SERVERS`, onion addresses only).
+    pub(crate) fn store_file_server_blobs(&self, file_id: &str, server_blobs: &[(String, String)]) {
+        let Some(conn) = &self.db else { return };
+        for (address, blob_id) in server_blobs.iter().take(MAX_INBOUND_SERVERS) {
+            let well_formed = blob_id.len() == 48 && blob_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            let Some(address) = valid_server_address(address).filter(|_| well_formed) else { continue };
+            let Some(server_id) = server_address_id(&address) else { continue };
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO file_server_locations (file_id, server_id, address, blob_id) VALUES (?1, ?2, ?3, ?4)",
+                params![file_id, server_id, address, blob_id],
+            );
+        }
+    }
+
+    /// The servers a file can be fetched from, as its offer named them.
+    pub(crate) fn file_server_peers(&self, file_id: &str) -> Vec<PeerId> {
+        let Some(conn) = &self.db else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT server_id FROM file_server_locations WHERE file_id = ?1") else { return Vec::new() };
+        let ids: Vec<String> = stmt.query_map(params![file_id], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default();
+        ids.iter().filter_map(|s| s.parse().ok()).collect()
+    }
+
+    /// The blob id of `file_id` at the server `peer`, if its offer named that server.
+    pub(crate) fn file_server_blob(&self, file_id: &str, peer: &PeerId) -> Option<String> {
+        self.db.as_ref()?
+            .query_row(
+                "SELECT blob_id FROM file_server_locations WHERE file_id = ?1 AND server_id = ?2",
+                params![file_id, peer.to_string()],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     /// Queues an encrypted file for upload to the server.
     pub(crate) fn queue_blob_upload(&mut self, file_id: &str, file_key: &[u8; 32], total_chunks: u32) {
         if !self.servers.iter().any(|s| s.route_messages) {
@@ -122,8 +176,11 @@ impl P2PCore {
                 );
             }
         }
-        let Some(up) = self.server_blob_uploads.first().cloned() else { return };
+        let Some(mut up) = self.server_blob_uploads.first().cloned() else { return };
         let Ok(path) = self.enc_path_for(&up.file_id) else { return };
+        // The secret this server knows the file by.
+        let Some(secret) = Self::server_upload_secret(&up.upload_secret, server_id) else { return };
+        up.upload_secret = secret;
 
         // Pipeline: up to the blob window's size of chunks may be in flight at once. With one chunk in flight, speed was limited by chunk size / round trip.
         if up.done.len() < up.total_chunks as usize {
@@ -295,7 +352,9 @@ impl P2PCore {
         if let Some((peer_id, upload_secret)) =
             started.and_then(|(sid, secret)| self.server_rt.get(&sid).and_then(|r| r.peer_id).map(|p| (p, secret)))
         {
-            let _ = self.send_server_request(peer_id, ServerRequest::BlobDelete { upload_secret });
+            if let Some(upload_secret) = Self::server_upload_secret(&upload_secret, &peer_id.to_string()) {
+                let _ = self.send_server_request(peer_id, ServerRequest::BlobDelete { upload_secret });
+            }
         }
         self.forget_blob_upload(file_id);
     }

@@ -72,9 +72,6 @@ impl P2PCore {
         let mut new_relay_peers: Vec<(PeerId, Multiaddr)> = Vec::new();
         let mut file_chunk_events: Vec<FileChunkEventLocal> = Vec::new();
         let mut ack_events: Vec<AckEventLocal> = Vec::new();
-        // See `server_client::ServerEventLocal`. Same collect-then-process pattern as `file_chunk_events`: `self` is not fully
-        // accessible while the swarm is mutably borrowed.
-        let mut server_events: Vec<server_client::ServerEventLocal> = Vec::new();
         // Connections that close, either cleanly or as a half-open link that the Ping arm closes explicitly, are collected here.
         // After the loop, a reconnect to the matching device fingerprint is tried at once (see `try_reconnect_device`), without
         // waiting for the next `reconnect_sweep` round (up to 15 s).
@@ -86,8 +83,6 @@ impl P2PCore {
         let mut established_conns: Vec<(PeerId, libp2p::swarm::ConnectionId)> = Vec::new();
         let mut new_conn_ranks: Vec<(libp2p::swarm::ConnectionId, u8)> = Vec::new();
         let mut new_inbound: Vec<(libp2p::swarm::ConnectionId, PeerId)> = Vec::new();
-        // (server peer, answered?) — see `server_rpc_timeouts`
-        let mut server_rpc_outcomes: Vec<(PeerId, bool)> = Vec::new();
         let mut envelope_events: Vec<EnvelopeEventLocal> = Vec::new();
         // Collected when a connection is established, including reconnects. After the loop, the device-to-PeerId
         // mapping is refreshed from them and queued messages are retried (see below).
@@ -114,9 +109,10 @@ impl P2PCore {
                 }
             }
         }
-        // See the keepalive filter below. It is collected beforehand, because `self` cannot be reached while the swarm is borrowed.
-        let server_peers: Vec<PeerId> = self.server_peer_ids();
-        // The flag is copied to a local first, because `self` is borrowed through the swarm in the `block_on` below (same pattern as `server_peers`).
+        // Devices we know: only they get our radio window in a keepalive answer (`quiet_ms`). Collected beforehand, because `self` cannot be
+        // reached while the swarm is borrowed.
+        let known_peers: std::collections::HashSet<PeerId> = self.device_to_peer_id.values().copied().collect();
+        // The flag is copied to a local first, because `self` is borrowed through the swarm in the `block_on` below (same pattern as `known_peers`).
         let power_save = self.power_save;
         let saver = self.radio_saver();
         let window_ms = self.radio_window_ms();
@@ -133,9 +129,6 @@ impl P2PCore {
                 let due: Vec<PeerId> = keepalive_state.iter()
                     .filter(|(_, s)| s.outstanding.is_none() && now >= s.next_due_at && window_open)
                     .map(|(peer, _)| *peer)
-                    // The server does not speak this protocol. Every probe was a wasted round trip (on the same Tor circuit that carries the data),
-                    // and the warning "Keepalive not supported" appeared every 20 s. Server liveness is already known from each `Fetch` and `Deposit` reply.
-                    .filter(|peer| !server_peers.contains(peer))
                     .collect();
                 for peer in due {
                     let request_id = swarm.behaviour_mut().keepalive.send_request(&peer, KeepAliveRequest::default());
@@ -242,28 +235,6 @@ impl P2PCore {
                         libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Kad(kad::Event::RoutingUpdated { peer, addresses, .. })) => {
                             for a in addresses.iter().filter(|a| is_loopback_multiaddr(a)) {
                                 swarm.behaviour_mut().kad.remove_address(&peer, a);
-                            }
-                        }
-                        libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::ServerRpc(rr_event)) => {
-                            match rr_event {
-                                request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. } } => {
-                                    server_events.push(server_client::ServerEventLocal::Request { peer, request, channel });
-                                }
-                                request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response } } => {
-                                    server_rpc_outcomes.push((peer, true));
-                                    server_events.push(server_client::ServerEventLocal::Response { request_id, response });
-                                }
-                                request_response::Event::OutboundFailure { peer, request_id, error } => {
-                                    if matches!(error, request_response::OutboundFailure::Timeout) {
-                                        server_rpc_outcomes.push((peer, false));
-                                    }
-                                    warn!("Server request failed: {:?}", error);
-                                    server_events.push(server_client::ServerEventLocal::OutboundFailure { request_id });
-                                }
-                                request_response::Event::InboundFailure { error, .. } => {
-                                    warn!("Could not send reply to server: {:?}", error);
-                                }
-                                request_response::Event::ResponseSent { .. } => {}
                             }
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Envelopes(rr_event)) => {
@@ -412,7 +383,8 @@ impl P2PCore {
                                         bye_peers.push(peer);
                                     }
                                     let capable = keepalive_state.get(&peer).is_some_and(|s| s.quiet_capable);
-                                    let quiet_ms = (saver && capable).then_some(window_ms);
+                                    // A stranger does not learn when our radio is up.
+                                    let quiet_ms = (saver && capable && known_peers.contains(&peer)).then_some(window_ms);
                                     if swarm.behaviour_mut().keepalive.send_response(channel, KeepAliveResponse { quiet_ms }).is_err() {
                                         debug!("Keepalive answer to {} not sent (channel closed)", peer);
                                     }
@@ -553,21 +525,6 @@ impl P2PCore {
         self.conn_rank.extend(new_conn_ranks);
         let inbound_at = mono_ms();
         self.unknown_inbound.extend(new_inbound.into_iter().map(|(cid, peer)| (cid, (peer, inbound_at))));
-        for (peer, answered) in server_rpc_outcomes {
-            if answered {
-                self.server_rpc_timeouts.remove(&peer);
-                continue;
-            }
-            let n = self.server_rpc_timeouts.entry(peer).or_insert(0);
-            *n += 1;
-            if *n >= SERVER_RPC_TIMEOUTS_BEFORE_DISCONNECT {
-                warn!("Server did not reply to {} requests in a row, connection considered dead, re-establishing: {}", n, crate::log_id(&peer));
-                self.server_rpc_timeouts.remove(&peer);
-                if let Some(swarm) = &mut self.swarm {
-                    let _ = swarm.disconnect_peer_id(peer);
-                }
-            }
-        }
         for (peer, cid) in &closed_conns {
             self.conn_rank.remove(cid);
             if let Some(v) = self.peer_conns.get_mut(peer) {
@@ -711,18 +668,9 @@ impl P2PCore {
             // public IP cannot be reached from the same LAN (hairpin NAT). Both were measured on a device. If the relay is a server we configured, the
             // onion address works from every network. If we are already connected to the relay, libp2p uses that connection, and the address is
             // translated only when we are not connected.
-            // Only our servers and proven contact devices. Any stranger that connected and listed HOP would become a relay. Every reconnect target would
-            // then be dialled through it (it would see whom we reach, and when), and ten such strangers would push the real server off the list.
-            // A contact's device is not included either: it supplied the address itself, and it got a circuit request naming the target each time we
-            // reconnected to anybody else. Our own other devices may relay.
-            let my_id = self.my_identity_id();
-            let own_device = my_id.is_some() && self.device_to_peer_id.iter().any(|(fp, p)| {
-                *p == pid && self.known_remote_devices.get(fp).map(|d| &d.identity_id) == my_id.as_ref()
-            });
-            if !self.is_server_peer(&pid) && !own_device {
+            if !self.may_relay_for_us(&pid) {
                 continue;
             }
-            let addr = self.server_onion_addr(&pid).unwrap_or(addr);
             self.record_known_relay(pid, addr);
         }
         // See `connections_lost`. For each lost connection, the matching device fingerprint is found (by inverting `device_to_peer_id`), and a reconnect is
@@ -738,8 +686,6 @@ impl P2PCore {
             // connection starts with a fresh `KeepAliveState` at `ConnectionEstablished`.
             for peer_id in &connections_lost {
                 self.keepalive_state.remove(peer_id);
-                // Timeouts of the old link must not count against the next one.
-                self.server_rpc_timeouts.remove(peer_id);
                 // Learned again from identify on the next connection; the
                 // device's own copy is in `device_onion_addr`.
                 self.peer_onion_addr.remove(peer_id);
@@ -1049,31 +995,15 @@ impl P2PCore {
             }
         }
 
-        // Server events. They ADD to `incoming` (fetched envelopes), so they must come BEFORE the `for (source, raw) in incoming` drain below. Otherwise every message
-        // from the server would be processed one turn (about 1 s) late.
-        if !server_events.is_empty() {
-            lock_watch::phase("drive_server_sync");
-            let replies = self.drive_server_sync(server_events, &mut incoming);
-            if let Some(swarm) = &mut self.swarm {
-                for (channel, response) in replies {
-                    let _ = swarm.behaviour_mut().server_rpc.send_response(channel, response);
-                }
-            }
-        }
-        // Connection state. Servers are ordinary libp2p peers too, so their reconnect and backoff logic is shared with `reconnect_sweep`.
-        for peer in &connections_established {
-            if self.is_server_peer(peer) {
-                self.note_server_connection(*peer, true);
-            }
-        }
-        for peer in &connections_lost {
-            if self.is_server_peer(peer) {
-                self.note_server_connection(*peer, false);
-            }
-        }
+        // Server events (enrollment connections). They ADD to `incoming` (fetched envelopes), so they must come BEFORE the `for (source, raw) in incoming`
+        // drain below. Otherwise every message from the server would be processed one turn (about 1 s) late.
+        lock_watch::phase("enrol_conns");
+        self.drive_enrol_conns(&mut incoming);
         // See `server_sweep`. Connection, registration, subscription and fetch upkeep. It runs its own interval check (the `reconnect_sweep` pattern).
         lock_watch::phase("server_sweep");
         self.server_sweep();
+        // Our inbound servers to the devices that need them (a changed list, a new session).
+        self.flush_inbound_servers();
         // Anonymous deposit connections: dial, answers, idle close. Nothing to do when none is open.
         lock_watch::phase("anon_deposits");
         self.drive_anon_conns();

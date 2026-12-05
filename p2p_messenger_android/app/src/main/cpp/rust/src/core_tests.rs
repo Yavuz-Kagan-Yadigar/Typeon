@@ -2512,3 +2512,88 @@ mod sibling_roster_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The main swarm keeps servers and strangers out: no server is a relay for us, and identify tells a peer only
+/// our onion address.
+#[cfg(test)]
+mod main_swarm_hygiene_tests {
+    use super::*;
+    use libp2p::core::transport::{MemoryTransport, Transport as _};
+
+    #[test]
+    fn no_relay_candidate_comes_from_a_server() {
+        let mut core = P2PCore::new();
+        core.identity = Some(identity::Identity { identity_id: "me".into(), devices: Vec::new(), primary_device: None });
+        let dev = |fp: &str, id: &str| DeviceRecord {
+            device_fingerprint: fp.into(), identity_id: id.into(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        };
+        let (server, sibling, contact) = (PeerId::random(), PeerId::random(), PeerId::random());
+        core.server_rt.insert(server.to_string(), server_client::ServerRuntime { peer_id: Some(server), ..Default::default() });
+        core.known_remote_devices.insert("own".into(), dev("own", "me"));
+        core.known_remote_devices.insert("other".into(), dev("other", "them"));
+        core.device_to_peer_id.insert("own".into(), sibling);
+        core.device_to_peer_id.insert("other".into(), contact);
+        assert!(core.may_relay_for_us(&sibling));
+        assert!(!core.may_relay_for_us(&contact));
+        assert!(!core.may_relay_for_us(&server));
+        // A server that also claims to be one of our devices is still not a relay.
+        core.device_to_peer_id.insert("own".into(), server);
+        assert!(!core.may_relay_for_us(&server));
+        let addr: Multiaddr = "/dns/vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion/tcp/1".parse().unwrap();
+        core.record_known_relay(server, addr.clone());
+        assert!(core.known_relay_peers.is_empty());
+        core.record_known_relay(sibling, addr);
+        assert!(core.known_relay_peers.contains_key(&sibling));
+    }
+
+    fn memory_swarm<B: libp2p::swarm::NetworkBehaviour>(key: &libp2p::identity::Keypair, behaviour: B) -> libp2p::Swarm<B> {
+        let transport = MemoryTransport::default()
+            .upgrade(libp2p::core::upgrade::Version::V1)
+            .authenticate(libp2p::noise::Config::new(key).unwrap())
+            .multiplex(libp2p::yamux::Config::default())
+            .boxed();
+        // identify alone keeps no connection open: without an idle timeout it may close before the exchange.
+        let config = libp2p::swarm::Config::with_tokio_executor().with_idle_connection_timeout(std::time::Duration::from_secs(10));
+        libp2p::Swarm::new(transport, behaviour, key.public().to_peer_id(), config)
+    }
+
+    #[test]
+    fn identify_listen_addrs_are_onion_only() {
+        let (ka, kb) = (libp2p::identity::Keypair::generate_ed25519(), libp2p::identity::Keypair::generate_ed25519());
+        let config = |k: &libp2p::identity::Keypair| identify::Config::new("/t/1".into(), k.public());
+        let mut a = crate::RUNTIME.block_on(async { memory_swarm(&ka, OnionIdentify(identify::Behaviour::new(config(&ka)))) });
+        let mut b = crate::RUNTIME.block_on(async { memory_swarm(&kb, identify::Behaviour::new(config(&kb))) });
+        let onion: Multiaddr = "/dns/vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion/tcp/4001".parse().unwrap();
+        let relay = PeerId::random();
+        let circuit: Multiaddr = format!("/dns/r.onion/tcp/1/p2p/{relay}/p2p-circuit").parse().unwrap();
+        let lan: Multiaddr = "/ip4/192.168.1.2/tcp/4001".parse().unwrap();
+        let listen: Multiaddr = format!("/memory/{}", rand::random::<u64>()).parse().unwrap();
+        let got = crate::RUNTIME.block_on(async {
+            a.listen_on(listen.clone()).unwrap();
+            a.add_external_address(onion.clone());
+            a.add_external_address(circuit);
+            a.add_external_address(lan);
+            b.dial(listen.clone()).unwrap();
+            let mut seen = Vec::new();
+            let r = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    tokio::select! {
+                        ev = a.select_next_some() => seen.push(format!("a {ev:?}")),
+                        ev = b.select_next_some() => {
+                            if let libp2p::swarm::SwarmEvent::Behaviour(identify::Event::Received { info, .. }) = ev {
+                                return info.listen_addrs;
+                            }
+                            seen.push(format!("b {ev:?}"));
+                        }
+                    }
+                }
+            })
+            .await;
+            if r.is_err() { panic!("{seen:#?}"); }
+            r.unwrap()
+        });
+        assert_eq!(got, vec![onion], "no listen, circuit or LAN address is announced");
+    }
+}

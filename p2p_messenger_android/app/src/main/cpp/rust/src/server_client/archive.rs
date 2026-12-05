@@ -33,22 +33,27 @@ impl P2PCore {
         self.purge_archive_convs(server_id, &conv_keys);
     }
 
-    /// One conversation's archive on every server (for a deleted contact), and its queued uploads, which would
-    /// otherwise put it back. Best effort: an unreachable server keeps it until its TTL. The `server_archived_convs`
-    /// row stays, so a later whole-server purge still covers it.
+    /// One conversation's archive on every history server (for a deleted contact), and its queued uploads, which
+    /// would otherwise put it back. Best effort: an unreachable server keeps it until its TTL. The
+    /// `server_archived_convs` row stays, so a later whole-server purge still covers it.
     pub(crate) fn purge_conv_archive(&mut self, conv_key: &str) {
         self.server_archive_queue.retain(|e| e.conv_key != conv_key);
         if let Some(conn) = &self.db {
             let _ = conn.execute("DELETE FROM server_archive_queue WHERE conv_key = ?1", params![conv_key]);
         }
-        let server_ids: Vec<String> = self.servers.iter().map(|s| s.server_id.clone()).collect();
-        for sid in server_ids {
+        for sid in self.purge_targets() {
             self.purge_archive_convs(&sid, &[conv_key.to_string()]);
         }
     }
 
+    /// The servers purge secrets may go to: those that hold history. A routing-only server never stored a bucket
+    /// and gets no secret.
+    pub(super) fn purge_targets(&self) -> Vec<String> {
+        self.servers.iter().filter(|s| s.store_history).map(|s| s.server_id.clone()).collect()
+    }
+
     pub(super) fn purge_archive_convs(&mut self, server_id: &str, conv_keys: &[String]) {
-        let Some(ark) = self.archive_root_key else { return };
+        let Some(ark) = self.server_ark(server_id) else { return };
         let Some(peer_id) = self.server_rt.get(server_id).and_then(|r| r.peer_id) else { return };
 
         let now = current_time_ms();
@@ -108,7 +113,7 @@ impl P2PCore {
 
     /// A full restore walks its conversations one at a time. Probing all of them at once meant one 512 KiB chain per conversation on one Tor circuit.
     pub(super) fn probe_next_conversation(&mut self, peer_id: PeerId, server_id: String, mut next: Vec<(String, bool)>) {
-        let Some(ark) = self.archive_root_key else { return };
+        let Some(ark) = self.server_ark(&server_id) else { return };
         if next.is_empty() {
             return;
         }
@@ -286,9 +291,11 @@ impl P2PCore {
             rt.purge_retry_at = mono_ms() + SERVER_DEPOSIT_BACKOFF_MS;
         }
         let conv_keys = self.archive_conv_keys();
+        let Some(scope) = server_scope(server_id) else { return };
         let mut rest = Vec::new();
         for h in keys.split(',') {
             let Some(old) = hex::decode(h).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
+            let old = zeroize::Zeroizing::new(server_seal::scoped(&old, &scope, "archive"));
             for c in &conv_keys {
                 rest.extend(archive_purge_secrets(&old, c, now));
             }
@@ -366,6 +373,13 @@ impl P2PCore {
             ).ok())
             .unwrap_or(-1);
         ((known + 1).max(0) as u64).max(archive_wire_ms(current_time_ms()))
+    }
+
+    /// The archive key as `server_id` sees it (`server_seal::scoped`): its buckets, wire ids, purge secrets and
+    /// record seals are its own, unrelated to any other server's.
+    pub(super) fn server_ark(&self, server_id: &str) -> Option<[u8; 32]> {
+        let ark = self.archive_root_key?;
+        Some(server_seal::scoped(&ark, &server_scope(server_id)?, "archive"))
     }
 
     /// Is history storage on the server enabled?
@@ -446,7 +460,7 @@ impl P2PCore {
         if self.server_archive_queue.is_empty() {
             return;
         }
-        let Some(ark) = self.archive_root_key else { return };
+        let Some(ark) = self.server_ark(server_id) else { return };
         // Quota or rate error: wait (own backoff, see `archive_backoff_until`), not once per sweep.
         if self.server_rt.get(server_id).map_or(false, |r| mono_ms() < r.archive_backoff_until) {
             return;
@@ -558,8 +572,8 @@ impl P2PCore {
     /// does not, inside its window.
     /// Returns whether the request went out.
     pub(super) fn request_older_server_history(&mut self, conv_key: &str, group: bool, before: u64, after: u64) -> bool {
-        let Some(ark) = self.archive_root_key else { return false };
         let Some(server_id) = self.history_server() else { return false };
+        let Some(ark) = self.server_ark(&server_id) else { return false };
         let Some(peer_id) = self.server_rt.get(&server_id).and_then(|r| r.peer_id) else { return false };
         // Monthly buckets (see `server_archive_bucket`): the month of `before` and the months before it.
         let buckets = archive_buckets(&ark, conv_key, before);
@@ -687,8 +701,8 @@ impl P2PCore {
     /// (a timestamp check works in the wrong direction for paginated requests).
     /// `window`: a page of the user's "Fetch older history" press `(before, after)`. Only its rows sent inside the window are kept.
     /// They may come back below the history floor, which then moves down to the oldest row written.
-    pub(super) fn merge_server_archive(&mut self, conv_key: &str, group: bool, bucket: &str, records: Vec<ArchiveRecord>, window: Option<(u64, u64)>) {
-        let Some(ark) = self.archive_root_key else { return };
+    pub(super) fn merge_server_archive(&mut self, server_id: &str, conv_key: &str, group: bool, bucket: &str, records: Vec<ArchiveRecord>, window: Option<(u64, u64)>) {
+        let Some(ark) = self.server_ark(server_id) else { return };
         let mut merged = 0usize;
         let mut opened: Vec<(ArchiveRecord, crate::ArchivedMessage)> = Vec::new();
         for rec in records {

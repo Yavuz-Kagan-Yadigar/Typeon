@@ -814,6 +814,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn protocol_11_rejects_older_requests() {
+        assert_eq!(SERVER_PROTOCOL_VERSION, 11);
+        assert!(handlers::protocol_supported(11));
+        assert!(!handlers::protocol_supported(10), "a client of the old id scheme is refused");
+        assert!(!handlers::protocol_supported(12));
+    }
+
+    #[test]
     fn the_public_join_code_expires_and_renews() {
         let s = Store::open_in_memory().unwrap();
         let t1 = public_join_token(&s, false).unwrap();

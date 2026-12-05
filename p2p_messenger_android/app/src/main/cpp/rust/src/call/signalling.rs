@@ -822,7 +822,7 @@ impl P2PCore {
             .app_files_dir
             .as_ref()
             .map_or(false, |d| std::path::Path::new(d).join("call_force_relay").exists());
-        let peers: Vec<(String, Option<PeerId>)> = s
+        let peers: Vec<(String, Option<PeerId>, Option<Vec<PeerId>>)> = s
             .joined
             .iter()
             .map(|fp| {
@@ -831,14 +831,16 @@ impl P2PCore {
                     .get(fp)
                     .copied()
                     .filter(|p| !force_relay && self.swarm.as_ref().map_or(false, |sw| sw.is_connected(p)));
-                (fp.clone(), p)
+                // Relay only through servers the device reads at.
+                let inbound = self.peer_inbound_servers(fp).map(|l| l.iter().filter_map(|s| s.parse().ok()).collect());
+                (fp.clone(), p, inbound)
             })
             .collect();
         if now.saturating_sub(self.call_stats_logged_at) >= 5_000 {
             self.call_stats_logged_at = now;
             info!("Call media: {}", media_stats());
         }
-        media_supervise(control, peers, self.ready_server_peers());
+        media_supervise(control, peers, self.ready_server_controls());
     }
 
     /// One participant of a group call re-invites the absent members: the

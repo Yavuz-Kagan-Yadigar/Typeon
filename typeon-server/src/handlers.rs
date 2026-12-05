@@ -43,7 +43,7 @@ impl ServerCore {
     }
 
     pub(super) fn handle_hello(&mut self, peer: PeerId, version: u16) -> ServerResponse {
-        if version != SERVER_PROTOCOL_VERSION {
+        if !protocol_supported(version) {
             return ServerResponse::Err(ServerErrorCode::Unsupported);
         }
         let mut challenge = vec![0u8; 32];
@@ -87,7 +87,7 @@ impl ServerCore {
         sig: Vec<u8>,
         sig_pq: Vec<u8>,
     ) -> ServerResponse {
-        if version != SERVER_PROTOCOL_VERSION {
+        if !protocol_supported(version) {
             return ServerResponse::Err(ServerErrorCode::Unsupported);
         }
         let now = now_ms();
@@ -677,4 +677,9 @@ impl ServerCore {
         }
     }
 
+}
+
+/// Only the current wire version: an older client (another id scheme, its main PeerId as enrollment key) is refused.
+pub(crate) fn protocol_supported(version: u16) -> bool {
+    version == SERVER_PROTOCOL_VERSION
 }

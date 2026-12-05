@@ -3,11 +3,6 @@
 use super::*;
 
 impl P2PCore {
-    pub(super) fn send_server_request(&mut self, peer: PeerId, req: ServerRequest) -> Option<request_response::OutboundRequestId> {
-        let swarm = self.swarm.as_mut()?;
-        Some(swarm.behaviour_mut().server_rpc.send_request(&peer, req))
-    }
-
     // -----------------------------------------------------------------
     // Periodic scan
     // -----------------------------------------------------------------
@@ -74,8 +69,6 @@ impl P2PCore {
                 no_creds: s.enrollment_id.is_none() && s.token.is_empty(),
             })
             .collect();
-        // The same for every server: built once, not per server and per step.
-        let own_ids: HashSet<String> = self.own_server_mailboxes().into_keys().collect();
         let mut blobs_flushed = false;
         for rec in records {
             let rt = self.server_rt.entry(rec.server_id.clone()).or_default();
@@ -98,9 +91,8 @@ impl P2PCore {
             // Ask the swarm: the event-driven `rt.connected` flag may have been missed (see `load_servers_from_db`:
             // if `peer_id` is filled late, `note_server_connection` cannot match it). Redialing a missed connection
             // does NOT help, because libp2p is already connected and raises no new event. So the truth is read from
-            // the swarm on every turn.
-            let really_connected =
-                self.swarm.as_ref().map(|s| s.is_connected(&peer_id)).unwrap_or(false);
+            // the server's enrollment connection on every turn.
+            let really_connected = self.enrol_connected(&rec.server_id);
             if really_connected && !connected {
                 if let Some(rt) = self.server_rt.get_mut(&rec.server_id) {
                     rt.connected = true;
@@ -128,10 +120,9 @@ impl P2PCore {
                 if now < rt.dial_backoff_until { continue; }
                 rt.dial_backoff_until = now + (SERVER_SWEEP_INTERVAL_MS << rt.dial_attempts.min(7)).min(30 * 60 * 1000);
                 rt.dial_attempts += 1;
-                // Not connected: dial EVERY known address at once (see `ServerRecord.address`).
-                for a in addrs.iter().filter_map(|a| a.parse::<Multiaddr>().ok()) {
-                    self.dial_with_relay_fallback(peer_id, Some(a));
-                }
+                // Not connected: dial EVERY known address at once (see `ServerRecord.address`), on the server's own
+                // enrollment connection.
+                self.dial_enrol_conn(&rec.server_id, addrs.iter().filter_map(|a| a.parse::<Multiaddr>().ok()).collect());
                 continue;
             }
             if !enrolled {
@@ -155,12 +146,15 @@ impl P2PCore {
                 continue;
             }
 
-            // Registered: send the subscription difference.
+            // Registered: send the subscription difference. Every server has its own ids (`server_seal::scoped`).
+            let own_ids: HashSet<String> = self.own_server_mailboxes(&rec.server_id).into_keys().collect();
             // A server that only stores history gets no mailbox IDs (it would learn one per conversation), and it is
             // not polled for mail that cannot arrive there. The relay addresses of a running call go to every server:
             // any of them may carry the media, and nothing is stored under them.
-            let relay_ids: Vec<String> =
-                crate::call::relay_listen_keys().iter().filter_map(|k| key_bound_mailbox_id(k)).collect();
+            let relay_ids: Vec<String> = crate::call::relay_listen_keys()
+                .iter()
+                .filter_map(|k| key_bound_mailbox_id(&crate::call::relay_key(k, &peer_id)[..]))
+                .collect();
             let mut wanted: HashSet<String> = if rec.route_messages { own_ids.clone() } else { HashSet::new() };
             wanted.extend(relay_ids.iter().cloned());
             if let Some(rt) = self.server_rt.get_mut(&rec.server_id) {
@@ -228,7 +222,7 @@ impl P2PCore {
     // Event processing
     // -----------------------------------------------------------------
 
-    /// Called after the `poll_events` swarm borrow is released.
+    /// Called by `drive_enrol_conns` with the events of the enrollment connections.
     ///
     /// `incoming`: envelopes fetched from the server are added HERE and go through the normal incoming path
     /// (`process_incoming_envelope`). Signature checks, the `sender_identity_id` binding check, early-packet
@@ -237,7 +231,7 @@ impl P2PCore {
         &mut self,
         events: Vec<ServerEventLocal>,
         incoming: &mut Vec<(Option<PeerId>, Vec<u8>)>,
-    ) -> Vec<(request_response::ResponseChannel<ServerResponse>, ServerResponse)> {
+    ) -> Vec<(PeerId, request_response::ResponseChannel<ServerResponse>, ServerResponse)> {
         // What earlier calls staged was processed in their turn: ack it now, even if the caller's own
         // `commit_server_fetches` did not run.
         self.commit_server_fetches();
@@ -246,15 +240,15 @@ impl P2PCore {
             match evt {
                 ServerEventLocal::Request { peer, request, channel } => {
                     let resp = self.handle_server_push(peer, request, incoming);
-                    replies.push((channel, resp));
+                    replies.push((peer, channel, resp));
                 }
-                ServerEventLocal::Response { request_id, response } => {
-                    if let Some(inflight) = self.server_inflight.remove(&request_id) {
+                ServerEventLocal::Response { key, response } => {
+                    if let Some(inflight) = self.server_inflight.remove(&key) {
                         self.handle_server_response(inflight, response, incoming);
                     }
                 }
-                ServerEventLocal::OutboundFailure { request_id } => {
-                    if let Some(inflight) = self.server_inflight.remove(&request_id) {
+                ServerEventLocal::OutboundFailure { key } => {
+                    if let Some(inflight) = self.server_inflight.remove(&key) {
                         self.handle_server_failure(inflight);
                     }
                 }
@@ -551,9 +545,7 @@ impl P2PCore {
 
             // --- Deposit ---
             (ServerInflight::Deposit { mailbox, server_id, envelope, cancelled, cancel_secret, .. }, ServerResponse::Deposited { seq }) => {
-                if let Some(rt) = self.server_rt.get_mut(&server_id) {
-                    rt.deposit_failures = 0;
-                }
+                self.deposit_backoff.remove(&server_id);
                 self.server_unknown_streak.remove(&(server_id.clone(), mailbox.clone()));
                 info!("Server stored envelope: mailbox={} seq={}", mailbox_log_id(&mailbox), seq);
                 // The "already deposited" mark was set at send time (`try_server_deposit`).
@@ -584,7 +576,8 @@ impl P2PCore {
                     rt.hello_attempts = 0;
                 }
                 let index: HashMap<String, MailboxKey> =
-                    self.own_server_mailboxes().into_iter().map(|(id, (_, key))| (id, key)).collect();
+                    self.own_server_mailboxes(&server_id).into_iter().map(|(id, (_, key))| (id, key)).collect();
+                let scope = server_scope(&server_id).unwrap_or_default();
                 let mut highest: HashMap<String, u64> = HashMap::new();
                 let mut count = 0usize;
                 let mut bytes = 0usize;
@@ -631,7 +624,7 @@ impl P2PCore {
                     let opened = match key {
                         MailboxKey::Session(root_keys, peer_fp) => root_keys
                             .iter()
-                            .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &item.sealed).ok()),
+                            .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok()),
                         MailboxKey::FirstContact(secret) => self.own_mailbox_topic_fp.as_ref()
                             .and_then(|fp| self.own_device_keys.get(fp))
                             .and_then(|k| server_seal::open_first_contact(secret, &item.mailbox_id, &k.kem_sk_x25519, &k.kem_sk_mlkem, &item.sealed).ok()),
@@ -748,7 +741,7 @@ impl P2PCore {
                     return;
                 };
                 // Only buckets this probe asked for, each once. A server listing any number of them would turn each into a fetch over Tor.
-                let asked: HashSet<String> = match self.archive_root_key {
+                let asked: HashSet<String> = match self.server_ark(&server_id) {
                     Some(ark) => archive_buckets(&ark, &conv_key, window.map_or_else(current_time_ms, |(before, _)| before)).into_iter().collect(),
                     None => HashSet::new(),
                 };
@@ -777,7 +770,7 @@ impl P2PCore {
                 // only the first page of a bucket was fetched, and older messages stayed unreachable on the server.
                 // Cursor = the page's last record (server order: time, then id, descending).
                 let oldest = records.last().map(|r| (r.sent_at_ms, r.record_id.clone()));
-                self.merge_server_archive(&conv_key, group, bucket_more.as_deref().unwrap_or(""), records, window);
+                self.merge_server_archive(&server_id, &conv_key, group, bucket_more.as_deref().unwrap_or(""), records, window);
                 // A press: this page went past the window's start, so this bucket and the older ones hold nothing more of it.
                 if let (Some((_, after)), Some((oldest_ms, _))) = (window, &oldest) {
                     if *oldest_ms < archive_wire_ms(after) {
@@ -1053,8 +1046,10 @@ impl P2PCore {
                 // again at once. Deposits (and the blob chunks behind the same gate) only. A refused `Register` or archive
                 // request must not stop all message deposits to the server for 5 minutes, again and again.
                 let blob = matches!(inflight, ServerInflight::BlobPut { .. } | ServerInflight::BlobFinish { .. });
-                let backs_off = matches!(inflight, ServerInflight::Deposit { .. })
-                    || (matches!(other, ServerErrorCode::RateLimited) && blob);
+                let backs_off = matches!(other, ServerErrorCode::RateLimited) && blob;
+                if matches!(inflight, ServerInflight::Deposit { .. }) {
+                    self.back_off_server_deposits(&server_id);
+                }
                 let mut drop_blob = false;
                 let register_quota = matches!((&inflight, &other), (ServerInflight::Register { .. }, ServerErrorCode::QuotaExceeded));
                 if let Some(rt) = self.server_rt.get_mut(&server_id) {
@@ -1131,9 +1126,7 @@ impl P2PCore {
             self.server_deposited.remove(&(server_id.clone(), dedup_key.clone()));
             // No answer: without a backoff, the retry below deposited again at once (the server still counts as ready), on every request timeout.
             if back_off {
-                if let Some(rt) = self.server_rt.get_mut(server_id) {
-                    Self::back_off_deposits(rt);
-                }
+                self.back_off_server_deposits(server_id);
             }
         }
         // The caller of a restore already got "OK": tell the UI the result is partial.
@@ -1146,11 +1139,20 @@ impl P2PCore {
     }
 
     pub(super) fn begin_enrollment(&mut self, server_id: &str, challenge: &[u8]) {
-        let Some(rec) = self.servers.iter().find(|s| s.server_id == server_id).cloned() else { return };
         let Some(peer_id) = self.server_rt.get(server_id).and_then(|r| r.peer_id) else { return };
+        let Some((req, inflight)) = self.enrollment_request(server_id, challenge) else { return };
+        if let Some(id) = self.send_server_request(peer_id, req) {
+            self.server_inflight.insert(id, inflight);
+        }
+    }
+
+    /// The `Rebind` (an enrollment exists and no new token) or `Enroll` request for `server_id`, signed over this
+    /// server's own PeerId for us.
+    pub(super) fn enrollment_request(&mut self, server_id: &str, challenge: &[u8]) -> Option<(ServerRequest, ServerInflight)> {
+        let rec = self.servers.iter().find(|s| s.server_id == server_id).cloned()?;
         let Ok(sk_bytes): Result<[u8; 32], _> = rec.enroll_sk.as_slice().try_into() else {
             error!("Server enrollment key invalid (corrupt): {}", crate::log_id(&server_id));
-            return;
+            return None;
         };
         let signing = SigningKey::from_bytes(&sk_bytes);
         let Ok(seed): Result<ml_dsa::Seed, _> = rec.enroll_sk_pq.as_slice().try_into() else {
@@ -1161,12 +1163,13 @@ impl P2PCore {
                 rt.last_error =
                     Some("Enrollment key is in the old format — add the server again with a new invite code".to_string());
             }
-            return;
+            return None;
         };
         let signing_pq = MlDsaSigningKey::<MlDsa87>::from_seed(&seed);
         // To the nearest minute: the server's skew window is minutes wide, and an exact time would show it this clock's offset.
         let ts_ms = (current_time_ms() + 30_000) / 60_000 * 60_000;
-        let Some(me) = self.swarm.as_ref().map(|s| s.local_peer_id().to_string()) else { return };
+        // This server's own PeerId for us (`enrol_conn.rs`), never the main swarm's.
+        let me = self.enrol_peer_id(server_id)?.to_string();
 
         // Already enrolled (the app was reinstalled, the libp2p identity changed): reconnect without spending an invite token.
         // A token wins over the stored ID: the user pasted it to enroll anew. If the server refuses it, it is cleared, and this
@@ -1181,23 +1184,20 @@ impl P2PCore {
                 sig,
                 sig_pq: sig_pq.encode().to_vec(),
             };
-            if let Some(id) = self.send_server_request(peer_id, req) {
-                self.server_inflight.insert(id, ServerInflight::Rebind { server_id: server_id.to_string() });
-            }
-            return;
+            return Some((req, ServerInflight::Rebind { server_id: server_id.to_string() }));
         }
 
         if rec.token.is_empty() {
             if let Some(rt) = self.server_rt.get_mut(server_id) {
                 rt.last_error = Some("No invite token. Add the server again with a new code".to_string());
             }
-            return;
+            return None;
         }
         let Ok(token_bytes) = hex::decode(&rec.token) else {
             if let Some(rt) = self.server_rt.get_mut(server_id) {
                 rt.last_error = Some("The invite token is damaged".to_string());
             }
-            return;
+            return None;
         };
         let enroll_pk = signing.verifying_key().to_bytes().to_vec();
         let enroll_pk_pq = signing_pq.verifying_key().encode().to_vec();
@@ -1223,12 +1223,10 @@ impl P2PCore {
             sig_pq: sig_pq.encode().to_vec(),
             challenge: challenge.to_vec(),
         };
-        if let Some(id) = self.send_server_request(peer_id, req) {
-            self.server_inflight.insert(id, ServerInflight::Enroll { server_id: server_id.to_string() });
-        }
+        Some((req, ServerInflight::Enroll { server_id: server_id.to_string() }))
     }
 
-    /// Called by `poll_events` when connecting to or disconnecting from a server.
+    /// Called by `drive_enrol_conns` when the enrollment connection to a server comes up or goes down.
     pub(crate) fn note_server_connection(&mut self, peer: PeerId, connected: bool) {
         let sid = self
             .server_rt
@@ -1260,12 +1258,7 @@ impl P2PCore {
         self.server_rt.values().any(|rt| rt.peer_id.as_ref() == Some(peer))
     }
 
-    /// The `PeerId` of EVERY configured server (registered or not). See the keepalive filter in `poll_events`.
-    pub(crate) fn server_peer_ids(&self) -> Vec<PeerId> {
-        self.server_rt.values().filter_map(|rt| rt.peer_id).collect()
-    }
-
-    /// The `PeerId`s of connected and registered servers. Added as an alternative source for file downloads.
+    /// The `PeerId`s of connected and registered servers (call relay candidates).
     pub(crate) fn ready_server_peers(&self) -> Vec<PeerId> {
         self.servers
             .iter()

@@ -930,6 +930,7 @@ impl P2PCore {
                 group_id, file_id, file_name, mime_type, total_size, file_key, sha256_hex,
                 preview_jpeg, duration_ms, chunk_size, chunk_hashes,
                 caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, view_once,
+                server_blobs,
             } => {
                 let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, expire_secs);
                 let preview_jpeg = preview_jpeg.filter(|_| !view_once);
@@ -964,6 +965,7 @@ impl P2PCore {
                     reply_to_sender_identity_id.as_deref(), sticker, sticker_origin.as_deref(), signed_sent_at_ms,
                 );
                 if ev["type"] == "file_offer" {
+                    self.store_file_server_blobs(&file_id, &server_blobs);
                     self.stamp_file_expiry(&mut ev, &file_id, "received", expire_secs);
                     if view_once {
                         self.stamp_view_once(&mut ev, &file_id);
@@ -1181,6 +1183,12 @@ impl P2PCore {
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
                 serde_json::json!({"type": "member_left", "group_id": group_id, "identity_id": sender_identity_id})
+            }
+            MessageContent::InboundServers { version, servers } => {
+                // Where this device reads mail: our deposits for it go only there (`deposit_targets`).
+                self.store_peer_inbound_servers(&peer_fp, version, &servers);
+                self.send_ack(&peer_fp, &message_id);
+                serde_json::json!({"type": "noop"})
             }
             MessageContent::AddressAnnounce { multiaddr } => {
                 // See packet.rs `AddressAnnounce`. This is a full multiaddr (`.../p2p/<peer_id>` included), in the form `remember_device_addr` expects
@@ -1460,7 +1468,8 @@ impl P2PCore {
                             MessageContent::FileOffer {
                                 file_id, file_name, mime_type, total_size, file_key, sha256_hex,
                                 preview_jpeg, duration_ms, chunk_size, chunk_hashes,
-                                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, view_once, ..
+                                caption, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sticker, sticker_origin, expire_secs, view_once,
+                                server_blobs, ..
                             } => {
                                 let (view_once, expire_secs) = view_once_terms(view_once, &mime_type, sticker, expire_secs);
                                 let preview_jpeg = preview_jpeg.filter(|_| !view_once);
@@ -1482,6 +1491,7 @@ impl P2PCore {
                                         reply_to_sender_identity_id.as_deref(), sticker, sticker_origin.as_deref(), signed_sent_at_ms,
                                     );
                                     if ev["type"] == "file_offer" {
+                                        self.store_file_server_blobs(&file_id, &server_blobs);
                                         // The row is my outgoing offer. In a group the source sibling stays as is. In 1:1 the column is the chat key (so the
                                         // file is listed in the right chat), and on re-download `download_file` adds the siblings as candidates.
                                         let peer_col = if group_id.is_some() { peer_fp.clone() } else { chat_key.clone().unwrap_or_default() };

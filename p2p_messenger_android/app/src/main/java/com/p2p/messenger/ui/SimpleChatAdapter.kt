@@ -555,7 +555,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             return
         }
         holder.txtExpire.visibility = View.VISIBLE
-        holder.txtExpire.gravity = if (item.isMine) Gravity.RIGHT else Gravity.LEFT
+        // wrap_content: a match_parent label in this wrap_content bubble is cut to the text's width ("60 min" -> "60").
+        (holder.txtExpire.layoutParams as android.widget.LinearLayout.LayoutParams).gravity = if (item.isMine) Gravity.END else Gravity.START
         holder.txtExpire.text = Disappear.formatLeft(holder.itemView.context, item, System.currentTimeMillis())
         val density = holder.itemView.resources.displayMetrics.density
         holder.bubble.foreground = android.graphics.drawable.GradientDrawable().apply {

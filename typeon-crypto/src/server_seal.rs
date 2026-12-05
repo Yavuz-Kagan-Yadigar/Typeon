@@ -137,6 +137,21 @@ fn unpad(mut padded: Vec<u8>) -> Result<Vec<u8>, String> {
 }
 
 // ---------------------------------------------------------------------------
+// Server scope
+// ---------------------------------------------------------------------------
+
+/// `secret` bound to one server: every value a server sees (box id, deposit secret,
+/// archive bucket, blob id, relay box) is made from the scoped form, so two servers
+/// never see the same value. `scope` is the server's libp2p PeerId bytes; both ends
+/// know it from the server address. `label` keeps the uses apart and has no 0 byte.
+pub fn scoped(secret: &[u8], scope: &[u8], label: &str) -> [u8; 32] {
+    let hk = Hkdf::<Sha256>::new(Some(b"typeon-server-scope"), secret);
+    let mut out = [0u8; 32];
+    hk.expand_multi_info(&[label.as_bytes(), b"\0", scope], &mut out).expect("HKDF expand for 32 bytes never fails");
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Identity blinding
 // ---------------------------------------------------------------------------
 
@@ -183,12 +198,14 @@ pub fn cancel_secret(deposit_secret: &[u8], key: &str) -> Result<[u8; 32], Strin
     derive(deposit_secret, &[&b"p2pmsg-v9-cancel:"[..], key.as_bytes()].concat())
 }
 
-/// First-contact mailbox of `device_fingerprint` for the holders of `secret`
-/// (the nonce of a pairing or link code). The fingerprint alone is public and
-/// does not give the id.
-pub fn first_contact_mailbox_id(secret: &[u8], device_fingerprint: &str) -> String {
+/// First-contact mailbox of `device_fingerprint` at the server `scope` for the
+/// holders of `secret` (the nonce of a pairing or link code). The fingerprint
+/// alone is public and does not give the id.
+pub fn first_contact_mailbox_id(secret: &[u8], scope: &[u8], device_fingerprint: &str) -> String {
     let info = [&b"p2pmsg-v0.5-first-contact-mailbox:"[..], device_fingerprint.as_bytes()].concat();
-    let id: [u8; 16] = derive(secret, &info).expect("HKDF expand for 16 bytes never fails");
+    let mut scoped_secret = scoped(secret, scope, "first-contact");
+    let id: [u8; 16] = derive(&scoped_secret, &info).expect("HKDF expand for 16 bytes never fails");
+    scoped_secret.zeroize();
     format!("mb_{}", hex::encode(id))
 }
 
@@ -285,17 +302,18 @@ pub fn server_archive_purge_secret(archive_root_key: &[u8; 32], conv_key: &str, 
 ///
 /// Output: `nonce(12) || ciphertext`.
 ///
-/// The seal is bound to the mailbox it is deposited in and to the sending
-/// device (`sender_fp`). Both ends share the root key and the mailbox, so
-/// without this binding the server could return a deposit to its own sender or
-/// move it to the session's other mailbox.
-pub fn seal_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, envelope_cbor: &[u8]) -> Result<Vec<u8>, String> {
-    seal(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp), &pad(envelope_cbor, ENVELOPE_PAD_CAP))
+/// The seal is bound to the mailbox it is deposited in, to the sending device
+/// (`sender_fp`) and to the server (`scope`, see `scoped`). Both ends share the
+/// root key and the mailbox, so without this binding the server could return a
+/// deposit to its own sender or move it to the session's other mailbox. Each
+/// server gets its own seal (fresh nonce), so no two servers hold the same bytes.
+pub fn seal_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], envelope_cbor: &[u8]) -> Result<Vec<u8>, String> {
+    seal(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), &pad(envelope_cbor, ENVELOPE_PAD_CAP))
 }
 
-/// Neither part may contain a 0 byte (`mb_<hex>`, hex fingerprint).
-fn envelope_aad(mailbox_id: &str, sender_fp: &str) -> Vec<u8> {
-    [mailbox_id.as_bytes(), b"\0", sender_fp.as_bytes()].concat()
+/// Neither string may contain a 0 byte (`mb_<hex>`, hex fingerprint). `scope` is last.
+fn envelope_aad(mailbox_id: &str, sender_fp: &str, scope: &[u8]) -> Vec<u8> {
+    [mailbox_id.as_bytes(), b"\0", sender_fp.as_bytes(), b"\0", scope].concat()
 }
 
 /// Inverse of `seal_envelope`.
@@ -307,8 +325,8 @@ fn envelope_aad(mailbox_id: &str, sender_fp: &str) -> Vec<u8> {
 ///
 /// `mailbox_id` is the mailbox the item was fetched from. `sender_fp` is the
 /// device at the other end of the session that owns `root_key`.
-pub fn open_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, sealed: &[u8]) -> Result<Vec<u8>, String> {
-    unpad(open(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp), sealed)?)
+pub fn open_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
+    unpad(open(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), sealed)?)
 }
 
 /// Seals an envelope for a first-contact mailbox (`Handshake`,
@@ -464,12 +482,34 @@ mod tests {
     }
 
     #[test]
+    fn scoped_values_differ_per_server_and_match_on_both_ends() {
+        let (a, b) = (b"server-a".as_slice(), b"server-b".as_slice());
+        assert_eq!(scoped(&[1; 32], a, "box"), scoped(&[1; 32], a, "box"), "both ends derive the same value");
+        assert_ne!(scoped(&[1; 32], a, "box"), scoped(&[1; 32], b, "box"), "another server, another value");
+        assert_ne!(scoped(&[1; 32], a, "box"), scoped(&[1; 32], a, "archive"), "uses are kept apart");
+        assert_ne!(scoped(&[1; 32], a, "box"), scoped(&[2; 32], a, "box"));
+        let fp = "a".repeat(64);
+        assert_ne!(first_contact_mailbox_id(&[7; 16], a, &fp), first_contact_mailbox_id(&[7; 16], b, &fp));
+        // An archive key scoped per server gives unrelated buckets and purge secrets.
+        let (ark_a, ark_b) = (scoped(&[3; 32], a, "archive"), scoped(&[3; 32], b, "archive"));
+        assert_ne!(server_archive_bucket(&ark_a, "c", 1).unwrap(), server_archive_bucket(&ark_b, "c", 1).unwrap());
+        assert_ne!(server_archive_purge_secret(&ark_a, "c", 1).unwrap(), server_archive_purge_secret(&ark_b, "c", 1).unwrap());
+    }
+
+    #[test]
+    fn seals_differ_per_server_and_open_only_there() {
+        let sealed = seal_envelope(&[7u8; 32], "mk_1", "fp", b"server-a", b"x").unwrap();
+        assert!(open_envelope(&[7u8; 32], "mk_1", "fp", b"server-a", &sealed).is_ok());
+        assert!(open_envelope(&[7u8; 32], "mk_1", "fp", b"server-b", &sealed).is_err(), "a copy moved to another server does not open");
+    }
+
+    #[test]
     fn first_contact_mailbox_needs_the_secret_and_the_fingerprint() {
         let fp = "a".repeat(64);
-        let id = first_contact_mailbox_id(&[7; 16], &fp);
-        assert_eq!(id, first_contact_mailbox_id(&[7; 16], &fp));
-        assert_ne!(id, first_contact_mailbox_id(&[8; 16], &fp));
-        assert_ne!(id, first_contact_mailbox_id(&[7; 16], &"b".repeat(64)));
+        let id = first_contact_mailbox_id(&[7; 16], b"s1", &fp);
+        assert_eq!(id, first_contact_mailbox_id(&[7; 16], b"s1", &fp));
+        assert_ne!(id, first_contact_mailbox_id(&[8; 16], b"s1", &fp));
+        assert_ne!(id, first_contact_mailbox_id(&[7; 16], b"s1", &"b".repeat(64)));
         assert_ne!(mailbox_proof_seeds(&[7; 16], &id).unwrap(), mailbox_proof_seeds(&[8; 16], &id).unwrap());
     }
 
@@ -477,27 +517,27 @@ mod tests {
     fn envelope_seal_roundtrip() {
         let root_key = [7u8; 32];
         let payload = b"merhaba dunya";
-        let sealed = seal_envelope(&root_key, "mb_1", "alice", payload).unwrap();
+        let sealed = seal_envelope(&root_key, "mb_1", "alice", b"s1", payload).unwrap();
         assert_ne!(&sealed[12..], payload, "ciphertext must not equal plaintext");
-        let opened = open_envelope(&root_key, "mb_1", "alice", &sealed).unwrap();
+        let opened = open_envelope(&root_key, "mb_1", "alice", b"s1", &sealed).unwrap();
         assert_eq!(opened, payload);
         // Not in another mailbox, and not back to its sender, who would open
         // it as coming from the peer.
-        assert!(open_envelope(&root_key, "mb_2", "alice", &sealed).is_err());
-        assert!(open_envelope(&root_key, "mb_1", "bob", &sealed).is_err());
+        assert!(open_envelope(&root_key, "mb_2", "alice", b"s1", &sealed).is_err());
+        assert!(open_envelope(&root_key, "mb_1", "bob", b"s1", &sealed).is_err());
     }
 
     #[test]
     fn envelope_seal_rejects_wrong_key() {
-        let sealed = seal_envelope(&[7u8; 32], "mb", "fp", b"gizli").unwrap();
-        assert!(open_envelope(&[8u8; 32], "mb", "fp", &sealed).is_err());
+        let sealed = seal_envelope(&[7u8; 32], "mb", "fp", b"s1", b"gizli").unwrap();
+        assert!(open_envelope(&[8u8; 32], "mb", "fp", b"s1", &sealed).is_err());
     }
 
     #[test]
     fn envelope_seal_uses_fresh_nonce() {
         let root_key = [7u8; 32];
-        let a = seal_envelope(&root_key, "mb", "fp", b"ayni girdi").unwrap();
-        let b = seal_envelope(&root_key, "mb", "fp", b"ayni girdi").unwrap();
+        let a = seal_envelope(&root_key, "mb", "fp", b"s1", b"ayni girdi").unwrap();
+        let b = seal_envelope(&root_key, "mb", "fp", b"s1", b"ayni girdi").unwrap();
         assert_ne!(a, b, "same plaintext twice must not give the same ciphertext");
     }
 
@@ -598,8 +638,8 @@ mod tests {
         for len in [0usize, 1, 100, 511, 512, 1000, 65_537] {
             // Trailing zeros in the data itself must survive.
             let data: Vec<u8> = (0..len).map(|i| if i + 3 >= len { 0 } else { i as u8 | 1 }).collect();
-            let s = seal_envelope(&[7u8; 32], "mb", "fp", &data).unwrap();
-            assert_eq!(open_envelope(&[7u8; 32], "mb", "fp", &s).unwrap(), data);
+            let s = seal_envelope(&[7u8; 32], "mb", "fp", b"s1", &data).unwrap();
+            assert_eq!(open_envelope(&[7u8; 32], "mb", "fp", b"s1", &s).unwrap(), data);
             let s = seal_first_contact(&fc_secret, "mb_fc", None, &data).unwrap();
             assert_eq!(open_first_contact(&fc_secret, "mb_fc", &x, &kyber_sk, &s).unwrap(), data);
             let s = seal_archive_record(&[3u8; 32], "conv", "rec", 1, "bk", 5, &data).unwrap();
@@ -609,7 +649,7 @@ mod tests {
 
     #[test]
     fn small_items_share_one_size_and_caps_hold() {
-        let size = |n: usize| seal_envelope(&[7u8; 32], "mb", "fp", &vec![1u8; n]).unwrap().len();
+        let size = |n: usize| seal_envelope(&[7u8; 32], "mb", "fp", b"s1", &vec![1u8; n]).unwrap().len();
         assert!((0..=400).all(|n| size(n) == size(0)), "short items must look alike");
         let max = crate::server_proto::MAX_DEPOSIT_BYTES;
         assert!(size(ENVELOPE_PAD_CAP - 1) <= max, "padding must not push an item past the wire cap");

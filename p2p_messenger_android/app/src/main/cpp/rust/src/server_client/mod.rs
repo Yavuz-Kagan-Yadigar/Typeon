@@ -42,8 +42,13 @@ mod mailbox;
 mod archive;
 mod blobs;
 mod anon;
+mod enrol_conn;
 pub(crate) use mailbox::*;
 pub(crate) use anon::AnonConn;
+pub(crate) use enrol_conn::EnrolConn;
+
+/// Names a request in `P2PCore.server_inflight`: each server's connection numbers its own requests.
+pub(crate) type ServerRequestKey = (PeerId, request_response::OutboundRequestId);
 use archive::*;
 
 /// Full scan interval, a safety net for when the server pushes nothing.
@@ -181,6 +186,30 @@ pub(crate) const BLOB_RTT_FLOOR_MS: u64 = 750;
 // State types
 // ---------------------------------------------------------------------------
 
+/// The scope of every value `server_id` sees (`server_seal::scoped`): the server's PeerId bytes.
+pub(crate) fn server_scope(server_id: &str) -> Option<Vec<u8>> {
+    server_id.parse::<PeerId>().ok().map(|p| p.to_bytes())
+}
+
+/// Servers kept from one device's `InboundServers`, and file locations kept from one offer.
+pub(crate) const MAX_INBOUND_SERVERS: usize = 8;
+
+/// A server address as it travels between devices: onion multiaddrs of one server, comma separated, each ending in
+/// the same `/p2p/<PeerId>`. Returns the cleaned form, or `None`.
+pub(crate) fn valid_server_address(addr: &str) -> Option<String> {
+    if addr.len() > 2048 {
+        return None;
+    }
+    let kept = server_proto::public_server_addrs(addr.split(','));
+    let ids: HashSet<PeerId> = kept.iter().map(|a| a.parse::<Multiaddr>().ok().and_then(|m| extract_peer_id(&m))).collect::<Option<_>>()?;
+    (ids.len() == 1).then(|| kept.join(","))
+}
+
+/// The server id (PeerId string) of a server address.
+pub(crate) fn server_address_id(addr: &str) -> Option<String> {
+    addr.split(',').filter_map(|a| a.trim().parse::<Multiaddr>().ok()).find_map(|m| extract_peer_id(&m)).map(|p| p.to_string())
+}
+
 /// Persistent server record (`servers` table).
 #[derive(Debug, Clone)]
 pub(crate) struct ServerRecord {
@@ -199,6 +228,9 @@ pub(crate) struct ServerRecord {
     /// ML-DSA-87 secret key seed (32 bytes) generated for the same purpose, stored in the same way as
     /// `DeviceKeys.sign_sk_mldsa`. The enrollment signature is hybrid, like the rest of the app.
     pub enroll_sk_pq: Vec<u8>,
+    /// Ed25519 secret (32 bytes) of this server's own libp2p identity (`enrol_conn.rs`). Random, made when the
+    /// server is added; the server sees only its PeerId, never the main swarm's.
+    pub enroll_libp2p_sk: Vec<u8>,
     pub enrollment_id: Option<Vec<u8>>,
     /// Cleared when enrollment completes. Single use.
     pub token: String,
@@ -243,10 +275,11 @@ pub(crate) struct ServerRuntime {
     /// envelopes again. Measured on a device: 6 envelopes (about 90 KB) sent twice, 1.1 s apart, over Tor,
     /// for nothing. Cleared on a reply or an error.
     pub fetch_inflight: bool,
-    /// See `SERVER_DEPOSIT_BACKOFF_MS`. No new `Deposit` to this server before this time, after a quota or
-    /// rate error. `Fetch` and `Ack` are not affected: fetching mail must always continue.
+    /// See `SERVER_DEPOSIT_BACKOFF_MS`. No new blob chunk to this server before this time, after a rate error.
+    /// `Fetch` and `Ack` are not affected: fetching mail must always continue. Deposits have their own backoff
+    /// (`P2PCore.deposit_backoff`), since they go to any server a contact lists.
     pub deposit_backoff_until: u64,
-    /// Deposits refused or unanswered in a row (exponential backoff).
+    /// Blob requests refused in a row (exponential backoff).
     pub deposit_failures: u32,
     /// After a refused `ArchivePut` (quota, rate, or server error), no new archive batch before this time
     /// (ms). Kept apart from the deposit backoff, so a full archive never stops message deposits.
@@ -411,8 +444,8 @@ impl ServerInflight {
 pub(crate) enum ServerEventLocal {
     /// The server sent us a request. The only valid kind is `Notify`.
     Request { peer: PeerId, request: ServerRequest, channel: request_response::ResponseChannel<ServerResponse> },
-    Response { request_id: request_response::OutboundRequestId, response: ServerResponse },
-    OutboundFailure { request_id: request_response::OutboundRequestId },
+    Response { key: ServerRequestKey, response: ServerResponse },
+    OutboundFailure { key: ServerRequestKey },
 }
 
 /// An archive record waiting to upload to the server.
@@ -517,6 +550,18 @@ impl P2PCore {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (conv_key, record_id)
             );
+            CREATE TABLE IF NOT EXISTS peer_inbound_servers (
+                device_fp TEXT PRIMARY KEY,
+                version   INTEGER NOT NULL,
+                servers   TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS file_server_locations (
+                file_id   TEXT NOT NULL,
+                server_id TEXT NOT NULL,
+                address   TEXT NOT NULL,
+                blob_id   TEXT NOT NULL,
+                PRIMARY KEY (file_id, server_id)
+            );
             CREATE TABLE IF NOT EXISTS server_blob_uploads (
                 file_id      TEXT PRIMARY KEY,
                 next_chunk   INTEGER NOT NULL,
@@ -537,6 +582,7 @@ impl P2PCore {
         // Migration pattern of the core: SQLite has no `ADD COLUMN IF NOT EXISTS`, so an error from a column
         // that already exists is ignored.
         let _ = conn.execute("ALTER TABLE servers ADD COLUMN enroll_sk_pq BLOB", []);
+        let _ = conn.execute("ALTER TABLE servers ADD COLUMN enroll_libp2p_sk BLOB", []);
         // The server an upload goes to. Without it, every restart started the upload over from chunk 0
         // (see `server_flush_blobs`).
         let _ = conn.execute("ALTER TABLE server_blob_uploads ADD COLUMN server_id TEXT", []);
@@ -550,7 +596,7 @@ impl P2PCore {
         self.reconcile_archive_key(false);
         let Some(conn) = &self.db else { return };
         let mut stmt = match conn.prepare(
-            "SELECT server_id, address, name, enroll_sk, enrollment_id, CAST(token AS BLOB), route_messages, store_history, added_at, enroll_sk_pq FROM servers",
+            "SELECT server_id, address, name, enroll_sk, enrollment_id, CAST(token AS BLOB), route_messages, store_history, added_at, enroll_sk_pq, enroll_libp2p_sk FROM servers",
         ) {
             Ok(s) => s,
             Err(_) => return,
@@ -577,12 +623,21 @@ impl P2PCore {
                 added_at: r.get::<_, i64>(8)? as u64,
                 // An empty value means the record is re-enrolled.
                 enroll_sk_pq: open(r.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default()).unwrap_or_default(),
+                enroll_libp2p_sk: open(r.get::<_, Option<Vec<u8>>>(10)?.unwrap_or_default()).unwrap_or_default(),
             }))
             })
             .map(|it| it.filter_map(|r| r.ok().flatten()).collect())
             .unwrap_or_default();
         drop(stmt);
         self.servers = loaded;
+        // A row without its own libp2p key gets one now; the server sees a new PeerId and the device enrolls anew.
+        let keyless: Vec<ServerRecord> = self.servers.iter_mut().filter(|s| s.enroll_libp2p_sk.len() != 32).map(|s| {
+            s.enroll_libp2p_sk = enrol_conn::new_enrol_secret();
+            s.clone()
+        }).collect();
+        for r in &keyless {
+            self.persist_server(r);
+        }
 
         // Stored rows may still hold private LAN addresses. See
         // `add_server`. They are cleaned on load and the clean form is written back, or every start would fall
@@ -711,21 +766,22 @@ impl P2PCore {
         };
         // A copy of the database must not be enough to `Rebind` the enrollment or to spend the token. It is
         // sealed, like the archive queue.
-        let (Some(enroll_sk), Some(enroll_sk_pq), Some(token)) = (
+        let (Some(enroll_sk), Some(enroll_sk_pq), Some(token), Some(libp2p_sk)) = (
             self.seal_local_blob(&rec.enroll_sk),
             self.seal_local_blob(&rec.enroll_sk_pq),
             self.seal_local_blob(rec.token.as_bytes()),
+            self.seal_local_blob(&rec.enroll_libp2p_sk),
         ) else {
             error!("Could not write server record to disk: no local key ({})", crate::log_id(&rec.server_id));
             return;
         };
         let written = conn.execute(
             "INSERT OR REPLACE INTO servers
-             (server_id, address, name, enroll_sk, enrollment_id, token, route_messages, store_history, added_at, enroll_sk_pq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (server_id, address, name, enroll_sk, enrollment_id, token, route_messages, store_history, added_at, enroll_sk_pq, enroll_libp2p_sk)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 rec.server_id, rec.address, rec.name, enroll_sk, rec.enrollment_id, token,
-                rec.route_messages as i64, rec.store_history as i64, rec.added_at as i64, enroll_sk_pq
+                rec.route_messages as i64, rec.store_history as i64, rec.added_at as i64, enroll_sk_pq, libp2p_sk
             ],
         );
         match written {
@@ -812,10 +868,9 @@ impl P2PCore {
                 rt.hello_attempts = 0;
                 rt.last_error = None;
             }
-            for a in parsed {
-                self.dial_with_relay_fallback(peer_id, Some(a));
-            }
+            self.dial_enrol_conn(&server_id, parsed);
             self.server_sweep_at = 0;
+            self.note_inbound_servers_change();
             return Ok(serde_json::json!({ "server_id": server_id }).to_string());
         }
 
@@ -828,6 +883,7 @@ impl P2PCore {
             name: String::new(),
             enroll_sk: signing.to_bytes().to_vec(),
             enroll_sk_pq: signing_pq.to_bytes().to_vec(),
+            enroll_libp2p_sk: enrol_conn::new_enrol_secret(),
             enrollment_id: None,
             token: invite.token,
             route_messages: true,
@@ -843,12 +899,11 @@ impl P2PCore {
         }
         self.server_rt.insert(server_id.clone(), ServerRuntime { peer_id: Some(peer_id), ..Default::default() });
 
-        // Connect now, so the user sees the result on the Settings screen. ALL addresses are tried at once. libp2p
-        // uses the first to connect, and the LAN naturally beats the onion.
-        for a in parsed {
-            self.dial_with_relay_fallback(peer_id, Some(a));
-        }
+        // Connect now, so the user sees the result on the Settings screen. All addresses are tried at once; libp2p
+        // uses the first to connect.
+        self.dial_enrol_conn(&server_id, parsed);
         self.server_sweep_at = 0;
+        self.note_inbound_servers_change();
 
         Ok(serde_json::json!({ "server_id": server_id }).to_string())
     }
@@ -874,7 +929,10 @@ impl P2PCore {
                 .map_err(|e| format!("Could not delete server: {e}"))?;
         }
         // Before `server_archived_convs` is cleared: it lists the conversations deleted since they were archived.
-        self.purge_server_archive(server_id);
+        // Only a history server gets purge secrets: a routing-only one never stored a bucket.
+        if self.servers[idx].store_history {
+            self.purge_server_archive(server_id);
+        }
         if let Some(conn) = &self.db {
             if let Err(e) = conn.execute("DELETE FROM server_cursors WHERE server_id = ?1", params![server_id]) {
                 warn!("Could not delete server cursors: {}", e);
@@ -903,10 +961,14 @@ impl P2PCore {
         }
         self.servers.remove(idx);
         self.server_rt.remove(server_id);
+        // The unregister and purge requests above still go out on it.
+        if let Some(conn) = self.enrol_conns.get_mut(server_id) {
+            conn.retire_at = Some(mono_ms() + 30_000);
+        }
         self.server_cursors.retain(|(sid, _), _| sid != server_id);
         // Its requests in flight: an answer must not write cursors for a server that is gone. A deposit goes over
         // the direct path instead.
-        let stale: Vec<request_response::OutboundRequestId> = self
+        let stale: Vec<ServerRequestKey> = self
             .server_inflight
             .iter()
             .filter(|(_, i)| i.server_id() == server_id)
@@ -933,6 +995,7 @@ impl P2PCore {
             }
         }
         self.server_deposited.retain(|(sid, _), _| sid != server_id);
+        self.note_inbound_servers_change();
         Ok(())
     }
 
@@ -944,6 +1007,7 @@ impl P2PCore {
         rec.route_messages = enabled;
         let rec = rec.clone();
         self.persist_server(&rec);
+        self.note_inbound_servers_change();
         // Uploads go to routing servers only. With none left, the queue never drained and counted as pending work
         // for good.
         if !self.servers.iter().any(|s| s.route_messages) {
@@ -991,6 +1055,101 @@ impl P2PCore {
             self.backfill_server_archive();
         }
         Ok(())
+    }
+
+    // -----------------------------------------------------------------
+    // Inbound servers (`MessageContent::InboundServers`)
+    // -----------------------------------------------------------------
+
+    /// Where this device reads mail: the addresses of its routing servers.
+    pub(crate) fn own_inbound_servers(&self) -> Vec<String> {
+        self.servers.iter().filter(|s| s.route_messages).map(|s| s.address.clone()).collect()
+    }
+
+    /// `(version, list)` as last announced (`app_meta` `inbound_servers` = `version|json`).
+    fn announced_inbound_servers(&self) -> Option<(u64, Vec<String>)> {
+        let stored = self.meta_str("inbound_servers")?;
+        let (v, json) = stored.split_once('|')?;
+        Some((v.parse().ok()?, serde_json::from_str(json).ok()?))
+    }
+
+    /// A changed list gets a new version and goes to every contact device and own device.
+    pub(crate) fn note_inbound_servers_change(&mut self) {
+        let list = self.own_inbound_servers();
+        let last = self.announced_inbound_servers();
+        if last.as_ref().is_some_and(|(_, l)| *l == list) {
+            return;
+        }
+        let version = current_time_ms().max(last.map_or(0, |(v, _)| v + 1));
+        self.meta_put("inbound_servers", &format!("{}|{}", version, serde_json::to_string(&list).unwrap_or_default()));
+        let mut due = self.contact_device_targets();
+        due.extend(self.sibling_active_devices());
+        self.inbound_servers_due.get_or_insert_with(HashSet::new).extend(due);
+    }
+
+    /// Sends the list to the devices that are due (`P2PCore.inbound_servers_due`). Each send is acked and retried.
+    pub(crate) fn flush_inbound_servers(&mut self) {
+        if !self.ratchets_loaded || self.identity.is_none() || self.db.is_none() {
+            return;
+        }
+        if self.inbound_servers_due.is_none() {
+            self.inbound_servers_due = Some(HashSet::new());
+            self.note_inbound_servers_change();
+        }
+        if self.inbound_servers_due.as_ref().map_or(true, HashSet::is_empty) {
+            return;
+        }
+        let Some((version, servers)) = self.announced_inbound_servers() else { return };
+        let due = self.inbound_servers_due.replace(HashSet::new()).unwrap_or_default();
+        let content = crate::packet::MessageContent::InboundServers { version, servers };
+        for fp in due {
+            if let Err(e) = self.send_message_content(fp.clone(), &content, None) {
+                warn!("InboundServers could not be sent ({}): {}", crate::log_id(&fp), e);
+            }
+        }
+    }
+
+    /// Stores the list a device sent, if newer than the one held. Only onion addresses of one server each are kept,
+    /// at most `MAX_INBOUND_SERVERS`.
+    pub(crate) fn store_peer_inbound_servers(&self, device_fp: &str, version: u64, servers: &[String]) {
+        let Some(conn) = &self.db else { return };
+        let held: Option<i64> = conn
+            .query_row("SELECT version FROM peer_inbound_servers WHERE device_fp = ?1", params![device_fp], |r| r.get(0))
+            .ok();
+        if held.is_some_and(|h| h as u64 >= version) || version > i64::MAX as u64 {
+            return;
+        }
+        let kept: Vec<String> = servers.iter().take(MAX_INBOUND_SERVERS).filter_map(|a| valid_server_address(a)).collect();
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO peer_inbound_servers (device_fp, version, servers) VALUES (?1, ?2, ?3)",
+            params![device_fp, version as i64, serde_json::to_string(&kept).unwrap_or_default()],
+        );
+    }
+
+    /// The servers (ids) `device_fp` reads mail at, or `None` when it never said.
+    pub(crate) fn peer_inbound_servers(&self, device_fp: &str) -> Option<Vec<String>> {
+        let json: String = self.db.as_ref()?
+            .query_row("SELECT servers FROM peer_inbound_servers WHERE device_fp = ?1", params![device_fp], |r| r.get(0))
+            .ok()?;
+        let list: Vec<String> = serde_json::from_str(&json).ok()?;
+        Some(list.iter().filter_map(|a| server_address_id(a)).collect())
+    }
+
+    /// The address of a server: one of ours, one a device listed, or one a file offer named.
+    pub(crate) fn server_address(&self, server_id: &str) -> Option<String> {
+        if let Some(rec) = self.servers.iter().find(|s| s.server_id == server_id) {
+            return Some(rec.address.clone());
+        }
+        let conn = self.db.as_ref()?;
+        if let Ok(a) = conn.query_row("SELECT address FROM file_server_locations WHERE server_id = ?1 LIMIT 1", params![server_id], |r| r.get::<_, String>(0)) {
+            return Some(a);
+        }
+        let mut stmt = conn.prepare("SELECT servers FROM peer_inbound_servers").ok()?;
+        let lists: Vec<String> = stmt.query_map([], |r| r.get(0)).ok()?.flatten().collect();
+        lists.iter()
+            .filter_map(|json| serde_json::from_str::<Vec<String>>(json).ok())
+            .flatten()
+            .find(|a| server_address_id(a).as_deref() == Some(server_id))
     }
 
     pub(crate) fn list_servers_json(&self) -> String {

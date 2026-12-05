@@ -226,12 +226,8 @@ pub(crate) type FileChunkCodec = Capped<CborCodec<FileChunkRequest, FileChunkRes
 // Message and handshake packets travel over the envelope protocol or the server. The relay carries them blindly.
 #[derive(NetworkBehaviour)]
 pub(crate) struct P2PBehaviour {
-    /// Server (store-and-forward) RPC. See the `server_client` module.
-    /// `ProtocolSupport::Full`: so the server can send `Notify` to us unprompted. Otherwise the client would have to poll constantly, which on
-    /// a phone means direct battery drain.
-    pub(crate) server_rpc: request_response::Behaviour<ServerRpcCodec>,
     pub(crate) kad: kad::Behaviour<MemoryStore>,
-    pub(crate) identify: identify::Behaviour,
+    pub(crate) identify: OnionIdentify,
     /// Active connection liveness check. See `KeepAliveRequest` / `KeepAliveState` and the Keepalive arm of `poll_events`. A half-open connection
     /// (libp2p still thinks it is connected, but the other side is actually unreachable) is detected within seconds, by periodic active probes.
     /// It is NOT detected by waiting for a write error, which could take minutes. The stock `libp2p::ping::Behaviour` is NOT used: it applies one
@@ -265,4 +261,70 @@ pub(crate) struct P2PBehaviour {
     pub(crate) relay: Toggle<relay::Behaviour>,
     // mDNS, UPnP and dcutr are not used: onion-only transport, loopback-only
     // listener. mDNS would beacon our PeerId on the LAN, and UPnP has nothing to map.
+}
+
+/// identify that tells peers only our onion address. Listen addresses (the onion listener's loopback label, relay
+/// circuits that name our relay) and any other external address never reach it, so a peer learns no circuit, LAN or
+/// loopback address of ours.
+pub(crate) struct OnionIdentify(pub(crate) identify::Behaviour);
+
+impl NetworkBehaviour for OnionIdentify {
+    type ConnectionHandler = <identify::Behaviour as NetworkBehaviour>::ConnectionHandler;
+    type ToSwarm = identify::Event;
+
+    fn handle_established_inbound_connection(
+        &mut self,
+        id: libp2p::swarm::ConnectionId,
+        peer: PeerId,
+        local: &Multiaddr,
+        remote: &Multiaddr,
+    ) -> Result<libp2p::swarm::THandler<Self>, libp2p::swarm::ConnectionDenied> {
+        self.0.handle_established_inbound_connection(id, peer, local, remote)
+    }
+
+    fn handle_pending_outbound_connection(
+        &mut self,
+        id: libp2p::swarm::ConnectionId,
+        peer: Option<PeerId>,
+        addrs: &[Multiaddr],
+        role: libp2p::core::Endpoint,
+    ) -> Result<Vec<Multiaddr>, libp2p::swarm::ConnectionDenied> {
+        self.0.handle_pending_outbound_connection(id, peer, addrs, role)
+    }
+
+    fn handle_established_outbound_connection(
+        &mut self,
+        id: libp2p::swarm::ConnectionId,
+        peer: PeerId,
+        addr: &Multiaddr,
+        role: libp2p::core::Endpoint,
+    ) -> Result<libp2p::swarm::THandler<Self>, libp2p::swarm::ConnectionDenied> {
+        self.0.handle_established_outbound_connection(id, peer, addr, role)
+    }
+
+    fn on_swarm_event(&mut self, event: libp2p::swarm::FromSwarm) {
+        use libp2p::swarm::FromSwarm;
+        match event {
+            FromSwarm::NewListenAddr(_) | FromSwarm::ExpiredListenAddr(_) => {}
+            FromSwarm::ExternalAddrConfirmed(e) if !is_onion_multiaddr(e.addr) => {}
+            FromSwarm::ExternalAddrExpired(e) if !is_onion_multiaddr(e.addr) => {}
+            e => self.0.on_swarm_event(e),
+        }
+    }
+
+    fn on_connection_handler_event(
+        &mut self,
+        peer: PeerId,
+        id: libp2p::swarm::ConnectionId,
+        event: libp2p::swarm::THandlerOutEvent<Self>,
+    ) {
+        self.0.on_connection_handler_event(peer, id, event)
+    }
+
+    fn poll(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<libp2p::swarm::ToSwarm<Self::ToSwarm, libp2p::swarm::THandlerInEvent<Self>>> {
+        self.0.poll(cx)
+    }
 }

@@ -6,6 +6,10 @@ impl P2PCore {
     /// Adds a candidate to `known_relay_peers` (see SECURITY.md, cross-network connectivity). When `MAX_KNOWN_RELAYS` is full, the least recently
     /// seen entry is evicted. It is an opportunistic cache and is not persisted: each process refills it from what it sees.
     pub(crate) fn record_known_relay(&mut self, peer_id: PeerId, addr: Multiaddr) {
+        // A server never relays for us: it would see whom we reach, and when, under the PeerId contacts dial.
+        if self.is_server_peer(&peer_id) {
+            return;
+        }
         // LRU eviction: the entry with the oldest last-seen time is removed (not an arbitrary one,
         // so a working relay is not evicted while dead ones stay). identify calls this on every encounter, so timestamps
         // refresh naturally.
@@ -23,15 +27,15 @@ impl P2PCore {
         self.known_relay_peers.insert(peer_id, (addr, current_time_ms()));
     }
 
-    /// Onion address of a configured server (with the `/p2p/<id>` suffix).
-    pub(crate) fn server_onion_addr(&self, peer: &PeerId) -> Option<Multiaddr> {
-        let id = peer.to_string();
-        let rec = self.servers.iter().find(|r| r.server_id == id)?;
-        let addr: Multiaddr = rec.address.split(',')
-            .map(str::trim)
-            .find(|a| a.contains(".onion"))?
-            .parse().ok()?;
-        Some(if extract_peer_id(&addr).is_some() { addr } else { addr.with(MultiaddrProtocol::P2p(*peer)) })
+    /// May a peer that offers relay service (identify) become one of our relays? Only our own other devices (node
+    /// mode). Not a server: it would see whom we reach, and when. Not a stranger or a contact's device: it supplied the
+    /// address itself and would get a circuit request naming every target we reconnect to.
+    pub(crate) fn may_relay_for_us(&self, pid: &PeerId) -> bool {
+        let Some(my_id) = self.my_identity_id() else { return false };
+        !self.is_server_peer(pid)
+            && self.device_to_peer_id.iter().any(|(fp, p)| {
+                p == pid && self.known_remote_devices.get(fp).is_some_and(|d| d.identity_id == my_id)
+            })
     }
 
     /// Requests a Circuit Relay v2 reservation on every known relay (`listen_on
@@ -81,18 +85,14 @@ impl P2PCore {
     ///
     /// Called from `poll_events` every turn. It has its own time gate.
     pub(crate) fn manage_bulk_connections(&mut self) {
-        // Peers currently in a bulk transfer: the download source, and servers with a
-        // pending blob upload.
-        let mut want: std::collections::HashSet<PeerId> = self
+        // Peers currently in a bulk transfer: the download source. A server source is reached over its anonymous
+        // connection, never the main swarm.
+        let want: std::collections::HashSet<PeerId> = self
             .active_downloads
-            .values()
-            .map(|d| d.peer_id)
+            .iter()
+            .filter(|(file_id, d)| self.file_server_blob(file_id, &d.peer_id).is_none())
+            .map(|(_, d)| d.peer_id)
             .collect();
-        if self.blob_upload_can_run() {
-            for p in self.server_peer_ids() {
-                want.insert(p);
-            }
-        }
 
         let now = mono_ms();
         for peer in &want {

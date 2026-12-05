@@ -69,7 +69,9 @@ pub const RELAY_PROTOCOL: &str = "/typeon/relay/1.0.0";
 ///    anonymous (no enrollment) and carry a deposit secret / cancel secret.
 /// 10: file chunks are fetched with the anonymous `BlobGet`; the server no longer
 ///    speaks filexfer.
-pub const SERVER_PROTOCOL_VERSION: u16 = 10;
+/// 11: every id a server sees is scoped to that server (`server_seal::scoped`), and
+///    each server has its own enrollment PeerId on the client.
+pub const SERVER_PROTOCOL_VERSION: u16 = 11;
 
 /// Maximum payload of one `Deposit`. See the size-limit note at the top of the
 /// module: the codec's hard limit is 1 MiB, and this leaves room for CBOR framing.

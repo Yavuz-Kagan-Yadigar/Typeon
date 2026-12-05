@@ -946,6 +946,11 @@ pub enum MessageContent {
         /// `expire_secs` (the unread cap) and without `preview_jpeg`. Ignored for any other type.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         view_once: bool,
+        /// Where the file can be fetched besides the sender's devices: `(server address, blob id)` for each of the
+        /// sender's servers. The blob id is that server's own (`server_seal::scoped`), so two servers never see the
+        /// same id. The receiver asks only these servers, each for its own id.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        server_blobs: Vec<(String, String)>,
     },
     /// Typing indicator ("is typing"). It is deliberately not archived, and it does not go
     /// into the retry queue (`awaiting_confirmation`). Retrying an indicator that goes stale
@@ -1010,6 +1015,11 @@ pub enum MessageContent {
     /// becomes Ready, and on a network-change notice. The receiver learns the `.onion`
     /// address even if no Tor connection was ever made.
     AddressAnnounce { multiaddr: String },
+    /// The servers where the sender device reads its mail, sent to every contact device and own device when the
+    /// list changes and on each new session. A sender deposits mail for that device only at these servers, each with
+    /// its own box and seal. `servers`: one server address each (onion multiaddrs ending in `/p2p/<server PeerId>`,
+    /// comma separated). `version` rises with each change; an older list is ignored. Acked and retried.
+    InboundServers { version: u64, servers: Vec<String> },
         /// Multi-device (step 5 of linking, and sync): the approving (existing) device sends
         /// this over the 1:1 ratchet to the new device. `device_add` is the authorization
         /// document the approving device signed. The new device stores it and uses it as
@@ -1271,6 +1281,7 @@ impl MessageContent {
             Self::GroupUpdate(_) => "GroupUpdate",
             Self::LeaveGroupRequest { .. } => "LeaveGroupRequest",
             Self::AddressAnnounce { .. } => "AddressAnnounce",
+            Self::InboundServers { .. } => "InboundServers",
             Self::DeviceLinkGrant { .. } => "DeviceLinkGrant",
             Self::DeviceAddNotice { .. } => "DeviceAddNotice",
             Self::ReadStateSync { .. } => "ReadStateSync",
@@ -1796,6 +1807,7 @@ mod parse_limit_tests {
             file_key: [0; 32], sha256_hex: String::new(), preview_jpeg: None, duration_ms: None,
             caption: String::new(), reply_to_message_id: None, reply_to_preview: None,
             reply_to_sender_identity_id: None, chunk_size: None, chunk_hashes: Vec::new(), sticker: false, sticker_origin: None, expire_secs: None, view_once: false,
+            server_blobs: Vec::new(),
         };
         let echo = |inner| MessageContent::SiblingEcho {
             conversation_identity_id: None, group_id: None,

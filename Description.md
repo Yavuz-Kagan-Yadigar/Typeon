@@ -532,10 +532,31 @@ Cancel  { mailbox_id, seq, cancel_secret }  -> sender withdraws an undelivered c
 BlobGet { file_id, chunk_index }  -> recipient fetches one attachment chunk (anonymous)
 ```
 
-- Mailboxes are per device and direction: for each session, a device reads one
-  inbound box (HKDF of the session's `mailbox_seed` over recipient and sender
-  fingerprint) and registers only that one. A sender deposits into the peer's
-  inbound box and never registers it.
+- Server protocol 11. Every value a server sees is its own:
+  `scoped(secret, scope, label)` = HKDF-SHA256(salt `typeon-server-scope`, ikm secret,
+  info label ‖ 0 ‖ scope), where scope is the server's PeerId bytes. Box secrets,
+  first-contact boxes, envelope seals (the AAD names the scope), deposit secrets,
+  archive keys (buckets, wire ids, purge secrets), blob upload secrets and call relay
+  keys are all scoped. Two servers never see the same id, the same bytes or the same
+  PeerId of a device, so two operators cannot join their records.
+- Mailboxes are per device, direction and server: for each session, a device reads one
+  inbound box per server (HKDF of the session's `mailbox_seed` over recipient and
+  sender fingerprint, scoped to the server) and registers only that one. A sender
+  deposits into the peer's inbound box and never registers it.
+- Each server has its own enrollment connection with its own libp2p identity: a random
+  Ed25519 key made when the server is added (`servers.enroll_libp2p_sk`), never derived
+  from the identity or the main swarm key. `Enroll` and `Rebind` are signed over that
+  PeerId, and the server keys the enrollment by it. The main swarm (the PeerId contacts
+  dial) never connects to a server.
+- **Inbound servers.** Each device tells every contact device and each own device where
+  it reads mail: the ratchet message `InboundServers { version, servers }` (one server
+  address each: onion multiaddrs ending in `/p2p/<server PeerId>`). It is sent when the
+  list changes (a server added, removed or its routing changed) and to each device with
+  a new session; it is acked and retried, and an older `version` is ignored. The
+  receiver keeps at most 8 onion addresses per device (`peer_inbound_servers`). A sender
+  deposits a message for a device only at the servers that device listed, whoever runs
+  them, each over an anonymous connection with its own box and seal. A device that never
+  sent a list, and a first-contact box, get the sender's own routing servers.
 - `Deposit` and `Cancel` carry no enrollment. The client sends them over a separate,
   short-lived connection per server, with a fresh libp2p identity and its own Tor
   circuit, opened only when there is something to deposit and closed after 30 s
@@ -544,15 +565,24 @@ BlobGet { file_id, chunk_index }  -> recipient fetches one attachment chunk (ano
   unknown box get the same `UnknownMailbox`. Mail is charged to the reader's quota;
   each box has its own item, byte and deposit-rate caps. The server so sees who reads
   which box, not who writes to it (timing leaks remain, see `SECURITY.md`).
-- Attachment chunks come the same way: `BlobGet` on the anonymous connection, the file
-  id (a hash of the uploader's secret, known only to recipients) as the authorisation,
-  one per-connection and one global chunk budget. The upload stays on the sender's
-  enrollment (its quota). The server so sees who uploaded a file, not who downloaded it.
+- Attachment chunks come the same way: `BlobGet` on the anonymous connection, the blob
+  id (a hash of the uploader's secret scoped to that server, known only to recipients)
+  as the authorisation, one per-connection and one global chunk budget. The upload stays
+  on the sender's enrollment (its quota). The `FileOffer` names each of the sender's
+  routing servers and the blob id it holds the file under (`server_blobs`:
+  `(server address, blob id)`); a recipient asks only those servers, each for its own
+  id. The server so sees who uploaded a file, not who downloaded it.
 - One anonymous connection carries everything queued for that server while it is open
   (one burst): those requests share a PeerId, so the server can group them (a group
   message's fan-out, or a deposit and a download at the same time). A connection per box
   would hide that, at a Tor circuit and its radio time per box; Typeon keeps one per
-  burst. Calls relayed by the server are not anonymous (`SECURITY.md`).
+  burst. Calls relayed by the server are not anonymous (`SECURITY.md`): they run on the
+  enrollment connection. A relay copy is sealed per server (its own box, stream id and
+  key, `relay_key`), goes only to servers the receiving device listed, and, once the
+  receiver's `REPORT` names the relay it receives from, only to that one.
+- Servers are no Circuit Relay for clients. A device's relays are its own other devices
+  in node mode. identify tells peers only the device's onion address (no circuit, LAN or
+  loopback address) with a constant agent string.
 
 - A session `mailbox_id` is `mk_<hex>`, a hash of the reader's proof key derived from
   the box secret, so the server cannot read a fingerprint from a mailbox name and

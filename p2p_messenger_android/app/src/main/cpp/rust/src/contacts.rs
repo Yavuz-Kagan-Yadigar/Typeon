@@ -1259,7 +1259,7 @@ impl P2PCore {
                 "pending_group_messages", "app_meta", "pending_sibling_ops", "acked_packets",
                 // The server tables were NOT in the list. The `servers` row carries `enroll_sk`/`enroll_sk_pq`, the PRIVATE signing keys for our registration on the server.
                 // `server_archive_queue` carries message bodies. On a remotely revoked device both were left on disk.
-                "servers", "server_cursors", "server_archive_queue", "server_blob_uploads",
+                "servers", "server_cursors", "server_archive_queue", "server_blob_uploads", "peer_inbound_servers", "file_server_locations",
                 "server_archived_convs", "server_archive_revs",
                 // The block list is also local state of this device. The blocks of a deleted identity must not be left behind.
                 "blocked_identities", "deleted_identities", "removed_contacts", "removed_groups",
@@ -1352,6 +1352,9 @@ impl P2PCore {
         self.server_deposited.clear();
         self.server_deposit_locations.clear();
         self.anon_conns.clear();
+        self.enrol_conns.clear();
+        self.deposit_backoff.clear();
+        self.inbound_servers_due = None;
         self.lazy_deposits.clear();
         self.unproven_fails.clear();
         self.deferred_incoming.clear();
