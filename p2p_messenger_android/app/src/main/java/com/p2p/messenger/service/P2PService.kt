@@ -560,8 +560,12 @@ class P2PService : Service() {
             // it only; restarting the service per event would be a DoS lever.
             "pairing_failed" -> {
                 Log.w(TAG, "pairing_failed: ${obj.optString("reason")}")
-                if (obj.optString("reason") == "contact_limit") android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(applicationContext, R.string.msg_pairing_contact_limit, android.widget.Toast.LENGTH_LONG).show()
+                when (obj.optString("reason")) {
+                    "contact_limit" -> android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(applicationContext, R.string.msg_pairing_contact_limit, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    // Hours after the code was typed: a notification, the app is likely not in front.
+                    "no_answer" -> NotificationHelper.showPairingFailedNotification(applicationContext, obj.optString("display_name"))
                 }
             }
             "core_panic" -> Log.e(TAG, "Core caught a panic (see logcat 'PANIC caught')")

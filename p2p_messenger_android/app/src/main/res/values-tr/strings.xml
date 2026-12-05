@@ -291,7 +291,7 @@
     <string name="confirm_clear_chat_history">Bu sohbetin yerel geçmişi (mesajlar ve ekler) silinecek. Kişi listenizde kalmaya devam eder. Emin misiniz?</string>
     <string name="action_delete_contact">Kişiyi sil</string>
     <string name="confirm_delete_contact_step1">Bu kişiyi silmek istediğinizden emin misiniz? Sohbet geçmişi de silinecek.</string>
-    <string name="confirm_delete_contact_step2">Bu işlem GERİ ALINAMAZ — onlarla tekrar mesajlaşmak için QR kodlarını yeniden taramanız gerekir. Yine de silinsin mi?</string>
+    <string name="confirm_delete_contact_step2">Bu işlem GERİ ALINAMAZ — tekrar mesajlaşmak için birinizin diğerinin QR kodunu taraması ya da kodunu girmesi gerekir. Yine de silinsin mi?</string>
     <string name="msg_chat_history_cleared">Sohbet geçmişi temizlendi</string>
     <string name="msg_contact_deleted">Kişi silindi</string>
     <string name="action_revoke_device">Bu cihazı iptal et</string>
@@ -677,4 +677,6 @@
         <item>3 gün</item>
         <item>1 hafta</item>
     </string-array>
+    <string name="msg_pairing_no_answer">%1$s ile eşleşme başarısız: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
+    <string name="msg_pairing_no_answer_hidden">Bir eşleşme başarısız oldu: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
 </resources>

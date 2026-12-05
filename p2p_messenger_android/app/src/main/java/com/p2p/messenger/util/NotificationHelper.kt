@@ -127,6 +127,17 @@ object NotificationHelper {
         )
     }
 
+    /** A code this device read was never answered: the half-made contact is gone. */
+    fun showPairingFailedNotification(context: Context, displayName: String) {
+        @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
+        val intent = Intent(context, com.p2p.messenger.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        show(context, ("pairing-failed:$displayName").hashCode(), context.getString(R.string.app_name),
+            if (NotificationPrefs.showMessageText(context) && displayName.isNotBlank()) context.getString(R.string.msg_pairing_no_answer, displayName)
+            else context.getString(R.string.msg_pairing_no_answer_hidden), intent)
+    }
+
     /** A contact deleted their account. A one-time notification with the contact's name. */
     fun showAccountDeletedNotification(context: Context, peerDeviceFingerprint: String, displayName: String) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)

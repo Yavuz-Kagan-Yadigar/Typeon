@@ -254,11 +254,11 @@ mod review_oct2026_tests {
         let mut core = P2PCore::new();
         let (id, fp, other) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
         core.register_contact_from_pairing(id.clone(), fp, "Bob".into()).unwrap();
-        assert_eq!(core.evaluate_sender_device(&id, &other, false, "x", false), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        assert_eq!(core.evaluate_sender_device(&id, &other, false, "x", None), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
         assert_eq!(core.pending_device_alerts.len(), 1);
         core.reject_pending_device_alert(&other);
         core.attachment_events.clear();
-        assert_eq!(core.evaluate_sender_device(&id, &other, false, "x", false), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        assert_eq!(core.evaluate_sender_device(&id, &other, false, "x", None), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
         assert!(core.pending_device_alerts.is_empty() && core.attachment_events.is_empty());
     }
 
@@ -266,9 +266,9 @@ mod review_oct2026_tests {
     fn stranger_becomes_a_contact_only_with_the_nonce_of_a_shown_code() {
         let mut core = P2PCore::new();
         let (id, fp) = ("a".repeat(64), "b".repeat(64));
-        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", false), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", None), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
         assert!(core.contacts.is_empty() && core.pending_device_alerts.is_empty());
-        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", true), DeviceCheckOutcome::NewContactTofu);
+        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", Some(current_time_ms())), DeviceCheckOutcome::NewContactTofu);
         assert_eq!(core.contacts.len(), 1);
     }
 
@@ -305,7 +305,7 @@ mod review_oct2026_tests {
         let good = with(packet::pairing_nonce_proof(&[7; 16], &peer_fp));
         assert!(me.pairing_proof_valid(&good));
         // A device with a contact already: the link code makes no further one.
-        assert_eq!(me.evaluate_sender_device(&"d".repeat(64), &"e".repeat(64), false, "x", true), DeviceCheckOutcome::NewContactTofu);
+        assert_eq!(me.evaluate_sender_device(&"d".repeat(64), &"e".repeat(64), false, "x", Some(current_time_ms())), DeviceCheckOutcome::NewContactTofu);
         assert!(!me.pairing_proof_valid(&good));
         // The code is not shown.
         me.link_request_open_until = 0;
@@ -645,6 +645,49 @@ mod recovery_tests {
         core.history_key = Some([2u8; 32]);
         core.skipped_key_encryption_key = Some([3u8; 32]);
         core
+    }
+
+    /// A contact deleted here comes back when it reads a code this device
+    /// issued after the deletion, not with an older one.
+    #[test]
+    fn deleted_contact_returns_only_through_a_newer_code() {
+        let dir = std::env::temp_dir().join(format!("typeon-removed-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = core_on_disk(&dir);
+        let (id, fp) = ("a".repeat(64), "b".repeat(64));
+        let removed = current_time_ms();
+        P2PCore::mark_contact_removed(core.db.as_ref().unwrap(), &id, removed).unwrap();
+        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", None), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", Some(removed - 1)), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        assert!(core.contacts.is_empty());
+        assert_eq!(core.evaluate_sender_device(&id, &fp, false, "x", Some(removed + 1)), DeviceCheckOutcome::NewContactTofu);
+        assert_eq!(core.contacts.len(), 1);
+        assert!(!core.contact_removed_locally(&id));
+        assert!(core.contact_added_at(&id) > removed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new code drops the oldest unused one past `MAX_UNUSED_PAIRING_NONCES`;
+    /// a code already bound to its reader stays.
+    #[test]
+    fn unused_pairing_codes_are_capped_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("typeon-nonce-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = core_on_disk(&dir);
+        // Old enough that the next code does not reuse the newest.
+        let until = current_time_ms() + PAIRING_WINDOW_MS - PAIRING_NONCE_REUSE_MS - 60_000;
+        let mut rows = vec![format!("{}:{}:{}", hex::encode([0xbbu8; 16]), until, "a".repeat(64))];
+        rows.extend((0..MAX_UNUSED_PAIRING_NONCES as u8).map(|i| format!("{}:{}", hex::encode([i; 16]), until + i as u64)));
+        core.meta_put("pairing_nonces", &rows.join(","));
+        let fresh = core.issue_pairing_nonce().unwrap();
+        let left = core.pairing_nonce_entries();
+        assert_eq!(left.iter().filter(|e| e.2.is_none()).count(), MAX_UNUSED_PAIRING_NONCES);
+        assert!(left.iter().any(|e| e.0 == [0xbbu8; 16]));
+        assert!(!left.iter().any(|e| e.0 == [0u8; 16]));
+        assert!(left.iter().any(|e| e.0 == [1u8; 16]) && left.iter().any(|e| e.0 == fresh));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

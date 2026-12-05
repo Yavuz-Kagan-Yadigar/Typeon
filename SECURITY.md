@@ -100,9 +100,10 @@ someone at that first step. After that, every packet is tied to the keys you
 trusted at pairing time.
 
 - **The pairing code is a bearer secret.** A QR/manual code is valid for
-  **30 minutes**, for any number of scans, with at most 6 live codes (5-minute
-  reuse step). Anyone who sees the code in that time can start a pairing; the
-  app tells the user so.
+  **24 hours**, counted until the reader's pairing packet arrives, with at most
+  16 unused codes live (5-minute reuse step). It makes a contact of the first
+  identity that uses it only; anyone who sees an unused code in that time can be
+  that identity. The app tells the user so.
 - A pairing packet (`IdentityExchange`) is signed **for the recipient device**
   and carries a timestamp, so a captured pairing packet replays to no other
   device and only inside the receiver's freshness window.

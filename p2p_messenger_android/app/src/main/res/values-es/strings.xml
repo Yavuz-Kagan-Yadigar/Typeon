@@ -302,7 +302,7 @@
     <string name="confirm_clear_chat_history">Se borrará el historial local de este chat (mensajes y adjuntos). El contacto se mantiene en tu lista. ¿Seguro?</string>
     <string name="action_delete_contact">Eliminar contacto</string>
     <string name="confirm_delete_contact_step1">¿Seguro que quieres eliminar este contacto? También se borrará el historial del chat.</string>
-    <string name="confirm_delete_contact_step2">Esta acción NO SE PUEDE DESHACER: tendrás que volver a escanear su código QR para escribirle. ¿Eliminar de todos modos?</string>
+    <string name="confirm_delete_contact_step2">Esta acción NO SE PUEDE DESHACER: para volver a escribiros, uno de los dos tendrá que escanear el código QR del otro o introducir su código. ¿Eliminar de todos modos?</string>
     <string name="msg_chat_history_cleared">Historial del chat vaciado</string>
     <string name="msg_contact_deleted">Contacto eliminado</string>
     <!-- Corrección de auditoría de seguridad: quitar un dispositivo solo lo marca como no confiable, sin borrar el contacto (ver revoke_contact_device en Rust). -->
@@ -705,4 +705,6 @@
         <item>3 días</item>
         <item>1 semana</item>
     </string-array>
+    <string name="msg_pairing_no_answer">No se pudo emparejar con %1$s: nunca respondió. Pídele un código nuevo.</string>
+    <string name="msg_pairing_no_answer_hidden">Un emparejamiento falló: la otra parte nunca respondió. Pídele un código nuevo.</string>
 </resources>

@@ -279,7 +279,7 @@
     <string name="confirm_clear_chat_history">将删除此聊天的本地记录（消息和附件）。联系人会保留在列表中。确定吗？</string>
     <string name="action_delete_contact">删除联系人</string>
     <string name="confirm_delete_contact_step1">确定删除此联系人吗？聊天记录也会被删除。</string>
-    <string name="confirm_delete_contact_step2">此操作无法撤销 — 你需要重新扫描对方的二维码才能再次发消息。仍要删除吗？</string>
+    <string name="confirm_delete_contact_step2">此操作无法撤销 — 要再次发消息，你们中的一方需要扫描对方的二维码或输入对方的代码。仍要删除吗？</string>
     <string name="msg_chat_history_cleared">聊天记录已清空</string>
     <string name="msg_contact_deleted">联系人已删除</string>
     <string name="action_revoke_device">撤销此设备</string>
@@ -657,4 +657,6 @@
         <item>3 天</item>
         <item>1 周</item>
     </string-array>
+    <string name="msg_pairing_no_answer">与 %1$s 配对失败：对方一直没有回应。请向对方索要新的代码。</string>
+    <string name="msg_pairing_no_answer_hidden">配对失败：对方一直没有回应。请向对方索要新的代码。</string>
 </resources>

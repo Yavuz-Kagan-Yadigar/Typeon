@@ -171,8 +171,8 @@ impl P2PCore {
     // ---------------------------------------------------------------
 
     /// Applies the decision tree (`check_incoming_device`) to the sending device of an incoming packet.
-    /// `has_valid_signed_device_add` and `pairing_proved` are computed by the caller.
-    pub(crate) fn evaluate_sender_device(&mut self, identity_id: &str, device_fingerprint: &str, has_valid_signed_device_add: bool, device_name_hint: &str, pairing_proved: bool) -> DeviceCheckOutcome {
+    /// `has_valid_signed_device_add` and `pairing_proved_at` (`pairing_proof_issued_at`) are computed by the caller.
+    pub(crate) fn evaluate_sender_device(&mut self, identity_id: &str, device_fingerprint: &str, has_valid_signed_device_add: bool, device_name_hint: &str, pairing_proved_at: Option<u64>) -> DeviceCheckOutcome {
         let contact_id = self.identity_to_contact.get(identity_id).cloned();
         let contact = contact_id.as_ref().and_then(|id| self.contacts.get(id));
         let outcome = check_incoming_device(contact, device_fingerprint, has_valid_signed_device_add);
@@ -180,17 +180,23 @@ impl P2PCore {
         let now = current_time_ms();
         match outcome {
             DeviceCheckOutcome::NewContactTofu => {
-                // Deleted on this device: only a code the user scans or types
-                // brings the contact back (`pair_with_code`). The peer still
-                // has us and sends its IdentityExchange on every reconnect,
-                // which would otherwise recreate the contact within seconds.
-                if self.contact_removed_locally(identity_id) {
-                    info!("TOFU rejected: {} is a contact deleted on this device", crate::log_id(&identity_id));
-                    return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
+                // Deleted on this device: only a code issued after the
+                // deletion brings the contact back, the peer reading ours or
+                // the user here scanning or typing theirs (`pair_with_code`).
+                // The peer still has us and sends its IdentityExchange on every
+                // reconnect, which would otherwise recreate the contact within seconds.
+                let removed_at = self.contact_removed_at(identity_id);
+                // Taken before the removed marker is cleared below.
+                let gen = self.contact_next_gen(identity_id);
+                if let Some(removed_at) = removed_at {
+                    if pairing_proved_at.map_or(true, |at| at <= removed_at) {
+                        info!("TOFU rejected: {} is a contact deleted on this device", crate::log_id(&identity_id));
+                        return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
+                    }
                 }
                 // see `pairing_proof_valid`: only a device that read a code
                 // this device shows becomes a contact.
-                if !pairing_proved {
+                if pairing_proved_at.is_none() {
                     info!("TOFU rejected: sender has not read this device's code ({})", crate::log_id(&identity_id));
                     return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
                 }
@@ -213,8 +219,12 @@ impl P2PCore {
                     warn!("TOFU reddedildi: {}", e);
                     return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
                 }
+                if removed_at.is_some() {
+                    if let Some(conn) = &self.db {
+                        let _ = conn.execute("DELETE FROM removed_contacts WHERE identity_id = ?1", params![identity_id]);
+                    }
+                }
                 // The sender read our code: a pairing, carried to siblings (`SyncedContact.added_at_ms`).
-                let gen = self.contact_next_gen(identity_id);
                 self.note_contact_added(identity_id, gen);
             }
             DeviceCheckOutcome::NewDeviceViaSignedAdd => {
@@ -441,8 +451,13 @@ impl P2PCore {
             if self.known_remote_devices.values().any(|d| d.identity_id == identity_id) { continue; }
             let Some(cid) = self.identity_to_contact.get(&identity_id).cloned() else { continue };
             info!("Contact from a code never proved its device, removed: {}", crate::log_id(&identity_id));
+            let name = self.contacts.get(&cid).map(|c| c.display_name.clone()).unwrap_or_default();
             match self.delete_contact_local(&cid, 0) {
                 Ok(()) => {
+                    // The user typed or scanned a code and waited: say it failed.
+                    self.attachment_events.push(serde_json::json!({
+                        "type": "pairing_failed", "reason": "no_answer", "display_name": name
+                    }).to_string());
                     // Not a removal by the user: the person's own pairing must still work.
                     if let Some(conn) = &self.db {
                         let _ = conn.execute("DELETE FROM removed_contacts WHERE identity_id = ?1", params![identity_id]);

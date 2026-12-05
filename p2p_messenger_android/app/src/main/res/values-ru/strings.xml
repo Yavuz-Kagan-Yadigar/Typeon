@@ -276,7 +276,7 @@
     <string name="confirm_clear_chat_history">Локальная история этого чата (сообщения и вложения) будет удалена. Контакт останется в списке. Вы уверены?</string>
     <string name="action_delete_contact">Удалить контакт</string>
     <string name="confirm_delete_contact_step1">Вы уверены, что хотите удалить этот контакт? История чата тоже будет удалена.</string>
-    <string name="confirm_delete_contact_step2">Это действие НЕЛЬЗЯ ОТМЕНИТЬ — чтобы снова писать этому человеку, понадобится заново отсканировать его QR-код. Всё равно удалить?</string>
+    <string name="confirm_delete_contact_step2">Это действие НЕЛЬЗЯ ОТМЕНИТЬ — чтобы снова переписываться, одному из вас придётся отсканировать QR-код другого или ввести его код. Всё равно удалить?</string>
     <string name="msg_chat_history_cleared">История чата очищена</string>
     <string name="msg_contact_deleted">Контакт удалён</string>
     <string name="action_revoke_device">Отозвать это устройство</string>
@@ -642,4 +642,6 @@
         <item>3 дня</item>
         <item>1 неделя</item>
     </string-array>
+    <string name="msg_pairing_no_answer">Не удалось связаться с %1$s: ответа так и не пришло. Попросите новый код.</string>
+    <string name="msg_pairing_no_answer_hidden">Сопряжение не удалось: другая сторона так и не ответила. Попросите новый код.</string>
 </resources>

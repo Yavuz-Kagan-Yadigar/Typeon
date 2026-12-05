@@ -133,10 +133,15 @@ A single-line, `|`-separated pairing code with 5 fields (`process_manual_entry`)
 The device shows both the QR and this text on its own settings screen (copyable).
 
 **Pairing code lifetime:** the `nonce` of a QR/manual
-code is a bearer secret. It is valid for **30 minutes** (`PAIRING_WINDOW_MS`) and
-allows **an unlimited number of scans** within that time (at most 30 min / 5 min =
-6 nonces valid at the same time, `PAIRING_NONCE_REUSE_MS`). Anyone who sees the
-code can start a pairing until it expires; the user must be told this clearly.
+code is a bearer secret. It is valid for **24 hours** (`PAIRING_WINDOW_MS`), counted
+until the reader's `IdentityExchange` arrives, and makes a contact of the **first
+identity** that uses it only (`bind_pairing_nonce`). At most 16 unused nonces are
+valid at the same time (`MAX_UNUSED_PAIRING_NONCES`; a code produced again within
+5 min reuses its nonce, `PAIRING_NONCE_REUSE_MS`). Anyone who sees an unused code
+can pair with it until it expires; the user must be told this clearly. A contact
+deleted on this device comes back only through a code issued after the deletion.
+A reader whose code is never answered loses the half-made contact after one window
+and is told the pairing failed.
 
 ### 1.5 Adding a device (new Device, to an existing Identity)
 

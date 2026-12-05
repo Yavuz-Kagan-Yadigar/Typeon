@@ -309,7 +309,7 @@
     <string name="confirm_clear_chat_history">Локальну історію цієї розмови (повідомлення та вкладення) буде видалено. Контакт залишиться у вашому списку. Ви впевнені?</string>
     <string name="action_delete_contact">Видалити контакт</string>
     <string name="confirm_delete_contact_step1">Ви впевнені, що хочете видалити цей контакт? Історію розмови також буде видалено.</string>
-    <string name="confirm_delete_contact_step2">Цю дію НЕ МОЖНА СКАСУВАТИ — щоб знову писати цій людині, знадобиться відсканувати її QR-код. Видалити все одно?</string>
+    <string name="confirm_delete_contact_step2">Цю дію НЕ МОЖНА СКАСУВАТИ — щоб знову листуватися, комусь із вас доведеться відсканувати QR-код іншого або ввести його код. Видалити все одно?</string>
     <string name="msg_chat_history_cleared">Історію розмови очищено</string>
     <string name="msg_contact_deleted">Контакт видалено</string>
     <!-- Виправлення після аудиту безпеки: видалення пристрою лише позначає його як недовірений, не видаляючи контакт
@@ -712,4 +712,6 @@
         <item>3 дні</item>
         <item>1 тиждень</item>
     </string-array>
+    <string name="msg_pairing_no_answer">Не вдалося з\'єднатися з %1$s: відповіді так і не надійшло. Попросіть новий код.</string>
+    <string name="msg_pairing_no_answer_hidden">Сполучення не вдалося: інша сторона так і не відповіла. Попросіть новий код.</string>
 </resources>

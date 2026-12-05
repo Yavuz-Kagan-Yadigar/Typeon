@@ -548,7 +548,7 @@ Kotlin does the coding (Opus audio; video H.264/HEVC — flag bit; on Linux/Wind
 | `MAX_ATTACHMENT_SIZE` | 4 GiB | lib.rs |
 | `MAX_CONTACTS` | 500 | tuning.rs |
 | `PENDING_LINK_RETRY_HORIZON_MS` / `LINK_REQUEST_WINDOW_MS` | 1 hour / 1 hour (the second is set equal to the first) | tuning.rs |
-| `PAIRING_WINDOW_MS` / `PAIRING_NONCE_REUSE_MS` | 30 min / 5 min | tuning.rs |
+| `PAIRING_WINDOW_MS` / `PAIRING_NONCE_REUSE_MS` / `MAX_UNUSED_PAIRING_NONCES` | 24 h / 5 min / 16 | tuning.rs |
 | `RATE_LIMIT_MAX_UNKNOWN_TOTAL` (unknown peers, total) | 300 / 10 s | tuning.rs |
 | `MAX_ARCHIVE_PUT_RECORDS` | 256 | server_proto.rs |
 | `MAX_FETCH_BATCH_ITEMS` / `MAX_FETCH_BATCH_BYTES` | 64 / 512 KiB | server_proto.rs |

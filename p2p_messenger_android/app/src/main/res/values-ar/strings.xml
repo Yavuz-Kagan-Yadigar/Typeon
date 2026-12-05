@@ -288,7 +288,7 @@
     <string name="confirm_clear_chat_history">سيتم حذف السجل المحلي لهذه المحادثة (الرسائل والمرفقات). ستبقى جهة الاتصال في قائمتك. هل أنت متأكد؟</string>
     <string name="action_delete_contact">حذف جهة الاتصال</string>
     <string name="confirm_delete_contact_step1">هل أنت متأكد من حذف جهة الاتصال هذه؟ سيُحذف سجل المحادثة أيضًا.</string>
-    <string name="confirm_delete_contact_step2">لا يمكن التراجع عن هذا الإجراء — ستحتاج إلى مسح رمز QR الخاص بهم مرة أخرى لمراسلتهم. هل تريد الحذف على أي حال؟</string>
+    <string name="confirm_delete_contact_step2">لا يمكن التراجع عن هذا الإجراء — لتتراسلا مجددًا، على أحدكما مسح رمز QR الخاص بالآخر أو إدخال رمزه. هل تريد الحذف على أي حال؟</string>
     <string name="msg_chat_history_cleared">تم مسح سجل المحادثة</string>
     <string name="msg_contact_deleted">تم حذف جهة الاتصال</string>
     <string name="action_revoke_device">إلغاء هذا الجهاز</string>
@@ -671,4 +671,6 @@
         <item>3 أيام</item>
         <item>أسبوع واحد</item>
     </string-array>
+    <string name="msg_pairing_no_answer">فشل الاقتران مع %1$s: لم يصل أي رد. اطلب منه رمزًا جديدًا.</string>
+    <string name="msg_pairing_no_answer_hidden">فشل اقتران: لم يرد الطرف الآخر أبدًا. اطلب منه رمزًا جديدًا.</string>
 </resources>

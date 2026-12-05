@@ -453,7 +453,7 @@ pub fn show_own_code(app: &Rc<App>) {
                         // than capturing a clone — capturing would make the
                         // button own a closure that owns the button.
                         copy.connect_clicked(move |button| {
-                            // The pairing code is a bearer secret while its nonce is valid (30 min): mark it
+                            // The pairing code is a bearer secret while its nonce is valid (24 h): mark it
                             // so clipboard managers do not record/preview it.
                             let text = gtk::gdk::ContentProvider::for_value(&manual.to_value());
                             let hint = gtk::gdk::ContentProvider::for_bytes("x-kde-passwordManagerHint", &glib::Bytes::from_static(b"secret"));

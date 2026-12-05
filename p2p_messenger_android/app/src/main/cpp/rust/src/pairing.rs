@@ -398,8 +398,8 @@ impl P2PCore {
 
     /// The nonce for a pairing code shown now. Each one is valid for
     /// `PAIRING_WINDOW_MS` and makes a contact of the first identity that
-    /// reads it (`bind_pairing_nonce`); at most
-    /// `PAIRING_WINDOW_MS / PAIRING_NONCE_REUSE_MS` unused ones are valid at a time.
+    /// reads it (`bind_pairing_nonce`); at most `MAX_UNUSED_PAIRING_NONCES`
+    /// unused ones are valid at a time.
     /// Err when the nonce is not on disk: a code whose proof can never
     /// verify must not be shown.
     pub(crate) fn issue_pairing_nonce(&self) -> Result<Vec<u8>, String> {
@@ -414,6 +414,9 @@ impl P2PCore {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
         all.push((nonce.to_vec(), now + PAIRING_WINDOW_MS, None));
+        let unused = all.iter().filter(|(_, _, owner)| owner.is_none()).count();
+        let mut drop = unused.saturating_sub(MAX_UNUSED_PAIRING_NONCES);
+        all.retain(|(_, _, owner)| !(owner.is_none() && drop > 0 && { drop -= 1; true }));
         self.save_pairing_nonces(&all)?;
         Ok(nonce.to_vec())
     }
@@ -422,14 +425,25 @@ impl P2PCore {
     /// a nonce this device issued, that is still valid and that no other
     /// identity used.
     pub(crate) fn pairing_proof_valid(&self, exchange: &IdentityExchange) -> bool {
+        self.pairing_proof_issued_at(exchange).is_some()
+    }
+
+    /// As `pairing_proof_valid`, with the time the proving code was issued
+    /// (ms): a contact deleted here comes back only through a code issued
+    /// after the deletion. A link code counts as issued at 0.
+    pub(crate) fn pairing_proof_issued_at(&self, exchange: &IdentityExchange) -> Option<u64> {
         let made_from = |nonce: &[u8]| ct_eq(&packet::pairing_nonce_proof(nonce, &exchange.device_fingerprint), &exchange.pairing_proof);
         // The link code makes a contact only of the first device to read it,
         // on a device with no contacts yet (the only kind a grant can move,
         // `adopt_device_link`). Anyone else who saw that code does not
         // become a contact of an identity in use.
-        (self.contacts.is_empty() && self.link_proof_valid(exchange))
-            || self.pairing_nonce_entries().iter()
-                .any(|(nonce, _, owner)| owner.as_deref().map_or(true, |o| o == exchange.identity_id) && made_from(nonce))
+        if self.contacts.is_empty() && self.link_proof_valid(exchange) {
+            return Some(0);
+        }
+        self.pairing_nonce_entries().iter()
+            .filter(|(nonce, _, owner)| owner.as_deref().map_or(true, |o| o == exchange.identity_id) && made_from(nonce))
+            .map(|(_, until, _)| until.saturating_sub(PAIRING_WINDOW_MS))
+            .max()
     }
 
     /// As `pairing_proof_valid`, for the link code this device shows now.
@@ -805,7 +819,7 @@ impl P2PCore {
         // A code proves nothing about the device: until its IdentityExchange binds it to the identity, the contact is
         // removed again at the end of the pairing window (`sweep_unproved_contacts`).
         if !had_contact {
-            self.meta_put(&format!("cunp:{}", identity_id), &(current_time_ms() + 2 * PAIRING_WINDOW_MS).to_string());
+            self.meta_put(&format!("cunp:{}", identity_id), &(current_time_ms() + PAIRING_WINDOW_MS).to_string());
         }
         // Goes into each IdentityExchange to this device (`pairing_proof`).
         // ponytail: the row stays after the nonce expires (the proof is then ignored), and is replaced by the next code of the same device.
@@ -1117,8 +1131,8 @@ impl P2PCore {
             }
             // A self-identity that is signed = a new sibling device. It does not enter the contact decision tree (TOFU would add us to ourselves as a contact).
             if my_id.as_deref() != Some(exchange.identity_id.as_str()) {
-                let pairing_proved = self.pairing_proof_valid(exchange);
-                let outcome = self.evaluate_sender_device(&exchange.identity_id, &fp, signed, &exchange.device_name, pairing_proved);
+                let pairing_proved_at = self.pairing_proof_issued_at(exchange);
+                let outcome = self.evaluate_sender_device(&exchange.identity_id, &fp, signed, &exchange.device_name, pairing_proved_at);
                 if outcome == DeviceCheckOutcome::UnverifiedNewDeviceAlert {
                     return Ok(());
                 }

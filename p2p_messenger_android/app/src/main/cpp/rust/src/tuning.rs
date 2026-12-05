@@ -487,9 +487,15 @@ pub(crate) const LINK_REQUEST_WINDOW_MS: u64 = PENDING_LINK_RETRY_HORIZON_MS;
 /// window, anyone who knew our fingerprint could fill the contact list at any
 /// time, with no action by the user. The UI produces the code each time its
 /// screen is shown, which opens the window again.
-/// 30 min, not 24 h — a photographed code is a bearer token for the
-/// whole window; a delayed (Tor/mailbox) exchange still fits.
-pub(crate) const PAIRING_WINDOW_MS: u64 = 30 * 60 * 1000;
+/// Counted up to the moment the reader's IdentityExchange ARRIVES here, not
+/// to when it was read: a code sent through another app and typed late at
+/// night met a phone whose Tor slept, and 30 min ran out in transit. A
+/// photographed code is a bearer token for the window, but it makes a
+/// contact of the first identity that uses it only (`bind_pairing_nonce`).
+pub(crate) const PAIRING_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+/// Unused pairing codes valid at a time; the oldest goes first. Each is a
+/// mailbox this device registers and polls on its server.
+pub(crate) const MAX_UNUSED_PAIRING_NONCES: usize = 16;
 /// A pairing code produced again inside this time carries the nonce of the
 /// one before (the UI produces the code each time its screen is shown).
 pub(crate) const PAIRING_NONCE_REUSE_MS: u64 = 5 * 60 * 1000;
