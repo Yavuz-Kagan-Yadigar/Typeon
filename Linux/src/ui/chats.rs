@@ -230,11 +230,14 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
 /// come from prefs, which live on the main thread; `apply_prefs` fills them.
 fn collect_rows(own_identity: &str) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
+    // Newest row by send time (the chat's order): a history sync gives many rows the same arrival time.
+    let previews = core::chat_list_previews();
+    let preview = |v: &serde_json::Value| serde_json::from_value::<core::ArchivedMessage>(v.clone()).ok();
 
     for contact in core::list_contacts() {
         let fingerprint = contact.active_device_fingerprint.clone().unwrap_or_default();
         let ready = !fingerprint.is_empty();
-        let newest = if ready { newest_direct(&fingerprint) } else { None };
+        let newest = if ready { newest_direct(&fingerprint, preview(&previews["contacts"][&contact.identity_id]["message"])) } else { None };
         let (subtitle, timestamp, incoming) = match newest {
             Some((text, at, incoming)) => (text, at, incoming),
             None if ready => (t("No messages yet").to_string(), 0, false),
@@ -260,7 +263,7 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
 
     for group in core::list_groups() {
         let read_key = format!("group:{}", group.group_id);
-        let newest = newest_group(&group.group_id, own_identity);
+        let newest = newest_group(&group.group_id, own_identity, preview(&previews["groups"][&group.group_id]["message"]));
         let member_count = group.member_identity_ids.len();
         let (subtitle, timestamp, incoming) = match newest {
             Some((text, at, incoming)) => (text, at, incoming),
@@ -316,10 +319,12 @@ fn apply_prefs(main: &Rc<MainUi>, rows: &mut Vec<Row>) {
 /// "when I last looked", so a peer with a fast clock must not be able to make
 /// old messages look new.
 /// The bool: the newest item was received, not sent by me.
-fn newest_direct(fingerprint: &str) -> Option<(String, u64, bool)> {
+fn newest_direct(fingerprint: &str, message: Option<core::ArchivedMessage>) -> Option<(String, u64, bool)> {
     let mut newest: Option<(String, u64, bool)> = None;
 
-    if let Some(message) = core::message_history(fingerprint, 1).into_iter().next_back() {
+    // Compared by send time: a history sync stamps every row with the same arrival time.
+    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms } else { m.timestamp });
+    if let Some(message) = message {
         let text = if message.is_deleted {
             t("Message deleted").to_string()
         } else {
@@ -339,7 +344,7 @@ fn newest_direct(fingerprint: &str) -> Option<(String, u64, bool)> {
         .into_iter()
         .max_by_key(|a| a.created_at)
     {
-        let later = newest.as_ref().map(|(_, at, _)| attachment.created_at > *at).unwrap_or(true);
+        let later = message_sent.map(|at| attachment.created_at > at).unwrap_or(true);
         if later {
             let label = util::attachment_label(&attachment.mime_type, &attachment.file_name, attachment.sticker);
             let sent = attachment.direction == "sent";
@@ -355,10 +360,12 @@ fn newest_direct(fingerprint: &str) -> Option<(String, u64, bool)> {
     newest
 }
 
-fn newest_group(group_id: &str, own_identity: &str) -> Option<(String, u64, bool)> {
+fn newest_group(group_id: &str, own_identity: &str, message: Option<core::ArchivedMessage>) -> Option<(String, u64, bool)> {
     let mut newest: Option<(String, u64, bool)> = None;
 
-    if let Some(message) = core::group_message_history(group_id, 1).into_iter().next_back() {
+    // Compared by send time: a history sync stamps every row with the same arrival time.
+    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms } else { m.timestamp });
+    if let Some(message) = message {
         let text = if message.is_deleted {
             t("Message deleted").to_string()
         } else {
@@ -373,7 +380,7 @@ fn newest_group(group_id: &str, own_identity: &str) -> Option<(String, u64, bool
         .into_iter()
         .max_by_key(|a| a.created_at)
     {
-        let later = newest.as_ref().map(|(_, at, _)| attachment.created_at > *at).unwrap_or(true);
+        let later = message_sent.map(|at| attachment.created_at > at).unwrap_or(true);
         if later {
             newest = Some((
                 util::attachment_label(&attachment.mime_type, &attachment.file_name, attachment.sticker),

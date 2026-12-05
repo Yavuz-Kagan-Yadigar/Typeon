@@ -869,8 +869,9 @@ class P2PService : Service() {
             }
             com.p2p.messenger.util.SkippedKeyManager.ensureLoaded(applicationContext)
             com.p2p.messenger.util.MessageHistoryManager.ensureHistoryKeyLoaded(applicationContext)
-            // The archive root key is never generated here (see ArchiveKeyManager).
-            com.p2p.messenger.util.ArchiveKeyManager.loadIfPresent(applicationContext)
+            // Generated here only on a root device whose history is already on (see ArchiveKeyManager).
+            if (!com.p2p.messenger.util.ArchiveKeyManager.loadIfPresent(applicationContext))
+                com.p2p.messenger.util.ArchiveKeyManager.ensureIfHistoryOn(applicationContext)
             startNet()
             P2PLib.setHistoryStorageLimitBytes(getHistoryStorageLimitBytes(applicationContext))
         } catch (t: Throwable) {

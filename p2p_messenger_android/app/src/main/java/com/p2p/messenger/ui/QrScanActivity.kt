@@ -252,7 +252,9 @@ class QrScanActivity : AppCompatActivity() {
         Thread {
             val result = try {
                 when {
-                    addServerMode -> P2PLib.addServer(text.trim())
+                    addServerMode -> P2PLib.addServer(text.trim()).also {
+                        if (!it.startsWith("Error:")) com.p2p.messenger.util.ArchiveKeyManager.ensureIfHistoryOn(applicationContext)
+                    }
                     linkApproveMode -> P2PLib.approveDeviceLink(cborBytes)
                     else -> P2PLib.processQrPacket(cborBytes)
                 }

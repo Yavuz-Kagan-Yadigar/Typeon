@@ -573,10 +573,12 @@ class ChatsFragment : Fragment() {
         val att = a?.let {
             LastMessagePreview(attachmentPreviewLabel(it.optString("mime_type", ""), it.optString("file_name", ""), it.optBoolean("sticker")), it.optLong("created_at", 0L))
         }
+        // By send time: a history sync stamps every row with the same arrival time.
+        val msgSent = m?.optLong("sent_at_ms", 0L)?.takeIf { it > 0 } ?: msg?.timestamp ?: 0L
         return when {
             msg == null -> att
             att == null -> msg
-            att.timestamp > msg.timestamp -> att
+            att.timestamp > msgSent -> att
             else -> msg
         }
     }

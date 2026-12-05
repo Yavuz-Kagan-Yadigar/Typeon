@@ -171,6 +171,7 @@ internal fun SettingsFragment.addServer(code: String) {
         } catch (e: Exception) {
             "Error: ${e.message}"
         }
+        if (!result.startsWith("Error:")) ArchiveKeyManager.ensureIfHistoryOn(ctx)
         withContext(Dispatchers.Main) {
             if (result.startsWith("Error:")) {
                 Toast.makeText(ctx, com.p2p.messenger.util.coreErrorText(ctx, result), Toast.LENGTH_LONG).show()

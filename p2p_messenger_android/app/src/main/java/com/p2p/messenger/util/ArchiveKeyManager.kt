@@ -81,6 +81,15 @@ object ArchiveKeyManager {
      * device of this identity". If this is called on a device that already got a key from a sibling, the Rust side does not overwrite the existing one, but
      * the copy on disk can diverge. So the caller must call this only when the user turns history on, and only then.
      */
+    /** The first server turns history on in the core (`add_server`), with no toggle tap: the key must exist then too, or nothing is
+     *  ever uploaded. Called after a server is added and at start (installs that already have history on and no key). A linked
+     *  device makes none (see `ensureCreated`). */
+    fun ensureIfHistoryOn(context: Context) {
+        if (try { P2PLib.isSecondaryDevice() } catch (e: Exception) { true }) return
+        val on = try { org.json.JSONArray(P2PLib.listServers()).let { a -> (0 until a.length()).any { a.getJSONObject(it).optBoolean("store_history") } } } catch (e: Exception) { false }
+        if (on) ensureCreated(context)
+    }
+
     @Synchronized
     fun ensureCreated(context: Context): Boolean {
         val file = keyFile(context)

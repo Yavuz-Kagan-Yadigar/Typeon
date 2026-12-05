@@ -274,6 +274,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 "Error: ${e.message}"
             }
+            if (!result.startsWith("Error:")) com.p2p.messenger.util.ArchiveKeyManager.ensureIfHistoryOn(applicationContext)
             withContext(Dispatchers.Main) {
                 if (result.startsWith("Error:")) {
                     Toast.makeText(this@MainActivity, com.p2p.messenger.util.coreErrorText(this@MainActivity, result), Toast.LENGTH_LONG).show()

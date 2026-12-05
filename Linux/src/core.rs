@@ -446,6 +446,11 @@ pub fn send_seen_receipt(target: &str, message_id: &str, group_local_id: Option<
     api::send_seen_receipt(target, message_id, group_local_id);
 }
 
+/// `{"contacts": {identity_id: {"message", ...}}, "groups": {group_id: {...}}}`, newest by send time.
+pub fn chat_list_previews() -> serde_json::Value {
+    serde_json::from_str(&api::chat_list_previews()).unwrap_or_default()
+}
+
 pub fn message_history(fingerprint: &str, limit: u32) -> Vec<ArchivedMessage> {
     parse_list(api::get_message_history(fingerprint, limit))
 }
