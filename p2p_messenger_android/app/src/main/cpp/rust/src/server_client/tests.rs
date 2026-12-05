@@ -322,6 +322,11 @@ fn inbound_servers_are_stored_per_device_and_deposits_go_only_there() {
     assert_eq!(core.peer_inbound_servers("dev2"), Some(vec![s2.to_string()]), "clearnet addresses are dropped");
     assert_eq!(core.deposit_targets("dev1", false), vec![s1.to_string()], "our own server is not used for dev1");
     assert_eq!(core.server_address(&s1.to_string()), Some(onion_addr(&s1)));
+    // Another contact names a wrong onion for s1: both addresses are dialed, the shared one first.
+    let wrong = format!("/dns/aqkn5hbkyhrfhlov4f4kw6qdxhiq5cialeyas7ggtowwnvebvh65mgyd.onion/tcp/4001/p2p/{}", s1);
+    core.store_peer_inbound_servers("dev4", 1, &[wrong.clone()]);
+    core.store_peer_inbound_servers("dev5", 1, &[onion_addr(&s1)]);
+    assert_eq!(core.server_address(&s1.to_string()), Some(format!("{},{}", onion_addr(&s1), wrong)));
     // A device that never listed any: our own routing servers. A first contact never uses a list.
     assert_eq!(core.deposit_targets("dev3", false), vec![own.to_string()]);
     assert_eq!(core.deposit_targets("dev1", true), vec![own.to_string()]);

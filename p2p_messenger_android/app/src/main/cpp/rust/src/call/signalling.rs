@@ -814,10 +814,10 @@ impl P2PCore {
             _ => {}
         }
         let Some(control) = &self.stream_control else { return };
-        // Test knob, debug builds only: a `call_force_relay` file in
-        // the app files dir sends all media through the server even when a
+        // Test knob, debug APK (`debug-hooks`) or debug build only: a `call_force_relay`
+        // file in the app files dir sends all media through the server even when a
         // direct link exists.
-        let force_relay = cfg!(debug_assertions)
+        let force_relay = (cfg!(debug_assertions) || cfg!(feature = "debug-hooks"))
             && self
             .app_files_dir
             .as_ref()

@@ -193,6 +193,8 @@ pub(crate) fn server_scope(server_id: &str) -> Option<Vec<u8>> {
 
 /// Servers kept from one device's `InboundServers`, and file locations kept from one offer.
 pub(crate) const MAX_INBOUND_SERVERS: usize = 8;
+/// Most addresses one dial to a server we do not use tries.
+pub(crate) const MAX_SERVER_DIAL_ADDRS: usize = 8;
 
 /// A server address as it travels between devices: onion multiaddrs of one server, comma separated, each ending in
 /// the same `/p2p/<PeerId>`. Returns the cleaned form, or `None`.
@@ -1135,21 +1137,44 @@ impl P2PCore {
         Some(list.iter().filter_map(|a| server_address_id(a)).collect())
     }
 
-    /// The address of a server: one of ours, one a device listed, or one a file offer named.
+    /// The address of a server: ours when we use it; else every distinct onion address devices listed or file offers
+    /// named for that server id, most often named first, at most `MAX_SERVER_DIAL_ADDRS`. One device's list cannot
+    /// replace another's: the dial tries them all and Noise accepts only the server's own `PeerId`.
     pub(crate) fn server_address(&self, server_id: &str) -> Option<String> {
         if let Some(rec) = self.servers.iter().find(|s| s.server_id == server_id) {
             return Some(rec.address.clone());
         }
         let conn = self.db.as_ref()?;
-        if let Ok(a) = conn.query_row("SELECT address FROM file_server_locations WHERE server_id = ?1 LIMIT 1", params![server_id], |r| r.get::<_, String>(0)) {
-            return Some(a);
+        let mut named: Vec<String> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT DISTINCT address FROM file_server_locations WHERE server_id = ?1") {
+            if let Ok(rows) = stmt.query_map(params![server_id], |r| r.get::<_, String>(0)) {
+                named.extend(rows.flatten());
+            }
         }
-        let mut stmt = conn.prepare("SELECT servers FROM peer_inbound_servers").ok()?;
-        let lists: Vec<String> = stmt.query_map([], |r| r.get(0)).ok()?.flatten().collect();
-        lists.iter()
-            .filter_map(|json| serde_json::from_str::<Vec<String>>(json).ok())
-            .flatten()
-            .find(|a| server_address_id(a).as_deref() == Some(server_id))
+        if let Ok(mut stmt) = conn.prepare("SELECT servers FROM peer_inbound_servers") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for json in rows.flatten() {
+                    let list: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+                    // One entry per device for this id.
+                    if let Some(a) = list.into_iter().find(|a| server_address_id(a).as_deref() == Some(server_id)) {
+                        named.push(a);
+                    }
+                }
+            }
+        }
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for addr in named.iter().flat_map(|a| server_proto::public_server_addrs(a.split(','))) {
+            if server_address_id(&addr).as_deref() != Some(server_id) {
+                continue;
+            }
+            match counts.iter_mut().find(|(a, _)| *a == addr) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((addr, 1)),
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        let addrs: Vec<String> = counts.into_iter().take(MAX_SERVER_DIAL_ADDRS).map(|(a, _)| a).collect();
+        (!addrs.is_empty()).then(|| addrs.join(","))
     }
 
     pub(crate) fn list_servers_json(&self) -> String {
