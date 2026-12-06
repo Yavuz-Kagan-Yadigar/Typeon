@@ -533,6 +533,8 @@ impl P2PCore {
         migrate("CREATE TABLE IF NOT EXISTS scheduled_keys (capsule_id TEXT PRIMARY KEY, peer_fp TEXT NOT NULL, message_id TEXT NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL)")?;
         migrate("CREATE TABLE IF NOT EXISTS scheduled_loc (capsule_id TEXT NOT NULL, server_id TEXT NOT NULL, mailbox TEXT NOT NULL, seq INTEGER NOT NULL, cancel_enc BLOB NOT NULL, nonce BLOB NOT NULL, PRIMARY KEY (capsule_id, server_id))")?;
         migrate("CREATE TABLE IF NOT EXISTS scheduled_out (capsule_id TEXT PRIMARY KEY, bubble_id TEXT NOT NULL, group_id TEXT, chat_fp TEXT NOT NULL, target_fp TEXT NOT NULL, copy_id TEXT NOT NULL, envelope BLOB NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL, deposited INTEGER NOT NULL DEFAULT 0)")?;
+        // An edited capsule's old copies: kept (and not deposited again) until the new ones are on a server.
+        migrate("ALTER TABLE scheduled_out ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")?;
         // Disappearing attachments, as `messages`. `expire_secs = 0`: my own sent file, hidden, its `.enc` kept until `expire_at_ms` so a
         // receiver still offline can download it (see `Core::expire_due`).
         migrate("ALTER TABLE files ADD COLUMN expire_secs INTEGER")?;

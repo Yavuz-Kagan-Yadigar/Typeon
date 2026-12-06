@@ -265,7 +265,7 @@ impl P2PCore {
             Some(conn) => {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![now.saturating_sub(SCHEDULED_KEEP_MS) as i64]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
-                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0") else { return };
+                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0") else { return };
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                     .map(|rows| rows.flatten().collect())
                     .unwrap_or_default()
@@ -300,6 +300,26 @@ impl P2PCore {
                 "INSERT OR REPLACE INTO scheduled_loc (capsule_id, server_id, mailbox, seq, cancel_enc, nonce) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![capsule_id, server_id, mailbox, seq as i64, enc, nonce.to_vec()],
             );
+        }
+        let bubble: Option<String> = conn.query_row("SELECT bubble_id FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id], |r| r.get(0)).ok();
+        if let Some(bubble_id) = bubble {
+            self.withdraw_superseded(&bubble_id);
+        }
+    }
+
+    /// An edit's old copies, withdrawn per target device once that device's new copy is on a server: until then the old
+    /// text still goes out at the due time, even if this device is off by then.
+    pub(crate) fn withdraw_superseded(&mut self, bubble_id: &str) {
+        let old: Vec<(String, String)> = self.db.as_ref().and_then(|c| {
+            let mut st = c.prepare(
+                "SELECT capsule_id, target_fp FROM scheduled_out o WHERE bubble_id = ?1 AND superseded = 1 AND NOT EXISTS
+                 (SELECT 1 FROM scheduled_out n WHERE n.bubble_id = o.bubble_id AND n.target_fp = o.target_fp AND n.superseded = 0 AND n.deposited = 0)",
+            ).ok()?;
+            let rows = st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+            Some(rows.flatten().collect())
+        }).unwrap_or_default();
+        if !old.is_empty() {
+            self.withdraw_capsules(&old);
         }
     }
 
@@ -375,7 +395,7 @@ impl P2PCore {
         let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
         let rows: Vec<(String, Option<String>, String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
             let conn = self.db.as_ref().ok_or("No database")?;
-            let mut st = conn.prepare("SELECT capsule_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE bubble_id = ?1")
+            let mut st = conn.prepare("SELECT capsule_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE bubble_id = ?1 AND superseded = 0")
                 .map_err(|e| e.to_string())?;
             let rows = st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
                 .map_err(|e| e.to_string())?;
@@ -399,9 +419,20 @@ impl P2PCore {
             old.push((capsule_id, target_fp));
         }
         let deliver_at = deliver_at.max(0) as u64;
-        // The new capsules go in before the old ones go out: a failure here leaves the old text scheduled.
-        self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at)?;
-        self.withdraw_capsules(&old);
+        // The old copies go out only once the new ones are on a server (`withdraw_superseded`): a failure here, or a
+        // server that is busy now, leaves the old text scheduled.
+        // Marked first, so the deposit retry inside `finish_schedule` skips an old copy not on a server yet.
+        let mark = |core: &Self, v: i64| if let Some(conn) = &core.db {
+            for (capsule_id, _) in &old {
+                let _ = conn.execute("UPDATE scheduled_out SET superseded = ?1 WHERE capsule_id = ?2", params![v, capsule_id]);
+            }
+        };
+        mark(self, 1);
+        if let Err(e) = self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at) {
+            mark(self, 0);
+            return Err(e);
+        }
+        self.withdraw_superseded(bubble_id);
         if let Some((blob, nonce)) = self.history_key.and_then(|k| seal_with(&k, new_text.as_bytes())) {
             if let Some(conn) = &self.db {
                 let _ = conn.execute(

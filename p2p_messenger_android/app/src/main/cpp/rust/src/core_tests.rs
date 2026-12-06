@@ -2646,4 +2646,32 @@ mod scheduled_tests {
         assert!(!core.message_exists_with_id("conv2") && !core.message_exists_with_id("conv3"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// An edit's old copy stays until the new copy for the same device is on a server.
+    #[test]
+    fn an_edited_capsule_keeps_its_old_copy_until_the_new_one_is_deposited() {
+        let dir = std::env::temp_dir().join(format!("typeon-capsule-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = P2PCore::new();
+        core.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        core.skipped_key_encryption_key = Some([3u8; 32]);
+        let row = |core: &P2PCore, capsule: &str, deposited: i64, superseded: i64| {
+            core.db.as_ref().unwrap().execute(
+                "INSERT INTO scheduled_out (capsule_id, bubble_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at, deposited, superseded)
+                 VALUES (?1, 'b1', 'xa', 'xa', 'b1', x'00', x'00', x'00', 1, ?2, ?3)",
+                params![capsule, deposited, superseded],
+            ).unwrap();
+        };
+        let has = |core: &P2PCore, capsule: &str| core.db.as_ref().unwrap()
+            .query_row("SELECT 1 FROM scheduled_out WHERE capsule_id = ?1", params![capsule], |_| Ok(())).is_ok();
+        row(&core, "old", 1, 1);
+        row(&core, "new", 0, 0);
+        core.withdraw_superseded("b1");
+        assert!(has(&core, "old"), "new copy not on a server yet");
+        core.db.as_ref().unwrap().execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = 'new'", []).unwrap();
+        core.withdraw_superseded("b1");
+        assert!(!has(&core, "old") && has(&core, "new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
