@@ -1139,7 +1139,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 R.string.lbl_received_sent_at, formatAbsoluteTime(item.timestamp), formatAbsoluteTime(sentAt)
             )
         } else {
-            holder.itemView.context.getString(R.string.lbl_sent_at, formatAbsoluteTime(item.timestamp))
+            // My scheduled message, once out: its due time (`sentAtMs`), not when it was written.
+            val mine = if (item.isMine) sentAt?.takeIf { it > 0 } else null
+            holder.itemView.context.getString(R.string.lbl_sent_at, formatAbsoluteTime(mine ?: item.timestamp))
         }
         // Only the last bubble of a grouped run shows a timestamp.
         holder.timestamp.visibility = if (groupedWithNext) View.GONE else View.VISIBLE

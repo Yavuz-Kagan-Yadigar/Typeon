@@ -530,7 +530,7 @@ impl P2PCore {
                 params![bubble_id],
             ).unwrap_or(0);
             let file = c.execute(
-                "UPDATE files SET send_status = 'delivered' WHERE file_id = ?1 AND direction = 'sent' AND COALESCE(send_status, '') != 'delivered'",
+                "UPDATE files SET send_status = 'delivered', created_at = COALESCE(NULLIF(sent_at_ms, 0), created_at) WHERE file_id = ?1 AND direction = 'sent' AND COALESCE(send_status, '') != 'delivered'",
                 params![bubble_id],
             ).unwrap_or(0);
             text + file > 0
