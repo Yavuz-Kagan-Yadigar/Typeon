@@ -317,23 +317,16 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_retryPendingMessageNow(mut 
     result.unwrap_or(false) as jboolean
 }
 
-/// Schedules a text for `deliver_at_ms` (see scheduled.rs): 1:1 when `group_id` is empty, else a group message.
-/// Returns `{"message_id":"...","status":"scheduled"}` or `"Error: ..."`.
+/// Sets the time every message sent in this chat is scheduled for (see scheduled.rs); 0 clears it. 1:1 when
+/// `group_id` is empty. Returns "" or `"Error: ..."`.
 #[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_scheduleMessage<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>, text: JString<'local>, deliver_at_ms: jlong) -> jstring {
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_armSchedule<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>, at_ms: jlong) -> jstring {
     let peer: String = jstr(&mut env, &peer_device_fingerprint).unwrap_or_default();
     let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
-    let text: String = jstr(&mut env, &text).unwrap_or_default();
-    let at = deliver_at_ms.max(0) as u64;
-    let result = catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        if gid.is_empty() { core.schedule_message(peer, text, at) } else { core.schedule_group_message(gid, text, at) }
-    });
-    match result {
-        Ok(Ok(message_id)) => safe_new_jstring(&mut env, serde_json::json!({"message_id": message_id, "status": "scheduled"}).to_string()),
-        Ok(Err(e)) => { error!("schedule_message failed: {}", e); safe_new_jstring(&mut env, format!("Error: {}", e)) }
-        Err(e) => safe_new_jstring(&mut env, format!("Error: panic: {}", e)),
+    let at = at_ms.max(0) as u64;
+    match crate::api::arm_schedule(&peer, &gid, at) {
+        Ok(()) => safe_new_jstring(&mut env, String::new()),
+        Err(e) => safe_new_jstring(&mut env, format!("Error: {}", e)),
     }
 }
 

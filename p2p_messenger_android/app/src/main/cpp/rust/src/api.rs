@@ -587,15 +587,14 @@ pub fn send_message(
     }))
 }
 
-/// Schedules a text for `deliver_at_ms` (see scheduled.rs): 1:1 when `group_id` is empty. Same JSON as `send_message`, status "scheduled".
-pub fn schedule_message(peer_device_fingerprint: &str, group_id: &str, text: &str, deliver_at_ms: u64) -> String {
-    let (peer, gid, text) = (peer_device_fingerprint.to_string(), group_id.to_string(), text.to_string());
-    send_result(catch_panic(move || {
+/// Sets the time every message sent in this chat is scheduled for (see scheduled.rs); 0 clears it. 1:1 when
+/// `group_id` is empty. `Ok(())` or the reason the time is refused.
+pub fn arm_schedule(peer_device_fingerprint: &str, group_id: &str, at_ms: u64) -> Result<(), String> {
+    let (peer, gid) = (peer_device_fingerprint.to_string(), group_id.to_string());
+    catch_panic(move || {
         let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        let id = if gid.is_empty() { core.schedule_message(peer, text, deliver_at_ms) } else { core.schedule_group_message(gid, text, deliver_at_ms) };
-        id.map(|id| (id, "scheduled".to_string()))
-    }))
+        core_lock().arm_schedule(&peer, &gid, at_ms)
+    }).unwrap_or_else(|e| Err(format!("panic: {}", e)))
 }
 
 /// Cancels a scheduled message not due yet.

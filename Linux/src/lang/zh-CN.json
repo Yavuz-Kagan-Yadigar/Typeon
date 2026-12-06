@@ -656,14 +656,13 @@
   "Turn off disappearing": "关闭阅后即焚",
   "File": "文件",
   "Schedule message": "定时发送",
-  "Type the message first, then pick the time.": "请先输入消息，再选择时间。",
   "Schedule": "定时",
   "Pick a time at least a minute from now.": "请选择至少一分钟后的时间。",
   "Pick a time within 30 days.": "请选择 30 天内的时间。",
-  "Message scheduled": "已设置定时发送",
   "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "该联系人未使用服务器，消息无法在那里等待。定时消息需要收件人使用服务器。",
   "Could not schedule: {}": "无法定时发送：{}",
   "Scheduled: {}": "定时：{}",
-  "Cancel scheduled message": "取消定时消息",
-  "Too late to cancel: the message is already due.": "已来不及取消：消息已到发送时间。"
+  "Too late to cancel: the message is already due.": "已来不及取消：消息已到发送时间。",
+  "Turn off scheduling": "关闭定时发送",
+  "Everything you send in this chat now goes out at {}.": "现在在此聊天中发送的所有内容都将在 {} 发出。"
 }

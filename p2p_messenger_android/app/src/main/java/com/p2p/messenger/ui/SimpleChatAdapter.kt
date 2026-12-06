@@ -673,7 +673,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (i < items.size) notifyItemChanged(i)
     }
 
-    fun addMessage(item: Item) {
+    /** The time picked with "+" > Schedule (core `arm_schedule`): my rows added while it is set are scheduled for it. */
+    var armedAt: Long? = null
+
+    fun addMessage(added: Item) {
+        val at = armedAt
+        val item = if (at != null && added.isMine && added.status != Status.ERROR) added.copy(status = Status.SCHEDULED, sentAtMs = at) else added
         // One message can arrive several times over different paths (direct, server, sibling device).
         // The add is idempotent by `messageId`: if a row with that id exists, no new bubble
         // is added. Rows with random UUIDs (failed or optimistic rows) are already unique.

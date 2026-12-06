@@ -261,6 +261,8 @@ internal fun ChatActivity.attachmentItemFromJson(obj: JSONObject, skipPreview: S
         // My file's offer status (`send_status`), so an ERROR mark survives a reload.
         status = if (obj.isNull("send_status")) SimpleChatAdapter.Status.SENT else parseStatus(obj.optString("send_status")),
         timestamp = obj.optLong("created_at", System.currentTimeMillis()),
+        // A scheduled file shows its due time.
+        sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 && obj.optString("send_status") == "scheduled" },
         attachment = SimpleChatAdapter.AttachmentInfo(
             fileId = obj.optString("file_id"),
             fileName = obj.optString("file_name"),

@@ -141,33 +141,27 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
 }
 
 impl ChatView {
-    /// The "+" menu: one round icon and a label per action.
+    /// The "+" menu: one row per action, icon on the left and label on the right.
     pub(super) fn compose_menu(self: &Rc<Self>, anchor: &gtk::Button) {
-        let row = gtk::Box::builder().spacing(4).margin_top(8).margin_bottom(4).margin_start(4).margin_end(4).build();
-        let popover = gtk::Popover::builder().child(&row).build();
+        let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).build();
+        let popover = gtk::Popover::builder().child(&list).build();
         popover.set_parent(anchor);
         popover.connect_closed(|popover| {
             let popover = popover.clone();
             glib::idle_add_local_once(move || popover.unparent());
         });
         let disappear_label = if self.disappear_mode.get() > 0 { t("Turn off disappearing") } else { t("Disappearing messages") };
-        let items: [(&str, &str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>); 3] = [
-            ("mail-attachment-symbolic", t("File"), "compose-file", Box::new(|view, _| view.pick_attachment())),
-            ("alarm-symbolic", disappear_label, "compose-disappear", Box::new(|view, anchor| view.toggle_disappear(anchor))),
-            ("appointment-new-symbolic", t("Schedule message"), "compose-schedule", Box::new(|view, anchor| view.schedule_picker(anchor))),
+        let schedule_label = if self.schedule_armed.get() > 0 { t("Turn off scheduling") } else { t("Schedule message") };
+        let items: [(&str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>); 3] = [
+            ("mail-attachment-symbolic", t("File"), Box::new(|view, _| view.pick_attachment())),
+            ("alarm-symbolic", disappear_label, Box::new(|view, anchor| view.toggle_disappear(anchor))),
+            ("appointment-new-symbolic", schedule_label, Box::new(|view, anchor| view.toggle_schedule(anchor))),
         ];
-        for (icon, label, class, action) in items {
-            let image = gtk::Image::from_icon_name(icon);
-            image.set_pixel_size(22);
-            image.add_css_class("compose-icon");
-            image.add_css_class(class);
-            image.set_halign(gtk::Align::Center);
-            let text = gtk::Label::builder().label(label).wrap(true).justify(gtk::Justification::Center).max_width_chars(10).build();
-            text.add_css_class("caption");
-            let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
-            content.append(&image);
-            content.append(&text);
-            let button = gtk::Button::builder().child(&content).width_request(92).build();
+        for (icon, label, action) in items {
+            let content = gtk::Box::builder().spacing(14).build();
+            content.append(&gtk::Image::from_icon_name(icon));
+            content.append(&gtk::Label::builder().label(label).xalign(0.0).build());
+            let button = gtk::Button::builder().child(&content).build();
             button.add_css_class("flat");
             let (view, popover, anchor) = (Rc::downgrade(self), popover.downgrade(), anchor.clone());
             button.connect_clicked(move |_| {
@@ -178,18 +172,19 @@ impl ChatView {
                     action(&view, &anchor);
                 }
             });
-            row.append(&button);
+            list.append(&button);
         }
         popover.popup();
     }
 
-    /// Scheduled message (core scheduled.rs): the typed text waits at the recipient's server and arrives at the picked
-    /// time, even when no device of mine is on then. Picks a day and a time from one minute to 30 days ahead.
-    pub(super) fn schedule_picker(self: &Rc<Self>, anchor: &gtk::Button) {
-        let buffer = self.composer.buffer();
-        let (start, end) = buffer.bounds();
-        if buffer.text(&start, &end, false).trim().is_empty() {
-            self.app().toast(t("Type the message first, then pick the time."));
+    /// "+" > Schedule (core scheduled.rs): with a time set, turns it off; else picks a day and a time from one minute
+    /// to 30 days ahead, and from then on everything sent here (text, files, stickers, voice) waits for it at the
+    /// recipient's server, even when no device of mine is on then. `anchor` is the "+" button: it shows a clock meanwhile.
+    pub(super) fn toggle_schedule(self: &Rc<Self>, anchor: &gtk::Button) {
+        if self.schedule_armed.get() > 0 {
+            self.set_schedule(anchor, 0);
+            let (peer, group) = self.chat_keys();
+            app::run_in_background(move || core::arm_schedule(&peer, &group, 0), |_| {});
             return;
         }
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8)
@@ -231,7 +226,7 @@ impl ChatView {
             glib::idle_add_local_once(move || popover.unparent());
         });
         {
-            let (view, popover) = (Rc::downgrade(self), popover.downgrade());
+            let (view, popover, anchor) = (Rc::downgrade(self), popover.downgrade(), anchor.clone());
             go.connect_clicked(move |_| {
                 let Some(view) = view.upgrade() else { return };
                 let day = calendar.date();
@@ -250,67 +245,31 @@ impl ChatView {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
                 }
-                view.schedule_typed(at);
+                let (peer, group) = view.chat_keys();
+                let anchor = anchor.clone();
+                app::run_in_background(move || core::arm_schedule(&peer, &group, at), move |result| match result {
+                    Ok(()) => {
+                        view.set_schedule(&anchor, at);
+                        view.app().toast(&tf!("Everything you send in this chat now goes out at {}.", util::format_bubble_time(at)));
+                    }
+                    Err(error) if error.contains("no server") => view.app().toast(t("This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.")),
+                    Err(error) => view.app().toast(&tf!("Could not schedule: {}", error)),
+                });
             });
         }
         popover.popup();
     }
 
-    /// Hands the typed text to the core for `at`, then shows its bubble with the due time.
-    fn schedule_typed(self: &Rc<Self>, at: u64) {
-        let buffer = self.composer.buffer();
-        let (start, end) = buffer.bounds();
-        let text = buffer.text(&start, &end, false).trim().to_string();
-        if text.is_empty() {
-            return;
+    /// Shows the picked send time (`at`, 0 = none) on the "+" button.
+    fn set_schedule(&self, plus: &gtk::Button, at: u64) {
+        self.schedule_armed.set(at);
+        if at > 0 {
+            plus.set_icon_name("appointment-new-symbolic");
+            plus.set_tooltip_text(Some(&tf!("Scheduled: {}", util::format_bubble_time(at))));
+        } else {
+            plus.set_icon_name("list-add-symbolic");
+            plus.set_tooltip_text(Some(t("More options")));
         }
-        buffer.set_text("");
-        self.set_typing(false);
-        let (peer, group) = self.chat_keys();
-        let own_identity = self.app().own_identity_id.borrow().clone();
-        let view = self.clone();
-        let sent = text.clone();
-        serial_in_background(
-            move || core::schedule_message(&peer, &group, &sent, at),
-            move |result| match result {
-                Ok(id) => {
-                    view.insert_entry(
-                        Entry {
-                            id,
-                            mine: true,
-                            sender_identity: own_identity,
-                            text,
-                            order_key: at,
-                            status: Some("scheduled".to_string()),
-                            reply_preview: None,
-                            reply_sender: None,
-                            reply_id: None,
-                            deleted: false,
-                            edited: false,
-                            attachment: None,
-                            seen_by: Vec::new(),
-                            reactions: String::new(),
-                            expire: None,
-                            relayed_by: None,
-                        },
-                        true,
-                    );
-                    view.app().toast(t("Message scheduled"));
-                }
-                Err(error) => {
-                    let message = if error.contains("no server") {
-                        t("This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.").to_string()
-                    } else {
-                        tf!("Could not schedule: {}", error)
-                    };
-                    view.app().toast(&message);
-                    let buffer = view.composer.buffer();
-                    if buffer.char_count() == 0 {
-                        buffer.set_text(&text);
-                    }
-                }
-            },
-        );
     }
 
     pub(super) fn send(self: &Rc<Self>) {
@@ -335,6 +294,7 @@ impl ChatView {
 
         let own_identity = self.app().own_identity_id.borrow().clone();
         let now = util::now_ms();
+        let armed = self.schedule_armed.get();
         // The chat's disappearing mode (see `disappear.rs`); the core stamps the message with it too.
         // Explicit, even 0: the core then sends exactly what this bubble shows.
         let mode = self.disappear_mode.get();
@@ -356,7 +316,8 @@ impl ChatView {
             mine: true,
             sender_identity: own_identity,
             text: restore.clone(),
-            order_key: now,
+            // A scheduled one sits at its due time.
+            order_key: if armed > 0 && status == "scheduled" { armed } else { now },
             status: Some(status),
             reply_preview: reply_preview.clone(),
             reply_sender: reply_sender.clone(),

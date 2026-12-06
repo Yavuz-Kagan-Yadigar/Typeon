@@ -5,7 +5,6 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -14,20 +13,15 @@ import com.google.android.material.color.MaterialColors
 import com.p2p.messenger.R
 
 /**
- * The input bar's "+" menu: a card above the bar with one round icon and a label per action (file, camera, disappearing
- * messages, scheduled message). Shared by the 1:1 and group chat screens.
+ * The input bar's "+" menu: a card above the bar with one row per action (file, camera, disappearing messages,
+ * scheduled message), icon on the left and label on the right, in the text colour. Shared by the 1:1 and group chat
+ * screens.
  */
 object ComposeMenu {
 
-    class Item(val icon: Int, val label: String, val color: Int, val action: () -> Unit)
+    class Item(val icon: Int, val label: String, val action: () -> Unit)
 
-    /** Fixed circle colours, so each action is found by colour as well as by icon. */
-    const val COLOR_FILE = 0xFF7F66FF.toInt()
-    const val COLOR_CAMERA = 0xFFFF2E74.toInt()
-    const val COLOR_DISAPPEAR = 0xFF02A698.toInt()
-    const val COLOR_SCHEDULE = 0xFFFFA21F.toInt()
-
-    /** `anchor`: the whole input bar; the card opens above it, as wide as it. An open keyboard is closed first and the card
+    /** `anchor`: the whole input bar; the card opens above it, at its left edge. An open keyboard is closed first and the card
      *  opens once the bar has moved down: placed before, it would hang mid-screen. */
     fun show(anchor: View, items: List<Item>) {
         val ime = androidx.core.view.ViewCompat.getRootWindowInsets(anchor)
@@ -60,54 +54,47 @@ object ComposeMenu {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val onSurface = MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOnSurface)
-        val columns = 4
-        val width = anchor.width.coerceAtMost(dp(420))
-        val cell = (width - dp(16)) / columns
-        val grid = GridLayout(context).apply {
-            columnCount = columns
-            setPadding(dp(8), dp(16), dp(8), dp(8))
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
         }
-        val popup = PopupWindow(grid, width, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        val popup = PopupWindow(list, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(GradientDrawable().apply {
-                cornerRadius = 24 * density
+                cornerRadius = 20 * density
                 setColor(MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorSurfaceContainerHigh))
             })
             elevation = 8 * density
             animationStyle = R.style.QuickReactAnim
         }
+        val ripple = android.util.TypedValue().also { context.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true) }.resourceId
         for (item in items) {
-            grid.addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, 0, 0, dp(10))
+            list.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumWidth = dp(220)
+                setPadding(dp(20), dp(12), dp(28), dp(12))
+                setBackgroundResource(ripple)
                 addView(ImageView(context).apply {
                     setImageResource(item.icon)
-                    imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
-                    setPadding(dp(14), dp(14), dp(14), dp(14))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(item.color)
-                    }
-                    contentDescription = item.label
-                }, LinearLayout.LayoutParams(dp(54), dp(54)))
+                    imageTintList = ColorStateList.valueOf(onSurface)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LinearLayout.LayoutParams(dp(24), dp(24)))
                 addView(TextView(context).apply {
                     text = item.label
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    maxLines = 2
+                    textSize = 16f
                     setTextColor(onSurface)
-                    setPadding(dp(2), dp(6), dp(2), 0)
-                }, LinearLayout.LayoutParams(cell, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    setPadding(dp(18), 0, 0, 0)
+                })
                 isClickable = true
                 setOnClickListener {
                     popup.dismiss()
                     item.action()
                 }
-            }, GridLayout.LayoutParams().also { it.width = cell })
+            })
         }
-        grid.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        list.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
-        val y = (at[1] - grid.measuredHeight - dp(8)).coerceAtLeast(dp(8))
+        val y = (at[1] - list.measuredHeight - dp(8)).coerceAtLeast(dp(8))
         popup.showAtLocation(anchor, Gravity.NO_GRAVITY, at[0], y)
     }
 }

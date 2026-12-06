@@ -10,16 +10,21 @@ impl ChatView {
         popover.connect_closed(|popover| popover.unparent());
 
         let mut actions: Vec<(&str, String, bool, Box<dyn Fn()>)> = Vec::new();
-        // My scheduled message, not due yet: cancel it, or copy its text. Nothing else applies before it is out.
+        // My scheduled message, not due yet: edit it (text), delete it (it never goes out), or copy its text. Nothing
+        // else applies before it is out.
         if entry.mine && entry.status.as_deref() == Some("scheduled") && entry.order_key > util::now_ms() {
-            let text = entry.text.clone();
-            let clip = anchor.clone();
-            actions.push(("edit-copy-symbolic", t("Copy").to_string(), false, Box::new(move || clip.clipboard().set_text(&text))));
+            if entry.attachment.is_none() {
+                let text = entry.text.clone();
+                let clip = anchor.clone();
+                actions.push(("edit-copy-symbolic", t("Copy").to_string(), false, Box::new(move || clip.clipboard().set_text(&text))));
+                let (view, edited) = (self.clone(), entry.clone());
+                actions.push(("document-edit-symbolic", t("Edit").to_string(), false, Box::new(move || view.edit_message(&edited))));
+            }
             let view = self.clone();
             let id = entry.id.clone();
             actions.push((
                 "edit-delete-symbolic",
-                t("Cancel scheduled message").to_string(),
+                t("Delete").to_string(),
                 true,
                 Box::new(move || {
                     let (view, id) = (view.clone(), id.clone());

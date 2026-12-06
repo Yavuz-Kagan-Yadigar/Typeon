@@ -523,11 +523,6 @@ list, listview {{ background-color: transparent; }}
     padding-left: 10px;
     padding-right: 10px;
 }}
-/* Compose menu ("+"): round coloured icons, as on the phone. */
-.compose-icon {{ border-radius: 9999px; padding: 14px; color: white; }}
-.compose-file {{ background-color: #7F66FF; }}
-.compose-disappear {{ background-color: #02A698; }}
-.compose-schedule {{ background-color: #FFA21F; }}
 
 /* An unread chat: the pill carries a light accent until it is read. */
 .navigation-sidebar > row.unread {{ background-color: alpha(@m3_primary, 0.20); }}

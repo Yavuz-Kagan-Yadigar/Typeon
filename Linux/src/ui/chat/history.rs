@@ -432,7 +432,8 @@ pub(super) fn attachment_entry(attachment: &core::AttachmentSummary, peer_finger
         text: attachment.caption.clone(),
         // The sender's send time, or `created_at` when the row has none: the same clock as texts.
         order_key: if attachment.sent_at_ms > 0 { attachment.sent_at_ms } else { attachment.created_at },
-        status: None,
+        // Only "scheduled" is shown on a file (`format_meta`); its other send states stay unmarked.
+        status: attachment.send_status.clone().filter(|s| s == "scheduled"),
         reply_preview: attachment.reply_to_preview.clone().filter(|p| !p.is_empty()),
         reply_sender: attachment.reply_to_sender_identity_id.clone(),
         reply_id: attachment.reply_to_message_id.clone(),

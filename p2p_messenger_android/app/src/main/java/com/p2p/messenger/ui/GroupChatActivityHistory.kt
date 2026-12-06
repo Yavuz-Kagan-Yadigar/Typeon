@@ -167,6 +167,9 @@ internal fun GroupChatActivity.itemFromGroupAttachmentJson(obj: JSONObject, know
         text = "",
         isMine = isMine,
         timestamp = obj.optLong("created_at", System.currentTimeMillis()),
+        // My scheduled file (core scheduled.rs) shows its due time; other send states stay unmarked here.
+        status = if (obj.optString("send_status") == "scheduled") SimpleChatAdapter.Status.SCHEDULED else SimpleChatAdapter.Status.SENT,
+        sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 && obj.optString("send_status") == "scheduled" },
         expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
         expireAtMs = Disappear.fromEvent(obj).second,
         senderName = sender?.displayName ?: senderIdentityId?.take(8),

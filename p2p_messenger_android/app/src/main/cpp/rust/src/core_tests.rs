@@ -2637,7 +2637,13 @@ mod scheduled_tests {
 
         core.store_capsule_key("xa", "c2", &key, "conv2", current_time_ms() + 3_600_000);
         core.drop_capsule_key("xa", "c2");
-        assert!(core.receive_capsule(capsule("c2")).is_err(), "cancelled");
+        assert_eq!(core.receive_capsule(capsule("c2")), Ok(None), "cancelled: dropped, not held");
+        core.store_capsule_key("xa", "c2", &key, "conv2", current_time_ms() + 3_600_000);
+        assert_eq!(core.receive_capsule(capsule("c2")), Ok(None), "a late repeat of the key does not bring it back");
+        core.drop_capsule_key("xa", "c3");
+        core.store_capsule_key("xa", "c3", &key, "conv3", current_time_ms() + 3_600_000);
+        assert_eq!(core.receive_capsule(capsule("c3")), Ok(None), "a cancel before its key still holds");
+        assert!(!core.message_exists_with_id("conv2") && !core.message_exists_with_id("conv3"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

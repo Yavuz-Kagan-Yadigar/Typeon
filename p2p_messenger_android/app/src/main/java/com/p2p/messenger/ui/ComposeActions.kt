@@ -1,71 +1,84 @@
 package com.p2p.messenger.ui
 
+import android.content.res.ColorStateList
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.color.MaterialColors
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import com.p2p.messenger.util.ComposeMenu
 import com.p2p.messenger.util.MessageMenu
 import com.p2p.messenger.util.ScheduleMessage
+import com.p2p.messenger.util.formatAbsoluteTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 // The input bar's "+" menu and scheduled messages, for the 1:1 and group chat screens.
 
 /** Opens the "+" menu. File and camera click the hidden input bar buttons, whose handlers already exist. */
-internal fun AppCompatActivity.showComposeMenu(disappearSecs: Int, onDisappear: () -> Unit, onSchedule: () -> Unit) {
+internal fun AppCompatActivity.showComposeMenu(disappearSecs: Int, scheduled: Boolean, onDisappear: () -> Unit, onSchedule: () -> Unit) {
     val items = listOf(
-        ComposeMenu.Item(R.drawable.ic_attach, getString(R.string.compose_file), ComposeMenu.COLOR_FILE) { findViewById<View>(R.id.btnAttach).performClick() },
-        ComposeMenu.Item(R.drawable.ic_camera, getString(R.string.compose_camera), ComposeMenu.COLOR_CAMERA) { findViewById<View>(R.id.btnCamera).performClick() },
-        ComposeMenu.Item(
-            R.drawable.ic_chat_timer,
-            getString(if (disappearSecs > 0) R.string.compose_disappear_off else R.string.disappear_title),
-            ComposeMenu.COLOR_DISAPPEAR,
-            onDisappear,
-        ),
-        ComposeMenu.Item(R.drawable.ic_schedule, getString(R.string.schedule_title), ComposeMenu.COLOR_SCHEDULE, onSchedule),
+        ComposeMenu.Item(R.drawable.ic_attach, getString(R.string.compose_file)) { findViewById<View>(R.id.btnAttach).performClick() },
+        ComposeMenu.Item(R.drawable.ic_camera, getString(R.string.compose_camera)) { findViewById<View>(R.id.btnCamera).performClick() },
+        ComposeMenu.Item(R.drawable.ic_chat_timer, getString(if (disappearSecs > 0) R.string.compose_disappear_off else R.string.disappear_title), onDisappear),
+        ComposeMenu.Item(R.drawable.ic_schedule, getString(if (scheduled) R.string.schedule_off else R.string.schedule_title), onSchedule),
     )
     ComposeMenu.show(findViewById(R.id.layoutMessageInput), items)
 }
 
 /**
- * Schedules the typed text (1:1 when `groupId` is empty): picks the time, hands it to the core, then shows the bubble
- * with its due time. [addBubble] adds the bubble to the chat's adapter.
+ * "+" > Schedule: picks a time and from then on everything sent in this chat (text, files, stickers, voice) waits for
+ * it at the recipient's server, until it is turned off again from the same menu. With a time already set, turns it
+ * off. 1:1 when `groupId` is empty.
  */
-internal fun AppCompatActivity.scheduleTypedMessage(peerFp: String, groupId: String, addBubble: (SimpleChatAdapter.Item) -> Unit) {
-    val input = findViewById<EditText>(R.id.edtMessage)
-    val text = input.text.toString().trim()
-    if (text.isEmpty()) {
-        Toast.makeText(this, R.string.schedule_type_first, Toast.LENGTH_SHORT).show()
+internal fun AppCompatActivity.toggleSchedule(peerFp: String, groupId: String, adapter: SimpleChatAdapter) {
+    if (adapter.armedAt != null) {
+        setArmedSchedule(peerFp, groupId, adapter, null)
         return
     }
     ScheduleMessage.pick(this) { at ->
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                try { P2PLib.scheduleMessage(peerFp, groupId, text, at) } catch (e: Throwable) { "Error: ${e.message}" }
+                try { P2PLib.armSchedule(peerFp, groupId, at) } catch (e: Throwable) { "Error: ${e.message}" }
             }
-            val id = if (result.startsWith("Error:")) null else try { JSONObject(result).optString("message_id").ifEmpty { null } } catch (e: Exception) { null }
-            if (id == null) {
-                Toast.makeText(this@scheduleTypedMessage, ScheduleMessage.errorText(this@scheduleTypedMessage, result), Toast.LENGTH_LONG).show()
+            if (result.startsWith("Error:")) {
+                Toast.makeText(this@toggleSchedule, ScheduleMessage.errorText(this@toggleSchedule, result), Toast.LENGTH_LONG).show()
                 return@launch
             }
-            if (input.text.toString().trim() == text) input.setText("")
-            addBubble(SimpleChatAdapter.Item(messageId = id, text = text, isMine = true, status = SimpleChatAdapter.Status.SCHEDULED, timestamp = at, sentAtMs = at))
-            Toast.makeText(this@scheduleTypedMessage, R.string.schedule_done, Toast.LENGTH_SHORT).show()
+            showArmedSchedule(adapter, at)
+            Toast.makeText(this@toggleSchedule, getString(R.string.schedule_done, formatAbsoluteTime(at)), Toast.LENGTH_LONG).show()
         }
     }
 }
 
-/** Long press on my scheduled message not due yet: cancel it, or copy its text. `true` when it was one. */
-internal fun AppCompatActivity.showScheduledMenu(adapter: SimpleChatAdapter, item: SimpleChatAdapter.Item, bubble: View, copy: () -> Unit): Boolean {
+/** Sets or (`at` null) clears the chat's schedule, in the core and on screen. */
+internal fun AppCompatActivity.setArmedSchedule(peerFp: String, groupId: String, adapter: SimpleChatAdapter, at: Long?) {
+    showArmedSchedule(adapter, at)
+    // Not `lifecycleScope`: this also runs from onDestroy, when that scope is already cancelled.
+    Thread { try { P2PLib.armSchedule(peerFp, groupId, at ?: 0L) } catch (e: Throwable) { } }.start()
+}
+
+/** While a time is set, the "+" button is a clock and the empty input says when things go out. */
+private fun AppCompatActivity.showArmedSchedule(adapter: SimpleChatAdapter, at: Long?) {
+    adapter.armedAt = at
+    val plus = findViewById<ImageButton>(R.id.btnPlus)
+    plus.setImageResource(if (at != null) R.drawable.ic_schedule else R.drawable.ic_add)
+    plus.imageTintList = if (at != null) ColorStateList.valueOf(MaterialColors.getColor(plus, androidx.appcompat.R.attr.colorPrimary)) else null
+    findViewById<EditText>(R.id.edtMessage).hint =
+        if (at != null) getString(R.string.schedule_label, formatAbsoluteTime(at)) else getString(R.string.hint_message)
+}
+
+/** Long press on my scheduled text not due yet: edit, delete (it never goes out) or copy it. `true` when it was one. */
+internal fun AppCompatActivity.showScheduledMenu(adapter: SimpleChatAdapter, item: SimpleChatAdapter.Item, bubble: View, edit: () -> Unit, copy: () -> Unit): Boolean {
     if (adapter.scheduledAt(item) == null) return false
     MessageMenu.show(bubble, true, listOf(
-        MessageMenu.Entry(R.drawable.ic_menu_delete, getString(R.string.schedule_cancel)) {
+        MessageMenu.Entry(R.drawable.ic_menu_edit, getString(R.string.action_edit_message), edit),
+        MessageMenu.Entry(R.drawable.ic_menu_delete, getString(R.string.action_delete_message)) {
             lifecycleScope.launch {
                 val ok = withContext(Dispatchers.IO) { try { P2PLib.cancelScheduled(item.messageId) } catch (e: Throwable) { false } }
                 if (ok) adapter.removeMessage(item.messageId)

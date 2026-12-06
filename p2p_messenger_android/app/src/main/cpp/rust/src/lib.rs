@@ -453,6 +453,8 @@ struct P2PCore {
     /// `ServerRequest::Cancel`). Without it, a cancelled message stayed on the server
     /// for 30 days while the recipient was offline.
     server_deposit_locations: HashMap<(String, String), crate::server_client::DepositLocation>,
+    /// Chat key (peer fp, or `g:` + group id) to the time every message sent there is scheduled for (`arm_schedule`).
+    schedule_armed: HashMap<String, u64>,
     /// Anonymous deposit connections, one per server, open only while there is mail to
     /// deposit (see `server_client/anon.rs`).
     anon_conns: HashMap<String, server_client::AnonConn>,

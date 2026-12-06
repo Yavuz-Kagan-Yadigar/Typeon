@@ -685,13 +685,12 @@
     <string name="compose_camera">Kamera</string>
     <string name="compose_disappear_off">Kaybolmayı kapat</string>
     <string name="schedule_title">Mesajı zamanla</string>
-    <string name="schedule_type_first">Önce mesajı yazın, sonra saati seçin.</string>
+    <string name="schedule_off">Zamanlamayı kapat</string>
     <string name="schedule_too_soon">En az bir dakika sonrası için bir saat seçin.</string>
     <string name="schedule_too_far">30 gün içinde bir saat seçin.</string>
     <string name="schedule_no_server">Bu kişi sunucu kullanmıyor, bu yüzden mesaj orada bekleyemez. Zamanlanmış mesaj için alıcının bir sunucu kullanması gerekir.</string>
     <string name="schedule_failed">Mesaj zamanlanamadı.</string>
-    <string name="schedule_done">Mesaj zamanlandı</string>
+    <string name="schedule_done">Bu sohbette şimdi gönderdiğiniz her şey %1$s saatinde gidecek.</string>
     <string name="schedule_label">Zamanlandı: %1$s</string>
-    <string name="schedule_cancel">Zamanlanmış mesajı iptal et</string>
     <string name="schedule_cancel_failed">İptal için geç: mesajın zamanı geldi.</string>
 </resources>

@@ -155,6 +155,10 @@ impl P2PCore {
         // If a server is configured (see `server_client`), upload the encrypted file there too. The offer names each
         // routing server and the blob id it holds the file under (`server_blobs`).
         self.queue_blob_upload(&file_id, &file_key, attachments::total_chunks_with(total_size, attachments::FILE_CHUNK_SIZE_V2));
+        if let Some(at) = self.armed_schedule(&peer_device_fingerprint, "") {
+            self.schedule_file(&file_id, None, &peer_device_fingerprint, content, at)?;
+            return Ok((file_id, "scheduled".to_string()));
+        }
         // Under the file id, as a 1:1 text goes under its bubble id: status events, the Ack and "retry now" then name the bubble.
         let (_, status) = self.send_message_content_inner(peer_device_fingerprint.clone(), &content, None, Some(file_id.clone()), None, None)?;
         // Same as `send_message`: the contact's other devices plus my own siblings.
@@ -239,6 +243,11 @@ impl P2PCore {
             view_once,
             server_blobs: self.offer_server_blobs(&file_id, &file_key),
         };
+        if let Some(at) = self.armed_schedule("", &group_id) {
+            self.queue_blob_upload(&file_id, &file_key, attachments::total_chunks_with(total_size, attachments::FILE_CHUNK_SIZE_V2));
+            self.schedule_file(&file_id, Some(&group_id), "", content, at)?;
+            return Ok(file_id);
+        }
         for member_identity_id in group.other_members(&own_identity_id) {
             // Like every other group send: all active devices, queued when no
             // device is known yet, skipped for deleted accounts.

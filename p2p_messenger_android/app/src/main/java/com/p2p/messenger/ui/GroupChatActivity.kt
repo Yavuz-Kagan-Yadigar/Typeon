@@ -516,9 +516,9 @@ class GroupChatActivity : AppCompatActivity() {
         }
 
         findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
-            showComposeMenu(disappearSecs,
+            showComposeMenu(disappearSecs, adapter.armedAt != null,
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
-                onSchedule = { scheduleTypedMessage("", groupId) { adapter.addMessage(it); scrollToBottomNow() } })
+                onSchedule = { toggleSchedule("", groupId, adapter) })
         }
 
         // Same note as ChatActivity. The group photo is shown when one is set; otherwise the badge AvatarUtil generates from the name is shown
@@ -826,6 +826,8 @@ class GroupChatActivity : AppCompatActivity() {
      * survived the pause and kept the whole screen alive.
      */
     override fun onDestroy() {
+        // A picked send time holds only while this chat is open.
+        if (::adapter.isInitialized && adapter.armedAt != null) setArmedSchedule("", groupId, adapter, null)
         if (mediaRecorder != null) finishVoiceRecording(send = false)
         typingHandler.removeCallbacksAndMessages(null)
         replyHighlightHandler.removeCallbacksAndMessages(null)

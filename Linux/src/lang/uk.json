@@ -656,14 +656,13 @@
  "Turn off disappearing": "Вимкнути зникнення",
  "File": "Файл",
  "Schedule message": "Запланувати повідомлення",
- "Type the message first, then pick the time.": "Спершу напишіть повідомлення, потім виберіть час.",
  "Schedule": "Запланувати",
  "Pick a time at least a minute from now.": "Виберіть час щонайменше за хвилину від зараз.",
  "Pick a time within 30 days.": "Виберіть час у межах 30 днів.",
- "Message scheduled": "Повідомлення заплановано",
  "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "Цей контакт не використовує сервер, тож повідомлення не може там чекати. Для запланованих повідомлень одержувачу потрібен сервер.",
  "Could not schedule: {}": "Не вдалося запланувати: {}",
  "Scheduled: {}": "Заплановано: {}",
- "Cancel scheduled message": "Скасувати заплановане повідомлення",
- "Too late to cancel: the message is already due.": "Скасувати вже пізно: час повідомлення настав."
+ "Too late to cancel: the message is already due.": "Скасувати вже пізно: час повідомлення настав.",
+ "Turn off scheduling": "Вимкнути відкладене надсилання",
+ "Everything you send in this chat now goes out at {}.": "Усе, що ви зараз надішлете в цьому чаті, піде {}."
 }

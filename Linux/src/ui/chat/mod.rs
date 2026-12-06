@@ -278,6 +278,8 @@ struct ChatView {
     disappear_ticking: Cell<bool>,
     /// This chat's disappearing mode in seconds, 0 = off (header clock button, see `disappear.rs`).
     disappear_mode: Cell<u32>,
+    /// The send time picked with "+" > Schedule, 0 = none: everything sent here is scheduled for it (core `arm_schedule`).
+    schedule_armed: Cell<u64>,
     /// The composer's Send button; its icon shows the disappearing mode.
     send_button: gtk::Button,
     /// Ascending by `order_key`; mirrors the widget order so an out-of-order
@@ -350,6 +352,11 @@ impl Drop for ChatView {
         // with the microphone open.
         if let Some(recording) = self.recording.borrow_mut().take() {
             recording.cancel();
+        }
+        // A picked send time holds only while this chat is open.
+        if self.schedule_armed.get() > 0 {
+            let (peer, group) = self.chat_keys();
+            let _ = core::arm_schedule(&peer, &group, 0);
         }
     }
 }
@@ -499,6 +506,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         watermark_pending: Cell::new(false),
         disappear_ticking: Cell::new(false),
         disappear_mode: Cell::new(0),
+        schedule_armed: Cell::new(0),
         send_button: gtk::Button::builder()
             .icon_name("document-send-symbolic")
             .tooltip_text(t("Send"))

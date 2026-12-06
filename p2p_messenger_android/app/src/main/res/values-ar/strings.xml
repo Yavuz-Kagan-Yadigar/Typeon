@@ -679,13 +679,12 @@
     <string name="compose_camera">الكاميرا</string>
     <string name="compose_disappear_off">إيقاف الرسائل المؤقتة</string>
     <string name="schedule_title">جدولة رسالة</string>
-    <string name="schedule_type_first">اكتب الرسالة أولًا، ثم اختر الوقت.</string>
+    <string name="schedule_off">إيقاف الجدولة</string>
     <string name="schedule_too_soon">اختر وقتًا بعد دقيقة على الأقل من الآن.</string>
     <string name="schedule_too_far">اختر وقتًا خلال 30 يومًا.</string>
     <string name="schedule_no_server">جهة الاتصال هذه لا تستخدم خادمًا، لذا لا يمكن للرسالة أن تنتظر هناك. تتطلب الرسائل المجدولة أن يستخدم المستلم خادمًا.</string>
     <string name="schedule_failed">تعذّرت جدولة الرسالة.</string>
-    <string name="schedule_done">تمت جدولة الرسالة</string>
+    <string name="schedule_done">كل ما ترسله الآن في هذه الدردشة سيُرسل في %1$s.</string>
     <string name="schedule_label">مجدولة: %1$s</string>
-    <string name="schedule_cancel">إلغاء الرسالة المجدولة</string>
     <string name="schedule_cancel_failed">فات أوان الإلغاء: حان وقت الرسالة.</string>
 </resources>

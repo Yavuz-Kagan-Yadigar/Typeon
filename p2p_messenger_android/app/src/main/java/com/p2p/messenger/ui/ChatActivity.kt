@@ -573,9 +573,9 @@ class ChatActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
             if (!ensureHandshakeReadyOrWarn()) return@setOnClickListener
-            showComposeMenu(disappearSecs,
+            showComposeMenu(disappearSecs, adapter.armedAt != null,
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
-                onSchedule = { scheduleTypedMessage(peerDeviceFingerprint, "") { adapter.addMessage(it); scrollToBottomNow() } })
+                onSchedule = { toggleSchedule(peerDeviceFingerprint, "", adapter) })
         }
 
         // See `saveToPublicDownloads`: only needed on versions before scoped storage. API 29+ asks for no permission.
@@ -841,6 +841,8 @@ class ChatActivity : AppCompatActivity() {
      * callback survived the pause and kept the whole screen alive.
      */
     override fun onDestroy() {
+        // A picked send time holds only while this chat is open.
+        if (::adapter.isInitialized && adapter.armedAt != null) setArmedSchedule(peerDeviceFingerprint, "", adapter, null)
         if (mediaRecorder != null) finishVoiceRecording(send = false)
         typingHandler.removeCallbacksAndMessages(null)
         replyHighlightHandler.removeCallbacksAndMessages(null)

@@ -302,6 +302,10 @@ impl P2PCore {
         {
             return Err("This contact deleted their account".to_string());
         }
+        if let Some(at) = self.armed_schedule(&peer_device_fingerprint, "") {
+            return self.schedule_message(peer_device_fingerprint, plaintext, reply_to_message_id, reply_to_preview, expire_secs, at)
+                .map(|id| (id, "scheduled".to_string()));
+        }
         // See packet.rs `MessageContent::Text.sent_at_ms`: it is stamped HERE, once, on first write. `regen_content` refreshes (see
         // `retry_unconfirmed_messages` in network/publish.rs) clone the `content` that already contains this value and re-encrypt it unchanged.
         let sent_at_ms = current_time_ms();
@@ -705,6 +709,11 @@ impl P2PCore {
     /// Edits a message. `target_message_id` is the `MessagePacketHeader.message_id` of the message to edit (the value returned when it was sent). If the
     /// peer has already seen a message with that `message_id`, it must update the UI (see ChatActivity).
     pub(crate) fn edit_message(&mut self, peer_device_fingerprint: String, target_message_id: String, new_text: String) -> Result<(String, String), String> {
+        // Not out yet: its copies are sealed again instead.
+        if self.scheduled_pending(&target_message_id) {
+            self.edit_scheduled(&target_message_id, &new_text)?;
+            return Ok((target_message_id, "scheduled".to_string()));
+        }
         // Out-of-order Edit protection (see `apply_edit_to_archive`): all copies (the packet to the peer, the multi-device fan-out, sibling echoes and the
         // local archive) must carry the SAME timestamp, so every device makes the same ordering decision. So it is generated ONCE and shared.
         let edited_at_ms = current_time_ms();
@@ -752,6 +761,10 @@ impl P2PCore {
     }
 
     pub(crate) fn delete_message(&mut self, peer_device_fingerprint: String, target_message_id: String) -> Result<(String, String), String> {
+        // Not out yet: withdrawn, nobody ever sees it.
+        if self.cancel_scheduled(&target_message_id) {
+            return Ok((target_message_id, "deleted".to_string()));
+        }
         let content = MessageContent::Delete { target_message_id: target_message_id.clone(), group_id: None };
         // `?` first, like `edit_message`: nothing is deleted here unless the
         // delete could at least be queued for the peer.
@@ -769,6 +782,9 @@ impl P2PCore {
     /// Group counterpart of `edit_message`: same fan-out pattern as `send_group_message`/`request_older_group_history`. `target_group_message_local_id` is
     /// the `Text.group_message_local_id` of the group message to edit. Kotlin already uses THIS as the `messageId` of its bubble (see the GroupChatActivity note).
     pub(crate) fn edit_group_message(&mut self, group_id: String, target_group_message_local_id: String, new_text: String) -> Result<(), String> {
+        if self.scheduled_pending(&target_group_message_local_id) {
+            return self.edit_scheduled(&target_group_message_local_id, &new_text);
+        }
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
         let group = self.groups.get(&group_id).cloned_group()?;
         // See `edit_message`: all copies carry the same ordering timestamp.
@@ -798,6 +814,9 @@ impl P2PCore {
 
     /// See the note on `edit_group_message`: the group counterpart of `delete_message`. Also purges the local attachment file, if any.
     pub(crate) fn delete_group_message(&mut self, group_id: String, target_group_message_local_id: String) -> Result<(), String> {
+        if self.cancel_scheduled(&target_group_message_local_id) {
+            return Ok(());
+        }
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
         let group = self.groups.get(&group_id).cloned_group()?;
         let content = MessageContent::Delete {

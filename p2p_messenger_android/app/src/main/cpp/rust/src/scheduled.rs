@@ -7,8 +7,14 @@
 //! of the mailbox until then. The device opens it with the key and takes the content as if the sender had sent it at
 //! that time. The sender's own device does not need to be on at the due time.
 //!
-//! Text only. A copy goes to each device of the contact (or of every group member) and to this device's siblings
-//! (as a `SiblingEcho`). A device that lists no inbound server cannot get one.
+//! The user picks a time for a chat (`arm_schedule`); while it is set, every text and attachment sent in that chat
+//! is scheduled instead of sent (`send_message`, `send_group_message_with_status`, `finish_outgoing_file`,
+//! `finish_outgoing_group_file` ask `armed_schedule`). A copy goes to each device of the contact (or of every group
+//! member) and to this device's siblings (as a `SiblingEcho`). A device that lists no inbound server cannot get one.
+//! Before the due time, a delete withdraws the copies and an edit seals them again with the new text.
+//!
+//! Everything lives in the DB (`scheduled_out`, `scheduled_loc`, `scheduled_keys`), so a restart loses nothing: an
+//! undeposited capsule is deposited at the next server sweep and a cancel still finds where each copy sits.
 
 use super::*;
 use rand::RngCore;
@@ -24,10 +30,65 @@ const MAX_SCHEDULED_KEYS_PER_PEER: i64 = 64;
 /// Earliest due time accepted: a scheduled message due sooner is just a message.
 pub(crate) const MIN_SCHEDULE_AHEAD_MS: u64 = 60_000;
 
+/// An edit or delete this close to the due time could cross the server's release: refused.
+const LAST_CHANGE_MS: u64 = 10_000;
+
+const NO_SERVER: &str = "This contact has no server, so a message cannot wait there. Scheduled messages need the recipient to use a server.";
+
+/// `(target device, copy id, content)`: one capsule.
+type Target = (String, String, MessageContent);
+
+fn schedule_key(peer_fp: &str, group_id: &str) -> String {
+    if group_id.is_empty() { peer_fp.to_string() } else { format!("g:{}", group_id) }
+}
+
+/// Puts `new_text` in a scheduled text (or its sibling echo). `false` for any other content.
+fn set_scheduled_text(content: &mut MessageContent, new_text: &str) -> bool {
+    match content {
+        MessageContent::Text { text, .. } | MessageContent::SiblingEcho { body: SiblingEchoBody::Text { text, .. }, .. } => {
+            *text = new_text.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
 impl P2PCore {
+    /// Sets (or with `at_ms` 0 clears) the time every message sent in this chat is scheduled for.
+    pub(crate) fn arm_schedule(&mut self, peer_fp: &str, group_id: &str, at_ms: u64) -> Result<(), String> {
+        let key = schedule_key(peer_fp, group_id);
+        if at_ms == 0 {
+            self.schedule_armed.remove(&key);
+            return Ok(());
+        }
+        self.check_schedule_time(at_ms)?;
+        // Said now, not at the first send: nobody in this chat could get a scheduled message.
+        let devices: Vec<String> = if group_id.is_empty() {
+            self.fanout_targets(peer_fp)
+        } else {
+            let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
+            let group = self.groups.get(group_id).cloned_group()?;
+            group.other_members(&own_identity_id).iter().flat_map(|m| self.active_devices_for_identity(m)).collect()
+        };
+        if !devices.iter().any(|fp| self.scheduled_reachable(fp)) {
+            return Err(NO_SERVER.to_string());
+        }
+        self.schedule_armed.insert(key, at_ms);
+        Ok(())
+    }
+
+    /// A device a capsule can go to: it lists an inbound server and we have a session with it.
+    fn scheduled_reachable(&self, fp: &str) -> bool {
+        self.peer_inbound_servers(fp).map_or(false, |s| !s.is_empty()) && self.ratchets.contains_key(fp)
+    }
+
+    pub(crate) fn armed_schedule(&self, peer_fp: &str, group_id: &str) -> Option<u64> {
+        self.schedule_armed.get(&schedule_key(peer_fp, group_id)).copied()
+    }
+
     /// Schedules a 1:1 text for `deliver_at_ms` (wall-clock ms). Returns the bubble id; the archive row has status
     /// "scheduled" and `sent_at_ms` = the due time.
-    pub(crate) fn schedule_message(&mut self, peer_fp: String, text: String, deliver_at_ms: u64) -> Result<String, String> {
+    pub(crate) fn schedule_message(&mut self, peer_fp: String, text: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, expire_secs: Option<u32>, deliver_at_ms: u64) -> Result<String, String> {
         let peer_identity = self.known_remote_devices.get(&peer_fp).map(|d| d.identity_id.clone()).ok_or("Unknown contact")?;
         if self.deleted_identities.contains(&peer_identity) {
             return Err("This contact deleted their account".to_string());
@@ -36,29 +97,24 @@ impl P2PCore {
         let conv_id = uuid::Uuid::new_v4().to_string();
         let content = MessageContent::Text {
             group_id: None, text: text.clone(), group_message_local_id: Some(conv_id.clone()), sent_at_ms: deliver_at_ms,
-            reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, mentions: Vec::new(), expire_secs: None,
+            reply_to_message_id: reply_to_message_id.clone(), reply_to_preview: reply_to_preview.clone(), reply_to_sender_identity_id: None,
+            mentions: Vec::new(), expire_secs,
         };
-        // The contact's device that the chat is keyed by takes the bubble id as its packet id (as `send_message`); the others get their own.
-        let mut targets: Vec<(String, String, MessageContent)> = Vec::new();
-        for fp in self.fanout_targets(&peer_fp) {
-            let copy_id = if fp == peer_fp { conv_id.clone() } else { uuid::Uuid::new_v4().to_string() };
-            targets.push((fp, copy_id, content.clone()));
+        let echo = SiblingEchoBody::Text {
+            message_id: conv_id.clone(), text: text.clone(), sent_at_ms: deliver_at_ms,
+            reply_to_message_id: reply_to_message_id.clone(), reply_to_preview: reply_to_preview.clone(), reply_to_sender_identity_id: None, expire_secs,
+        };
+        self.archive_message_exp(&peer_fp, "sent", text.as_bytes(), Some(&conv_id), Some("scheduled"), reply_to_message_id.as_deref(), reply_to_preview.as_deref(), deliver_at_ms, expire_secs)?;
+        if let Err(e) = self.schedule_content(&conv_id, None, &peer_fp, content, echo, deliver_at_ms) {
+            self.drop_scheduled_row(&conv_id, None);
+            return Err(e);
         }
-        let echo = MessageContent::SiblingEcho {
-            conversation_identity_id: Some(peer_identity),
-            group_id: None,
-            body: SiblingEchoBody::Text {
-                message_id: conv_id.clone(), text: text.clone(), sent_at_ms: deliver_at_ms,
-                reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, expire_secs: None,
-            },
-        };
-        self.archive_message_exp(&peer_fp, "sent", text.as_bytes(), Some(&conv_id), Some("scheduled"), None, None, deliver_at_ms, None)?;
-        self.finish_schedule(&conv_id, None, &peer_fp, targets, echo, deliver_at_ms)?;
         Ok(conv_id)
     }
 
     /// Group counterpart of `schedule_message`.
-    pub(crate) fn schedule_group_message(&mut self, group_id: String, text: String, deliver_at_ms: u64) -> Result<String, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn schedule_group_message(&mut self, group_id: String, text: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, reply_to_sender_identity_id: Option<String>, mentions: Vec<String>, expire_secs: Option<u32>, deliver_at_ms: u64) -> Result<String, String> {
         self.check_schedule_time(deliver_at_ms)?;
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
         let group = self.groups.get(&group_id).cloned_group()?;
@@ -69,29 +125,36 @@ impl P2PCore {
         let local_id = format!("{}{}", hex::encode(group_msg_tag(&group_id, &own_identity_id, &id_rest)), id_rest);
         let content = MessageContent::Text {
             group_id: Some(group_id.clone()), text: text.clone(), group_message_local_id: Some(local_id.clone()), sent_at_ms: deliver_at_ms,
-            reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, mentions: Vec::new(), expire_secs: None,
+            reply_to_message_id: reply_to_message_id.clone(), reply_to_preview: reply_to_preview.clone(),
+            reply_to_sender_identity_id: reply_to_sender_identity_id.clone(),
+            mentions: filter_mentions(&group, Some(&own_identity_id), mentions), expire_secs,
         };
-        let mut targets: Vec<(String, String, MessageContent)> = Vec::new();
-        for member in group.other_members(&own_identity_id) {
-            if self.deleted_identities.contains(&member) {
-                continue;
-            }
-            for fp in self.active_devices_for_identity(&member) {
-                targets.push((fp, uuid::Uuid::new_v4().to_string(), content.clone()));
-            }
-        }
-        let echo = MessageContent::SiblingEcho {
-            conversation_identity_id: None,
-            group_id: Some(group_id.clone()),
-            body: SiblingEchoBody::Text {
-                message_id: local_id.clone(), text: text.clone(), sent_at_ms: deliver_at_ms,
-                reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, expire_secs: None,
-            },
+        let echo = SiblingEchoBody::Text {
+            message_id: local_id.clone(), text: text.clone(), sent_at_ms: deliver_at_ms,
+            reply_to_message_id: reply_to_message_id.clone(), reply_to_preview: reply_to_preview.clone(),
+            reply_to_sender_identity_id: reply_to_sender_identity_id.clone(), expire_secs,
         };
-        self.archive_group_message_exp(&group_id, &own_identity_id, "sent", text.as_bytes(), Some(&local_id), None, None, None, deliver_at_ms, None, None)
+        self.archive_group_message_exp(&group_id, &own_identity_id, "sent", text.as_bytes(), Some(&local_id), reply_to_message_id.as_deref(), reply_to_preview.as_deref(), reply_to_sender_identity_id.as_deref(), deliver_at_ms, None, expire_secs)
             .map_err(|e| format!("Could not save message: {}", e))?;
-        self.finish_schedule(&local_id, Some(&group_id), "", targets, echo, deliver_at_ms)?;
+        if let Err(e) = self.schedule_content(&local_id, Some(&group_id), "", content, echo, deliver_at_ms) {
+            self.drop_scheduled_row(&local_id, Some(&group_id));
+            return Err(e);
+        }
         Ok(local_id)
+    }
+
+    /// An attachment whose `files` row and offer are made (`finish_outgoing_file` / `finish_outgoing_group_file`):
+    /// scheduled instead of sent. On error the caller drops the row and the `.enc`.
+    pub(crate) fn schedule_file(&mut self, file_id: &str, group_id: Option<&str>, chat_fp: &str, offer: MessageContent, deliver_at_ms: u64) -> Result<(), String> {
+        self.check_schedule_time(deliver_at_ms)?;
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "UPDATE files SET send_status = 'scheduled', sent_at_ms = ?1 WHERE file_id = ?2 AND direction = 'sent'",
+                params![deliver_at_ms as i64, file_id],
+            );
+        }
+        let echo = SiblingEchoBody::File { offer: Box::new(offer.clone()) };
+        self.schedule_content(file_id, group_id, chat_fp, offer, echo, deliver_at_ms)
     }
 
     fn check_schedule_time(&self, deliver_at_ms: u64) -> Result<(), String> {
@@ -108,35 +171,55 @@ impl P2PCore {
         Ok(())
     }
 
-    /// Common tail of `schedule_message` / `schedule_group_message`: the archive row is written. Makes the capsules
-    /// (one per target device, with a sibling echo for each of my other devices), sends the keys and deposits. A target
-    /// device without an inbound server is left out; when that leaves no contact device, the row goes and it fails.
-    fn finish_schedule(
-        &mut self,
-        bubble_id: &str,
-        group_id: Option<&str>,
-        chat_fp: &str,
-        mut targets: Vec<(String, String, MessageContent)>,
-        echo: MessageContent,
-        deliver_at_ms: u64,
-    ) -> Result<(), String> {
+    /// The capsules of one scheduled message: one per device of the contact (`chat_fp`) or of every other group member,
+    /// and an echo for each of my siblings.
+    fn schedule_content(&mut self, bubble_id: &str, group_id: Option<&str>, chat_fp: &str, content: MessageContent, echo: SiblingEchoBody, deliver_at_ms: u64) -> Result<(), String> {
+        let mut targets: Vec<Target> = Vec::new();
+        match group_id {
+            None => {
+                for fp in self.fanout_targets(chat_fp) {
+                    // The device the chat is keyed by takes the bubble id as its packet id (as `send_message`); the others get their own.
+                    let copy_id = if fp == chat_fp { bubble_id.to_string() } else { uuid::Uuid::new_v4().to_string() };
+                    targets.push((fp, copy_id, content.clone()));
+                }
+            }
+            Some(gid) => {
+                let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
+                let group = self.groups.get(gid).cloned_group()?;
+                for member in group.other_members(&own_identity_id) {
+                    if self.deleted_identities.contains(&member) {
+                        continue;
+                    }
+                    for fp in self.active_devices_for_identity(&member) {
+                        targets.push((fp, uuid::Uuid::new_v4().to_string(), content.clone()));
+                    }
+                }
+            }
+        }
+        let conversation_identity_id = match group_id {
+            None => self.known_remote_devices.get(chat_fp).map(|d| d.identity_id.clone()),
+            Some(_) => None,
+        };
+        let echo = MessageContent::SiblingEcho { conversation_identity_id, group_id: group_id.map(str::to_string), body: echo };
+        let siblings: Vec<Target> = self.sibling_active_devices().into_iter().map(|fp| (fp, uuid::Uuid::new_v4().to_string(), echo.clone())).collect();
+        self.finish_schedule(bubble_id, group_id, chat_fp, targets, siblings, deliver_at_ms)
+    }
+
+    /// Seals and deposits the capsules, and sends their keys. A target device without an inbound server is left out;
+    /// when that leaves no contact device, nothing is sent and it fails (the caller keeps or drops the row).
+    fn finish_schedule(&mut self, bubble_id: &str, group_id: Option<&str>, chat_fp: &str, mut targets: Vec<Target>, mut siblings: Vec<Target>, deliver_at_ms: u64) -> Result<(), String> {
+        targets.retain(|(fp, _, _)| self.scheduled_reachable(fp));
+        if targets.is_empty() {
+            return Err(NO_SERVER.to_string());
+        }
+        siblings.retain(|(fp, _, _)| self.scheduled_reachable(fp));
+        targets.extend(siblings);
         // The archive clamps a send time to now; the bubble sits at its due time.
         if let Some(conn) = &self.db {
             let _ = conn.execute(
-                "UPDATE messages SET sent_at_ms = ?1 WHERE message_id = ?2 AND direction = 'sent' AND status = 'scheduled'",
-                params![deliver_at_ms as i64, bubble_id],
+                "UPDATE messages SET status = 'scheduled', sent_at_ms = ?1 WHERE message_id = ?2 AND direction = 'sent' AND COALESCE(group_id, '') = ?3",
+                params![deliver_at_ms as i64, bubble_id, group_id.unwrap_or("")],
             );
-        }
-        let has_server = |core: &P2PCore, fp: &str| core.peer_inbound_servers(fp).map_or(false, |s| !s.is_empty()) && core.ratchets.contains_key(fp);
-        targets.retain(|(fp, _, _)| has_server(self, fp));
-        if targets.is_empty() {
-            self.drop_scheduled_row(bubble_id, group_id);
-            return Err("This contact has no server, so a message cannot wait there. Scheduled messages need the recipient to use a server.".to_string());
-        }
-        for fp in self.sibling_active_devices() {
-            if has_server(self, &fp) {
-                targets.push((fp, uuid::Uuid::new_v4().to_string(), echo.clone()));
-            }
         }
         let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
         for (fp, copy_id, content) in targets {
@@ -144,7 +227,8 @@ impl P2PCore {
             OsRng.fill_bytes(&mut key);
             let capsule_id = uuid::Uuid::new_v4().to_string();
             let body = server_seal::seal_capsule(&key, &capsule_id, &ciborium_bytes(&content)?)?;
-            let envelope = NetworkEnvelope::Capsule(packet::Capsule { capsule_id: capsule_id.clone(), message_id: bubble_id.to_string(), body });
+            // `message_id` only names the deposit here (server dedup and cancel); the receiver takes the id from the key.
+            let envelope = NetworkEnvelope::Capsule(packet::Capsule { capsule_id: capsule_id.clone(), message_id: capsule_id.clone(), body });
             let (enc, nonce) = seal_with(&enc_key, &key).ok_or("Key encryption failed")?;
             if let Some(conn) = &self.db {
                 conn.execute(
@@ -180,6 +264,7 @@ impl P2PCore {
         let rows: Vec<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = match &self.db {
             Some(conn) => {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![now.saturating_sub(SCHEDULED_KEEP_MS) as i64]);
+                let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
                 let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0") else { return };
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                     .map(|rows| rows.flatten().collect())
@@ -198,47 +283,134 @@ impl P2PCore {
         }
     }
 
-    /// Bubble ids of my scheduled messages not due yet.
-    pub(crate) fn scheduled_bubbles(&self) -> Vec<String> {
+    /// Capsule ids of my scheduled messages not due yet: their server locations are kept for a cancel.
+    pub(crate) fn scheduled_capsules(&self) -> Vec<String> {
         let Some(conn) = &self.db else { return Vec::new() };
-        let Ok(mut st) = conn.prepare("SELECT DISTINCT bubble_id FROM scheduled_out WHERE deliver_at > ?1") else { return Vec::new() };
+        let Ok(mut st) = conn.prepare("SELECT capsule_id FROM scheduled_out WHERE deliver_at > ?1") else { return Vec::new() };
         st.query_map(params![current_time_ms() as i64], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
-    /// The server took a capsule (`Deposited`): no more tries.
-    pub(crate) fn note_capsule_deposited(&mut self, capsule_id: &str) {
-        if let Some(conn) = &self.db {
-            let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![capsule_id]);
+    /// The server took a capsule (`Deposited` at `seq` in `mailbox`): no more tries, and where it sits is written
+    /// down, so a cancel after a restart can still withdraw it.
+    pub(crate) fn note_capsule_deposited(&mut self, capsule_id: &str, server_id: &str, mailbox: &str, seq: u64, cancel: &crate::server_client::CancelSecret) {
+        let (Some(conn), Some(enc_key)) = (&self.db, self.skipped_key_encryption_key) else { return };
+        let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![capsule_id]);
+        if let Some((enc, nonce)) = seal_with(&enc_key, cancel.bytes()) {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO scheduled_loc (capsule_id, server_id, mailbox, seq, cancel_enc, nonce) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![capsule_id, server_id, mailbox, seq as i64, enc, nonce.to_vec()],
+            );
         }
     }
 
-    /// Cancels a scheduled message not due yet: the server copies are withdrawn, every target drops its key (so a copy
-    /// the server releases anyway never opens) and the row goes. `false` when there is nothing to cancel.
+    /// `bubble_id` is a scheduled message of mine still open to change.
+    pub(crate) fn scheduled_pending(&self, bubble_id: &str) -> bool {
+        self.db.as_ref().map_or(false, |c| c.query_row(
+            "SELECT 1 FROM scheduled_out WHERE bubble_id = ?1 AND deliver_at > ?2 LIMIT 1",
+            params![bubble_id, (current_time_ms() + LAST_CHANGE_MS) as i64],
+            |_| Ok(()),
+        ).is_ok())
+    }
+
+    /// Withdraws capsules: each server copy is cancelled (its location from `scheduled_loc`, so this works after a
+    /// restart), each target drops its key (a copy the server releases anyway never opens) and the rows go.
+    fn withdraw_capsules(&mut self, capsules: &[(String, String)]) {
+        let enc_key = self.skipped_key_encryption_key;
+        for (capsule_id, target_fp) in capsules {
+            let locs: Vec<(String, String, i64, Vec<u8>, Vec<u8>)> = self.db.as_ref().and_then(|c| {
+                let mut st = c.prepare("SELECT server_id, mailbox, seq, cancel_enc, nonce FROM scheduled_loc WHERE capsule_id = ?1").ok()?;
+                let rows = st.query_map(params![capsule_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?;
+                Some(rows.flatten().collect())
+            }).unwrap_or_default();
+            for (server_id, mailbox, seq, enc, nonce) in locs {
+                let Some(secret) = enc_key.and_then(|k| open_with(&k, &enc, &nonce)) else { continue };
+                let Ok(secret) = <[u8; 32]>::try_from(secret.as_slice()) else { continue };
+                self.server_deposit_locations
+                    .entry((server_id, format!("{}|{}", mailbox, capsule_id)))
+                    .or_insert(crate::server_client::DepositLocation { mailbox, seq: seq.max(0) as u64, cancel: crate::server_client::CancelSecret::new(secret), cancelling: true });
+            }
+            self.cancel_server_deposit(capsule_id);
+            let notice = MessageContent::ScheduledCancel { capsule_id: capsule_id.clone() };
+            if let Err(e) = self.send_message_content(target_fp.clone(), &notice, None) {
+                warn!("Scheduled message cancel could not be sent ({}): {}", crate::log_id(target_fp), e);
+            }
+            if let Some(conn) = &self.db {
+                let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id]);
+                let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1", params![capsule_id]);
+            }
+        }
+    }
+
+    /// Cancels a scheduled message not due yet: its copies are withdrawn and the bubble (text or attachment) goes.
+    /// `false` when there is nothing to cancel.
     pub(crate) fn cancel_scheduled(&mut self, bubble_id: &str) -> bool {
-        let now = current_time_ms() as i64;
+        if !self.scheduled_pending(bubble_id) {
+            return false;
+        }
         let rows: Vec<(String, String, Option<String>, String)> = match &self.db {
             Some(conn) => {
-                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, group_id, chat_fp FROM scheduled_out WHERE bubble_id = ?1 AND deliver_at > ?2") else { return false };
-                st.query_map(params![bubble_id, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, group_id, chat_fp FROM scheduled_out WHERE bubble_id = ?1") else { return false };
+                st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                     .map(|rows| rows.flatten().collect())
                     .unwrap_or_default()
             }
             None => return false,
         };
         let Some((_, _, group_id, chat_fp)) = rows.first().cloned() else { return false };
-        self.cancel_server_deposit(bubble_id);
-        for (capsule_id, target_fp, _, _) in &rows {
-            let notice = MessageContent::ScheduledCancel { capsule_id: capsule_id.clone() };
-            if let Err(e) = self.send_message_content(target_fp.clone(), &notice, None) {
-                warn!("Scheduled message cancel could not be sent ({}): {}", crate::log_id(target_fp), e);
-            }
-        }
-        if let Some(conn) = &self.db {
-            let _ = conn.execute("DELETE FROM scheduled_out WHERE bubble_id = ?1", params![bubble_id]);
-        }
+        let capsules: Vec<(String, String)> = rows.into_iter().map(|(c, t, _, _)| (c, t)).collect();
+        self.withdraw_capsules(&capsules);
+        self.purge_attachment_if_exists(bubble_id);
+        self.discard_outgoing_file(bubble_id);
         self.apply_delete_to_archive(group_id.as_deref(), &chat_fp, bubble_id);
         self.drop_scheduled_row(bubble_id, group_id.as_deref());
         true
+    }
+
+    /// Changes the text of a scheduled text not due yet: every copy is sealed again with the new text under a new
+    /// key, deposited, and only then are the old copies withdrawn.
+    pub(crate) fn edit_scheduled(&mut self, bubble_id: &str, new_text: &str) -> Result<(), String> {
+        if !self.scheduled_pending(bubble_id) {
+            return Err("Too late to change this message".to_string());
+        }
+        let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
+        let rows: Vec<(String, Option<String>, String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
+            let conn = self.db.as_ref().ok_or("No database")?;
+            let mut st = conn.prepare("SELECT capsule_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE bubble_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let rows = st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
+                .map_err(|e| e.to_string())?;
+            rows.flatten().collect()
+        };
+        let Some((_, group_id, chat_fp, _, _, _, _, _, deliver_at)) = rows.first().cloned() else { return Err("Too late to change this message".to_string()) };
+        let (mut targets, mut siblings, mut old) = (Vec::new(), Vec::new(), Vec::new());
+        for (capsule_id, _, _, target_fp, copy_id, envelope, enc, nonce, _) in rows {
+            let key = zeroize::Zeroizing::new(open_with(&enc_key, &enc, &nonce).ok_or("Scheduled message key unreadable")?);
+            let Ok(NetworkEnvelope::Capsule(c)) = NetworkEnvelope::from_cbor(&envelope) else { return Err("Scheduled message unreadable".to_string()) };
+            let mut content = MessageContent::from_cbor(&server_seal::open_capsule(&key, &c.capsule_id, &c.body)?).map_err(|e| e.to_string())?;
+            if !set_scheduled_text(&mut content, new_text) {
+                return Err("Only a text can be changed".to_string());
+            }
+            let sibling = matches!(content, MessageContent::SiblingEcho { .. });
+            if sibling {
+                siblings.push((target_fp.clone(), copy_id, content));
+            } else {
+                targets.push((target_fp.clone(), copy_id, content));
+            }
+            old.push((capsule_id, target_fp));
+        }
+        let deliver_at = deliver_at.max(0) as u64;
+        // The new capsules go in before the old ones go out: a failure here leaves the old text scheduled.
+        self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at)?;
+        self.withdraw_capsules(&old);
+        if let Some((blob, nonce)) = self.history_key.and_then(|k| seal_with(&k, new_text.as_bytes())) {
+            if let Some(conn) = &self.db {
+                let _ = conn.execute(
+                    "UPDATE messages SET encrypted_blob = ?1, nonce = ?2 WHERE message_id = ?3 AND direction = 'sent' AND COALESCE(group_id, '') = ?4",
+                    params![blob, nonce.to_vec(), bubble_id, group_id.as_deref().unwrap_or("")],
+                );
+            }
+        }
+        Ok(())
     }
 
     /// A `ScheduledKey` from `peer_fp` (authenticated by the ratchet): kept until the capsule comes.
@@ -254,30 +426,39 @@ impl P2PCore {
         let Some(conn) = &self.db else { return };
         let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![now.saturating_sub(SCHEDULED_KEEP_MS) as i64]);
         let held: i64 = conn
-            .query_row("SELECT COUNT(*) FROM scheduled_keys WHERE peer_fp = ?1", params![peer_fp], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM scheduled_keys WHERE peer_fp = ?1 AND length(enc_key) > 0", params![peer_fp], |r| r.get(0))
             .unwrap_or(i64::MAX);
         if held >= MAX_SCHEDULED_KEYS_PER_PEER {
             warn!("Too many scheduled messages waiting from {}, key dropped", crate::log_id(peer_fp));
             return;
         }
         let Some((enc, nonce)) = seal_with(&enc_key, key) else { return };
-        // OR IGNORE: a repeat of the notice must not move the key to another sender or id.
+        // OR IGNORE: a repeat of the notice must not move the key to another sender or id, nor bring back a cancelled one.
         let _ = conn.execute(
             "INSERT OR IGNORE INTO scheduled_keys (capsule_id, peer_fp, message_id, enc_key, nonce, deliver_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![capsule_id, peer_fp, message_id, enc, nonce.to_vec(), deliver_at_ms as i64],
         );
     }
 
+    /// A `ScheduledCancel`: the key is replaced by an empty tombstone (kept `SCHEDULED_KEEP_MS`), so a copy the server
+    /// releases anyway is dropped instead of waiting for a key, and a late repeat of the key notice cannot bring it back.
     pub(crate) fn drop_capsule_key(&mut self, peer_fp: &str, capsule_id: &str) {
+        if capsule_id.len() > 64 {
+            return;
+        }
         if let Some(conn) = &self.db {
-            let _ = conn.execute("DELETE FROM scheduled_keys WHERE capsule_id = ?1 AND peer_fp = ?2", params![capsule_id, peer_fp]);
+            let _ = conn.execute(
+                "INSERT INTO scheduled_keys (capsule_id, peer_fp, message_id, enc_key, nonce, deliver_at) VALUES (?1, ?2, '', x'', x'', ?3)
+                 ON CONFLICT(capsule_id) DO UPDATE SET enc_key = x'', nonce = x'' WHERE peer_fp = excluded.peer_fp",
+                params![capsule_id, peer_fp, current_time_ms() as i64],
+            );
         }
     }
 
     /// Every capsule key from `peer_fp`, to open a server item its session's root keys do not open.
     pub(crate) fn capsule_keys_for(&self, peer_fp: &str) -> Vec<zeroize::Zeroizing<Vec<u8>>> {
         let (Some(enc_key), Some(conn)) = (self.skipped_key_encryption_key, &self.db) else { return Vec::new() };
-        let Ok(mut st) = conn.prepare("SELECT enc_key, nonce FROM scheduled_keys WHERE peer_fp = ?1") else { return Vec::new() };
+        let Ok(mut st) = conn.prepare("SELECT enc_key, nonce FROM scheduled_keys WHERE peer_fp = ?1 AND length(enc_key) > 0") else { return Vec::new() };
         st.query_map(params![peer_fp], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)))
             .map(|rows| rows.flatten().filter_map(|(enc, nonce)| open_with(&enc_key, &enc, &nonce).map(zeroize::Zeroizing::new)).collect())
             .unwrap_or_default()
@@ -285,7 +466,7 @@ impl P2PCore {
 
     /// A capsule, from the server or anywhere: opened with the key its sender sent ahead, and taken as that sender's
     /// message. Sender and id come from the key's record. No key yet: an error, so the server item is held and fetched
-    /// again (the key may still be on its way).
+    /// again (the key may still be on its way). A cancelled one is dropped.
     pub(crate) fn receive_capsule(&mut self, capsule: packet::Capsule) -> Result<Option<String>, String> {
         let (Some(enc_key), Some(conn)) = (self.skipped_key_encryption_key, &self.db) else { return Err("Storage keys not loaded".to_string()) };
         let row: Option<(String, String, Vec<u8>, Vec<u8>, i64)> = conn
@@ -298,10 +479,19 @@ impl P2PCore {
         let Some((peer_fp, message_id, enc, nonce, deliver_at)) = row else {
             return Err("No key for this scheduled message (yet)".to_string());
         };
+        if enc.is_empty() {
+            info!("Cancelled scheduled message dropped (from {})", crate::log_id(&peer_fp));
+            return Ok(None);
+        }
         let key = zeroize::Zeroizing::new(open_with(&enc_key, &enc, &nonce).ok_or("Scheduled message key unreadable")?);
         let raw = server_seal::open_capsule(&key, &capsule.capsule_id, &capsule.body)?;
         let mut content = MessageContent::from_cbor(&raw).map_err(|e| e.to_string())?;
-        let allowed = matches!(&content, MessageContent::Text { .. } | MessageContent::SiblingEcho { body: SiblingEchoBody::Text { .. }, .. });
+        let allowed = matches!(
+            &content,
+            MessageContent::Text { .. }
+                | MessageContent::FileOffer { .. }
+                | MessageContent::SiblingEcho { body: SiblingEchoBody::Text { .. } | SiblingEchoBody::File { .. }, .. }
+        );
         if !allowed {
             return Err("Scheduled message of a kind that cannot be scheduled".to_string());
         }
@@ -319,7 +509,7 @@ impl P2PCore {
     }
 
     /// An Ack of a capsule copy (its `copy_id`), from the device it went to. A contact device's Ack marks the bubble
-    /// delivered, as `apply_incoming_ack` does for a text. `None`: not a scheduled copy.
+    /// delivered, as `apply_incoming_ack` does for a text or file. `None`: not a scheduled copy.
     pub(crate) fn scheduled_acked(&mut self, peer_fp: &str, copy_id: &str) -> Option<serde_json::Value> {
         let (bubble_id, group_id): (String, Option<String>) = self.db.as_ref()?.query_row(
             "SELECT bubble_id, group_id FROM scheduled_out WHERE copy_id = ?1 AND target_fp = ?2",
@@ -332,12 +522,19 @@ impl P2PCore {
             return Some(serde_json::json!({"type": "noop"}));
         }
         self.note_delivered(&bubble_id, peer_fp);
-        let changed = self.db.as_ref().map_or(false, |c| c.execute(
+        let changed = self.db.as_ref().map_or(false, |c| {
             // The row was written at scheduling time; once out, it sits (and shows its time) at the due time.
-            "UPDATE messages SET status = 'delivered', timestamp = COALESCE(sent_at_ms, timestamp)
-             WHERE message_id = ?1 AND direction = 'sent' AND status != 'delivered'",
-            params![bubble_id],
-        ).map_or(false, |n| n > 0));
+            let text = c.execute(
+                "UPDATE messages SET status = 'delivered', timestamp = COALESCE(sent_at_ms, timestamp)
+                 WHERE message_id = ?1 AND direction = 'sent' AND status != 'delivered'",
+                params![bubble_id],
+            ).unwrap_or(0);
+            let file = c.execute(
+                "UPDATE files SET send_status = 'delivered' WHERE file_id = ?1 AND direction = 'sent' AND COALESCE(send_status, '') != 'delivered'",
+                params![bubble_id],
+            ).unwrap_or(0);
+            text + file > 0
+        });
         if !changed {
             return Some(serde_json::json!({"type": "noop"}));
         }

@@ -656,14 +656,13 @@
   "Turn off disappearing": "إيقاف الرسائل المؤقتة",
   "File": "ملف",
   "Schedule message": "جدولة رسالة",
-  "Type the message first, then pick the time.": "اكتب الرسالة أولًا، ثم اختر الوقت.",
   "Schedule": "جدولة",
   "Pick a time at least a minute from now.": "اختر وقتًا بعد دقيقة على الأقل من الآن.",
   "Pick a time within 30 days.": "اختر وقتًا خلال 30 يومًا.",
-  "Message scheduled": "تمت جدولة الرسالة",
   "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "جهة الاتصال هذه لا تستخدم خادمًا، لذا لا يمكن للرسالة أن تنتظر هناك. تتطلب الرسائل المجدولة أن يستخدم المستلم خادمًا.",
   "Could not schedule: {}": "تعذّرت الجدولة: {}",
   "Scheduled: {}": "مجدولة: {}",
-  "Cancel scheduled message": "إلغاء الرسالة المجدولة",
-  "Too late to cancel: the message is already due.": "فات أوان الإلغاء: حان وقت الرسالة."
+  "Too late to cancel: the message is already due.": "فات أوان الإلغاء: حان وقت الرسالة.",
+  "Turn off scheduling": "إيقاف الجدولة",
+  "Everything you send in this chat now goes out at {}.": "كل ما ترسله الآن في هذه الدردشة سيُرسل في {}."
 }

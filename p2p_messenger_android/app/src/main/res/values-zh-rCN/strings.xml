@@ -665,13 +665,12 @@
     <string name="compose_camera">相机</string>
     <string name="compose_disappear_off">关闭阅后即焚</string>
     <string name="schedule_title">定时发送</string>
-    <string name="schedule_type_first">请先输入消息，再选择时间。</string>
+    <string name="schedule_off">关闭定时发送</string>
     <string name="schedule_too_soon">请选择至少一分钟后的时间。</string>
     <string name="schedule_too_far">请选择 30 天内的时间。</string>
     <string name="schedule_no_server">该联系人未使用服务器，消息无法在那里等待。定时消息需要收件人使用服务器。</string>
     <string name="schedule_failed">无法定时发送该消息。</string>
-    <string name="schedule_done">已设置定时发送</string>
+    <string name="schedule_done">现在在此聊天中发送的所有内容都将在 %1$s 发出。</string>
     <string name="schedule_label">定时：%1$s</string>
-    <string name="schedule_cancel">取消定时消息</string>
     <string name="schedule_cancel_failed">已来不及取消：消息已到发送时间。</string>
 </resources>

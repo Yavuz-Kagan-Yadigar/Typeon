@@ -49,7 +49,7 @@ impl P2PCore {
             let mut pending: std::collections::HashSet<String> =
                 self.awaiting_confirmation.keys().cloned().collect();
             // A scheduled message's copies can be withdrawn until due.
-            pending.extend(self.scheduled_bubbles());
+            pending.extend(self.scheduled_capsules());
             self.server_deposit_locations.retain(|(_, key), loc| loc.cancelling || pending.contains(location_message_id(key)));
             let dropped = before - self.server_deposit_locations.len();
             if dropped > 0 {
@@ -553,7 +553,7 @@ impl P2PCore {
                 info!("Server stored envelope: mailbox={} seq={}", mailbox_log_id(&mailbox), seq);
                 // The "already deposited" mark was set at send time (`try_server_deposit`).
                 if let NetworkEnvelope::Capsule(c) = &envelope {
-                    self.note_capsule_deposited(&c.capsule_id);
+                    self.note_capsule_deposited(&c.capsule_id, &server_id, &mailbox, seq, &cancel_secret);
                     let key = format!("{}|{}", mailbox, c.message_id);
                     self.server_deposit_locations.insert(
                         (server_id.clone(), key.clone()),

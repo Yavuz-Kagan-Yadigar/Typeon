@@ -1601,6 +1601,10 @@ impl P2PCore {
         if !group.is_member(&own_identity_id) {
             return Err("You are not a group member".to_string());
         }
+        if let Some(at) = self.armed_schedule("", group_id) {
+            return self.schedule_group_message(group_id.to_string(), plaintext.to_string(), reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, mentions, expire_secs, at)
+                .map(|id| (id, "scheduled".to_string()));
+        }
         // Each member is encrypted separately with the existing 1:1 ratchet. `group_id: Some(...)`: real group integration, so the receiver can tell this
         // apart from an ordinary 1:1 message and route it to GroupChatActivity (see the receive_message note). Starts with our author tag: receivers
         // refuse an id without it.

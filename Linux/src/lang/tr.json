@@ -656,14 +656,13 @@
  "Turn off disappearing": "Kaybolmayı kapat",
  "File": "Dosya",
  "Schedule message": "Mesajı zamanla",
- "Type the message first, then pick the time.": "Önce mesajı yazın, sonra saati seçin.",
  "Schedule": "Zamanla",
  "Pick a time at least a minute from now.": "En az bir dakika sonrası için bir saat seçin.",
  "Pick a time within 30 days.": "30 gün içinde bir saat seçin.",
- "Message scheduled": "Mesaj zamanlandı",
  "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "Bu kişi sunucu kullanmıyor, bu yüzden mesaj orada bekleyemez. Zamanlanmış mesaj için alıcının bir sunucu kullanması gerekir.",
  "Could not schedule: {}": "Zamanlanamadı: {}",
  "Scheduled: {}": "Zamanlandı: {}",
- "Cancel scheduled message": "Zamanlanmış mesajı iptal et",
- "Too late to cancel: the message is already due.": "İptal için geç: mesajın zamanı geldi."
+ "Too late to cancel: the message is already due.": "İptal için geç: mesajın zamanı geldi.",
+ "Turn off scheduling": "Zamanlamayı kapat",
+ "Everything you send in this chat now goes out at {}.": "Bu sohbette şimdi gönderdiğiniz her şey {} saatinde gidecek."
 }

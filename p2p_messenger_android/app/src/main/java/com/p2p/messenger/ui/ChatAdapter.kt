@@ -127,6 +127,9 @@ class ChatAdapter(
             imgAvatar.setOnLongClickListener { itemView.performLongClick() }
 
             // Unread rows sit on a pill of 20%-alpha accent, inset from the row edges; cleared once ReadStatePrefs marks it read.
+            // The pill fills nearly the whole row and the content keeps the row's own 16dp padding inside it (an
+            // InsetDrawable would otherwise replace that padding with its insets and squeeze the content to the edge).
+            val rowPadding = (16 * itemView.resources.displayMetrics.density).toInt()
             itemView.background = if (message.hasUnread) {
                 val accent = com.google.android.material.color.MaterialColors.getColor(
                     itemView, com.google.android.material.R.attr.colorPrimary
@@ -137,11 +140,12 @@ class ChatAdapter(
                         cornerRadius = 40 * density
                         setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, (255 * 0.20f).toInt()))
                     },
-                    (6 * density).toInt(), (3 * density).toInt(), (6 * density).toInt(), (3 * density).toInt(),
+                    (6 * density).toInt(), (2 * density).toInt(), (6 * density).toInt(), (2 * density).toInt(),
                 )
             } else {
                 null
             }
+            itemView.setPadding(rowPadding, rowPadding, rowPadding, rowPadding)
 
             itemView.setOnClickListener {
                 onItemClick(message)
