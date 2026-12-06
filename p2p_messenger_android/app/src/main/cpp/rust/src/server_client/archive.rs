@@ -280,9 +280,16 @@ impl P2PCore {
     // ponytail: the buckets of the last 36 months, as `purge_server_archive`.
     pub(super) fn purge_retired_archive(&mut self, server_id: &str, peer_id: PeerId) {
         let Some(keys) = self.meta_str("ark_purge") else { return };
+        // Only the primary carries and deletes old-key history. A secondary that adopted a new key just forgets the list.
+        if self.own_device_add.is_some() {
+            self.meta_del("ark_purge");
+            return;
+        }
         let now = current_time_ms();
         if self.server_rt.get(server_id).map_or(false, |r| mono_ms() < r.purge_retry_at)
-            || self.server_inflight.values().any(|i| matches!(i, ServerInflight::ArchivePurge { .. }))
+            || self.server_inflight.values().any(|i| matches!(i, ServerInflight::ArchivePurge { .. } | ServerInflight::ArchiveMigrate { .. }))
+            // Wait for the upload to drain: a full queue drops its oldest entries.
+            || self.server_archive_queue.len() >= MAX_SERVER_ARCHIVE_QUEUE / 2
         {
             return;
         }
@@ -292,15 +299,107 @@ impl P2PCore {
         }
         let conv_keys = self.archive_conv_keys();
         let Some(scope) = server_scope(server_id) else { return };
+        let olds: Vec<[u8; 32]> = keys
+            .split(',')
+            .filter_map(|h| hex::decode(h).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()))
+            .map(|old| server_seal::scoped(&old, &scope, "archive"))
+            .collect();
+        // First the old-key records go under the new key (`carry_old_archive`), so pruned history the phone no longer
+        // holds is not lost. Resumes after the last finished conversation (`ark_moved:<server>` = "<key index>|<conv>").
+        let progress = format!("ark_moved:{server_id}");
+        let done = self.meta_str(&progress).and_then(|p| {
+            let (keys_done, at) = p.split_once('#')?;
+            (keys_done == keys).then(|| at.to_string())
+        });
+        if done.as_deref() != Some("all") {
+            let after = done.as_deref().and_then(|d| d.split_once('|')).and_then(|(i, c)| Some((i.parse::<usize>().ok()?, c.to_string())));
+            let todo: Vec<(usize, [u8; 32], String)> = olds
+                .iter()
+                .enumerate()
+                .flat_map(|(i, o)| conv_keys.iter().map(move |c| (i, *o, c.clone())))
+                .filter(|(i, _, c)| after.as_ref().map_or(true, |(ai, ac)| (*i, c) > (*ai, ac)))
+                .collect();
+            self.move_next_conversation(peer_id, server_id.to_string(), keys, todo);
+            return;
+        }
+        // The carried records must be on the server before the old ones go.
+        if !self.server_archive_queue.is_empty() {
+            return;
+        }
         let mut rest = Vec::new();
-        for h in keys.split(',') {
-            let Some(old) = hex::decode(h).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()) else { continue };
-            let old = zeroize::Zeroizing::new(server_seal::scoped(&old, &scope, "archive"));
+        for old in &olds {
+            let old = zeroize::Zeroizing::new(*old);
             for c in &conv_keys {
                 rest.extend(archive_purge_secrets(&old, c, now));
             }
         }
         self.send_archive_purge(peer_id, server_id.to_string(), keys, rest);
+    }
+
+    /// One conversation of the old-key carry at a time: probe its buckets under the old key. With none left, the carry is done.
+    pub(super) fn move_next_conversation(&mut self, peer_id: PeerId, server_id: String, keys: String, mut todo: Vec<(usize, [u8; 32], String)>) {
+        if todo.is_empty() {
+            self.meta_put(&format!("ark_moved:{server_id}"), &format!("{keys}#all"));
+            self.server_sweep_at = 0;
+            return;
+        }
+        let (index, old, conv_key) = todo.remove(0);
+        let req = ServerRequest::ArchiveProbe { buckets: archive_buckets(&old, &conv_key, current_time_ms()) };
+        if let Some(id) = self.send_server_request(peer_id, req) {
+            self.server_inflight.insert(id, ServerInflight::ArchiveMigrate {
+                server_id, keys, index, old, conv_key, bucket: None, rest: Vec::new(), cursor: None, pages: 0, todo,
+            });
+        }
+    }
+
+    /// The step after a page of the carry: the next page, the next bucket or the next conversation. A full upload queue
+    /// stops the run; the next sweep resumes at this conversation.
+    pub(super) fn move_continue(&mut self, peer_id: PeerId, step: ServerInflight, more_from: Option<(u64, String)>) {
+        let ServerInflight::ArchiveMigrate { server_id, keys, index, old, conv_key, bucket, mut rest, pages, todo, .. } = step else { return };
+        if self.server_archive_queue.len() >= MAX_SERVER_ARCHIVE_QUEUE / 2 {
+            return;
+        }
+        let next = match (more_from, bucket) {
+            (Some(from), Some(b)) if pages + 1 < ARCHIVE_FETCH_MAX_PAGES => Some((b, Some(from))),
+            _ if !rest.is_empty() && pages + 1 < ARCHIVE_FETCH_MAX_PAGES => Some((rest.remove(0), None)),
+            _ => None,
+        };
+        let Some((bucket, before)) = next else {
+            self.meta_put(&format!("ark_moved:{server_id}"), &format!("{keys}#{index}|{conv_key}"));
+            self.move_next_conversation(peer_id, server_id, keys, todo);
+            return;
+        };
+        let req = ServerRequest::ArchiveFetch {
+            bucket: bucket.clone(),
+            before_ms: before.as_ref().map(|b| b.0),
+            before_id: before.as_ref().and_then(|b| (!b.1.is_empty()).then(|| b.1.clone())),
+            max_items: MAX_FETCH_BATCH_ITEMS,
+            max_bytes: MAX_FETCH_BATCH_BYTES,
+        };
+        if let Some(id) = self.send_server_request(peer_id, req) {
+            self.server_inflight.insert(id, ServerInflight::ArchiveMigrate {
+                server_id, keys, index, old, conv_key, bucket: Some(bucket), rest, cursor: before, pages: pages + 1, todo,
+            });
+        }
+    }
+
+    /// Records sealed under a replaced key, queued again so they are sealed under the current one. A row this device still
+    /// holds is skipped: the backfill uploads it from the local copy, which may be newer.
+    pub(super) fn carry_old_archive(&mut self, old: &[u8; 32], conv_key: &str, bucket: &str, records: Vec<ArchiveRecord>) {
+        for rec in records {
+            let Ok(plain) = server_seal::open_archive_record(old, conv_key, &rec.record_id, rec.rev, bucket, rec.sent_at_ms, &rec.sealed) else {
+                continue;
+            };
+            let Ok(archived) = ciborium::from_reader::<crate::ArchivedMessage, _>(plain.as_slice()) else { continue };
+            let Some(record_id) = archived.message_id.clone().filter(|m| archive_wire_id(old, conv_key, m) == rec.record_id) else {
+                continue;
+            };
+            if self.message_exists_in_chat(&record_id, Some(conv_key), "") || self.message_exists_with_identity(&record_id, conv_key) {
+                continue;
+            }
+            let at = if archived.sent_at_ms != 0 { archived.sent_at_ms } else { archived.timestamp };
+            self.queue_archive_record(conv_key, &record_id, at, plain);
+        }
     }
 
     /// One chunk at a time. With nothing left, the replaced keys are dropped.

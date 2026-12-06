@@ -416,3 +416,28 @@ fn archive_ids_are_scoped_per_server() {
     assert_ne!(archive_wire_id(&ka, "c", "m"), archive_wire_id(&kb, "c", "m"));
     assert_ne!(archive_purge_secrets(&ka, "c", 1), archive_purge_secrets(&kb, "c", 1));
 }
+
+/// Before a purge, a record under the replaced key is queued again (to be sealed under the current key). A record that
+/// does not open under that key is not.
+#[test]
+fn old_key_archive_records_are_carried_to_the_new_key() {
+    let mut core = core_with_archive_queue();
+    let old = [9u8; 32];
+    let archived: crate::ArchivedMessage = serde_json::from_value(serde_json::json!({
+        "direction": "received", "text": "pruned", "timestamp": 1000, "sent_at_ms": 1000, "status": null,
+        "sender_identity_id": null, "message_id": "m1", "reply_to_message_id": null, "reply_to_preview": null,
+        "reply_to_sender_identity_id": null, "is_deleted": false, "is_edited": false,
+    })).unwrap();
+    let cbor = crate::ciborium_bytes(&archived).unwrap();
+    let wire = archive_wire_id(&old, "c", "m1");
+    let rec = |key: &[u8; 32]| ArchiveRecord {
+        record_id: wire.clone(), rev: 5, sent_at_ms: 0,
+        sealed: server_seal::seal_archive_record(key, "c", &wire, 5, "b", 0, &cbor).unwrap(),
+    };
+    core.carry_old_archive(&old, "c", "b", vec![rec(&[8u8; 32])]);
+    assert!(core.server_archive_queue.is_empty(), "a record of another key is not carried");
+    core.carry_old_archive(&old, "c", "b", vec![rec(&old)]);
+    assert_eq!(core.server_archive_queue.len(), 1);
+    assert_eq!(core.server_archive_queue[0].record_id, "m1");
+    assert_eq!(core.server_archive_queue[0].plaintext, cbor);
+}

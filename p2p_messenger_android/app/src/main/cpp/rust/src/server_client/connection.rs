@@ -754,6 +754,30 @@ impl P2PCore {
                 let Some(peer_id) = self.server_rt.get(&server_id).and_then(|r| r.peer_id) else { return };
                 self.send_archive_purge(peer_id, server_id, keys, rest);
             }
+            (step @ ServerInflight::ArchiveMigrate { bucket: None, .. }, ServerResponse::ArchiveProbed { present }) => {
+                let Some(peer_id) = self.server_rt.get(step.server_id()).and_then(|r| r.peer_id) else { return };
+                let ServerInflight::ArchiveMigrate { server_id, keys, index, old, conv_key, todo, .. } = step else { return };
+                // Only buckets this probe asked for, each once.
+                let asked: HashSet<String> = archive_buckets(&old, &conv_key, current_time_ms()).into_iter().collect();
+                let mut seen: HashSet<String> = HashSet::new();
+                let rest: Vec<String> = present.into_iter().map(|b| b.bucket).filter(|b| asked.contains(b) && seen.insert(b.clone())).collect();
+                let step = ServerInflight::ArchiveMigrate { server_id, keys, index, old, conv_key, bucket: None, rest, cursor: None, pages: 0, todo };
+                self.move_continue(peer_id, step, None);
+            }
+            (step @ ServerInflight::ArchiveMigrate { bucket: Some(_), .. }, ServerResponse::ArchiveBatch { records, more }) => {
+                let Some(peer_id) = self.server_rt.get(step.server_id()).and_then(|r| r.peer_id) else { return };
+                let ServerInflight::ArchiveMigrate { old, conv_key, bucket: Some(bucket), cursor, .. } = &step else { return };
+                let oldest = records.last().map(|r| (r.sent_at_ms, r.record_id.clone()));
+                let (old, conv_key, bucket) = (*old, conv_key.clone(), bucket.clone());
+                // Next page only when the server moved strictly older (see the `ArchiveFetch` arm).
+                let moved = match (&oldest, cursor) {
+                    (Some(o), Some(c)) => o < c,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                self.carry_old_archive(&old, &conv_key, &bucket, records);
+                self.move_continue(peer_id, step, oldest.filter(|_| more && moved));
+            }
             (ServerInflight::ArchiveProbe { server_id, conv_key, group, window, next }, ServerResponse::ArchiveProbed { mut present }) => {
                 let Some(peer_id) = self.server_rt.get(&server_id).and_then(|r| r.peer_id) else {
                     if let Some((before, _)) = window { self.reopen_fetch_cursor(&conv_key, before) }

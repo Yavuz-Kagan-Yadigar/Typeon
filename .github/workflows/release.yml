@@ -123,35 +123,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: android-unsigned, path: out/*.apk }
 
-  sign:
-    # only tag runs may enter the `release` environment (holds the signing secrets)
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: android
-    runs-on: ubuntu-24.04
-    environment: release
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { name: android-unsigned, path: out }
-      - env:
-          JKS: ${{ secrets.SIGNING_JKS_B64 }}
-          PASS: ${{ secrets.SIGNING_PASS }}
-          LINEAGE: ${{ secrets.SIGNING_LINEAGE_B64 }}
-        run: |
-          export TYPEON_SIGNING="$RUNNER_TEMP/sign"; mkdir -p "$TYPEON_SIGNING"
-          trap 'rm -rf "$TYPEON_SIGNING"' EXIT
-          echo "$JKS" | base64 -d > "$TYPEON_SIGNING/typeon-release.jks"
-          echo "$LINEAGE" | base64 -d > "$TYPEON_SIGNING/lineage.bin"
-          printf %s "$PASS" > "$TYPEON_SIGNING/pass.txt"
-          export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
-          mkdir signed
-          for a in out/*.apk; do ./sign-release.sh "$a" "signed/$(basename "$a")"; done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: android, path: signed/*.apk }
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, server, windows, flatpak, sign]
+    needs: [test, server, windows, flatpak, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -169,7 +143,7 @@ jobs:
           done
           exit $bad
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: { path: dist, pattern: '{server,windows,flatpak,android}', merge-multiple: true }  # NOT android-unsigned: same filenames, would clobber the signed APKs
+        with: { path: dist, pattern: '{server,windows,flatpak,android-unsigned}', merge-multiple: true }
       - name: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -178,7 +152,8 @@ jobs:
           cd dist
           mv typeon-linux.flatpak "typeon-linux-${TAG#v}.flatpak"
           sha256sum * > SHA256SUMS
-          # Apps install nothing until the owner signs these sums offline: tools/sign-update.sh <tag>.
+          # APKs are unsigned here: tools/release-sign.sh signs them on the owner's machine, replaces them and
+          # SHA256SUMS, then signs the sums. Apps install nothing until SHA256SUMS.sig is uploaded.
           # A "-" tag (v7.4.0-beta.1) is a beta: only apps with "Beta updates" on take it.
           case "$TAG" in *-*) PRE=--prerelease;; *) PRE=;; esac
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Owner's one-shot release signing, after pushing a tag:
 #   tools/release-sign.sh v9.1.0-beta.4
-# Waits for the CI release run of TAG, copies its assets into dist/, signs with tools/sign-update.sh
+# Waits for the CI release run of TAG, signs its APKs with ./sign-release.sh (replacing them and SHA256SUMS on the
+# release), copies the assets into dist/, signs with tools/sign-update.sh
 # (offline key, never leaves this machine) and makes dist/SHA256SUMS the release's list.
 # A versioned file already in dist/ that differs from the release stops the script (sign-update.sh's
 # check); unversioned names (typeon-server-linux, typeon-server.service) are moved to dist/old/ first.
@@ -27,6 +28,21 @@ gh run watch "$run" --exit-status --interval 30 >/dev/null || die "CI run $run f
 gh release download "$TAG" -D "$T" --skip-existing
 [ -f "$T/SHA256SUMS" ] || die "release $TAG has no SHA256SUMS"
 rm -f "$T/SHA256SUMS.sig"
+# CI publishes unsigned APKs (the signing key never leaves this machine). Sign them here and replace them and
+# SHA256SUMS on the release. An APK that already verifies (a re-run) is kept as it is.
+B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
+signed=0
+for f in "$T"/*.apk; do
+    [ -f "$f" ] || continue
+    "$B/apksigner" verify "$f" >/dev/null 2>&1 && continue
+    ./sign-release.sh "$f" "$f.signed" >/dev/null || die "signing $(basename "$f") failed"
+    mv "$f.signed" "$f"
+    signed=1
+done
+if [ "$signed" = 1 ]; then
+    (cd "$T" && sha256sum $(ls | grep -vx 'SHA256SUMS') > SHA256SUMS)
+    gh release upload "$TAG" --clobber "$T"/*.apk "$T/SHA256SUMS"
+fi
 for f in "$T"/*; do
     name=$(basename "$f")
     [ "$name" = SHA256SUMS ] && continue

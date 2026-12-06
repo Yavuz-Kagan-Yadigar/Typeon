@@ -413,6 +413,20 @@ pub(crate) enum ServerInflight {
     /// Buckets of replaced archive keys. See `purge_retired_archive`.
     /// `keys`: the `ark_purge` value this run covers. `rest`: buckets not sent yet.
     ArchivePurge { server_id: String, keys: String, rest: Vec<String> },
+    /// Old-key history carried to the current key before the purge (`move_next_conversation`). `bucket: None`: the
+    /// probe; `Some`: a page of that bucket. `index`/`conv_key`: the progress mark once the conversation is done.
+    ArchiveMigrate {
+        server_id: String,
+        keys: String,
+        index: usize,
+        old: [u8; 32],
+        conv_key: String,
+        bucket: Option<String>,
+        rest: Vec<String>,
+        cursor: Option<(u64, String)>,
+        pages: u32,
+        todo: Vec<(usize, [u8; 32], String)>,
+    },
     BlobPut { server_id: String, blob_id: String, chunk_index: u32, total_chunks: u32, sent_at: u64 },
     BlobFinish { server_id: String, blob_id: String },
     /// `BlobGet` on the anonymous connection, for a download whose source is this server (`request_next_chunk`).
@@ -434,6 +448,7 @@ impl ServerInflight {
             | ServerInflight::ArchiveFetch { server_id, .. }
             | ServerInflight::ArchiveProbe { server_id, .. }
             | ServerInflight::ArchivePurge { server_id, .. }
+            | ServerInflight::ArchiveMigrate { server_id, .. }
             | ServerInflight::BlobPut { server_id, .. }
             | ServerInflight::BlobFinish { server_id, .. }
             | ServerInflight::BlobChunk { server_id, .. } => server_id,
