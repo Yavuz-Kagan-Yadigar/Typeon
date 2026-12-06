@@ -12,15 +12,16 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         .margin_end(6)
         .build();
 
-    let attach = gtk::Button::builder()
-        .icon_name("mail-attachment-symbolic")
-        .tooltip_text(t("Send a file"))
+    // File, disappearing messages and scheduled message sit in one menu (`compose_menu`), as on the phone.
+    let more = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text(t("More options"))
         .valign(gtk::Align::End)
         .build();
-    attach.add_css_class("flat");
+    more.add_css_class("flat");
     {
         let view = view.clone();
-        attach.connect_clicked(move |_| view.pick_attachment());
+        more.connect_clicked(move |button| view.compose_menu(button));
     }
 
     let sticker = gtk::Button::builder()
@@ -99,7 +100,7 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         let view = view.clone();
         send.connect_clicked(move |_| view.send());
     }
-    // The icon shows the disappearing mode (picked with the header clock).
+    // The icon shows the disappearing mode (picked in the compose menu).
     load_disappear_mode(view);
 
     // Enter sends, Shift+Enter inserts a newline — the convention every
@@ -129,7 +130,7 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         });
     }
 
-    bar.append(&attach);
+    bar.append(&more);
     bar.append(&sticker);
     bar.append(&record);
     bar.append(&record_cancel);
@@ -140,6 +141,178 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
 }
 
 impl ChatView {
+    /// The "+" menu: one round icon and a label per action.
+    pub(super) fn compose_menu(self: &Rc<Self>, anchor: &gtk::Button) {
+        let row = gtk::Box::builder().spacing(4).margin_top(8).margin_bottom(4).margin_start(4).margin_end(4).build();
+        let popover = gtk::Popover::builder().child(&row).build();
+        popover.set_parent(anchor);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        let disappear_label = if self.disappear_mode.get() > 0 { t("Turn off disappearing") } else { t("Disappearing messages") };
+        let items: [(&str, &str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>); 3] = [
+            ("mail-attachment-symbolic", t("File"), "compose-file", Box::new(|view, _| view.pick_attachment())),
+            ("alarm-symbolic", disappear_label, "compose-disappear", Box::new(|view, anchor| view.toggle_disappear(anchor))),
+            ("appointment-new-symbolic", t("Schedule message"), "compose-schedule", Box::new(|view, anchor| view.schedule_picker(anchor))),
+        ];
+        for (icon, label, class, action) in items {
+            let image = gtk::Image::from_icon_name(icon);
+            image.set_pixel_size(22);
+            image.add_css_class("compose-icon");
+            image.add_css_class(class);
+            image.set_halign(gtk::Align::Center);
+            let text = gtk::Label::builder().label(label).wrap(true).justify(gtk::Justification::Center).max_width_chars(10).build();
+            text.add_css_class("caption");
+            let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+            content.append(&image);
+            content.append(&text);
+            let button = gtk::Button::builder().child(&content).width_request(92).build();
+            button.add_css_class("flat");
+            let (view, popover, anchor) = (Rc::downgrade(self), popover.downgrade(), anchor.clone());
+            button.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                if let Some(view) = view.upgrade() {
+                    action(&view, &anchor);
+                }
+            });
+            row.append(&button);
+        }
+        popover.popup();
+    }
+
+    /// Scheduled message (core scheduled.rs): the typed text waits at the recipient's server and arrives at the picked
+    /// time, even when no device of mine is on then. Picks a day and a time from one minute to 30 days ahead.
+    pub(super) fn schedule_picker(self: &Rc<Self>, anchor: &gtk::Button) {
+        let buffer = self.composer.buffer();
+        let (start, end) = buffer.bounds();
+        if buffer.text(&start, &end, false).trim().is_empty() {
+            self.app().toast(t("Type the message first, then pick the time."));
+            return;
+        }
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8)
+            .margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
+        let title = gtk::Label::builder().label(t("Schedule message")).xalign(0.0).build();
+        title.add_css_class("heading");
+        let calendar = gtk::Calendar::new();
+        let soon = glib::DateTime::now_local().ok().and_then(|now| now.add_hours(1).ok());
+        let hour = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+        let minute = gtk::SpinButton::with_range(0.0, 59.0, 1.0);
+        if let Some(soon) = &soon {
+            calendar.select_day(soon);
+            hour.set_value(soon.hour() as f64);
+            minute.set_value(soon.minute() as f64);
+        }
+        for spin in [&hour, &minute] {
+            spin.set_orientation(gtk::Orientation::Vertical);
+            spin.connect_output(|spin| {
+                spin.set_text(&format!("{:02}", spin.value() as i32));
+                glib::Propagation::Stop
+            });
+        }
+        let clock = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
+        clock.append(&hour);
+        clock.append(&gtk::Label::new(Some(":")));
+        clock.append(&minute);
+        let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
+        let go = gtk::Button::builder().label(t("Schedule")).build();
+        go.add_css_class("suggested-action");
+        buttons.append(&go);
+        content.append(&title);
+        content.append(&calendar);
+        content.append(&clock);
+        content.append(&buttons);
+        let popover = gtk::Popover::builder().child(&content).build();
+        popover.set_parent(anchor);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        {
+            let (view, popover) = (Rc::downgrade(self), popover.downgrade());
+            go.connect_clicked(move |_| {
+                let Some(view) = view.upgrade() else { return };
+                let day = calendar.date();
+                let at = glib::DateTime::from_local(day.year(), day.month(), day.day_of_month(), hour.value() as i32, minute.value() as i32, 0.0)
+                    .map(|at| at.to_unix() as u64 * 1000)
+                    .unwrap_or(0);
+                let ahead = at.saturating_sub(util::now_ms());
+                if ahead < 60_000 {
+                    view.app().toast(t("Pick a time at least a minute from now."));
+                    return;
+                }
+                if ahead > 30 * 24 * 3600 * 1000 {
+                    view.app().toast(t("Pick a time within 30 days."));
+                    return;
+                }
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                view.schedule_typed(at);
+            });
+        }
+        popover.popup();
+    }
+
+    /// Hands the typed text to the core for `at`, then shows its bubble with the due time.
+    fn schedule_typed(self: &Rc<Self>, at: u64) {
+        let buffer = self.composer.buffer();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        buffer.set_text("");
+        self.set_typing(false);
+        let (peer, group) = self.chat_keys();
+        let own_identity = self.app().own_identity_id.borrow().clone();
+        let view = self.clone();
+        let sent = text.clone();
+        serial_in_background(
+            move || core::schedule_message(&peer, &group, &sent, at),
+            move |result| match result {
+                Ok(id) => {
+                    view.insert_entry(
+                        Entry {
+                            id,
+                            mine: true,
+                            sender_identity: own_identity,
+                            text,
+                            order_key: at,
+                            status: Some("scheduled".to_string()),
+                            reply_preview: None,
+                            reply_sender: None,
+                            reply_id: None,
+                            deleted: false,
+                            edited: false,
+                            attachment: None,
+                            seen_by: Vec::new(),
+                            reactions: String::new(),
+                            expire: None,
+                            relayed_by: None,
+                        },
+                        true,
+                    );
+                    view.app().toast(t("Message scheduled"));
+                }
+                Err(error) => {
+                    let message = if error.contains("no server") {
+                        t("This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.").to_string()
+                    } else {
+                        tf!("Could not schedule: {}", error)
+                    };
+                    view.app().toast(&message);
+                    let buffer = view.composer.buffer();
+                    if buffer.char_count() == 0 {
+                        buffer.set_text(&text);
+                    }
+                }
+            },
+        );
+    }
+
     pub(super) fn send(self: &Rc<Self>) {
         if self.account_deleted.get() {
             return;

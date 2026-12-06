@@ -673,4 +673,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">فشل الاقتران مع %1$s: لم يصل أي رد. اطلب منه رمزًا جديدًا.</string>
     <string name="msg_pairing_no_answer_hidden">فشل اقتران: لم يرد الطرف الآخر أبدًا. اطلب منه رمزًا جديدًا.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">خيارات أخرى</string>
+    <string name="compose_file">ملف</string>
+    <string name="compose_camera">الكاميرا</string>
+    <string name="compose_disappear_off">إيقاف الرسائل المؤقتة</string>
+    <string name="schedule_title">جدولة رسالة</string>
+    <string name="schedule_type_first">اكتب الرسالة أولًا، ثم اختر الوقت.</string>
+    <string name="schedule_too_soon">اختر وقتًا بعد دقيقة على الأقل من الآن.</string>
+    <string name="schedule_too_far">اختر وقتًا خلال 30 يومًا.</string>
+    <string name="schedule_no_server">جهة الاتصال هذه لا تستخدم خادمًا، لذا لا يمكن للرسالة أن تنتظر هناك. تتطلب الرسائل المجدولة أن يستخدم المستلم خادمًا.</string>
+    <string name="schedule_failed">تعذّرت جدولة الرسالة.</string>
+    <string name="schedule_done">تمت جدولة الرسالة</string>
+    <string name="schedule_label">مجدولة: %1$s</string>
+    <string name="schedule_cancel">إلغاء الرسالة المجدولة</string>
+    <string name="schedule_cancel_failed">فات أوان الإلغاء: حان وقت الرسالة.</string>
 </resources>

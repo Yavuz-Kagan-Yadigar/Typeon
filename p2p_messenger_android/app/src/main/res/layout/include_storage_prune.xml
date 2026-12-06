@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- "Delete older than" slider of one chat (see StorageActivity.PrunePanel). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical">
@@ -11,12 +12,15 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <SeekBar
+        <com.google.android.material.slider.Slider
             android:id="@+id/seekPrune"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:max="100" />
+            android:valueFrom="0"
+            android:valueTo="100"
+            android:stepSize="1"
+            app:labelBehavior="gone" />
 
         <TextView
             android:id="@+id/txtPruneDate"

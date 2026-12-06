@@ -1,5 +1,8 @@
 package com.p2p.messenger
 
+import com.p2p.messenger.util.max
+import com.p2p.messenger.util.onSteps
+import com.p2p.messenger.util.progress
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -69,39 +72,27 @@ import com.p2p.messenger.SettingsFragment.Companion.closestStepIndex
  */
 internal fun SettingsFragment.setupAppearanceControls(view: View) {
     val textScaleValue = view.findViewById<TextView>(R.id.text_scale_value)
-    val textScaleSlider = view.findViewById<android.widget.SeekBar>(R.id.text_scale_slider)
+    val textScaleSlider = view.findViewById<com.google.android.material.slider.Slider>(R.id.text_scale_slider)
     // See `TEXT_SCALE_STEPS` / `closestStepIndex`: a whole-number index (not a floating-point `stepSize`). This avoids the Material Slider crash at its root.
     textScaleSlider.max = TEXT_SCALE_STEPS.size - 1
     val currentTextScale = ThemePrefs.getTextScale(requireContext())
     textScaleSlider.progress = closestStepIndex(TEXT_SCALE_STEPS, currentTextScale)
     textScaleValue.text = formatScalePercent(TEXT_SCALE_STEPS[closestStepIndex(TEXT_SCALE_STEPS, currentTextScale)])
-    textScaleSlider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
-            textScaleValue.text = formatScalePercent(TEXT_SCALE_STEPS[progress])
-        }
-        override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
-        override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
-            ThemePrefs.setTextScale(requireContext(), TEXT_SCALE_STEPS[bar.progress])
-            requireActivity().recreate()
-        }
-    })
+    textScaleSlider.onSteps(onStop = {
+        ThemePrefs.setTextScale(requireContext(), TEXT_SCALE_STEPS[textScaleSlider.progress])
+        requireActivity().recreate()
+    }) { progress, _ -> textScaleValue.text = formatScalePercent(TEXT_SCALE_STEPS[progress]) }
 
     val uiScaleValue = view.findViewById<TextView>(R.id.ui_scale_value)
-    val uiScaleSlider = view.findViewById<android.widget.SeekBar>(R.id.ui_scale_slider)
+    val uiScaleSlider = view.findViewById<com.google.android.material.slider.Slider>(R.id.ui_scale_slider)
     uiScaleSlider.max = UI_SCALE_STEPS.size - 1
     val currentUiScale = ThemePrefs.getUiScale(requireContext())
     uiScaleSlider.progress = closestStepIndex(UI_SCALE_STEPS, currentUiScale)
     uiScaleValue.text = formatScalePercent(UI_SCALE_STEPS[closestStepIndex(UI_SCALE_STEPS, currentUiScale)])
-    uiScaleSlider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
-            uiScaleValue.text = formatScalePercent(UI_SCALE_STEPS[progress])
-        }
-        override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
-        override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
-            ThemePrefs.setUiScale(requireContext(), UI_SCALE_STEPS[bar.progress])
-            requireActivity().recreate()
-        }
-    })
+    uiScaleSlider.onSteps(onStop = {
+        ThemePrefs.setUiScale(requireContext(), UI_SCALE_STEPS[uiScaleSlider.progress])
+        requireActivity().recreate()
+    }) { progress, _ -> uiScaleValue.text = formatScalePercent(UI_SCALE_STEPS[progress]) }
 
     // See ThemePrefs.FontChoice: the order must match the displayed name list exactly (index-based mapping). `CUSTOM` is NOT in this list: it is not a directory.
     // `getActiveCustomFontId` tracks which of the N imported fonts from `ThemePrefs.getCustomFonts()` is selected (see the dialog setup below).
@@ -245,8 +236,8 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
 
     val blurRow = view.findViewById<View>(R.id.wallpaper_blur_row)
     val darknessRow = view.findViewById<View>(R.id.wallpaper_darkness_row)
-    val blurSlider = view.findViewById<android.widget.SeekBar>(R.id.wallpaper_blur_slider)
-    val darknessSlider = view.findViewById<android.widget.SeekBar>(R.id.wallpaper_darkness_slider)
+    val blurSlider = view.findViewById<com.google.android.material.slider.Slider>(R.id.wallpaper_blur_slider)
+    val darknessSlider = view.findViewById<com.google.android.material.slider.Slider>(R.id.wallpaper_darkness_slider)
     val blurValue = view.findViewById<TextView>(R.id.wallpaper_blur_value)
     val darknessValue = view.findViewById<TextView>(R.id.wallpaper_darkness_value)
 
@@ -284,10 +275,7 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
     }
 
     // On release: store values, compute the processed file once, off the main thread.
-    fun seekListener(onProgress: (Int, Boolean) -> Unit) = object : android.widget.SeekBar.OnSeekBarChangeListener {
-        override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) = onProgress(progress, fromUser)
-        override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
-        override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+    fun storeEffects() {
             val app = requireContext().applicationContext
             ThemePrefs.setWallpaperEffects(app, blurSlider.progress, darknessSlider.progress)
             lifecycleScope.launch(Dispatchers.IO) {
@@ -297,16 +285,15 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
                     com.p2p.messenger.util.Log.w("SettingsFragment", "wallpaper effects failed", e)
                 }
             }
-        }
     }
-    blurSlider.setOnSeekBarChangeListener(seekListener { value, fromUser ->
+    blurSlider.onSteps(onStop = ::storeEffects) { value, fromUser ->
         blurValue.text = "%.1f".format(value / 10f)
         if (fromUser) previewEffects()
-    })
-    darknessSlider.setOnSeekBarChangeListener(seekListener { value, fromUser ->
+    }
+    darknessSlider.onSteps(onStop = ::storeEffects) { value, fromUser ->
         darknessValue.text = "${value}%"
         if (fromUser) previewEffects()
-    })
+    }
 
     refreshSwatches()
     refreshWallpaperPreview()

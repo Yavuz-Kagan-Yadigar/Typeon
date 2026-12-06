@@ -97,6 +97,7 @@ internal fun parseGroupSendResult(result: String): Pair<String, SimpleChatAdapte
     if (id.isEmpty()) null else id to when (obj.optString("status")) {
         "pending" -> SimpleChatAdapter.Status.PENDING
         "error" -> SimpleChatAdapter.Status.ERROR
+        "scheduled" -> SimpleChatAdapter.Status.SCHEDULED
         else -> SimpleChatAdapter.Status.SENT
     }
 } catch (e: Exception) {

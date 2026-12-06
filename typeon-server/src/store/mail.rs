@@ -403,14 +403,75 @@ impl Store {
 
     /// See `ServerRequest::Cancel`: withdraws one undelivered item. Only the holder of the cancel secret, whose hash the
     /// `Deposit` carried, can do it. An item stored without a cancel hash cannot be withdrawn.
+    /// A scheduled item has no seq until it is due (`release_scheduled`), so it is matched by its cancel hash alone, before
+    /// and after release. The hash is per box and message, made from a secret only the depositor holds.
     pub fn cancel_deposit(&self, mailbox_id: &str, seq: u64, cancel_secret: &[u8]) -> usize {
         let hash = server_proto::cancel_hash(cancel_secret);
+        let _ = seq;
+        self.conn
+            .execute("DELETE FROM mail WHERE mailbox_id = ?1 AND cancel_hash = ?2", params![mailbox_id, hash.as_slice()])
+            .unwrap_or(0)
+            + self
+                .conn
+                .execute("DELETE FROM mail_scheduled WHERE mailbox_id = ?1 AND cancel_hash = ?2", params![mailbox_id, hash.as_slice()])
+                .unwrap_or(0)
+    }
+
+    /// Scheduled items waiting in `mailbox_id`.
+    pub fn scheduled_count(&self, mailbox_id: &str) -> i64 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM mail_scheduled WHERE mailbox_id = ?1", params![mailbox_id], |r| r.get(0))
+            .unwrap_or(i64::MAX)
+    }
+
+    /// Holds a deposit until `not_before_ms` (`ServerRequest::Deposit`). Charged to `owner` only when it is released.
+    /// The same bytes twice in one box are kept once.
+    pub fn deposit_scheduled(&self, mailbox_id: &str, sealed: &[u8], owner: &[u8], cancel_hash: &[u8], not_before_ms: i64) -> Result<(), String> {
+        let dup: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM mail_scheduled WHERE mailbox_id = ?1 AND cancel_hash = ?2)",
+                params![mailbox_id, cancel_hash],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if dup {
+            return Ok(());
+        }
         self.conn
             .execute(
-                "DELETE FROM mail WHERE mailbox_id = ?1 AND seq = ?2 AND cancel_hash = ?3",
-                params![mailbox_id, seq.min(i64::MAX as u64) as i64, hash.as_slice()],
+                "INSERT INTO mail_scheduled (mailbox_id, sealed, owner, cancel_hash, not_before_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![mailbox_id, sealed, owner, cancel_hash, not_before_ms],
             )
-            .unwrap_or(0)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Moves every scheduled item due at `now` into `mail` with a fresh seq (TTL from now). Returns the new items, for
+    /// the readers' `Notify`. A box whose readers are all gone loses its items here.
+    pub fn release_scheduled(&self, now: i64, ttl_ms: i64) -> Vec<MailItem> {
+        let due: Vec<(i64, String, Vec<u8>, Vec<u8>, Vec<u8>)> = match self.conn.prepare(
+            "SELECT id, mailbox_id, sealed, owner, cancel_hash FROM mail_scheduled WHERE not_before_ms <= ?1 ORDER BY not_before_ms LIMIT 256",
+        ) {
+            Ok(mut st) => st
+                .query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default(),
+            Err(_) => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for (id, mailbox_id, sealed, owner, cancel_hash) in due {
+            if self.mailbox_is_registered(&mailbox_id) {
+                match self.deposit_written(&mailbox_id, &sealed, &owner, &cancel_hash, now, ttl_ms) {
+                    Ok((seq, true)) => out.push(MailItem { mailbox_id: mailbox_id.clone(), seq, deposited_at_ms: now as u64, sealed }),
+                    Ok((_, false)) => {}
+                    // Kept: tried again at the next sweep.
+                    Err(_) => continue,
+                }
+            }
+            let _ = self.conn.execute("DELETE FROM mail_scheduled WHERE id = ?1", params![id]);
+        }
+        out
     }
 
     pub fn sweep_expired_mail(&self, now: i64) -> usize {

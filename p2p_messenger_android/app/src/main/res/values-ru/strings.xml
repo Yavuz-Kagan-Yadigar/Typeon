@@ -644,4 +644,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">Не удалось связаться с %1$s: ответа так и не пришло. Попросите новый код.</string>
     <string name="msg_pairing_no_answer_hidden">Сопряжение не удалось: другая сторона так и не ответила. Попросите новый код.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">Другие действия</string>
+    <string name="compose_file">Файл</string>
+    <string name="compose_camera">Камера</string>
+    <string name="compose_disappear_off">Выключить исчезающие</string>
+    <string name="schedule_title">Запланировать сообщение</string>
+    <string name="schedule_type_first">Сначала напишите сообщение, затем выберите время.</string>
+    <string name="schedule_too_soon">Выберите время не раньше чем через минуту.</string>
+    <string name="schedule_too_far">Выберите время в пределах 30 дней.</string>
+    <string name="schedule_no_server">Этот контакт не использует сервер, поэтому сообщение не может там ждать. Для запланированных сообщений получателю нужен сервер.</string>
+    <string name="schedule_failed">Не удалось запланировать сообщение.</string>
+    <string name="schedule_done">Сообщение запланировано</string>
+    <string name="schedule_label">Запланировано: %1$s</string>
+    <string name="schedule_cancel">Отменить запланированное сообщение</string>
+    <string name="schedule_cancel_failed">Отменить уже нельзя: время сообщения наступило.</string>
 </resources>

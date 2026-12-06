@@ -714,4 +714,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">Не вдалося з\'єднатися з %1$s: відповіді так і не надійшло. Попросіть новий код.</string>
     <string name="msg_pairing_no_answer_hidden">Сполучення не вдалося: інша сторона так і не відповіла. Попросіть новий код.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">Інші дії</string>
+    <string name="compose_file">Файл</string>
+    <string name="compose_camera">Камера</string>
+    <string name="compose_disappear_off">Вимкнути зникнення</string>
+    <string name="schedule_title">Запланувати повідомлення</string>
+    <string name="schedule_type_first">Спершу напишіть повідомлення, потім виберіть час.</string>
+    <string name="schedule_too_soon">Виберіть час щонайменше за хвилину від зараз.</string>
+    <string name="schedule_too_far">Виберіть час у межах 30 днів.</string>
+    <string name="schedule_no_server">Цей контакт не використовує сервер, тож повідомлення не може там чекати. Для запланованих повідомлень одержувачу потрібен сервер.</string>
+    <string name="schedule_failed">Не вдалося запланувати повідомлення.</string>
+    <string name="schedule_done">Повідомлення заплановано</string>
+    <string name="schedule_label">Заплановано: %1$s</string>
+    <string name="schedule_cancel">Скасувати заплановане повідомлення</string>
+    <string name="schedule_cancel_failed">Скасувати вже пізно: час повідомлення настав.</string>
 </resources>

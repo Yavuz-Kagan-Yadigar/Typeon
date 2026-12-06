@@ -94,7 +94,8 @@ class ChatAdapter(
     }
 
     /** Called on long press of a contact row. The clear-history and delete-contact menu is shown by ChatsFragment and ContactsFragment. */
-    var onContactLongClick: ((ChatMessage) -> Unit)? = null
+    /** Long press on a row: the row is the anchor of the menu card (util.MessageMenu). */
+    var onContactLongClick: ((ChatMessage, View) -> Unit)? = null
 
     inner class ChatViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val txtName: TextView = itemView.findViewById(R.id.txtContactName)
@@ -125,18 +126,22 @@ class ChatAdapter(
             }
             imgAvatar.setOnLongClickListener { itemView.performLongClick() }
 
-            // Unread rows get a 20%-alpha accent color overlay on top of the
-            // normal background; cleared once ReadStatePrefs marks it read.
-            itemView.setBackgroundColor(
-                if (message.hasUnread) {
-                    val accent = com.google.android.material.color.MaterialColors.getColor(
-                        itemView, com.google.android.material.R.attr.colorPrimary
-                    )
-                    androidx.core.graphics.ColorUtils.setAlphaComponent(accent, (255 * 0.20f).toInt())
-                } else {
-                    android.graphics.Color.TRANSPARENT
-                }
-            )
+            // Unread rows sit on a pill of 20%-alpha accent, inset from the row edges; cleared once ReadStatePrefs marks it read.
+            itemView.background = if (message.hasUnread) {
+                val accent = com.google.android.material.color.MaterialColors.getColor(
+                    itemView, com.google.android.material.R.attr.colorPrimary
+                )
+                val density = itemView.resources.displayMetrics.density
+                android.graphics.drawable.InsetDrawable(
+                    android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = 40 * density
+                        setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, (255 * 0.20f).toInt()))
+                    },
+                    (6 * density).toInt(), (3 * density).toInt(), (6 * density).toInt(), (3 * density).toInt(),
+                )
+            } else {
+                null
+            }
 
             itemView.setOnClickListener {
                 onItemClick(message)
@@ -144,7 +149,7 @@ class ChatAdapter(
             itemView.setOnLongClickListener {
                 // Group rows have no realContactId, so the long-press menu is also allowed for isGroup rows (delete group for the founder).
                 if (message.isGroup || message.realContactId.isNotEmpty()) {
-                    onContactLongClick?.invoke(message)
+                    onContactLongClick?.invoke(message, itemView)
                     true
                 } else {
                     false

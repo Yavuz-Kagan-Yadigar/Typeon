@@ -1118,7 +1118,7 @@ impl P2PCore {
                             NetworkEnvelope::Message(m) if self.lazy_deposits.contains_key(&m.header.message_id) => {
                                 LAZY_DEPOSIT_MAX_AGE_MS
                             }
-                            NetworkEnvelope::Message(_) => PENDING_ENVELOPE_TIMEOUT_MS,
+                            NetworkEnvelope::Message(_) | NetworkEnvelope::Capsule(_) => PENDING_ENVELOPE_TIMEOUT_MS,
                         };
                         let give_up = matches!(failure, PublishFailure::Permanent(_))
                             || now.saturating_sub(first_attempt_at) > timeout;
@@ -1600,11 +1600,14 @@ impl P2PCore {
                 self.is_blocked(&m.header.sender_identity_id)
                     || self.is_blocked_device(&m.header.sender_device_fingerprint)
             }
+            // The sender is known only from the key's record: `receive_capsule` checks it.
+            NetworkEnvelope::Capsule(_) => false,
         };
         if blocked_sender {
             return Ok(None);
         }
         match envelope {
+            NetworkEnvelope::Capsule(c) => self.receive_capsule(c),
             NetworkEnvelope::IdentityExchange(x) => {
                 // `record_peer_id_if_known` is NOT called here any more. At this point `x.device_fingerprint` is unverified, only the sender's CLAIM (see the carry-over
                 // note in `process_identity_exchange`). The function records it itself, after checking that the fingerprint really derives from the carried public keys.

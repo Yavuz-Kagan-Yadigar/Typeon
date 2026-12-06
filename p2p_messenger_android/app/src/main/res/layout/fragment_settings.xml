@@ -139,11 +139,14 @@
                         android:textSize="13sp"
                         android:alpha="0.7" />
                 </LinearLayout>
-                <SeekBar
+                <com.google.android.material.slider.Slider
                     android:id="@+id/text_scale_slider"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="0" />
+                    android:valueFrom="0"
+                    android:valueTo="1"
+                    android:stepSize="1"
+                    app:labelBehavior="gone" />
 
                 <LinearLayout style="@style/Settings.Row" android:minHeight="0dp">
                     <TextView
@@ -158,11 +161,14 @@
                         android:textSize="13sp"
                         android:alpha="0.7" />
                 </LinearLayout>
-                <SeekBar
+                <com.google.android.material.slider.Slider
                     android:id="@+id/ui_scale_slider"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="0" />
+                    android:valueFrom="0"
+                    android:valueTo="1"
+                    android:stepSize="1"
+                    app:labelBehavior="gone" />
 
                 <View style="@style/Settings.Divider" />
 
@@ -312,11 +318,14 @@
                             android:textSize="13sp"
                             android:alpha="0.7" />
                     </LinearLayout>
-                    <SeekBar
+                    <com.google.android.material.slider.Slider
                     android:id="@+id/wallpaper_blur_slider"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="50" />
+                    android:valueFrom="0"
+                    android:valueTo="50"
+                    android:stepSize="1"
+                    app:labelBehavior="gone" />
                 </LinearLayout>
                 <LinearLayout
                     android:id="@+id/wallpaper_darkness_row"
@@ -337,11 +346,14 @@
                             android:textSize="13sp"
                             android:alpha="0.7" />
                     </LinearLayout>
-                    <SeekBar
+                    <com.google.android.material.slider.Slider
                     android:id="@+id/wallpaper_darkness_slider"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="90" />
+                    android:valueFrom="0"
+                    android:valueTo="90"
+                    android:stepSize="1"
+                    app:labelBehavior="gone" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
@@ -503,11 +515,14 @@
                     android:id="@+id/history_storage_limit_desc"
                     style="@style/Settings.Desc"
                     android:text="@string/lbl_history_storage_limit_desc" />
-                <SeekBar
+                <com.google.android.material.slider.Slider
                     android:id="@+id/history_storage_limit_slider"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:max="8" />
+                    android:valueFrom="0"
+                    android:valueTo="8"
+                    android:stepSize="1"
+                    app:labelBehavior="gone" />
 
                 <View style="@style/Settings.Divider" />
 

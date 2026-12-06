@@ -528,6 +528,9 @@ impl P2PCore {
         migrate("UPDATE stickers SET origin_id = 'jxl:' || id WHERE origin_id IS NULL")?;
         migrate("CREATE UNIQUE INDEX IF NOT EXISTS idx_stickers_origin ON stickers(origin_id)")?;
         migrate("ALTER TABLE files ADD COLUMN sticker_origin TEXT")?;
+        // Scheduled messages (scheduled.rs): keys sent ahead to this device, and my capsules until a server took them.
+        migrate("CREATE TABLE IF NOT EXISTS scheduled_keys (capsule_id TEXT PRIMARY KEY, peer_fp TEXT NOT NULL, message_id TEXT NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL)")?;
+        migrate("CREATE TABLE IF NOT EXISTS scheduled_out (capsule_id TEXT PRIMARY KEY, bubble_id TEXT NOT NULL, group_id TEXT, chat_fp TEXT NOT NULL, target_fp TEXT NOT NULL, copy_id TEXT NOT NULL, envelope BLOB NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL, deposited INTEGER NOT NULL DEFAULT 0)")?;
         // Disappearing attachments, as `messages`. `expire_secs = 0`: my own sent file, hidden, its `.enc` kept until `expire_at_ms` so a
         // receiver still offline can download it (see `Core::expire_due`).
         migrate("ALTER TABLE files ADD COLUMN expire_secs INTEGER")?;

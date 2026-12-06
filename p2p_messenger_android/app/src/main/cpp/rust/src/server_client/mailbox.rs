@@ -259,6 +259,7 @@ impl P2PCore {
                 deposit_secret: deposit_secret.to_vec(),
                 cancel_hash: server_proto::cancel_hash(cancel_secret.bytes()).to_vec(),
                 sealed,
+                not_before_ms: 0,
             };
             // The envelope TYPE goes into the log. Without it, a loop of the same two envelopes being deposited
             // forever cannot be traced.
@@ -291,6 +292,63 @@ impl P2PCore {
             }
         }
         any
+    }
+
+    /// Deposits a scheduled message's capsule (scheduled.rs) at every server `target_fp` reads, due at
+    /// `deliver_at_ms`. Sealed for the server with the capsule key (the session's root key will have rotated by
+    /// then), in the device's stable session box. Located under its bubble id, so `cancel_server_deposit` withdraws it.
+    pub(crate) fn deposit_capsule(&mut self, target_fp: &str, key: &[u8], envelope: &NetworkEnvelope, deliver_at_ms: u64) {
+        let NetworkEnvelope::Capsule(c) = envelope else { return };
+        let Ok(own_fp) = self.get_active_own_device_fingerprint() else { return };
+        let Ok(bytes) = crate::ciborium_bytes(envelope) else { return };
+        let now = mono_ms();
+        let servers: Vec<String> = self.peer_inbound_servers(target_fp).unwrap_or_default().into_iter()
+            .filter(|sid| self.deposit_backoff.get(sid).map_or(true, |(until, _)| now >= *until))
+            .collect();
+        for server_id in servers {
+            let Some(scope) = server_scope(&server_id) else { continue };
+            let Some((mailbox, box_secret)) = self.session_mailbox(target_fp, false, &scope) else { continue };
+            if self.server_unknown_mailboxes.get(&(server_id.clone(), mailbox.clone())).map_or(false, |until| now < *until) {
+                continue;
+            }
+            let dedup_key = format!("{}|{}", mailbox, c.message_id);
+            if self.already_deposited(&server_id, &dedup_key) {
+                continue;
+            }
+            let Ok(deposit_secret) = server_seal::deposit_secret(&box_secret, &mailbox) else { continue };
+            let Ok(sealed) = server_seal::seal_envelope(key, &mailbox, &own_fp, &scope, &bytes) else { continue };
+            if sealed.len() > MAX_DEPOSIT_BYTES {
+                continue;
+            }
+            let Ok(cancel_secret) = server_seal::cancel_secret(&deposit_secret, &dedup_key) else { continue };
+            let cancel_secret = CancelSecret::new(cancel_secret);
+            let req = ServerRequest::Deposit {
+                mailbox: mailbox.clone(),
+                deposit_secret: deposit_secret.to_vec(),
+                cancel_hash: server_proto::cancel_hash(cancel_secret.bytes()).to_vec(),
+                sealed,
+                not_before_ms: deliver_at_ms,
+            };
+            info!("Handing scheduled message to server: mailbox={}", mailbox_log_id(&mailbox));
+            let inflight = ServerInflight::Deposit {
+                server_id: server_id.clone(),
+                mailbox,
+                envelope: envelope.clone(),
+                target_fp: target_fp.to_string(),
+                first_attempt_at: current_time_ms(),
+                dedup_key: dedup_key.clone(),
+                cancel_secret,
+                cancelled: false,
+            };
+            if self.anon_send(&server_id, req, inflight) {
+                self.note_server_deposit(&server_id, &dedup_key);
+            }
+        }
+    }
+
+    /// A deposit of this capsule is waiting for the server's answer.
+    pub(crate) fn capsule_in_flight(&mut self, capsule_id: &str) -> bool {
+        self.anon_inflight_mut().any(|i| matches!(i, ServerInflight::Deposit { envelope: NetworkEnvelope::Capsule(c), .. } if c.capsule_id == capsule_id))
     }
 
     /// The servers a deposit for `target_fp` goes to: those the device listed (`InboundServers`), whoever runs
@@ -409,10 +467,10 @@ impl P2PCore {
     pub(crate) fn cancel_server_deposit(&mut self, message_id: &str) {
         // No location yet for a Deposit still in flight: flag it, and the `Deposited` arm withdraws it.
         for inflight in self.anon_inflight_mut() {
-            if let ServerInflight::Deposit { envelope: NetworkEnvelope::Message(m), cancelled, .. } = inflight {
-                if m.header.message_id == message_id {
-                    *cancelled = true;
-                }
+            match inflight {
+                ServerInflight::Deposit { envelope: NetworkEnvelope::Message(m), cancelled, .. } if m.header.message_id == message_id => *cancelled = true,
+                ServerInflight::Deposit { envelope: NetworkEnvelope::Capsule(c), cancelled, .. } if c.message_id == message_id => *cancelled = true,
+                _ => {}
             }
         }
         // Keyed `(server, "mailbox|message_id")`: one entry per target. The entry stays until the server answers
@@ -688,8 +746,9 @@ impl P2PCore {
     /// Immediately hands an envelope that could not be deposited to the server back to the publish path.
     pub(super) fn requeue_failed_deposit(&mut self, inflight: &ServerInflight) {
         if let ServerInflight::Deposit { envelope, target_fp, first_attempt_at, cancelled, .. } = inflight {
-            // Withdrawn by the user, or confirmed in the meantime: nothing to resend.
-            if *cancelled {
+            // Withdrawn by the user, or confirmed in the meantime: nothing to resend. A capsule is tried again by
+            // `retry_scheduled_deposits`, never on the publish path.
+            if *cancelled || matches!(envelope, NetworkEnvelope::Capsule(_)) {
                 return;
             }
             let envelope = envelope.clone();
@@ -786,6 +845,7 @@ pub(super) fn mailbox_log_id(id: &str) -> String {
 pub(crate) fn deposit_dedup_key(envelope: &NetworkEnvelope, bytes: &[u8]) -> String {
     match envelope {
         NetworkEnvelope::Message(m) => m.header.message_id.clone(),
+        NetworkEnvelope::Capsule(c) => c.message_id.clone(),
         _ => {
             let mut hasher = Sha256::new();
             hasher.update(bytes);
@@ -799,5 +859,6 @@ pub(crate) fn envelope_kind(envelope: &NetworkEnvelope) -> String {
         NetworkEnvelope::Handshake(_) => "Handshake".to_string(),
         NetworkEnvelope::IdentityExchange(_) => "IdentityExchange".to_string(),
         NetworkEnvelope::Message(m) => format!("Message/{}", m.header.message_id.chars().take(8).collect::<String>()),
+        NetworkEnvelope::Capsule(c) => format!("Capsule/{}", c.message_id.chars().take(8).collect::<String>()),
     }
 }

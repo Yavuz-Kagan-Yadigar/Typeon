@@ -707,4 +707,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">No se pudo emparejar con %1$s: nunca respondió. Pídele un código nuevo.</string>
     <string name="msg_pairing_no_answer_hidden">Un emparejamiento falló: la otra parte nunca respondió. Pídele un código nuevo.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">Más opciones</string>
+    <string name="compose_file">Archivo</string>
+    <string name="compose_camera">Cámara</string>
+    <string name="compose_disappear_off">Desactivar temporales</string>
+    <string name="schedule_title">Programar mensaje</string>
+    <string name="schedule_type_first">Escribe primero el mensaje y luego elige la hora.</string>
+    <string name="schedule_too_soon">Elige una hora al menos un minuto después de ahora.</string>
+    <string name="schedule_too_far">Elige una hora dentro de 30 días.</string>
+    <string name="schedule_no_server">Este contacto no usa ningún servidor, así que el mensaje no puede esperar allí. Los mensajes programados requieren que el destinatario use un servidor.</string>
+    <string name="schedule_failed">No se pudo programar el mensaje.</string>
+    <string name="schedule_done">Mensaje programado</string>
+    <string name="schedule_label">Programado: %1$s</string>
+    <string name="schedule_cancel">Cancelar mensaje programado</string>
+    <string name="schedule_cancel_failed">Demasiado tarde para cancelar: ya llegó la hora del mensaje.</string>
 </resources>

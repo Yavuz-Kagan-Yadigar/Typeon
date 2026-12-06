@@ -41,7 +41,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
     }
 
-    enum class Status { PENDING, SENT, ERROR }
+    /** SCHEDULED: waits at the recipient's server until `sentAtMs` (core scheduled.rs); once that time passes it reads as SENT. */
+    enum class Status { PENDING, SENT, ERROR, SCHEDULED }
 
     /** Group chats: member names that are shown bold ("@Name") in bubbles. */
     var mentionNames: List<String> = emptyList()
@@ -658,6 +659,20 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
     }
 
+    /** The due time of my scheduled message not yet due, else null. */
+    fun scheduledAt(item: Item): Long? =
+        (item.sentAtMs ?: item.timestamp).takeIf { item.isMine && item.status == Status.SCHEDULED && it > System.currentTimeMillis() }
+
+    /** Drops a row (a cancelled scheduled message). */
+    fun removeMessage(messageId: String) {
+        val i = indexOfMessageId(messageId)
+        if (i < 0) return
+        items.removeAt(i)
+        notifyItemRemoved(i)
+        if (i > 0) notifyItemChanged(i - 1)
+        if (i < items.size) notifyItemChanged(i)
+    }
+
     fun addMessage(item: Item) {
         // One message can arrive several times over different paths (direct, server, sibling device).
         // The add is idempotent by `messageId`: if a row with that id exists, no new bubble
@@ -1111,7 +1126,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // Otherwise (a sending bubble, an older sender, or a message loaded from history) only the
         // single receive time is shown.
         val sentAt = item.sentAtMs
-        holder.timestamp.text = if (!item.isMine && sentAt != null && sentAt > 0) {
+        val scheduledAt = scheduledAt(item)
+        holder.timestamp.text = if (scheduledAt != null) {
+            holder.itemView.context.getString(R.string.schedule_label, formatAbsoluteTime(scheduledAt))
+        } else if (!item.isMine && sentAt != null && sentAt > 0) {
             holder.itemView.context.getString(
                 R.string.lbl_received_sent_at, formatAbsoluteTime(item.timestamp), formatAbsoluteTime(sentAt)
             )
@@ -1126,6 +1144,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val statusIcon = if (!item.isMine || item.isDeleted) 0 else when (item.status) {
             Status.PENDING -> R.drawable.ic_status_pending
             Status.ERROR -> R.drawable.ic_status_error
+            Status.SCHEDULED -> if (scheduledAt != null) R.drawable.ic_schedule else 0
             Status.SENT -> 0
         }
         if (statusIcon != 0) {

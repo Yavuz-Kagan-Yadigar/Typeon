@@ -143,7 +143,7 @@ class ChatsFragment : Fragment() {
                 }
             }
         }
-        adapter.onContactLongClick = { message -> showChatLongPressMenu(message) }
+        adapter.onContactLongClick = { message, row -> showChatLongPressMenu(message, row) }
         recycler.adapter = adapter
 
         // Search by contact or group name.
@@ -188,37 +188,33 @@ class ChatsFragment : Fragment() {
      * contacts. Groups have no `realContactId` (see ChatAdapter), so this menu is never shown for them. Both contact
      * and group rows also get pin / unpin for the chat (see `togglePin`).
      */
-    private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage) {
+    private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage, row: android.view.View) {
         // A JNI call that takes the core lock: off the main thread.
-        offMain({ isRootDevice() }) { root -> showChatLongPressMenu(message, root) }
+        offMain({ isRootDevice() }) { root -> if (row.isAttachedToWindow) showChatLongPressMenu(message, root, row) }
     }
 
     /** `root`: leaving a group, deleting it and revoking a contact device are offered on the primary device only
      *  (the core refuses them on a linked device). */
-    private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage, root: Boolean) {
-        val pinLabel = getString(if (message.isPinned) R.string.action_unpin_chat else R.string.action_pin_chat)
-        val items = mutableListOf<Pair<String, () -> Unit>>(pinLabel to { togglePin(message) })
+    private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage, root: Boolean, row: android.view.View) {
+        val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
+        fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
+        add(R.drawable.ic_menu_pin, if (message.isPinned) R.string.action_unpin_chat else R.string.action_pin_chat) { togglePin(message) }
         // Group rows do not get the DM options (clear history, revoke device, delete contact), which make no sense
         // for a group. The founder sees "Delete group for everyone". Other members see "Leave group"
         // (see Rust `leave_group`: the founder cannot leave, only delete for everyone).
         if (message.isGroup) {
-            items += getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message, message.contactId) }
+            add(R.drawable.ic_menu_clear, R.string.action_clear_chat_history) { confirmClearChatHistory(message, message.contactId) }
             if (root) {
-                items += if (message.isGroupFounder) {
-                    getString(R.string.action_delete_group) to { confirmDeleteGroup(message) }
-                } else {
-                    getString(R.string.action_leave_group) to { confirmLeaveGroup(message) }
-                }
+                if (message.isGroupFounder) add(R.drawable.ic_menu_delete, R.string.action_delete_group) { confirmDeleteGroup(message) }
+                else add(R.drawable.ic_menu_leave, R.string.action_leave_group) { confirmLeaveGroup(message) }
             }
         } else {
-            items += getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message) }
-            if (root) items += getString(R.string.action_revoke_device) to { confirmRevokeDevice(message) }
-            items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
+            add(R.drawable.ic_menu_clear, R.string.action_clear_chat_history) { confirmClearChatHistory(message) }
+            if (root) add(R.drawable.ic_menu_block, R.string.action_revoke_device) { confirmRevokeDevice(message) }
+            add(R.drawable.ic_menu_delete, R.string.action_delete_contact) { confirmDeleteContactStep1(message) }
         }
-        AlertDialog.Builder(requireContext())
-            .setTitle(message.displayName)
-            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
-            .show()
+        // A card at the row, like a message's long-press menu.
+        com.p2p.messenger.util.MessageMenu.show(row, false, entries)
     }
 
     /** The founder deletes the group for ALL members (a signed `GroupChange::Delete` goes to everyone). This cannot

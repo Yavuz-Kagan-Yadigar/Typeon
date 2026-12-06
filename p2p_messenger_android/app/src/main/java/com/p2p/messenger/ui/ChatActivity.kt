@@ -339,7 +339,7 @@ class ChatActivity : AppCompatActivity() {
     internal fun updateComposerLock() {
         val enabled = handshakeReady && !peerAccountDeleted
         val alpha = if (enabled) 1f else 0.4f
-        for (b in listOf(btnSend, btnAttach, btnCamera, btnVoice, btnSticker)) {
+        for (b in listOf(btnSend, btnAttach, btnCamera, btnVoice, btnSticker, findViewById<ImageButton>(R.id.btnPlus))) {
             b.isEnabled = enabled
             b.alpha = alpha
         }
@@ -571,6 +571,13 @@ class ChatActivity : AppCompatActivity() {
             stickerPicker.show()
         }
 
+        findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
+            if (!ensureHandshakeReadyOrWarn()) return@setOnClickListener
+            showComposeMenu(disappearSecs,
+                onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
+                onSchedule = { scheduleTypedMessage(peerDeviceFingerprint, "") { adapter.addMessage(it); scrollToBottomNow() } })
+        }
+
         // See `saveToPublicDownloads`: only needed on versions before scoped storage. API 29+ asks for no permission.
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(
@@ -742,15 +749,11 @@ class ChatActivity : AppCompatActivity() {
                 CallActivity.startOutgoing(this, peerDeviceFingerprint, null, item.itemId == R.id.action_video_call)
                 true
             }
-            R.id.action_disappear -> {
-                Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) }
-                true
-            }
             else -> super.onOptionsItemSelected(item)
         }
     }
 
-    /** A mode picked in the disappearing picker (top bar clock). Turned on with text typed, the text goes out at once. */
+    /** A mode picked in the disappearing picker (compose menu). Turned on with text typed, the text goes out at once. */
     private fun onDisappearPicked(secs: Int) {
         val input = findViewById<EditText>(R.id.edtMessage)
         disappearSecs = secs

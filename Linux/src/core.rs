@@ -294,6 +294,16 @@ pub fn disappear_mode(peer_fingerprint: &str, group_id: &str) -> u32 {
     api::disappear_mode(peer_fingerprint, group_id)
 }
 
+/// Schedules a text for `deliver_at_ms` (core scheduled.rs): 1:1 when `group_id` is empty. Returns the bubble id.
+pub fn schedule_message(peer_fingerprint: &str, group_id: &str, text: &str, deliver_at_ms: u64) -> Result<String, String> {
+    parse_receipt(api::schedule_message(peer_fingerprint, group_id, text, deliver_at_ms)).map(|r| r.message_id)
+}
+
+/// Cancels a scheduled message not due yet.
+pub fn cancel_scheduled(message_id: &str) -> bool {
+    api::cancel_scheduled(message_id)
+}
+
 pub fn set_disappear_mode(peer_fingerprint: &str, group_id: &str, secs: u32) {
     api::set_disappear_mode(peer_fingerprint, group_id, secs);
 }

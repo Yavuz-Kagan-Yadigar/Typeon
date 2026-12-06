@@ -1,5 +1,8 @@
 package com.p2p.messenger
 
+import com.p2p.messenger.util.max
+import com.p2p.messenger.util.onSteps
+import com.p2p.messenger.util.progress
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -283,7 +286,7 @@ class SettingsFragment : Fragment() {
         val historyStorageLimitLabel = view.findViewById<TextView>(R.id.history_storage_limit_label)
         val historyStorageLimitDesc = view.findViewById<TextView>(R.id.history_storage_limit_desc)
         val historyStorageLimitValue = view.findViewById<TextView>(R.id.history_storage_limit_value)
-        val historyStorageLimitSlider = view.findViewById<android.widget.SeekBar>(R.id.history_storage_limit_slider)
+        val historyStorageLimitSlider = view.findViewById<com.google.android.material.slider.Slider>(R.id.history_storage_limit_slider)
 
         fun setHistoryStorageLimitVisible(visible: Boolean) {
             val v = if (visible) View.VISIBLE else View.GONE
@@ -298,22 +301,19 @@ class SettingsFragment : Fragment() {
         historyStorageLimitSlider.progress = closestStepIndex(currentLimitBytes)
         historyStorageLimitValue.text = formatStorageLimit(HISTORY_STORAGE_LIMIT_STEPS_BYTES[closestStepIndex(currentLimitBytes)])
         setHistoryStorageLimitVisible(nodeModeSwitch.isChecked)
-        historyStorageLimitSlider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            // Applied only on release, so a drag does not evict received files at every step.
-            private var tracking = false
-            override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
-                val bytes = HISTORY_STORAGE_LIMIT_STEPS_BYTES[progress]
-                historyStorageLimitValue.text = formatStorageLimit(bytes)
-                if (fromUser && !tracking) {
-                    P2PService.setHistoryStorageLimitBytes(requireContext(), bytes)
-                }
-            }
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar) { tracking = true }
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+        // Applied only on release, so a drag does not evict received files at every step.
+        var tracking = false
+        historyStorageLimitSlider.onSteps(
+            onStart = { tracking = true },
+            onStop = {
                 tracking = false
-                P2PService.setHistoryStorageLimitBytes(requireContext(), HISTORY_STORAGE_LIMIT_STEPS_BYTES[bar.progress])
-            }
-        })
+                P2PService.setHistoryStorageLimitBytes(requireContext(), HISTORY_STORAGE_LIMIT_STEPS_BYTES[historyStorageLimitSlider.progress])
+            },
+        ) { progress, fromUser ->
+            val bytes = HISTORY_STORAGE_LIMIT_STEPS_BYTES[progress]
+            historyStorageLimitValue.text = formatStorageLimit(bytes)
+            if (fromUser && !tracking) P2PService.setHistoryStorageLimitBytes(requireContext(), bytes)
+        }
 
         nodeModeSwitch.setOnCheckedChangeListener { _, isChecked ->
             P2PService.setNodeModeEnabled(requireContext(), isChecked)

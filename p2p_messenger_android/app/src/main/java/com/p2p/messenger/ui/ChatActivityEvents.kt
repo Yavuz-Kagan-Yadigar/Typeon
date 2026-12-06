@@ -146,6 +146,7 @@ internal fun ChatActivity.sendNewMessage(text: String, expireSecs: Int = disappe
 internal fun ChatActivity.parseStatus(status: String): SimpleChatAdapter.Status = when (status) {
     "sent", "delivered" -> SimpleChatAdapter.Status.SENT
     "error" -> SimpleChatAdapter.Status.ERROR
+    "scheduled" -> SimpleChatAdapter.Status.SCHEDULED
     else -> SimpleChatAdapter.Status.PENDING
 }
 

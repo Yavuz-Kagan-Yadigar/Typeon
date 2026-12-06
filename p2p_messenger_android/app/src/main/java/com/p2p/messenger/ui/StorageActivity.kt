@@ -9,7 +9,9 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.ImageView
-import android.widget.SeekBar
+import com.google.android.material.slider.Slider
+import com.p2p.messenger.util.onSteps
+import com.p2p.messenger.util.progress
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -416,7 +418,7 @@ private fun formatStorageDate(timestampMs: Long): String {
  * sizes before / after, and asks before deleting (`P2PLib.pruneChatBefore`).
  */
 class PrunePanel(root: View, private val scope: CoroutineScope, private val onDone: () -> Unit) {
-    private val seek: SeekBar = root.findViewById(R.id.seekPrune)
+    private val seek: Slider = root.findViewById(R.id.seekPrune)
     private val date: TextView = root.findViewById(R.id.txtPruneDate)
     private val sizes: TextView = root.findViewById(R.id.txtPruneSizes)
     private val button: Button = root.findViewById(R.id.btnPrune)
@@ -430,13 +432,7 @@ class PrunePanel(root: View, private val scope: CoroutineScope, private val onDo
     private var job: Job? = null
 
     init {
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) refresh()
-            }
-            override fun onStartTrackingTouch(bar: SeekBar) {}
-            override fun onStopTrackingTouch(bar: SeekBar) {}
-        })
+        seek.onSteps { _, fromUser -> if (fromUser) refresh() }
         button.setOnClickListener { confirm() }
     }
 

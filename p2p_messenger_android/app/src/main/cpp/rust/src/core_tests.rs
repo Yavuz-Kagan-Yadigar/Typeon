@@ -2597,3 +2597,47 @@ mod main_swarm_hygiene_tests {
         assert_eq!(got, vec![onion], "no listen, circuit or LAN address is announced");
     }
 }
+
+#[cfg(test)]
+mod scheduled_tests {
+    use super::*;
+
+    /// A capsule opens only with the key its sender sent ahead, is taken under that key's sender and id (never under
+    /// what the capsule names), and a cancelled key leaves it unopened.
+    #[test]
+    fn a_capsule_opens_with_the_key_sent_ahead_and_not_after_cancel() {
+        let dir = std::env::temp_dir().join(format!("typeon-capsule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = P2PCore::new();
+        core.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        core.history_key = Some([2u8; 32]);
+        core.skipped_key_encryption_key = Some([3u8; 32]);
+        core.known_remote_devices.insert("xa".into(), DeviceRecord {
+            device_fingerprint: "xa".into(), identity_id: "X".into(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        });
+        let key = [9u8; 32];
+        let content = MessageContent::Text {
+            group_id: None, text: "later".into(), group_message_local_id: Some("conv1".into()), sent_at_ms: 1,
+            reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, mentions: Vec::new(), expire_secs: None,
+        };
+        let capsule = |id: &str| packet::Capsule {
+            capsule_id: id.into(), message_id: "claimed".into(),
+            body: server_seal::seal_capsule(&key, id, &ciborium_bytes(&content).unwrap()).unwrap(),
+        };
+        assert!(core.receive_capsule(capsule("c1")).is_err(), "no key yet");
+        core.store_capsule_key("xa", "c1", &key, "conv1", current_time_ms() + 3_600_000);
+        assert_eq!(core.capsule_keys_for("xa").len(), 1);
+        assert!(core.capsule_keys_for("ya").is_empty());
+        core.receive_capsule(capsule("c1")).unwrap();
+        assert!(core.message_exists_with_id("conv1"), "taken under the key's id");
+        assert!(!core.message_exists_with_id("claimed"));
+
+        core.store_capsule_key("xa", "c2", &key, "conv2", current_time_ms() + 3_600_000);
+        core.drop_capsule_key("xa", "c2");
+        assert!(core.receive_capsule(capsule("c2")).is_err(), "cancelled");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

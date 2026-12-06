@@ -81,21 +81,6 @@ pub(super) fn load_disappear_mode(view: &Rc<ChatView>) {
     );
 }
 
-/// The chat header's clock: turns the mode off at once when it is on, else opens the disappearing-mode picker.
-pub(super) fn disappear_button(view: &Rc<ChatView>) -> gtk::Button {
-    let button = gtk::Button::builder().icon_name("alarm-symbolic").tooltip_text(t("Disappearing messages")).build();
-    let view = Rc::downgrade(view);
-    button.connect_clicked(move |button| {
-        let Some(view) = view.upgrade() else { return };
-        if view.disappear_mode.get() > 0 {
-            view.set_disappear_mode(0);
-            view.app().toast(t("Disappearing messages off"));
-        } else {
-            view.pick_disappear_mode(button);
-        }
-    });
-    button
-}
 
 /// The Send button tells whether the chat's messages disappear.
 fn show_mode(button: &gtk::Button, secs: u32) {
@@ -120,6 +105,16 @@ impl ChatView {
         }
     }
 
+    /// The compose menu's timer: turns the mode off at once when it is on, else opens the disappearing-mode picker.
+    pub(super) fn toggle_disappear(self: &Rc<Self>, anchor: &gtk::Button) {
+        if self.disappear_mode.get() > 0 {
+            self.set_disappear_mode(0);
+            self.app().toast(t("Disappearing messages off"));
+        } else {
+            self.pick_disappear_mode(anchor);
+        }
+    }
+
     /// Sets the chat's mode (0 = off). Turned on with text typed: that goes out now, disappearing.
     fn set_disappear_mode(self: &Rc<Self>, secs: u32) {
         self.disappear_mode.set(secs);
@@ -131,7 +126,7 @@ impl ChatView {
         }
     }
 
-    /// The picker (mode off only, see `disappear_button`): a slider over `disappear_stops`, Turn on (and send what is typed).
+    /// The picker (mode off only, see `toggle_disappear`): a slider over `disappear_stops`, Turn on (and send what is typed).
     fn pick_disappear_mode(self: &Rc<Self>, anchor: &gtk::Button) {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -276,7 +271,7 @@ impl ChatView {
 
     /// Slides a bubble off to its own side, then drops it. Its row is gone from the archive too (or will be on the core's next
     /// sweep), so nothing brings it back.
-    fn slide_out(self: &Rc<Self>, id: &str) {
+    pub(super) fn slide_out(self: &Rc<Self>, id: &str) {
         let Some(bubble) = self.bubbles.borrow_mut().remove(id) else { return };
         {
             let mut order = self.order.borrow_mut();

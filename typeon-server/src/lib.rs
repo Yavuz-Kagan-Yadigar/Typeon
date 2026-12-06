@@ -814,11 +814,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protocol_11_rejects_older_requests() {
-        assert_eq!(SERVER_PROTOCOL_VERSION, 11);
-        assert!(handlers::protocol_supported(11));
-        assert!(!handlers::protocol_supported(10), "a client of the old id scheme is refused");
-        assert!(!handlers::protocol_supported(12));
+    fn protocol_12_rejects_older_requests() {
+        assert_eq!(SERVER_PROTOCOL_VERSION, 12);
+        assert!(handlers::protocol_supported(12));
+        assert!(!handlers::protocol_supported(11), "a client without scheduled deposits is refused");
+        assert!(!handlers::protocol_supported(13));
     }
 
     #[test]

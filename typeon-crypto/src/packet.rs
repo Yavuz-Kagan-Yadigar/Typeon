@@ -1020,6 +1020,19 @@ pub enum MessageContent {
     /// its own box and seal. `servers`: one server address each (onion multiaddrs ending in `/p2p/<server PeerId>`,
     /// comma separated). `version` rises with each change; an older list is ignored. Acked and retried.
     InboundServers { version: u64, servers: Vec<String> },
+    /// A scheduled message (`NetworkEnvelope::Capsule`): the key of the capsule the sender left at this device's
+    /// server, due at `deliver_at_ms`. The server holds the capsule until then; the ratchet rotates too often to carry
+    /// the message itself. `message_id` is the id the capsule's content is taken under. Acked and retried.
+    ScheduledKey {
+        capsule_id: String,
+        #[serde(with = "serde_bytes")]
+        key: Vec<u8>,
+        message_id: String,
+        deliver_at_ms: u64,
+    },
+    /// The sender cancelled a scheduled message: the key of `capsule_id` is dropped, so a capsule the server still
+    /// releases never opens. Acked and retried.
+    ScheduledCancel { capsule_id: String },
         /// Multi-device (step 5 of linking, and sync): the approving (existing) device sends
         /// this over the 1:1 ratchet to the new device. `device_add` is the authorization
         /// document the approving device signed. The new device stores it and uses it as
@@ -1282,6 +1295,8 @@ impl MessageContent {
             Self::LeaveGroupRequest { .. } => "LeaveGroupRequest",
             Self::AddressAnnounce { .. } => "AddressAnnounce",
             Self::InboundServers { .. } => "InboundServers",
+            Self::ScheduledKey { .. } => "ScheduledKey",
+            Self::ScheduledCancel { .. } => "ScheduledCancel",
             Self::DeviceLinkGrant { .. } => "DeviceLinkGrant",
             Self::DeviceAddNotice { .. } => "DeviceAddNotice",
             Self::ReadStateSync { .. } => "ReadStateSync",
@@ -1686,6 +1701,19 @@ pub enum NetworkEnvelope {
     IdentityExchange(IdentityExchange),
     Handshake(HandshakeInit),
     Message(MessagePacket),
+    Capsule(Capsule),
+}
+
+/// A scheduled message, held by the recipient device's server until due (`ServerRequest::Deposit.not_before_ms`).
+/// `body`: `server_seal::seal_capsule` of the content under the key the sender sent ahead (`MessageContent::ScheduledKey`).
+/// Who sent it and under which id come from that key's record, never from here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Capsule {
+    pub capsule_id: String,
+    /// The message the capsule carries, for the sender's own bookkeeping (server copy withdrawal).
+    pub message_id: String,
+    #[serde(with = "serde_bytes")]
+    pub body: Vec<u8>,
 }
 
 impl NetworkEnvelope {

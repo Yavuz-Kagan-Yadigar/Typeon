@@ -87,6 +87,8 @@ impl P2PCore {
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
                 | MessageContent::InboundServers { .. }
+                | MessageContent::ScheduledKey { .. }
+                | MessageContent::ScheduledCancel { .. }
         );
 
         // A rotation is announced only on content that is retried until acknowledged. A lost announcement would otherwise break the session for good.
@@ -264,6 +266,8 @@ impl P2PCore {
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
                 | MessageContent::InboundServers { .. }
+                | MessageContent::ScheduledKey { .. }
+                | MessageContent::ScheduledCancel { .. }
         ).then(|| content.clone());
         // See `lazy_deposit_held`. An Ack is never held: it answers a packet just received, so the radio is awake and
         // the acks of one fetch share one anonymous connection.
@@ -579,7 +583,7 @@ impl P2PCore {
     }
 
     /// See the `message_delivered` table. Our own siblings are not recipients.
-    fn note_delivered(&self, bubble_id: &str, peer_fp: &str) {
+    pub(crate) fn note_delivered(&self, bubble_id: &str, peer_fp: &str) {
         let Some(who) = self.identity_id_for_device(peer_fp) else { return };
         if self.my_identity_id().as_deref() == Some(who.as_str()) { return }
         if let Some(conn) = &self.db {
@@ -857,7 +861,8 @@ impl P2PCore {
             .map(|p| p.peer_device_fingerprint == peer_fp)
             .unwrap_or(false);
         if !owned_by_this_peer {
-            return None;
+            // A scheduled message's copy is acked under its own id, never queued here.
+            return self.scheduled_acked(peer_fp, target_message_id);
         }
         let regen_content = self.awaiting_confirmation.get(target_message_id)
             .and_then(|p| p.regen_content.clone());

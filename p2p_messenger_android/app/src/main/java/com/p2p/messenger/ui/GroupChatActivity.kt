@@ -515,6 +515,12 @@ class GroupChatActivity : AppCompatActivity() {
             stickerPicker.show()
         }
 
+        findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
+            showComposeMenu(disappearSecs,
+                onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
+                onSchedule = { scheduleTypedMessage("", groupId) { adapter.addMessage(it); scrollToBottomNow() } })
+        }
+
         // Same note as ChatActivity. The group photo is shown when one is set; otherwise the badge AvatarUtil generates from the name is shown
         // (the same visual language as contacts without a photo).
         val toolbarTitleView = layoutInflater.inflate(R.layout.actionbar_chat_title, null)
@@ -729,14 +735,10 @@ class GroupChatActivity : AppCompatActivity() {
             CallActivity.startOutgoing(this, null, groupId, item.itemId == R.id.action_video_call)
             return true
         }
-        if (item.itemId == R.id.action_disappear) {
-            Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) }
-            return true
-        }
         return super.onOptionsItemSelected(item)
     }
 
-    /** A mode picked in the disappearing picker (top bar clock). Turned on with text typed, the text goes out at once. */
+    /** A mode picked in the disappearing picker (compose menu). Turned on with text typed, the text goes out at once. */
     private fun onDisappearPicked(secs: Int) {
         val input = findViewById<EditText>(R.id.edtMessage)
         disappearSecs = secs

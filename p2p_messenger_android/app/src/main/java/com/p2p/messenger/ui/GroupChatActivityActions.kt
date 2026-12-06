@@ -129,6 +129,7 @@ internal fun GroupChatActivity.retryFailedGroupMessage(item: SimpleChatAdapter.I
  * Messages from others also react to a long press, but for them only React, Copy, Forward and Select are shown. Edit, Delete and Resend are for our own messages only.
  */
 internal fun GroupChatActivity.showGroupEditDeleteDialog(item: SimpleChatAdapter.Item, bubble: android.view.View) {
+    if (showScheduledMenu(adapter, item, bubble) { copyMessageText(item) }) return
     val locked = Disappear.locked(item)
     val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
     fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))

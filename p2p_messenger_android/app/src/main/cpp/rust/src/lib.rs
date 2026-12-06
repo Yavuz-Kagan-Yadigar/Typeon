@@ -161,6 +161,7 @@ mod contacts;
 mod session;
 mod send;
 mod receive;
+mod scheduled;
 mod archive;
 mod persist;
 mod group_ops;
@@ -206,6 +207,7 @@ const CORE_SRC: &str = concat!(
     include_str!("session.rs"),
     include_str!("send.rs"),
     include_str!("receive.rs"),
+    include_str!("scheduled.rs"),
     include_str!("archive.rs"),
     include_str!("persist.rs"),
     include_str!("group_ops.rs"),

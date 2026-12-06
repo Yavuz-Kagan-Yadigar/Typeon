@@ -714,4 +714,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">Pairing with %1$s failed: they never answered. Ask them for a new code.</string>
     <string name="msg_pairing_no_answer_hidden">A pairing failed: the other side never answered. Ask them for a new code.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">More options</string>
+    <string name="compose_file">File</string>
+    <string name="compose_camera">Camera</string>
+    <string name="compose_disappear_off">Turn off disappearing</string>
+    <string name="schedule_title">Schedule message</string>
+    <string name="schedule_type_first">Type the message first, then pick the time.</string>
+    <string name="schedule_too_soon">Pick a time at least a minute from now.</string>
+    <string name="schedule_too_far">Pick a time within 30 days.</string>
+    <string name="schedule_no_server">This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.</string>
+    <string name="schedule_failed">The message could not be scheduled.</string>
+    <string name="schedule_done">Message scheduled</string>
+    <string name="schedule_label">Scheduled: %1$s</string>
+    <string name="schedule_cancel">Cancel scheduled message</string>
+    <string name="schedule_cancel_failed">Too late to cancel: the message is already due.</string>
 </resources>

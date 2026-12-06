@@ -8,7 +8,7 @@ import com.google.android.material.slider.Slider
 import com.p2p.messenger.R
 
 /**
- * Disappearing messages: the chat top bar's clock (`R.id.action_disappear`) turns the chat's disappearing mode on, change or off. While it is on, everything
+ * Disappearing messages: the compose menu's timer (ui/ComposeActions.kt) turns the chat's disappearing mode on, change or off. While it is on, everything
  * sent in the chat (text, files, voice, stickers) carries the timer; the core stamps it (`disappear_mode`). Each message keeps
  * its own timer (Rust `MessageContent::Text.expire_secs`). A received one counts down from when it is on screen on this device, never from when
  * it was sent, so a late delivery does not shorten it. The bubble side (pulsing edge, time left, slide-out) is in

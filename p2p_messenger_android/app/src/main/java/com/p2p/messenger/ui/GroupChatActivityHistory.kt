@@ -221,6 +221,7 @@ internal fun GroupChatActivity.itemFromGroupHistoryJson(obj: JSONObject): Simple
         status = if (!isMine) SimpleChatAdapter.Status.SENT else when (if (obj.isNull("status")) "sent" else obj.optString("status", "sent")) {
             "pending" -> SimpleChatAdapter.Status.PENDING
             "error" -> SimpleChatAdapter.Status.ERROR
+            "scheduled" -> SimpleChatAdapter.Status.SCHEDULED
             else -> SimpleChatAdapter.Status.SENT
         },
         timestamp = obj.optLong("timestamp", System.currentTimeMillis()),

@@ -10,6 +10,37 @@ impl ChatView {
         popover.connect_closed(|popover| popover.unparent());
 
         let mut actions: Vec<(&str, String, bool, Box<dyn Fn()>)> = Vec::new();
+        // My scheduled message, not due yet: cancel it, or copy its text. Nothing else applies before it is out.
+        if entry.mine && entry.status.as_deref() == Some("scheduled") && entry.order_key > util::now_ms() {
+            let text = entry.text.clone();
+            let clip = anchor.clone();
+            actions.push(("edit-copy-symbolic", t("Copy").to_string(), false, Box::new(move || clip.clipboard().set_text(&text))));
+            let view = self.clone();
+            let id = entry.id.clone();
+            actions.push((
+                "edit-delete-symbolic",
+                t("Cancel scheduled message").to_string(),
+                true,
+                Box::new(move || {
+                    let (view, id) = (view.clone(), id.clone());
+                    let core_id = id.clone();
+                    app::run_in_background(move || core::cancel_scheduled(&core_id), move |ok| {
+                        if ok {
+                            view.slide_out(&id);
+                            view.main.refresh_chats();
+                        } else {
+                            view.app().toast(t("Too late to cancel: the message is already due."));
+                        }
+                    });
+                }),
+            ));
+        } else {
+            self.push_bubble_actions(anchor, entry, &mut actions);
+        }
+        self.show_menu_actions(&popover, &items, actions);
+    }
+
+    fn push_bubble_actions(self: &Rc<Self>, anchor: &gtk::Box, entry: &Entry, actions: &mut Vec<(&'static str, String, bool, Box<dyn Fn()>)>) {
         // Disappearing: nothing that copies it out (copy, reply quote, forward, save, add sticker).
         let locked = entry.expire.is_some();
 
@@ -150,6 +181,9 @@ impl ChatView {
             }
         }
 
+    }
+
+    fn show_menu_actions(&self, popover: &gtk::Popover, items: &gtk::Box, actions: Vec<(&'static str, String, bool, Box<dyn Fn()>)>) {
         for (icon, label, destructive, action) in actions {
             let button = crate::ui::widgets::menu_item(icon, label.as_str());
             if destructive {

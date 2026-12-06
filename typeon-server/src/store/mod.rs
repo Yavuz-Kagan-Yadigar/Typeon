@@ -371,6 +371,18 @@ impl Store {
                 -- counter would put new mail below a reader's cursor.
                 -- ponytail: one small row per mailbox id ever written to.
                 CREATE TABLE IF NOT EXISTS mail_seq (mailbox_id TEXT PRIMARY KEY, last INTEGER NOT NULL);
+                -- Scheduled deposits (`Deposit.not_before_ms`), moved into `mail`
+                -- with a fresh seq when due (`release_scheduled`).
+                CREATE TABLE IF NOT EXISTS mail_scheduled (
+                    id            INTEGER PRIMARY KEY,
+                    mailbox_id    TEXT NOT NULL,
+                    sealed        BLOB NOT NULL,
+                    owner         BLOB NOT NULL,
+                    cancel_hash   BLOB NOT NULL,
+                    not_before_ms INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mail_scheduled_due ON mail_scheduled (not_before_ms);
+                CREATE INDEX IF NOT EXISTS idx_mail_scheduled_box ON mail_scheduled (mailbox_id);
                 -- Replaced by `idx_mail_hash` (created below, after the column).
                 DROP INDEX IF EXISTS idx_mail_dedup;
                 DROP INDEX IF EXISTS idx_mail_fetch;

@@ -281,6 +281,16 @@ pub(crate) fn seal_with(key: &[u8; 32], plaintext: &[u8]) -> Option<(Vec<u8>, [u
     Some((ciphertext, nonce))
 }
 
+/// Inverse of `seal_with`.
+pub(crate) fn open_with(key: &[u8; 32], ciphertext: &[u8], nonce: &[u8]) -> Option<Vec<u8>> {
+    use chacha20poly1305::aead::{Aead, KeyInit};
+    use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+    if nonce.len() != 12 {
+        return None;
+    }
+    ChaCha20Poly1305::new_from_slice(key).ok()?.decrypt(Nonce::from_slice(nonce), ciphertext).ok()
+}
+
 /// See `P2PCore::heal_founder_chain`: the version of the transfer that made
 /// `current_founder` founder (0 if it founded the group).
 pub(crate) fn founder_transfer_floor(local_chain: &[packet::FounderTransfer], current_founder: &str) -> u32 {

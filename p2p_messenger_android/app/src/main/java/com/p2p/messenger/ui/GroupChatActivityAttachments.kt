@@ -121,12 +121,10 @@ internal fun GroupChatActivity.consumeShare(intent: Intent) {
     }
     val uris = com.p2p.messenger.util.ShareIntake.uris(share)
     if (uris.isEmpty()) return
-    // The chat was picked with one tap in a list that reorders itself.
-    AlertDialog.Builder(this)
-        .setMessage(getString(R.string.confirm_send_shared, uris.size, txtToolbarTitle.text))
-        .setPositiveButton(R.string.btn_send) { _, _ -> sendPickedFiles(uris.map { it to false }) }
-        .setNegativeButton(android.R.string.cancel, null)
-        .show()
+    // The same preview, editor and caption as picking in the chat (see the 1:1 twin).
+    promptAttachmentCaption(uris = uris) { caption, picked ->
+        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+    }
 }
 
 /**

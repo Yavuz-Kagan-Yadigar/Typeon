@@ -173,7 +173,7 @@ class ContactsFragment : Fragment() {
                 Toast.makeText(requireContext(), R.string.msg_connection_not_complete, Toast.LENGTH_SHORT).show()
             }
         }
-        adapter.onContactLongClick = { message -> showChatLongPressMenu(message) }
+        adapter.onContactLongClick = { message, _ -> showChatLongPressMenu(message) }
         recycler.adapter = adapter
 
         refreshList()

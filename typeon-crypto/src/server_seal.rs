@@ -311,6 +311,17 @@ pub fn seal_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, scope: 
     seal(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), &pad(envelope_cbor, ENVELOPE_PAD_CAP))
 }
 
+/// The content of a scheduled message (`packet::Capsule.body`), sealed with the key sent ahead over the ratchet
+/// (`MessageContent::ScheduledKey`) and bound to the capsule id.
+pub fn seal_capsule(key: &[u8], capsule_id: &str, content_cbor: &[u8]) -> Result<Vec<u8>, String> {
+    seal(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), content_cbor)
+}
+
+/// Inverse of `seal_capsule`.
+pub fn open_capsule(key: &[u8], capsule_id: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    open(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), body)
+}
+
 /// Neither string may contain a 0 byte (`mb_<hex>`, hex fingerprint). `scope` is last.
 fn envelope_aad(mailbox_id: &str, sender_fp: &str, scope: &[u8]) -> Vec<u8> {
     [mailbox_id.as_bytes(), b"\0", sender_fp.as_bytes(), b"\0", scope].concat()

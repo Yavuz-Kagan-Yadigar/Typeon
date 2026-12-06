@@ -46,8 +46,10 @@ impl P2PCore {
         // drop every entry whose message is not in `awaiting_confirmation`.
         if !self.server_deposit_locations.is_empty() {
             let before = self.server_deposit_locations.len();
-            let pending: std::collections::HashSet<String> =
+            let mut pending: std::collections::HashSet<String> =
                 self.awaiting_confirmation.keys().cloned().collect();
+            // A scheduled message's copies can be withdrawn until due.
+            pending.extend(self.scheduled_bubbles());
             self.server_deposit_locations.retain(|(_, key), loc| loc.cancelling || pending.contains(location_message_id(key)));
             let dropped = before - self.server_deposit_locations.len();
             if dropped > 0 {
@@ -55,6 +57,7 @@ impl P2PCore {
             }
             self.resend_cancels();
         }
+        self.retry_scheduled_deposits();
 
         // Only what the loop reads. A full clone carried both enrollment secret keys through every sweep.
         struct Sweep { server_id: String, address: String, route_messages: bool, store_history: bool, no_creds: bool }
@@ -549,6 +552,17 @@ impl P2PCore {
                 self.server_unknown_streak.remove(&(server_id.clone(), mailbox.clone()));
                 info!("Server stored envelope: mailbox={} seq={}", mailbox_log_id(&mailbox), seq);
                 // The "already deposited" mark was set at send time (`try_server_deposit`).
+                if let NetworkEnvelope::Capsule(c) = &envelope {
+                    self.note_capsule_deposited(&c.capsule_id);
+                    let key = format!("{}|{}", mailbox, c.message_id);
+                    self.server_deposit_locations.insert(
+                        (server_id.clone(), key.clone()),
+                        DepositLocation { mailbox: mailbox.clone(), seq, cancel: cancel_secret.clone(), cancelling: cancelled },
+                    );
+                    if cancelled {
+                        self.send_cancel(&server_id, &key);
+                    }
+                }
                 if let NetworkEnvelope::Message(m) = &envelope {
                     // See `server_deposit_locations`. We store where the packet sits in the mailbox, so it can be withdrawn.
                     let key = format!("{}|{}", mailbox, m.header.message_id);
@@ -624,7 +638,10 @@ impl P2PCore {
                     let opened = match key {
                         MailboxKey::Session(root_keys, peer_fp) => root_keys
                             .iter()
-                            .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok()),
+                            .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok())
+                            // A scheduled message (scheduled.rs) is sealed with its capsule key.
+                            .or_else(|| self.capsule_keys_for(peer_fp).iter()
+                                .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok())),
                         MailboxKey::FirstContact(secret) => self.own_mailbox_topic_fp.as_ref()
                             .and_then(|fp| self.own_device_keys.get(fp))
                             .and_then(|k| server_seal::open_first_contact(secret, &item.mailbox_id, &k.kem_sk_x25519, &k.kem_sk_mlkem, &item.sealed).ok()),

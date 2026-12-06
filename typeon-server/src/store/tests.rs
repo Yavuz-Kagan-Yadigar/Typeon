@@ -365,11 +365,11 @@ fn a_deposit_is_withdrawn_only_with_its_cancel_secret() {
     let (mine, theirs) = ([1u8; 32], [2u8; 32]);
     let m = s.deposit_written("mb_1", b"benim", &recipient, &server_proto::cancel_hash(&mine), 1, 1000).unwrap().0;
     let t = s.deposit_written("mb_1", b"baskasinin", &recipient, &server_proto::cancel_hash(&theirs), 2, 1000).unwrap().0;
-    assert_eq!(s.cancel_deposit("mb_1", t, &mine), 0, "my secret does not withdraw another item");
-    assert_eq!(s.cancel_deposit("mb_1", m, &theirs), 0);
+    let _ = t;
+    assert_eq!(s.cancel_deposit("mb_1", m, &[3u8; 32]), 0, "only the item's own secret withdraws it, whatever seq is named");
     assert_eq!(s.cancel_deposit("mb_2", m, &mine), 0, "the box is part of the match");
     assert_eq!(s.mailbox_item_count("mb_1"), 2);
-    assert_eq!(s.cancel_deposit("mb_1", m, &mine), 1);
+    assert_eq!(s.cancel_deposit("mb_1", 0, &mine), 1, "matched by its secret, not its seq");
     let (left, _) = s.fetch(&recipient, &[("mb_1".into(), 0)], 10, 4096);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].sealed, b"baskasinin");
@@ -904,4 +904,34 @@ fn an_enrollment_is_keyed_by_its_own_peer_id() {
     let id = enroll(&s, b"e-per-server", "peerPerServer");
     assert_eq!(s.enrollment_by_peer("peerPerServer").unwrap().enrollment_id, id);
     assert!(s.enrollment_by_peer("peerMain").is_none(), "another PeerId of the same device finds nothing");
+}
+
+/// A scheduled deposit stays out of the box until due, then comes in above every cursor (a cumulative Ack of later
+/// mail must not cover it), and its cancel hash withdraws it before and after release.
+#[test]
+fn scheduled_mail_is_held_then_released_above_the_cursor() {
+    let s = Store::open_in_memory().unwrap();
+    let a = enroll(&s, b"aaaa", "peerA");
+    register(&s, &a, "mb_1");
+    let secret = [7u8; 32];
+    let hash = server_proto::cancel_hash(&secret);
+    s.deposit_scheduled("mb_1", b"later", &a, &hash, 5_000).unwrap();
+    s.deposit_scheduled("mb_1", b"later", &a, &hash, 5_000).unwrap();
+    assert_eq!(s.scheduled_count("mb_1"), 1, "a repeat is kept once");
+    let now_seq = s.deposit("mb_1", b"now", &a, 1, 1000).unwrap();
+    let (items, _) = s.fetch(&a, &[("mb_1".to_string(), 0)], 10, 1 << 20);
+    assert_eq!(items.len(), 1, "the scheduled item is not fetched early");
+    s.ack("mb_1", now_seq, &a).unwrap();
+    assert!(s.release_scheduled(4_999, 1000).is_empty());
+    let released = s.release_scheduled(5_000, 1000);
+    assert_eq!(released.len(), 1);
+    assert!(released[0].seq > now_seq, "released above the acked cursor");
+    assert_eq!(s.scheduled_count("mb_1"), 0);
+    let (items, _) = s.fetch(&a, &[("mb_1".to_string(), now_seq)], 10, 1 << 20);
+    assert_eq!(items.iter().map(|i| i.sealed.as_slice()).collect::<Vec<_>>(), vec![b"later".as_slice()]);
+    assert_eq!(s.cancel_deposit("mb_1", 0, &secret), 1, "withdrawn after release by its hash");
+
+    s.deposit_scheduled("mb_1", b"other", &a, &server_proto::cancel_hash(&[8u8; 32]), 9_000).unwrap();
+    assert_eq!(s.cancel_deposit("mb_1", 0, &[8u8; 32]), 1, "withdrawn while held");
+    assert!(s.release_scheduled(10_000, 1000).is_empty());
 }

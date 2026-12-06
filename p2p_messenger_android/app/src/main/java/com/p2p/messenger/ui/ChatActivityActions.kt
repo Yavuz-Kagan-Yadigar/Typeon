@@ -113,6 +113,7 @@ internal fun ChatActivity.showContactInfoDialog() {
 // ---------------------------------------------------------------
 
 internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bubble: android.view.View) {
+    if (showScheduledMenu(adapter, item, bubble) { copyMessageText(item) }) return
     val locked = Disappear.locked(item)
     val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
     fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))

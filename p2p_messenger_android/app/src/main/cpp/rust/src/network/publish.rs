@@ -66,6 +66,10 @@ impl P2PCore {
         first_attempt_at: u64,
         allow_direct: bool,
     ) -> Result<(), PublishFailure> {
+        // A capsule waits at the recipient's server until due (`deposit_capsule`), never on this path.
+        if matches!(envelope, NetworkEnvelope::Capsule(_)) {
+            return Err(PublishFailure::Permanent("scheduled capsule goes only to the server".to_string()));
+        }
         // Blocking is a one-way check. Incoming packets were dropped and no dial was made, but the send path had no check at all:
         // `announce_address_to_all_contacts`, `set_own_profile_picture`, group fan-out and the queue kept sending packets to a blocked
         // contact, which leaked our address and online status.
@@ -123,6 +127,7 @@ impl P2PCore {
         let critical = self.call_signal_sending || match envelope {
             NetworkEnvelope::Handshake(_) | NetworkEnvelope::IdentityExchange(_) => true,
             NetworkEnvelope::Message(m) => m.header.rotation_kyber_ciphertext.is_some(),
+            NetworkEnvelope::Capsule(_) => false,
         };
         let unconfirmed_past_first_retry = match envelope {
             NetworkEnvelope::Message(m) => self.awaiting_confirmation.get(&m.header.message_id)

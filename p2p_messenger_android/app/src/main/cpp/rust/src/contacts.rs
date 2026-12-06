@@ -1265,7 +1265,7 @@ impl P2PCore {
                 "blocked_identities", "deleted_identities", "removed_contacts", "removed_groups",
                 "wb_strokes", "wb_tombstones", "wb_page_sigs", "own_prekeys", "peer_prekeys",
                 // They hold other people's identity ids (who reacted, who saw).
-                "message_reactions", "message_seen", "message_delivered", "stickers", "sibling_journal",
+                "message_reactions", "message_seen", "message_delivered", "scheduled_keys", "scheduled_out", "stickers", "sibling_journal",
                 // Folder names are the user's own words.
                 "sticker_folders", "sticker_folder_items",
             ] {

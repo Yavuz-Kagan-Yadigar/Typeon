@@ -587,6 +587,26 @@ pub fn send_message(
     }))
 }
 
+/// Schedules a text for `deliver_at_ms` (see scheduled.rs): 1:1 when `group_id` is empty. Same JSON as `send_message`, status "scheduled".
+pub fn schedule_message(peer_device_fingerprint: &str, group_id: &str, text: &str, deliver_at_ms: u64) -> String {
+    let (peer, gid, text) = (peer_device_fingerprint.to_string(), group_id.to_string(), text.to_string());
+    send_result(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        let id = if gid.is_empty() { core.schedule_message(peer, text, deliver_at_ms) } else { core.schedule_group_message(gid, text, deliver_at_ms) };
+        id.map(|id| (id, "scheduled".to_string()))
+    }))
+}
+
+/// Cancels a scheduled message not due yet.
+pub fn cancel_scheduled(message_id: &str) -> bool {
+    let id = message_id.to_string();
+    catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().cancel_scheduled(&id)
+    }).unwrap_or(false)
+}
+
 pub fn react_to_message(target_device_fingerprint: &str, target_message_id: &str, emoji: &str) -> String {
     let (target, id, emoji) = (target_device_fingerprint.to_string(), target_message_id.to_string(), emoji.to_string());
     string_result(catch_panic(move || {

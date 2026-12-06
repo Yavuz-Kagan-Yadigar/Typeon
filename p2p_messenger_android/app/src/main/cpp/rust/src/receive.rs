@@ -1190,6 +1190,16 @@ impl P2PCore {
                 self.send_ack(&peer_fp, &message_id);
                 serde_json::json!({"type": "noop"})
             }
+            MessageContent::ScheduledKey { capsule_id, key, message_id: copy_id, deliver_at_ms } => {
+                self.store_capsule_key(&peer_fp, &capsule_id, &key, &copy_id, deliver_at_ms);
+                self.send_ack(&peer_fp, &message_id);
+                serde_json::json!({"type": "noop"})
+            }
+            MessageContent::ScheduledCancel { capsule_id } => {
+                self.drop_capsule_key(&peer_fp, &capsule_id);
+                self.send_ack(&peer_fp, &message_id);
+                serde_json::json!({"type": "noop"})
+            }
             MessageContent::AddressAnnounce { multiaddr } => {
                 // See packet.rs `AddressAnnounce`. This is a full multiaddr (`.../p2p/<peer_id>` included), in the form `remember_device_addr` expects
                 // (it also writes `.onion` to `device_onion_addr`). No Ack is sent and nothing is archived, for the same reason as `TypingIndicator`:

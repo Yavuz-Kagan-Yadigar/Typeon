@@ -512,7 +512,7 @@ impl ServerCore {
         // (`check_rate`) and by the connection limits; add a miss budget that drops connections if floods show up.
         let limits = self.config.limits.clone();
         match req {
-            ServerRequest::Deposit { mailbox, deposit_secret, cancel_hash, sealed } => {
+            ServerRequest::Deposit { mailbox, deposit_secret, cancel_hash, sealed, not_before_ms } => {
                 if !is_safe_id(&mailbox) || deposit_secret.len() != server_proto::DEPOSIT_SECRET_LEN || cancel_hash.len() != 32 {
                     return ServerResponse::Err(ServerErrorCode::BadDirection);
                 }
@@ -562,6 +562,29 @@ impl ServerCore {
                     || bytes.max(0) as u64 + row_bytes as u64 > limits.max_mail_bytes / MAIL_BOX_SHARE
                 {
                     return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
+                }
+                // Scheduled (`Deposit.not_before_ms`): held out of the box until due. A minute's skew counts as now.
+                if not_before_ms > now as u64 + 60_000 {
+                    if not_before_ms > now as u64 + server_proto::MAX_SCHEDULE_AHEAD_MS
+                        || self.store.scheduled_count(&mailbox) >= server_proto::MAX_SCHEDULED_PER_MAILBOX
+                    {
+                        return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
+                    }
+                    // ponytail: held rows count toward the disk budget only once released; the per-box cap bounds them.
+                    return match self.store.deposit_scheduled(&mailbox, &sealed, &owner, &cancel_hash, not_before_ms as i64) {
+                        Ok(()) => {
+                            self.note_anon_done(peer, mono);
+                            if let Some(win) = self.deposit_window.get_mut(&mailbox) {
+                                win.1 += row_bytes as u64;
+                            }
+                            // No seq yet: a `Cancel` matches the cancel hash alone.
+                            ServerResponse::Deposited { seq: 0 }
+                        }
+                        Err(msg) => {
+                            error!("Scheduled deposit could not be written: {msg}");
+                            ServerResponse::Err(ServerErrorCode::Internal)
+                        }
+                    };
                 }
                 match self.store.deposit_written(&mailbox, &sealed, &owner, &cancel_hash, now, limits.mailbox_ttl_ms as i64) {
                     // A repeat wrote nothing: no charge, no push.

@@ -679,4 +679,19 @@
     </string-array>
     <string name="msg_pairing_no_answer">%1$s ile eşleşme başarısız: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
     <string name="msg_pairing_no_answer_hidden">Bir eşleşme başarısız oldu: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
+    <!-- Compose menu and scheduled messages -->
+    <string name="content_desc_compose_menu">Diğer seçenekler</string>
+    <string name="compose_file">Dosya</string>
+    <string name="compose_camera">Kamera</string>
+    <string name="compose_disappear_off">Kaybolmayı kapat</string>
+    <string name="schedule_title">Mesajı zamanla</string>
+    <string name="schedule_type_first">Önce mesajı yazın, sonra saati seçin.</string>
+    <string name="schedule_too_soon">En az bir dakika sonrası için bir saat seçin.</string>
+    <string name="schedule_too_far">30 gün içinde bir saat seçin.</string>
+    <string name="schedule_no_server">Bu kişi sunucu kullanmıyor, bu yüzden mesaj orada bekleyemez. Zamanlanmış mesaj için alıcının bir sunucu kullanması gerekir.</string>
+    <string name="schedule_failed">Mesaj zamanlanamadı.</string>
+    <string name="schedule_done">Mesaj zamanlandı</string>
+    <string name="schedule_label">Zamanlandı: %1$s</string>
+    <string name="schedule_cancel">Zamanlanmış mesajı iptal et</string>
+    <string name="schedule_cancel_failed">İptal için geç: mesajın zamanı geldi.</string>
 </resources>

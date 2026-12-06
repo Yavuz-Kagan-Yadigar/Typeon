@@ -95,6 +95,12 @@ impl ServerCore {
             return;
         }
         let slept = self.store.sleep_idle_enrollments(now - ENROLLMENT_IDLE_MS);
+        for item in self.store.release_scheduled(now, self.config.limits.mailbox_ttl_ms as i64) {
+            self.note_total_written(store::mail_row_bytes(&item.mailbox_id, &item.sealed));
+            self.stats.deposits += 1;
+            let mailbox = item.mailbox_id.clone();
+            self.notify_owner_of(&mailbox, item);
+        }
         let removed = self.store.sweep_expired_mail(now) + slept;
         let archived = self.store.sweep_expired_archive(now);
         if archived > 0 {

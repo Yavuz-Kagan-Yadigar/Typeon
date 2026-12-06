@@ -432,6 +432,7 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
         let dot = gtk::Label::new(Some("●"));
         dot.add_css_class("accent");
         badges.append(&dot);
+        action_row.add_css_class("unread");
     }
     meta.append(&badges);
     action_row.add_suffix(&meta);

@@ -71,7 +71,14 @@ pub const RELAY_PROTOCOL: &str = "/typeon/relay/1.0.0";
 ///    speaks filexfer.
 /// 11: every id a server sees is scoped to that server (`server_seal::scoped`), and
 ///    each server has its own enrollment PeerId on the client.
-pub const SERVER_PROTOCOL_VERSION: u16 = 11;
+/// 12: `Deposit.not_before_ms`: scheduled messages, held by the server until due.
+pub const SERVER_PROTOCOL_VERSION: u16 = 12;
+
+/// How far ahead a scheduled `Deposit` may be due (`Deposit.not_before_ms`).
+pub const MAX_SCHEDULE_AHEAD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Scheduled deposits one box may hold at once.
+pub const MAX_SCHEDULED_PER_MAILBOX: i64 = 32;
 
 /// Maximum payload of one `Deposit`. See the size-limit note at the top of the
 /// module: the codec's hard limit is 1 MiB, and this leaves room for CBOR framing.
@@ -199,6 +206,9 @@ pub enum ServerRequest {
     ///
     /// `cancel_hash`: `cancel_hash(cancel_secret)`; whoever presents the secret can
     /// withdraw the item (`Cancel`).
+    ///
+    /// `not_before_ms`: a scheduled message (wall-clock ms, 0 = now). The server keeps it out of the mailbox until then
+    /// and puts it in with a fresh `seq` at that time, so a reader's cumulative `Ack` cannot cover it early.
     Deposit {
         mailbox: MailboxId,
         #[serde(with = "serde_bytes")]
@@ -207,6 +217,8 @@ pub enum ServerRequest {
         cancel_hash: Vec<u8>,
         #[serde(with = "serde_bytes")]
         sealed: Vec<u8>,
+        #[serde(default)]
+        not_before_ms: u64,
     },
 
     /// Fetches from several mailboxes in one round trip.

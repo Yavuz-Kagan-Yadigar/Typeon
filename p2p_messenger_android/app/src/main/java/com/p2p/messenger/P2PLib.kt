@@ -116,6 +116,10 @@ object P2PLib {
     /** A received view-once photo or video: its viewer opened (`closed` false) or closed (`closed` true, the file goes now). */
     external fun viewOnceOpened(fileId: String, closed: Boolean)
     /** The chat's disappearing mode in seconds, 0 = off. Every message sent in the chat carries it (text, files, voice, stickers). */
+    /** Scheduled message (core scheduled.rs): 1:1 when `groupId` is empty. `{"message_id":..,"status":"scheduled"}` or "Error: ...". */
+    external fun scheduleMessage(peerDeviceFingerprint: String, groupId: String, text: String, deliverAtMs: Long): String
+    /** Cancels a scheduled message not due yet. */
+    external fun cancelScheduled(messageId: String): Boolean
     external fun getDisappearMode(peerDeviceFingerprint: String, groupId: String): Long
     external fun setDisappearMode(peerDeviceFingerprint: String, groupId: String, secs: Long)
 
