@@ -948,3 +948,12 @@ fn held_scheduled_mail_is_counted_everywhere() {
     assert_eq!(s.scheduled_owner_bytes(&a), 100 + "mb_1".len() as i64);
     assert_eq!(s.scheduled_owner_bytes(b"other"), 0);
 }
+
+/// A database stamped with the previous schema version gets the tables added since (here `mail_scheduled`).
+#[test]
+fn older_schema_version_gets_new_tables() {
+    let s = Store::open_in_memory().unwrap();
+    s.conn.execute_batch("DROP TABLE mail_scheduled; PRAGMA user_version = 7;").unwrap();
+    s.init_schema().unwrap();
+    assert_eq!(s.scheduled_owner_bytes(b"x"), 0);
+}

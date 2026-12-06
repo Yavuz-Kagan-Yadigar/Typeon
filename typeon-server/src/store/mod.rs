@@ -131,7 +131,7 @@ pub fn test_secret(mailbox_id: &str) -> [u8; 32] {
 }
 
 /// Bump on every change to `init_schema`, or existing databases skip the migration.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// Bytes an archive record is charged against its quota and the server-wide budget.
 pub fn archive_row_bytes(rec: &ArchiveRecord) -> usize {
