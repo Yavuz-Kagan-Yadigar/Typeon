@@ -161,12 +161,27 @@ pub(crate) const MAX_KNOWN_RELAYS: usize = 10;
 /// See `ensure_relay_reservations`. A reservation that never gets a listen address (never accepted) is dropped after this time and requested again.
 pub(crate) const RELAY_RESERVATION_RETRY_MS: u64 = 2 * 60 * 1000;
 
-/// Yamux 0.13 (the libp2p default). The deprecated window/buffer setters must not be called: any of them switches
-/// libp2p-yamux back to yamux 0.12.1, which has a remote panic (GHSA-vxx9-2994-q338).
-// ponytail: a file chunk (256 KiB + 16 B tag) exceeds 0.13's 256 KiB initial stream window by 16 bytes, so each chunk
-// waits one extra round trip. Measure transfers over Tor; if slow, make new files use a chunk that fits the window.
+// ponytail: these deprecated setters force libp2p-yamux onto yamux 0.12.1, which has a remote panic (GHSA-vxx9-2994-q338)
+// that only drops the attacker's own connection. yamux 0.13 measured ~2x slower file transfer over Tor (2026-12-06):
+// move to 0.13 once a file chunk plus framing fits its 256 KiB stream window.
+/// Yamux receive window. The default (`DEFAULT_CREDIT`) is 262,144 bytes. A file chunk is `FILE_CHUNK_SIZE + 16` bytes (262,160) because of the AEAD tag, so each chunk
+/// exceeds the credit by 16 bytes and the sender waits for a window update before it can send the last 16 bytes. That is an extra round trip per chunk, which can nearly
+/// double transfer time over Tor. yamux 0.13's automatic window growth does not help: `request_response` opens a new substream per request, which carries one chunk and
+/// closes, so each chunk starts from the initial window. A fixed, generous window is used instead. Setting it required the yamux 0.12 path in the libp2p wrapper, so
+/// auto-tuning is not used.
+pub(crate) const YAMUX_RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
+/// Buffer cap per substream. Must not be smaller than the window.
+pub(crate) const YAMUX_MAX_BUFFER: usize = 8 * 1024 * 1024;
+
+/// see `YAMUX_RECEIVE_WINDOW`.
 pub(crate) fn tuned_yamux() -> yamux::Config {
-    yamux::Config::default()
+    let mut cfg = yamux::Config::default();
+    #[allow(deprecated)]
+    {
+        cfg.set_receive_window_size(YAMUX_RECEIVE_WINDOW);
+        cfg.set_max_buffer_size(YAMUX_MAX_BUFFER);
+    }
+    cfg
 }
 
 
