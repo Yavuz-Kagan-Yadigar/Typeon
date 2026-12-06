@@ -227,30 +227,14 @@ fn build_row(
     // Revoking a contact device is done on the phone only (the core refuses it on a linked device).
 
     // Blocking targets the identity, so no packet is accepted from any of its
-    // devices. While blocked, the same spot shows an "Unblock" button.
+    // devices. While blocked, the same spot shows a mark: only the phone lifts a block.
     if blocked {
-        let unblock = gtk::Button::builder()
-            .icon_name("object-select-symbolic")
-            .tooltip_text(t("Unblock this person"))
+        let mark = gtk::Image::builder()
+            .icon_name("action-unavailable-symbolic")
+            .tooltip_text(t("Blocked. Only your phone can unblock this person."))
             .valign(gtk::Align::Center)
             .build();
-        unblock.add_css_class("flat");
-        let app = main.app.clone();
-        let identity_id = contact.identity_id.clone();
-        let refresh = refresh.clone();
-        unblock.connect_clicked(move |_| {
-            let app = app.clone();
-            let identity_id = identity_id.clone();
-            let refresh = refresh.clone();
-            crate::app::run_in_background(
-                move || core::unblock_identity(&identity_id),
-                move |()| {
-                    app.toast(t("Unblocked."));
-                    refresh();
-                },
-            );
-        });
-        row.add_suffix(&unblock);
+        row.add_suffix(&mark);
     } else {
         let block = gtk::Button::builder()
             .icon_name("avatar-default-symbolic")
@@ -271,7 +255,7 @@ fn build_row(
                 t("Block this person?"),
                 &tf!(
                     "No message or file from any device of {} will be accepted, and nothing \
-                     will be sent to them. You can unblock them later from this list.",
+                     will be sent to them. Only your phone can unblock them.",
                     name
                 ),
                 t("Block"),

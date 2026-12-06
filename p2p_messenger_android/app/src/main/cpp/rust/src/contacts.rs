@@ -395,6 +395,10 @@ impl P2PCore {
     /// request. No packet from the network can reach this function.
     /// Also lifted on my other devices.
     pub(crate) fn unblock_identity(&mut self, identity_id: &str) {
+        // On a linked device it would not hold: the primary ignores the echo and syncs the block back.
+        if self.own_device_add.is_some() {
+            return;
+        }
         if self.unblock_identity_local(identity_id) {
             self.send_to_siblings(SiblingEchoBody::Blocked { identity_id: identity_id.to_string(), blocked: false });
         }

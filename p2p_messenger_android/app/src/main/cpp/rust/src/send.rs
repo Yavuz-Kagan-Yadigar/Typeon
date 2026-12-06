@@ -70,7 +70,8 @@ impl P2PCore {
                 | MessageContent::Delete { .. }
                 | MessageContent::Reaction { .. }
                 | MessageContent::HistorySyncRequest { .. }
-                | MessageContent::HistorySyncResponse { .. }
+                // Not `HistorySyncResponse`: it is sent once. The request is tracked and asks again when no answer comes;
+                // a tracked answer was resent in full for days to a peer that never acks.
                 | MessageContent::FileOffer { .. }
                 | MessageContent::GroupUpdate(_)
                 | MessageContent::LeaveGroupRequest { .. }
@@ -228,7 +229,7 @@ impl P2PCore {
         //
         // Group Text (`Text { group_id: Some(_), .. }`) is included too. The fan-out makes a separate `send_message_content` call per member, with its own message_id and target, so each copy behaves like a 1:1 send. The receiver acks it (see the receive_message Text/group_id arm).
         //
-        // ProfileUpdate and HistorySyncResponse are included as well. The receiver acks both (see receive_message).
+        // ProfileUpdate is included as well. The receiver acks it (see receive_message). HistorySyncResponse is not: sent once, the request retries.
         //
         // Not included: Ack and Seen (never acknowledged themselves, sent once, see `reack_if_already_handled`), and TypingIndicator (a signal that goes stale within seconds has no value to retry).
         //
@@ -240,8 +241,6 @@ impl P2PCore {
         // (`ResendRequest`). See the `PendingConfirmation.regen_content` docs.
         //
         // Multi-device control messages are in this list too. They are re-encrypted with a fresh ratchet step under the same `message_id` (see `message_id_override`). Retrying the old ciphertext fails once the ratchet has rotated past the receiver's skipped-key cache. The receiver dedups on `message_id`, so nothing is archived twice. They survive up to `TEXT_RETRY_GIVE_UP_MS`.
-        //
-        // HistorySyncResponse is retried but not re-encrypted: it is a bulk reply, and if it is lost the request is sent again.
         //
         // HistorySyncRequest and LeaveGroupRequest have `regen_content` = `None`, so `publish_with_ack_tracking` does not write them to disk with `persist_durable_retry` (see its call site). A process restart before the peer confirms loses the entry.
         let regen_content = matches!(
@@ -737,6 +736,11 @@ impl P2PCore {
             .filter(|(id, p)| id.as_str() == target_message_id || match &p.regen_content {
                 Some(MessageContent::Text { group_message_local_id: Some(g), .. }) => g == target_message_id,
                 Some(MessageContent::SiblingEcho { body: SiblingEchoBody::Text { message_id, .. }, .. }) => message_id == target_message_id,
+                // A file's other copies (contact's other devices, group members) carry their own packet ids.
+                Some(MessageContent::FileOffer { file_id, .. }) => file_id == target_message_id,
+                Some(MessageContent::SiblingEcho { body: SiblingEchoBody::File { offer }, .. }) => {
+                    matches!(offer.as_ref(), MessageContent::FileOffer { file_id, .. } if file_id == target_message_id)
+                }
                 _ => false,
             })
             .map(|(id, _)| id.clone())
@@ -747,7 +751,7 @@ impl P2PCore {
             self.cancel_server_deposit(&id);
         }
         // Copies still waiting for an unresolved member device. Only the
-        // Text row itself (`group_row_id`); queued Edit/Delete entries stay.
+        // Text or FileOffer row itself (`group_row_id`); queued Edit/Delete entries stay.
         for queue in self.pending_group_messages.values_mut() {
             queue.retain(|c| group_row_id(c) != Some(target_message_id));
         }

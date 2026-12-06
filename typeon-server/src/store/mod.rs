@@ -490,15 +490,16 @@ impl Store {
         Ok(())
     }
 
-    /// Total bytes the server currently stores (mail, archive and blobs). This is the global ceiling on top of the
-    /// per-record quotas (see `total_budget_exceeded`).
+    /// Total bytes the server currently stores (mail, held scheduled mail, archive and blobs). This is the global
+    /// ceiling on top of the per-record quotas (see `total_budget_exceeded`).
     pub fn total_stored_bytes(&self) -> i64 {
         self.conn
             .query_row(
                 "SELECT COALESCE((SELECT SUM(byte_len) FROM mail), 0)
+                      + COALESCE((SELECT SUM(length(sealed) + length(mailbox_id) + ?1) FROM mail_scheduled), 0)
                       + COALESCE((SELECT SUM(byte_len) FROM archive), 0)
                       + COALESCE((SELECT SUM(byte_len) FROM blobs), 0)",
-                [],
+                params![MAIL_ROW_OVERHEAD as i64],
                 |r| r.get(0),
             )
             .unwrap_or(0)

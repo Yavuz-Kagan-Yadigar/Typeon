@@ -449,10 +449,11 @@ pub(crate) fn check_group_update_size(update: &GroupUpdate) -> Result<(), String
     Ok(())
 }
 
-/// The archive row id of a group text copy (`None` for anything else).
+/// The row id of a group text copy, or the file id of a group file offer (`None` for anything else).
 pub(crate) fn group_row_id(content: &MessageContent) -> Option<&str> {
     match content {
         MessageContent::Text { group_id: Some(_), group_message_local_id: Some(l), .. } => Some(l.as_str()),
+        MessageContent::FileOffer { group_id: Some(_), file_id, .. } => Some(file_id.as_str()),
         _ => None,
     }
 }

@@ -1043,16 +1043,22 @@ impl P2PCore {
             // `RateLimited` on a deposit is the box's own deposit rate (the anonymous connection has no account to
             // limit), so it pauses that box too, not the whole server.
             ServerErrorCode::QuotaExceeded | ServerErrorCode::RateLimited if matches!(inflight, ServerInflight::Deposit { .. }) => {
-                if let ServerInflight::Deposit { mailbox, .. } = &inflight {
-                    // The pause doubles per refusal, like `UnknownMailbox`. A `Deposited` resets the streak.
-                    let key = (server_id.clone(), mailbox.clone());
-                    let now = mono_ms();
-                    if self.server_unknown_mailboxes.get(&key).map_or(true, |until| now >= *until) {
-                        let streak = self.server_unknown_streak.entry(key.clone()).or_insert(0);
-                        let ttl = (SERVER_DEPOSIT_BACKOFF_MS << (*streak).min(6)).min(SERVER_UNKNOWN_MAILBOX_MAX_TTL_MS);
-                        *streak += 1;
-                        warn!("Server mailbox full, deposits to this mailbox paused for {} s: {}", ttl / 1000, mailbox_log_id(mailbox));
-                        self.server_unknown_mailboxes.insert(key, now + ttl);
+                // A refused capsule (the box's scheduled cap) must not pause live messages to the same box. It stays
+                // `deposited = 0` and `retry_scheduled_deposits` tries it again at the next sweep.
+                if let ServerInflight::Deposit { mailbox, envelope, .. } = &inflight {
+                    if matches!(envelope, NetworkEnvelope::Capsule(_)) {
+                        warn!("Server refused a scheduled message for now: {}", mailbox_log_id(mailbox));
+                    } else {
+                        // The pause doubles per refusal, like `UnknownMailbox`. A `Deposited` resets the streak.
+                        let key = (server_id.clone(), mailbox.clone());
+                        let now = mono_ms();
+                        if self.server_unknown_mailboxes.get(&key).map_or(true, |until| now >= *until) {
+                            let streak = self.server_unknown_streak.entry(key.clone()).or_insert(0);
+                            let ttl = (SERVER_DEPOSIT_BACKOFF_MS << (*streak).min(6)).min(SERVER_UNKNOWN_MAILBOX_MAX_TTL_MS);
+                            *streak += 1;
+                            warn!("Server mailbox full, deposits to this mailbox paused for {} s: {}", ttl / 1000, mailbox_log_id(mailbox));
+                            self.server_unknown_mailboxes.insert(key, now + ttl);
+                        }
                     }
                 }
                 self.requeue_failed_deposit(&inflight);

@@ -368,7 +368,7 @@ impl P2PCore {
         // server. If history storage on the server is off, the function returns at once.
         //
         // The server archive is keyed by IDENTITY, not by device fingerprint, so that readability survives when the contact changes device.
-        if let Some(mid) = message_id.filter(|_| expire_secs.is_none()) {
+        if let Some(mid) = message_id.filter(|_| expire_secs.is_none() && !self.archive_merging) {
             let conv_key = self.identity_id_for_device(peer_device_fingerprint);
             if let Some(conv_key) = conv_key {
                 let archived = ArchivedMessage {
@@ -672,7 +672,7 @@ impl P2PCore {
         }
 
         // See the same hook in `archive_message`. In a group, the chat key is directly the `group_id`.
-        if let Some(mid) = message_id.filter(|_| expire_secs.is_none()) {
+        if let Some(mid) = message_id.filter(|_| expire_secs.is_none() && !self.archive_merging) {
             let archived = ArchivedMessage {
                 direction: direction.to_string(),
                 text: String::from_utf8_lossy(plaintext).to_string(),

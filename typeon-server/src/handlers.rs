@@ -547,7 +547,9 @@ impl ServerCore {
                     return ServerResponse::Err(code);
                 }
                 // Charged to the box's owner. Only this counter: a full blob quota must not stop its mail.
-                if self.store.enrollment_by_id(&owner).map_or(true, |e| e.bytes_mail.max(0) as u64 > limits.max_mail_bytes) {
+                // Held scheduled items are charged when released: count them now, or their release overruns the quota.
+                let held = self.store.scheduled_owner_bytes(&owner).max(0) as u64;
+                if self.store.enrollment_by_id(&owner).map_or(true, |e| (e.bytes_mail.max(0) as u64).saturating_add(held) > limits.max_mail_bytes) {
                     return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
                 }
                 // See `total_budget_exceeded`. The per-record quota alone does not protect the device's disk.
@@ -570,9 +572,10 @@ impl ServerCore {
                     {
                         return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
                     }
-                    // ponytail: held rows count toward the disk budget only once released; the per-box cap bounds them.
+                    // Held rows count toward the disk budget, the box and the owner quota from now (see the checks above).
                     return match self.store.deposit_scheduled(&mailbox, &sealed, &owner, &cancel_hash, not_before_ms as i64) {
                         Ok(()) => {
+                            self.note_total_written(store::mail_row_bytes(&mailbox, &sealed));
                             self.note_anon_done(peer, mono);
                             if let Some(win) = self.deposit_window.get_mut(&mailbox) {
                                 win.1 += row_bytes as u64;

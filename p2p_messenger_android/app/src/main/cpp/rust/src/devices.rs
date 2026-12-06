@@ -33,7 +33,7 @@ impl P2PCore {
         conn.execute(
             "INSERT INTO removed_contacts (identity_id, removed_at) VALUES (?1, ?2) \
              ON CONFLICT(identity_id) DO UPDATE SET removed_at = MAX(removed_at, excluded.removed_at)",
-            params![identity_id, removed_at as i64],
+            params![identity_id, removed_at.min(i64::MAX as u64) as i64],
         )
     }
 

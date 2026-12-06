@@ -435,18 +435,9 @@ pub struct ServerStats {
 }
 
 
-/// See `YAMUX_RECEIVE_WINDOW` in the core. The server's RECEIVE window governs the upload direction
-/// (client to server), so this value must be at least as large as the client's. The default is 256 KiB, while
-/// a file chunk is 256 KiB plus 16 bytes. Without a larger window, every chunk ends with an extra window update
-/// round trip.
+/// Yamux 0.13 (the libp2p default). See `tuned_yamux` in the core: the deprecated setters would switch to yamux 0.12.1.
 fn tuned_yamux() -> yamux::Config {
-    let mut cfg = yamux::Config::default();
-    #[allow(deprecated)]
-    {
-        cfg.set_receive_window_size(4 * 1024 * 1024);
-        cfg.set_max_buffer_size(8 * 1024 * 1024);
-    }
-    cfg
+    yamux::Config::default()
 }
 
 impl ServerCore {

@@ -935,3 +935,16 @@ fn scheduled_mail_is_held_then_released_above_the_cursor() {
     assert_eq!(s.cancel_deposit("mb_1", 0, &[8u8; 32]), 1, "withdrawn while held");
     assert!(s.release_scheduled(10_000, 1000).is_empty());
 }
+
+/// Held scheduled items count toward the disk total, the box and the owner before they are released (B-02).
+#[test]
+fn held_scheduled_mail_is_counted_everywhere() {
+    let s = Store::open_in_memory().unwrap();
+    let a = enroll(&s, b"aaaa", "peerA");
+    register(&s, &a, "mb_1");
+    s.deposit_scheduled("mb_1", &vec![b'x'; 100], &a, &[7u8; 32], i64::MAX).unwrap();
+    assert_eq!(s.total_stored_bytes(), mail_row_bytes("mb_1", &vec![b'x'; 100]) as i64);
+    assert_eq!(s.mailbox_usage("mb_1"), (1, 100 + "mb_1".len() as i64));
+    assert_eq!(s.scheduled_owner_bytes(&a), 100 + "mb_1".len() as i64);
+    assert_eq!(s.scheduled_owner_bytes(b"other"), 0);
+}

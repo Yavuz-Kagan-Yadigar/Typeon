@@ -196,6 +196,19 @@ impl P2PCore {
                 }
             }
         }
+        // The server holds at most `MAX_SCHEDULED_PER_MAILBOX` capsules per box; one more would be refused.
+        if let Some(conn) = &self.db {
+            let now = current_time_ms() as i64;
+            for (fp, _, _) in &targets {
+                let pending: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM scheduled_out WHERE target_fp = ?1 AND superseded = 0 AND deliver_at > ?2",
+                    params![fp, now], |r| r.get(0),
+                ).unwrap_or(0);
+                if pending >= server_proto::MAX_SCHEDULED_PER_MAILBOX {
+                    return Err("You cannot schedule more messages to this chat until some are delivered".to_string());
+                }
+            }
+        }
         let conversation_identity_id = match group_id {
             None => self.known_remote_devices.get(chat_fp).map(|d| d.identity_id.clone()),
             Some(_) => None,

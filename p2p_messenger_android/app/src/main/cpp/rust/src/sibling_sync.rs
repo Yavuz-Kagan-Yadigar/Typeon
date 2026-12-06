@@ -216,10 +216,20 @@ impl P2PCore {
             // if the user paired with it again after that removal (generations,
             // `contact_next_gen`; equal = made without knowing of each other,
             // the pairing wins). A stale copy (paired before the removal) does not.
-            let added_at = sc.added_at_ms;
-            if !self.identity_to_contact.contains_key(&sc.identity_id) {
+            let known = self.identity_to_contact.contains_key(&sc.identity_id);
+            // On the root a secondary's generation is not taken: it could undo
+            // a delete made here, or pin the contact with a huge value.
+            let added_at = if trusted {
+                sc.added_at_ms.min(i64::MAX as u64)
+            } else if known {
+                self.contact_added_at(&sc.identity_id)
+            } else {
+                self.contact_next_gen(&sc.identity_id)
+            };
+            if !known {
                 if let Some(removed_at) = self.contact_removed_at(&sc.identity_id) {
-                    if added_at < removed_at { continue; }
+                    // A contact deleted on the root comes back there only by pairing.
+                    if !trusted || added_at < removed_at { continue; }
                     if let Some(conn) = &self.db {
                         let _ = conn.execute("DELETE FROM removed_contacts WHERE identity_id = ?1", params![sc.identity_id]);
                     }

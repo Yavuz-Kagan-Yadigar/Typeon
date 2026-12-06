@@ -292,9 +292,9 @@ class ContactsFragment : Fragment() {
             getString(R.string.action_clear_chat_history) to { confirmClearChatHistory(message) }
         )
         if (root) items += getString(R.string.action_revoke_device) to { confirmRevokeDevice(message) }
-        items += getString(if (isBlocked) R.string.action_unblock else R.string.action_block) to {
-            if (isBlocked) unblockIdentity(message) else confirmBlockIdentity(message)
-        }
+        // A linked device cannot lift a block (the core ignores it there): only the primary offers Unblock.
+        if (!isBlocked) items += getString(R.string.action_block) to { confirmBlockIdentity(message) }
+        else if (root) items += getString(R.string.action_unblock) to { unblockIdentity(message) }
         items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
         items += getString(R.string.lbl_safety_number) to { showSafetyCode(message) }
         if (message.addedViaGroup) {

@@ -338,13 +338,9 @@ pub fn delete_contact(contact_id: &str) -> Result<(), String> {
 }
 
 /// Blocks the contact permanently. `revoke` shuts down a single device, and the person can come back with a new device. A block targets
-/// the identity, and only an in-person re-pairing or the user's explicit unblock lifts it.
+/// the identity, and only the phone lifts it (an unblock there, or an in-person re-pairing).
 pub fn block_identity(identity_id: &str) -> Result<(), String> {
     parse_unit(api::block_identity(identity_id))
-}
-
-pub fn unblock_identity(identity_id: &str) {
-    api::unblock_identity(identity_id);
 }
 
 pub fn list_blocked_identities() -> Vec<String> {

@@ -771,6 +771,8 @@ impl P2PCore {
             if at < floor {
                 continue;
             }
+            // Already on the server: written here without queuing a bare copy back (`archive_merging`).
+            self.archive_merging = true;
             let result = if group {
                 self.archive_group_message(
                     conv_key,
@@ -802,6 +804,7 @@ impl P2PCore {
                     None => Err("Could not resolve active device for this identity: unknown peer device".to_string()),
                 }
             };
+            self.archive_merging = false;
             match result {
                 Ok(()) => {
                     // The record's deleted/edited marks (a delete re-uploads the row as a tombstone).

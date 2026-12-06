@@ -186,8 +186,9 @@ impl Store {
     /// (rows, bytes) in one box that no reader has acknowledged yet: the box's capacity use. A row that only a silent
     /// reader (a stranger on a first-contact box that never acks) still holds does not count, or that reader would fill
     /// the box for everyone. Walks `idx_mail_box`, not the `sealed` blobs.
+    /// Held scheduled items of the box count too: they land in it when due.
     pub fn mailbox_usage(&self, mailbox_id: &str) -> (i64, i64) {
-        self.conn
+        let live: (i64, i64) = self.conn
             .query_row(
                 "SELECT COUNT(*), COALESCE(SUM(m.byte_len), 0) FROM mail m INDEXED BY idx_mail_box WHERE m.mailbox_id = ?1
                    AND NOT EXISTS (SELECT 1 FROM mail_acks a
@@ -195,7 +196,26 @@ impl Store {
                 params![mailbox_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .unwrap_or((i64::MAX, i64::MAX))
+            .unwrap_or((i64::MAX, i64::MAX));
+        let held: (i64, i64) = self.conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(length(sealed) + length(mailbox_id)), 0) FROM mail_scheduled WHERE mailbox_id = ?1",
+                params![mailbox_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((i64::MAX, i64::MAX));
+        (live.0.saturating_add(held.0), live.1.saturating_add(held.1))
+    }
+
+    /// Bytes of held scheduled items that will be charged to `owner` when released.
+    pub fn scheduled_owner_bytes(&self, owner: &[u8]) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(SUM(length(sealed) + length(mailbox_id)), 0) FROM mail_scheduled WHERE owner = ?1",
+                params![owner],
+                |r| r.get(0),
+            )
+            .unwrap_or(i64::MAX)
     }
 
     /// If the SAME bytes are already in this box, no new row is opened. The existing `seq` is returned.

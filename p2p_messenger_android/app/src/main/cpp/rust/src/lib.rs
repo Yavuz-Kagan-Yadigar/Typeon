@@ -476,6 +476,9 @@ struct P2PCore {
     /// Root archive key (ARK). It belongs to the IDENTITY, not the device, unlike
     /// `history_key` (see `set_archive_root_key`).
     archive_root_key: Option<[u8; 32]>,
+    /// Set while rows fetched back from the server archive are written: the server already holds them, and a re-upload
+    /// would replace the record (flags, reactions, seen) with a bare copy at a newer revision.
+    archive_merging: bool,
     /// Key for saving the skipped-message-key cache (see `skipped_keys` in ratchet.rs)
     /// encrypted to disk. It is loaded always, whatever the node mode. Message delivery
     /// needs it, so this is not an optional archive, unlike history_key. Kotlin loads it

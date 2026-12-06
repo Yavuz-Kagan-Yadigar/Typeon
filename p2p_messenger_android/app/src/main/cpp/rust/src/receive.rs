@@ -921,8 +921,7 @@ impl P2PCore {
                 } else {
                     self.history_answered_by.entry(request_id.clone()).or_default().insert(sender_identity_id.clone());
                 }
-                // The responder's `HistorySyncResponse` is in
-                // `needs_delivery_confirmation`: it retries until this Ack.
+                // The responder sends its answer once; this Ack is harmless.
                 self.send_ack(&peer_fp, &message_id);
                 event
             }
@@ -1650,6 +1649,13 @@ impl P2PCore {
                         }
                         SiblingEchoBody::Blocked { identity_id, blocked } => {
                             if !is_fingerprint_hex(&identity_id) || Some(&identity_id) == my_id_now.as_ref() {
+                                serde_json::json!({"type": "noop"})
+                            } else if !blocked
+                                && self.get_active_own_device_fingerprint().ok() == my_id_now
+                                && my_id_now.as_deref() != Some(peer_fp.as_str())
+                            {
+                                // The root lifts a block only when the user does it here.
+                                info!("Unblock from a linked device not applied on the primary: {}", crate::log_id(&identity_id));
                                 serde_json::json!({"type": "noop"})
                             } else if blocked {
                                 if let Err(e) = self.block_identity_local(&identity_id) {
