@@ -110,7 +110,7 @@ internal fun ChatActivity.sendNewMessage(text: String, expireSecs: Int = disappe
         }
         if (result.startsWith("Error:") && findViewById<android.widget.EditText>(R.id.edtMessage).text.isNullOrBlank()) {
             // Nothing was queued: give the text back instead of a bubble that vanishes when the chat closes.
-            Toast.makeText(this@sendNewMessage, R.string.error_send_failed, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
             findViewById<android.widget.EditText>(R.id.edtMessage).apply { setText(text); setSelection(text.length) }
             progressSending.visibility = View.GONE
             btnSend.visibility = View.VISIBLE
@@ -118,7 +118,7 @@ internal fun ChatActivity.sendNewMessage(text: String, expireSecs: Int = disappe
             return@launch
         }
         val (messageId, status) = if (result.startsWith("Error:")) {
-            Toast.makeText(this@sendNewMessage, R.string.error_send_failed, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
             UUID.randomUUID().toString() to SimpleChatAdapter.Status.ERROR
         } else {
             try {

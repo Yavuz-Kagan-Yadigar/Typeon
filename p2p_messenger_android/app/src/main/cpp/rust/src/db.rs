@@ -87,6 +87,7 @@ impl P2PCore {
             blob_rtt_count: 0,
             archive_root_key: None,
             archive_merging: false,
+            capsule_retry_at: 0,
             skipped_key_encryption_key: None,
             app_files_dir: None,
             device_to_peer_id: HashMap::new(),

@@ -256,6 +256,8 @@ impl P2PCore {
                 warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&fp), e);
             }
         }
+        // A new message goes out now, refused ones with it.
+        self.capsule_retry_at = 0;
         self.retry_scheduled_deposits();
         Ok(())
     }
@@ -273,6 +275,9 @@ impl P2PCore {
     /// `SCHEDULED_KEEP_MS` go.
     pub(crate) fn retry_scheduled_deposits(&mut self) {
         let Some(enc_key) = self.skipped_key_encryption_key else { return };
+        if mono_ms() < self.capsule_retry_at {
+            return;
+        }
         let now = current_time_ms();
         let rows: Vec<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = match &self.db {
             Some(conn) => {

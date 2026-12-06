@@ -724,6 +724,7 @@
     <string name="schedule_too_soon">Pick a time at least a minute from now.</string>
     <string name="schedule_too_far">Pick a time within 30 days.</string>
     <string name="schedule_no_server">This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.</string>
+    <string name="schedule_cap">Up to 32 scheduled messages can wait for this chat. Send more after some are delivered.</string>
     <string name="schedule_failed">The message could not be scheduled.</string>
     <string name="schedule_done">Everything you send in this chat now goes out at %1$s.</string>
     <string name="schedule_label">Scheduled: %1$s</string>

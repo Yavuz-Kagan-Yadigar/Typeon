@@ -10,9 +10,6 @@ impl P2PCore {
     /// Connection, registration, subscription and fetch upkeep. `poll_events` calls it every turn and it checks
     /// its own interval (the `reconnect_sweep` pattern).
     pub(crate) fn server_sweep(&mut self) {
-        if self.servers.is_empty() {
-            return;
-        }
         // The head upload's `.enc` hash finished on its thread: only the blob path continues. A forced full sweep
         // each turn did a Register diff, a fetch and archive checks for the whole wait.
         let hashed = self.server_blob_uploads.first()
@@ -35,6 +32,11 @@ impl P2PCore {
         }
         self.server_sweep_at = now + SERVER_SWEEP_INTERVAL_MS;
         self.server_unknown_mailboxes.retain(|_, until| now < *until);
+        // Capsules go to the contact's servers: a device with no server of its own retries them too.
+        if self.servers.is_empty() {
+            self.retry_scheduled_deposits();
+            return;
+        }
         self.resume_archive_rotation();
         self.maybe_archive_backfill();
 
@@ -1048,6 +1050,8 @@ impl P2PCore {
                 if let ServerInflight::Deposit { mailbox, envelope, .. } = &inflight {
                     if matches!(envelope, NetworkEnvelope::Capsule(_)) {
                         warn!("Server refused a scheduled message for now: {}", mailbox_log_id(mailbox));
+                        // Every try counts in the box's deposit window: retrying each sweep would use it up for live messages.
+                        self.capsule_retry_at = mono_ms() + SERVER_DEPOSIT_BACKOFF_MS;
                     } else {
                         // The pause doubles per refusal, like `UnknownMailbox`. A `Deposited` resets the streak.
                         let key = (server_id.clone(), mailbox.clone());

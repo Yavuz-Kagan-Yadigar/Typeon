@@ -25,7 +25,7 @@ mod wipe_coverage_tests {
         "server_rpc_timeouts",           // connection health counter
         "advertised_onion",              // our own address; rebuilt with the network
         "ratchets_loaded",               // load gate. The wipe resets it too, but it holds no identity data
-        "server_sweep_at", "blob_rtt_sum", "blob_rtt_count", "archive_merging",
+        "server_sweep_at", "blob_rtt_sum", "blob_rtt_count", "archive_merging", "capsule_retry_at",
         "last_reconnect_sweep_at", "last_pending_flush_at", "last_sibling_backfill_at",
         "last_network_change_at", "network_change_pending", "last_unconfirmed_retry_at",
         "last_sibling_roster_sync_at", "last_group_sync_sweep_at", "durable_reload_at",

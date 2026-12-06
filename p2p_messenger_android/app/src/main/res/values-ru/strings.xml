@@ -654,6 +654,7 @@
     <string name="schedule_too_soon">Выберите время не раньше чем через минуту.</string>
     <string name="schedule_too_far">Выберите время в пределах 30 дней.</string>
     <string name="schedule_no_server">Этот контакт не использует сервер, поэтому сообщение не может там ждать. Для запланированных сообщений получателю нужен сервер.</string>
+    <string name="schedule_cap">Для этого чата может ожидать не больше 32 запланированных сообщений. Отправьте новые, когда часть будет доставлена.</string>
     <string name="schedule_failed">Не удалось запланировать сообщение.</string>
     <string name="schedule_done">Всё, что вы сейчас отправите в этом чате, уйдёт %1$s.</string>
     <string name="schedule_label">Запланировано: %1$s</string>

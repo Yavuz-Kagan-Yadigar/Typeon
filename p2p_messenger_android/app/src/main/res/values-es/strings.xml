@@ -717,6 +717,7 @@
     <string name="schedule_too_soon">Elige una hora al menos un minuto después de ahora.</string>
     <string name="schedule_too_far">Elige una hora dentro de 30 días.</string>
     <string name="schedule_no_server">Este contacto no usa ningún servidor, así que el mensaje no puede esperar allí. Los mensajes programados requieren que el destinatario use un servidor.</string>
+    <string name="schedule_cap">Este chat puede tener hasta 32 mensajes programados en espera. Envía más cuando se hayan entregado algunos.</string>
     <string name="schedule_failed">No se pudo programar el mensaje.</string>
     <string name="schedule_done">Todo lo que envíes ahora en este chat saldrá el %1$s.</string>
     <string name="schedule_label">Programado: %1$s</string>

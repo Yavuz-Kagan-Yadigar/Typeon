@@ -479,6 +479,8 @@ struct P2PCore {
     /// Set while rows fetched back from the server archive are written: the server already holds them, and a re-upload
     /// would replace the record (flags, reactions, seen) with a bare copy at a newer revision.
     archive_merging: bool,
+    /// `mono_ms` before which refused capsules are not deposited again (`retry_scheduled_deposits`).
+    capsule_retry_at: u64,
     /// Key for saving the skipped-message-key cache (see `skipped_keys` in ratchet.rs)
     /// encrypted to disk. It is loaded always, whatever the node mode. Message delivery
     /// needs it, so this is not an optional archive, unlike history_key. Kotlin loads it

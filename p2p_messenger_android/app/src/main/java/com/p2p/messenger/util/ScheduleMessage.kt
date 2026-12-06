@@ -41,4 +41,11 @@ object ScheduleMessage {
         coreError.contains("no server") -> context.getString(R.string.schedule_no_server)
         else -> context.getString(R.string.schedule_failed)
     }
+
+    /** A failed send: the scheduling reason when the chat is armed, otherwise the plain failure. */
+    fun sendErrorText(context: Context, coreError: String): String = when {
+        coreError.contains("until some are delivered") -> context.getString(R.string.schedule_cap)
+        coreError.contains("no server") -> context.getString(R.string.schedule_no_server)
+        else -> context.getString(R.string.error_send_failed)
+    }
 }

@@ -135,12 +135,12 @@ internal fun GroupChatActivity.sendNewMessage(text: String, expireSecs: Int = di
         val ok = sent != null
         if (!ok && findViewById<android.widget.EditText>(R.id.edtMessage).text.isNullOrBlank()) {
             // Nothing was queued: give the text back instead of a bubble that vanishes when the chat closes.
-            Toast.makeText(this@sendNewMessage, R.string.error_send_failed, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
             findViewById<android.widget.EditText>(R.id.edtMessage).apply { setText(text); setSelection(text.length) }
             return@launch
         }
         if (!ok) {
-            Toast.makeText(this@sendNewMessage, R.string.error_send_failed, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
         }
         // Use the `group_message_local_id` returned by Rust as the `messageId` of our own bubble (not a random UUID),
         // so the returned 'seen' notices match the right bubble.
