@@ -90,6 +90,7 @@ jobs:
       - run: |
           cd Linux/packaging
           flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=repo build-dir com.p2p.messenger.Typeon.yml
+          test -x build-dir/files/bin/lyrebird || { echo '::error::lyrebird missing from the Flatpak'; exit 1; }
           flatpak build-bundle repo ../../typeon-linux.flatpak com.p2p.messenger.Typeon
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: flatpak, path: typeon-linux.flatpak }
@@ -106,6 +107,13 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked --version 4.1.2
       - run: tools/fetch-pt-binaries.sh   # lyrebird (Tor bridges): gitignored, so CI must fetch it
+      - name: verify Gradle wrapper jars
+        run: |
+          for d in p2p_messenger_android p2p_messenger_android_server; do
+            v=$(sed -n 's/.*gradle-\([0-9.]*\)-bin\.zip/\1/p' $d/gradle/wrapper/gradle-wrapper.properties)
+            want=$(curl -fsSL "https://services.gradle.org/distributions/gradle-$v-wrapper.jar.sha256")
+            echo "$want  $d/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          done
       - name: build client + server apps
         run: |
           for d in p2p_messenger_android p2p_messenger_android_server; do

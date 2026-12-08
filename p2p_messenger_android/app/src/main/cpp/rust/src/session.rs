@@ -66,7 +66,7 @@ impl P2PCore {
         // and whichever is still valid after a network change succeeds.
         let primary_str = self.device_last_addr.get(fp).cloned();
         let onion_str = self.device_onion_addr.get(fp).cloned().filter(|o| Some(o) != primary_str.as_ref());
-        // A group founder's hint (`vah:`), only while nothing better is known.
+        // A vouched dial hint (`vah:`: group founder, sibling), only while nothing better is known.
         let primary_str = match (primary_str, &onion_str) {
             (None, None) => self.meta_str(&format!("vah:{}", fp)),
             (p, _) => p,

@@ -56,12 +56,14 @@ impl ChatView {
         // An offered or failed sticker (download cap, failure, eviction)
         // downloads on click; otherwise it would stay blank forever.
         let click = gtk::GestureClick::new();
-        let view = self.clone();
+        let view = Rc::downgrade(self);
         let click_state = state.clone();
         click.connect_released(move |_, _, _, _| {
             let status = click_state.status.borrow().clone();
             if status != "complete" && status != "downloading" {
-                view.start_download(&click_state, None);
+                if let Some(view) = view.upgrade() {
+                    view.start_download(&click_state, None);
+                }
             }
         });
         block.add_controller(click);
@@ -148,9 +150,13 @@ impl ChatView {
         });
 
         {
-            let view = self.clone();
+            let view = Rc::downgrade(self);
             let state = state.clone();
-            action.connect_clicked(move |button| view.attachment_action(&state, button));
+            action.connect_clicked(move |button| {
+                if let Some(view) = view.upgrade() {
+                    view.attachment_action(&state, button);
+                }
+            });
         }
 
         (block, state)
@@ -228,15 +234,21 @@ impl ChatView {
         render_voice_state(&state);
 
         {
-            let view = self.clone();
+            let view = Rc::downgrade(self);
             let state = state.clone();
-            play_button.connect_clicked(move |_| view.voice_play_clicked(&state));
+            play_button.connect_clicked(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.voice_play_clicked(&state);
+                }
+            });
         }
         {
-            let view = self.clone();
+            let view = Rc::downgrade(self);
             let state = state.clone();
             slider.connect_change_value(move |_, _, value| {
-                view.voice_seek(&state, value);
+                if let Some(view) = view.upgrade() {
+                    view.voice_seek(&state, value);
+                }
                 glib::Propagation::Proceed
             });
         }
@@ -510,6 +522,7 @@ impl ChatView {
                 ("complete", _) => t("Downloaded").to_string(),
                 ("failed", Some(reason)) => tf!("Failed: {}", reason),
                 ("failed", None) => t("Failed").to_string(),
+                ("offered", _) => util::human_size(state.total_size),
                 (other, _) => other.to_string(),
             });
         }
@@ -534,6 +547,8 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
             Conversation::Group { group_id, .. } => core::list_group_attachments(group_id),
         },
         move |attachments| {
+            // Disappearing files show only in the chat itself.
+            let attachments: Vec<_> = attachments.into_iter().filter(|a| a.expire_secs.is_none()).collect();
             let group = adw::PreferencesGroup::builder()
                 .title(t("Files in this conversation"))
                 .build();

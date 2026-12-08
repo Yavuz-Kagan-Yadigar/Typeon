@@ -215,7 +215,7 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
             let stalled = t.peer.is_some()
                 && remotes.get(fp).map_or(false, |r| {
                     let age = mono.saturating_sub(r.last_direct_ms);
-                    r.last_direct_ms > 0 && age > if r.muted { STALL_MUTED_MS } else { STALL_MS } && age < STALL_MAX_MS
+                    r.last_direct_ms > 0 && age > if r.muted { STALL_MUTED_MS } else { STALL_MS }
                 });
             if stalled != t.dup {
                 info!("Call direct link {} {}", crate::log_id(fp), if stalled { "stalled, also sending via relay" } else { "flowing again" });
@@ -282,7 +282,7 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
             let l = &m.relays[&s];
             let r = if LINK_QUEUE - l.tx.capacity() >= depth_max(kind) { Err(TrySendError::Full(Vec::new())) } else { l.tx.try_send(frame.clone()) };
             match r {
-                Ok(()) => { m.bytes_out += packet.len() as u64; relayed = true; }
+                Ok(()) => { m.bytes_out += frame.len() as u64; relayed = true; }
                 Err(TrySendError::Full(_)) => { m.dropped += 1; }
                 Err(TrySendError::Closed(_)) => { m.relays.remove(&s); }
             }
@@ -360,8 +360,9 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
         r.samples = 0;
     }
     r.record_delay(delay);
+    // A late state or report is older than one already applied.
     if pt[0] == KIND_STATE {
-        if let Some(&flags) = pt.get(5) {
+        if let (false, Some(&flags)) = (late, pt.get(5)) {
             r.muted = flags & 1 != 0;
             r.video_off = flags & 2 != 0;
         }
@@ -370,7 +371,9 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
     if pt[0] == KIND_REPORT {
         if pt.len() >= 5 + 10 && pt[5..13] == m.sid {
             let q = u16::from_be_bytes([pt[13], pt[14]]) as u32;
-            m.reports.insert(fp.clone(), (q, now));
+            if !late {
+                m.reports.insert(fp.clone(), (q, now));
+            }
             if pt.len() >= 16 && pt[15] & 2 != 0 {
                 m.avc_asked = true;
             }
@@ -380,7 +383,7 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
             }
             // The relay it receives our frames from; none named: every relay again.
             let named = pt.get(16..24).and_then(|tag| m.relays.keys().copied().find(|s| relay_tag(s) == tag));
-            if let Some(t) = m.targets.get_mut(&fp) {
+            if let (false, Some(t)) = (late, m.targets.get_mut(&fp)) {
                 t.relay_via = named.map(|s| (s, mono_ms()));
             }
         }

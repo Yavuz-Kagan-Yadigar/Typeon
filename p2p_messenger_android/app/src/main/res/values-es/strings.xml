@@ -458,6 +458,7 @@
     <string name="error_app_lock_wrong">Contraseña incorrecta.</string>
     <string name="error_app_lock_wait">Demasiados intentos fallidos. Inténtalo de nuevo en %1$d s.</string>
     <string name="msg_app_lock_changed">Contraseña cambiada.</string>
+    <string name="error_app_lock_change_failed">No se pudo cambiar la contraseña. Inténtalo de nuevo.</string>
 
     <!-- Reacciones con emoji en los mensajes. -->
     <string name="title_pick_reaction">Reaccionar</string>

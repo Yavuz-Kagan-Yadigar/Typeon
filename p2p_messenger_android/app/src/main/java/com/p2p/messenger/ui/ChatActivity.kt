@@ -624,6 +624,8 @@ class ChatActivity : AppCompatActivity() {
 
         if (::peerDeviceFingerprint.isInitialized && peerDeviceFingerprint == newPeer) return true
 
+        // A picked send time belongs to the chat it was picked in.
+        if (::peerDeviceFingerprint.isInitialized && adapter.armedAt != null) setArmedSchedule(peerDeviceFingerprint, "", adapter, null)
         peerDeviceFingerprint = newPeer
         whiteboard.bind(peerDeviceFingerprint, "")
         // This chat's disappearing mode. Here, not in onCreate: the peer is only known from this point (and changes with a new contact).
@@ -641,6 +643,7 @@ class ChatActivity : AppCompatActivity() {
         adapter.notifyDataSetChanged()
         adapter.updateDisappearPulse()
         isLoadingOlderHistory = false
+        progressOlderHistory.visibility = View.GONE
         noMoreOlderHistory = false
         searchMatches = emptyList()
         currentSearchMatchIndex = -1

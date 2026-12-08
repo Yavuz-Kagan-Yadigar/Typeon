@@ -2,7 +2,7 @@
 //!
 //! - Hybrid KEM session setup (X25519 + ML-KEM-1024).
 //! - Symmetric ratchet (advances on every message) plus a DH/KEM ratchet: a fresh
-//!   X25519 + ML-KEM pair every 30 minutes, which restores secrecy after a key leak.
+//!   X25519 + ML-KEM pair every 5 minutes (`RATCHET_ROTATION_MS`), which restores secrecy after a key leak.
 //! - `ratchet_pubkey`, `message_number` and `prev_chain_length` (see `packet`) are produced
 //!   and consumed here.
 //!
@@ -210,7 +210,7 @@ pub struct DeviceRatchetState {
     ///   (`perform_dh_ratchet` ran, or the session was just created). This side does NOT trigger a
     ///   rotation. The next rotation right belongs to the peer, which must answer this side's new key.
     /// - `false`: the peer rotated after this side (`apply_rotation` ran) and this side has not yet
-    ///   answered its new key. When 30 minutes pass, this side triggers (`perform_dh_ratchet`).
+    ///   answered its new key. When `RATCHET_ROTATION_MS` passes, this side triggers (`perform_dh_ratchet`).
     pub has_responded_to_peer_key: bool,
     /// Ciphertext of the last rotation announcement (Kyber ciphertext from `perform_dh_ratchet`). It is
     /// kept until the peer is seen to have applied the rotation. `send.rs` re-attaches the announcement
@@ -335,6 +335,9 @@ impl DeviceRatchetState {
     /// passed in here (see `load_skipped_keys_from_db` in archive.rs). This function does not touch
     /// that table itself. ratchet.rs stays a crypto-only layer.
     pub fn from_persistable(mut s: SerializableRatchetState, skipped_keys: HashMap<u32, [u8; 32]>) -> Result<Self, RatchetError> {
+        if [&s.root_key, &s.ck_send, &s.ck_recv, &s.mailbox_seed].iter().any(|k| k.len() != 32) {
+            return Err(RatchetError::Invalid("Bad ratchet key length"));
+        }
         let own_kyber_secret = mlkem_dk_from_bytes(&s.own_kyber_secret)?;
         Ok(DeviceRatchetState {
             root_key: std::mem::take(&mut s.root_key),
@@ -833,7 +836,7 @@ impl DeviceRatchetState {
 
         /// The rotation-period rule (`RATCHET_ROTATION_MS`), following Signal's model. ONLY a side that has not yet answered the peer's
         /// current public key (`has_responded_to_peer_key == false`) may trigger a rotation. If this side has
-        /// already answered (the next rotation right is the peer's), it does not trigger even after 30 minutes.
+        /// already answered (the next rotation right is the peer's), it does not trigger even after `RATCHET_ROTATION_MS`.
         /// It waits for the peer's own message or rotation. This is Signal's asymmetric "whose turn it is"
         /// model, not a deterministic rule such as comparing fingerprints.
         ///
@@ -986,7 +989,10 @@ impl DeviceRatchetState {
             // Checked first: the announcement is repeated on every packet until we answer on the new chain.
             if new_peer_keys.x25519_pubkey != self.peer_x25519_pubkey.as_bytes() {
                 // Only the new receive chain is tried; the state is touched only if the packet opens on it.
-                if let Ok(Some(rotation)) = self.derive_rotation(new_peer_keys, kyber_ct) {
+                // A rotation whose keys are unusable is one we cannot follow, like one that does not open.
+                let derived = self.derive_rotation(new_peer_keys, kyber_ct);
+                rotation_failed = derived.is_err();
+                if let Ok(Some(rotation)) = derived {
                     let mut ck_recv = rotation.keys.2.clone();
                     let mut next = 0u32;
                     let mut skipped = HashMap::new();
@@ -1168,7 +1174,7 @@ fn kyber_ciphertext_from_bytes(bytes: &[u8]) -> Result<MlKemCiphertext, RatchetE
 // - The side that calls `perform_dh_ratchet` sets it to true (it answered the peer's key, and the turn is now the peer's).
 // - The side that calls `apply_rotation` sets it to false (the peer generated a new key, this side has not
 //   answered it yet, and the turn is ours).
-// `should_rotate()` = `!has_responded_to_peer_key && 30 minutes have passed`. This is the direct counterpart of
+// `should_rotate()` = `!has_responded_to_peer_key` and `RATCHET_ROTATION_MS` has passed. This is the direct counterpart of
 // Signal's "whoever's turn it is triggers" model. Both sides cannot trigger at once, because at any moment only one
 // side's flag is `false`.
 

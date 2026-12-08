@@ -24,10 +24,11 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    /// Deletes an invite. Rotating the public code (`public_join_token` with `rotate`) uses it to invalidate the old one.
-    pub fn delete_invite(&self, token_hash: &[u8]) -> Result<(), String> {
+    /// Deletes every unlimited invite with `label`. Replacing the public code (`public_join_token`) uses it to
+    /// invalidate the old one.
+    pub fn delete_invites_labeled(&self, label: &str) -> Result<(), String> {
         self.conn
-            .execute("DELETE FROM invites WHERE token_hash = ?1", params![token_hash])
+            .execute("DELETE FROM invites WHERE label = ?1 AND uses_left = -1", params![label])
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -144,6 +145,21 @@ impl Store {
     /// or gone.
     pub fn enroll_with_invite(&self, token_hash: &[u8], now: i64, e: &Enrollment) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        // `handle_enroll` checked the blocks before; a revoke or block from another connection (JNI, CLI) since then
+        // must not be overwritten with an active row. In WAL a commit after this read fails the write below as busy.
+        let blocked: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM blocked_keys WHERE enroll_pk = ?1)
+                     OR EXISTS (SELECT 1 FROM enrollments e JOIN blocked_keys b ON b.enroll_pk = e.enroll_pk
+                                WHERE e.peer_id = ?2 OR e.enrollment_id = ?3)",
+                params![e.enroll_pk, e.peer_id, e.enrollment_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if blocked {
+            return Err("Enrollment key is blocked".to_string());
+        }
         if !self.consume_invite(token_hash, now)? {
             return Ok(false);
         }

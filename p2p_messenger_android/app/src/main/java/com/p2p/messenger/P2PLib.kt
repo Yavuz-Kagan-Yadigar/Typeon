@@ -12,6 +12,7 @@ object P2PLib {
     // --- Section 1: Identity and device ---
     /** Opens the SQLite database in the app's private files directory (Context.filesDir.absolutePath). Must be called before anything else.
      *  If an identity is stored, its public keys are also loaded into memory. */
+    @Synchronized
     fun initDatabase(filesDir: String): Boolean {
         if (databaseOpen) return true
         // Its key is sealed with the vault key: closed until the app password is entered.
@@ -111,6 +112,8 @@ object P2PLib {
     /** Multi-device (section 1.7.1): when a chat is read on THIS device, the sibling devices are told it was read (so they count it as read too). For 1:1, `peerDeviceFingerprint`
      *  is set and `groupId` is empty; for a group, the reverse. No-op if there is no sibling device. It reaches the other devices as a "read_state_sync" pollNetwork event. */
     external fun syncReadState(peerDeviceFingerprint: String, groupId: String, readAtMs: Long)
+    /** The chat's newest row time (receive or send time, whichever is later); a chat counts as read up to at least this. */
+    external fun conversationNewestMs(peerDeviceFingerprint: String, groupId: String): Long
     /** Disappearing messages on screen start counting down in the core too. Local only, nothing is sent. */
     external fun startDisappearCountdown(peerDeviceFingerprint: String, groupId: String)
     /** A received view-once photo or video: its viewer opened (`closed` false) or closed (`closed` true, the file goes now). */

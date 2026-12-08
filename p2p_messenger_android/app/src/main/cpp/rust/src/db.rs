@@ -7,15 +7,19 @@ impl P2PCore {
         // Every JNI-exported `P2PCore` method wraps its body in `catch_panic` (in `jni_exports/mod.rs`). This panic hook is
         // installed here as well because release builds are stripped (`strip = true` in Cargo.toml), so a panic's crash dump would have no symbols.
         // The hook runs BEFORE unwinding starts, so it logs the full panic message and file/line to logcat before `catch_unwind` catches it.
-        std::panic::set_hook(Box::new(|info| {
-            error!("PANIC caught: {}", info);
-            // Tests have no logger: without this a failed assert prints nothing.
-            #[cfg(test)]
-            eprintln!("PANIC: {info}");
-            // a panic on a background thread/task (swarm, Tor, server
-            // client) was logged and nothing else; the frontend must hear it.
-            CORE_PANICKED.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        // Once per process, chained to the host's hook (the desktop clients
+        // install their own crash log before creating a core).
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(|| {
+            let prev = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                error!("PANIC caught: {}", info);
+                // a panic on a background thread/task (swarm, Tor, server
+                // client) was logged and nothing else; the frontend must hear it.
+                CORE_PANICKED.store(true, std::sync::atomic::Ordering::SeqCst);
+                prev(info);
+            }));
+        });
         P2PCore {
             db: None,
             identity: None,
@@ -897,6 +901,14 @@ impl P2PCore {
     /// Loopback addresses (127.0.0.1 / ::1) are ignored for the same reason (see `is_loopback_multiaddr`). Two devices on the same machine (for example two
     /// emulators with ADB port forwarding during development) can produce such an address, but it never works between real devices. It is not saved as a
     /// reconnect hint: it would be dialed on every periodic sweep (`try_reconnect_device`), and a real address would never be learned.
+    /// An address someone else vouched for (a group founder, a sibling's `DeviceSync`): a dial hint only (`vah:`), never
+    /// `device_last_addr`/`device_onion_addr`, whose PeerIds bind a connection to the device. Bound only by a verified packet.
+    pub(crate) fn remember_dial_hint(&self, device_fingerprint: &str, multiaddr: &str) {
+        if multiaddr.parse::<Multiaddr>().ok().is_some_and(|m| is_onion_multiaddr(&m) && extract_peer_id(&m).is_some()) {
+            self.meta_put(&format!("vah:{}", device_fingerprint), multiaddr);
+        }
+    }
+
     pub(crate) fn remember_device_addr(&mut self, device_fingerprint: &str, multiaddr: &str) {
         let parsed = match multiaddr.parse::<Multiaddr>() {
             Ok(p) => p,

@@ -345,9 +345,9 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onGroupAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        openGroupAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        val inViewer = openGroupAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
                         // Its one view: the bubble becomes the "opened" row.
-                        if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
+                        if (item.viewOnce && inViewer) adapter.markViewOnceOpened(item.messageId)
                     }
                 }
             }
@@ -359,7 +359,7 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
 /** Same as ChatActivity.openAttachmentFile; it does not depend on the peer. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
 /** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
-internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null) {
+internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null): Boolean {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -375,11 +375,11 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
-            return
+            return true
         }
         if (protected) {
             Toast.makeText(this, R.string.disappear_cannot_open, Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             // The file's own extension picks the handler, not the type
@@ -396,6 +396,7 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
     } catch (e: Exception) {
         Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
     }
+    return false
 }
 
 /** Same pattern as ChatActivity.onAttachmentLongClicked. */
@@ -553,7 +554,7 @@ internal fun GroupChatActivity.handleIncomingGroupFileOffer(obj: JSONObject) {
     val attachmentCaption = obj.optString("caption", "")
     val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
     val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
-    adapter.addMessage(
+    adapter.addIncoming(
         SimpleChatAdapter.Item(
             messageId = obj.optString("file_id"),
             text = "",

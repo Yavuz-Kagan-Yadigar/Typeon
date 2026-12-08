@@ -66,8 +66,8 @@ fn set_status(status: &Mutex<TorStatus>, new: TorStatus) {
 
 /// Maximum number of inbound onion streams bridged at once. A peer needs one per connection.
 const MAX_INBOUND_ONION_STREAMS: usize = 64;
-/// Maximum number of inbound streams one rendezvous circuit may hold open. Our dialer opens a fresh circuit per connection, so
-/// 8 streams per circuit let 8 circuits fill all 64 slots.
+/// Maximum number of inbound streams one rendezvous circuit may hold open (of the `MAX_INBOUND_ONION_STREAMS` slots). Our
+/// dialer opens a fresh circuit per connection.
 const MAX_STREAMS_PER_CIRCUIT: u32 = 3;
 /// A bridged stream that sends nothing for this long is closed. libp2p's dialer speaks first, and a silent stream held its slot
 /// for the 60 s upgrade timeout.

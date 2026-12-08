@@ -158,6 +158,8 @@ internal fun GroupChatActivity.showGroupEditDeleteDialog(item: SimpleChatAdapter
  * since a sender could claim any name. An unknown identity is shown with its shortened id, and our own id shows as "You".
  */
 internal fun GroupChatActivity.showReactionsDialog(item: SimpleChatAdapter.Item) {
+    // The group of the tapped bubble: a notification may switch this screen to another group meanwhile.
+    val gid = groupId
     lifecycleScope.launch(Dispatchers.IO) {
         val raw = try { P2PLib.listReactions(item.messageId) } catch (e: Exception) { "[]" }
         val names = HashMap<String, String>()
@@ -197,7 +199,7 @@ internal fun GroupChatActivity.showReactionsDialog(item: SimpleChatAdapter.Item)
                     // Removing my own reaction clears it (empty emoji).
                     if (which != myRow) return@setItems
                     lifecycleScope.launch(Dispatchers.IO) {
-                        val summary = try { P2PLib.reactToGroupMessage(groupId, item.messageId, "") } catch (e: Exception) { "Error: ${e.message}" }
+                        val summary = try { P2PLib.reactToGroupMessage(gid, item.messageId, "") } catch (e: Exception) { "Error: ${e.message}" }
                         withContext(Dispatchers.Main) {
                             if (summary.startsWith("Error:")) {
                                 Toast.makeText(this@showReactionsDialog, summary, Toast.LENGTH_SHORT).show()
@@ -215,10 +217,12 @@ internal fun GroupChatActivity.showReactionsDialog(item: SimpleChatAdapter.Item)
 
 /** Same pattern as ChatActivity.showReactionPicker, for groups. */
 internal fun GroupChatActivity.showReactionPicker(item: SimpleChatAdapter.Item, quickAnchor: View? = null) {
+    // The group of the tapped bubble: a notification may switch this screen to another group meanwhile.
+    val gid = groupId
     val pick: (String) -> Unit = { emoji ->
         lifecycleScope.launch(Dispatchers.IO) {
             val summary = try {
-                P2PLib.reactToGroupMessage(groupId, item.messageId, emoji)
+                P2PLib.reactToGroupMessage(gid, item.messageId, emoji)
             } catch (e: Exception) {
                 "Error: ${e.message}"
             }

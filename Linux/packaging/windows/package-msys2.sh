@@ -24,6 +24,13 @@ if [ -f "$ROOT/target/console/release/typeon.exe" ]; then
     cp "$ROOT/target/console/release/typeon.exe" "$OUT/bin/typeon-debug.exe"
 fi
 cp "$SYS/bin/ffmpeg.exe" "$OUT/bin/"   # video metadata strip (util.rs)
+# Tor bridges (core tor.rs looks next to typeon.exe). From tools/fetch-pt-binaries.sh; without them
+# Snowflake / obfs4 show "not available in this build".
+if [ -f "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" ]; then   # obfs4 + snowflake
+    cp "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" "$OUT/bin/"
+else
+    echo "warning: pt-bin/windows-x86_64/lyrebird.exe missing (run tools/fetch-pt-binaries.sh)" >&2
+fi
 
 # GStreamer plugins the app uses: calls (call_media.rs), voice messages
 # (audio_win.rs) and GtkMediaFile playback (GstPlay inside GTK).

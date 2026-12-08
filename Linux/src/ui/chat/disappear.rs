@@ -273,6 +273,7 @@ impl ChatView {
     /// sweep), so nothing brings it back.
     pub(super) fn slide_out(self: &Rc<Self>, id: &str) {
         let Some(bubble) = self.bubbles.borrow_mut().remove(id) else { return };
+        stop_voice(&bubble);
         {
             let mut order = self.order.borrow_mut();
             if let Some(index) = order.iter().position(|(_, i)| i == id) {

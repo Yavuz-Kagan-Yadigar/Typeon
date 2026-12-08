@@ -56,11 +56,13 @@ pub(super) fn build_header(
         if let Some(child) = button.child().and_downcast::<gtk::Label>() {
             child.set_xalign(0.0);
         }
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let popover = popover.clone();
         button.connect_clicked(move |_| {
             popover.popdown();
-            action(&view);
+            if let Some(view) = view.upgrade() {
+                action(&view);
+            }
         });
         items.append(&button);
     }
@@ -75,8 +77,8 @@ pub(super) fn build_header(
     let mut call_buttons = Vec::new();
     for (icon, tip, video) in [("camera-video-symbolic", t("Video call"), true), ("call-start-symbolic", t("Voice call"), false)] {
         let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
-        let view = view.clone();
-        button.connect_clicked(move |_| crate::ui::call::place(&view.main.app, &view.conversation, video));
+        let (app, conversation) = (view.main.app.clone(), view.conversation.clone());
+        button.connect_clicked(move |_| crate::ui::call::place(&app, &conversation, video));
         header.pack_end(&button);
         call_buttons.push(button);
     }
@@ -99,9 +101,9 @@ fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::But
     pill.add_css_class("suggested-action");
     let video = Rc::new(Cell::new(false));
     {
-        let view = view.clone();
+        let (app, conversation) = (view.main.app.clone(), view.conversation.clone());
         let video = video.clone();
-        pill.connect_clicked(move |_| crate::ui::call::place(&view.main.app, &view.conversation, video.get()));
+        pill.connect_clicked(move |_| crate::ui::call::place(&app, &conversation, video.get()));
     }
     let pulsing = Rc::new(Cell::new(false));
     // Fades in and out. A CSS animation redraws at the frame clock rate; this

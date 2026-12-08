@@ -330,6 +330,21 @@ impl P2PCore {
         // (see `canonical_peer_key`). Replies such as ACK/Seen still go to the real sender `peer_fp` (over the ratchet with that device). Only the
         // local archive key and the "peer" field sent to the UI are canonicalised. For single-device contacts `chat_key == peer_fp` (no change).
         let chat_key = self.canonical_peer_key(&peer_fp);
+        // The stored `sent_at_ms` is clamped to our clock. With our clock behind
+        // the sender's, a read boundary built from it stays below their newest
+        // messages; `sync_read_state` uses this unclamped maximum (sender clock).
+        let raw_floor_key = match &content {
+            MessageContent::Text { group_id: Some(g), .. } | MessageContent::FileOffer { group_id: Some(g), .. } => Some(format!("rsr:{}:{}", g, sender_identity_id)),
+            MessageContent::Text { group_id: None, .. } | MessageContent::FileOffer { group_id: None, .. } => Some(format!("rsr:{}", sender_identity_id)),
+            _ => None,
+        };
+        if let Some(k) = raw_floor_key {
+            // A day ahead at most: a peer cannot push the boundary arbitrarily far.
+            let raw = signed_sent_at_ms.min(current_time_ms() + 24 * 3600 * 1000);
+            if raw > self.meta_u64(&k) {
+                self.meta_put(&k, &raw.to_string());
+            }
+        }
 
         // Every line that `pollNetwork` returns to the Kotlin side is a JSON event tagged `{"type":...}`, not plain text (see
         // P2PService/ChatActivity). This carries edit/delete through the same String channel (without changing the JNI signature) and tells
@@ -1190,8 +1205,9 @@ impl P2PCore {
                 serde_json::json!({"type": "noop"})
             }
             MessageContent::ScheduledKey { capsule_id, key, message_id: copy_id, deliver_at_ms } => {
-                self.store_capsule_key(&peer_fp, &capsule_id, &key, &copy_id, deliver_at_ms);
-                self.send_ack(&peer_fp, &message_id);
+                if self.store_capsule_key(&peer_fp, &capsule_id, &key, &copy_id, deliver_at_ms) {
+                    self.send_ack(&peer_fp, &message_id);
+                }
                 serde_json::json!({"type": "noop"})
             }
             MessageContent::ScheduledCancel { capsule_id } => {
@@ -1246,10 +1262,21 @@ impl P2PCore {
             }
             // Multi-device: a new device was added to an identity. Verify the signature with that identity's known active device.
             MessageContent::DeviceAddNotice { device_add, device } => {
-                self.send_ack(&peer_fp, &message_id);
                 match self.apply_device_add_notice(&device_add, &device, &sender_identity_id) {
-                    Ok(()) => serde_json::json!({"type": "device_change", "identity_id": device_add.identity_id}),
-                    Err(e) => { error!("DeviceAddNotice rejected: {}", e); serde_json::json!({"type": "noop"}) }
+                    Ok(()) => {
+                        self.send_ack(&peer_fp, &message_id);
+                        serde_json::json!({"type": "device_change", "identity_id": device_add.identity_id})
+                    }
+                    Err(e) => {
+                        error!("DeviceAddNotice rejected: {}", e);
+                        // Only a signer not known yet can be cured by a later packet; every other error is final.
+                        if e == "Signing (actor) device unknown" {
+                            self.ask_resend(&peer_fp, &message_id);
+                        } else {
+                            self.send_ack(&peer_fp, &message_id);
+                        }
+                        serde_json::json!({"type": "noop"})
+                    }
                 }
             }
             // Multi-device: signed device revocation.
@@ -1310,7 +1337,7 @@ impl P2PCore {
                 }
             }
             // Multi-device: "read" sync from a sibling.
-            MessageContent::ReadStateSync { conversation_identity_id, group_id, read_at_ms } => {
+            MessageContent::ReadStateSync { conversation_identity_id, group_id, read_at_ms, read_floors } => {
                 // Ack UNCONDITIONALLY (see the DeviceSync arm, same pattern): this is reliably delivered, and there is no point endlessly
                 // re-checking a rejected sync. A small hint message: if it is lost, the chat just shows as unread on the other device, which is
                 // better than endless traffic.
@@ -1322,7 +1349,7 @@ impl P2PCore {
                 if from_sibling {
                     // Translate to the local chat key: group -> "group:<id>", 1:1 -> the contact's canonical device (the chat key on this device).
                     // Kotlin applies this to ReadStatePrefs.
-                    let conversation = if let Some(gid) = group_id {
+                    let conversation = if let Some(gid) = &group_id {
                         format!("group:{}", gid)
                     } else if let Some(id) = conversation_identity_id {
                         self.canonical_device_for_identity(&id).unwrap_or_default()
@@ -1332,7 +1359,10 @@ impl P2PCore {
                     if conversation.is_empty() {
                         serde_json::json!({"type": "noop"})
                     } else {
-                        serde_json::json!({"type": "read_state_sync", "conversation": conversation, "read_at": read_at_ms})
+                        // The sibling's clock may be off: map its per-sender floors to local receive times.
+                        let read_at = self.sibling_read_at_local(group_id.as_deref(), &conversation, &read_floors)
+                            .unwrap_or(read_at_ms);
+                        serde_json::json!({"type": "read_state_sync", "conversation": conversation, "read_at": read_at})
                     }
                 } else {
                     // A read watermark from the other side is a bulk seen receipt, with the sender as the reader. See `apply_incoming_read_watermark`.
@@ -1444,11 +1474,16 @@ impl P2PCore {
                                 warn!("Sibling Edit ignored: target is not a message we sent ({})", target_message_id);
                                 serde_json::json!({"type": "noop"})
                             } else if let Some(gid) = &group_id {
-                                self.apply_edit_to_archive(Some(gid), "", &target_message_id, &new_text, edited_at_ms);
-                                serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": new_text})
+                                // None: not stored (no key or DB yet), so not acked; Some(false): stale or no row, no event.
+                                match self.apply_edit_to_archive(Some(gid), "", &target_message_id, &new_text, edited_at_ms) {
+                                    Some(true) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": new_text, "disappearing": self.message_disappears(&target_message_id)}),
+                                    r => { ack = r.is_some(); serde_json::json!({"type": "noop"}) }
+                                }
                             } else if let Some(ck) = &chat_key {
-                                self.apply_edit_to_archive(None, ck, &target_message_id, &new_text, edited_at_ms);
-                                serde_json::json!({"type": "edit", "peer": ck, "message_id": target_message_id, "text": new_text})
+                                match self.apply_edit_to_archive(None, ck, &target_message_id, &new_text, edited_at_ms) {
+                                    Some(true) => serde_json::json!({"type": "edit", "peer": ck, "message_id": target_message_id, "text": new_text, "disappearing": self.message_disappears(&target_message_id)}),
+                                    r => { ack = r.is_some(); serde_json::json!({"type": "noop"}) }
+                                }
                             } else {
                                 serde_json::json!({"type": "noop"})
                             }

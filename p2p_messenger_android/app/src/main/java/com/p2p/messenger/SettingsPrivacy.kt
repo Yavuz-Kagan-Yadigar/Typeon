@@ -128,19 +128,19 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val waitSec = if (hasExisting) AppLock.retryWaitSeconds(context) else 0
                     val currentOk = !hasExisting || AppLock.verifyThrottled(context, current)
-                    if (currentOk) AppLock.setPassword(context, newPassword)
+                    val changed = currentOk && AppLock.setPassword(context, newPassword)
                     withContext(Dispatchers.Main) {
                         if (waitSec > 0) {
                             Toast.makeText(context, getString(R.string.error_app_lock_wait, waitSec), Toast.LENGTH_LONG).show()
                             return@withContext
                         }
-                        val messageRes = if (currentOk) {
-                            R.string.msg_app_lock_changed
-                        } else {
-                            R.string.error_app_lock_wrong
+                        val messageRes = when {
+                            changed -> R.string.msg_app_lock_changed
+                            currentOk -> R.string.error_app_lock_change_failed
+                            else -> R.string.error_app_lock_wrong
                         }
                         Toast.makeText(context, messageRes, Toast.LENGTH_LONG).show()
-                        if (currentOk) dialog.dismiss()
+                        if (changed) dialog.dismiss()
                     }
                 }
             }

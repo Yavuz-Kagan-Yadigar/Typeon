@@ -401,6 +401,7 @@
     <string name="error_app_lock_wrong">गलत पासवर्ड।</string>
     <string name="error_app_lock_wait">बहुत सारी गलत कोशिशें। %1$d सेकंड बाद फिर कोशिश करें।</string>
     <string name="msg_app_lock_changed">पासवर्ड बदल गया।</string>
+    <string name="error_app_lock_change_failed">पासवर्ड नहीं बदला जा सका। फिर से कोशिश करें।</string>
     <string name="title_pick_reaction">प्रतिक्रिया दें</string>
     <string name="action_react">प्रतिक्रिया दें</string>
     <string name="action_remove_reaction">मेरी प्रतिक्रिया हटाएँ</string>

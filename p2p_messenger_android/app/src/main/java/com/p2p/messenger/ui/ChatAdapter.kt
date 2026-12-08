@@ -213,9 +213,12 @@ private fun showAvatarFullscreen(context: Context, bytes: ByteArray) {
     dialog.setContentView(image, ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
     ))
-    // Bound to the screen: a recreate must not leak the window.
-    (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+    // Bound to the screen: a recreate must not leak the window. A dismissed dialog lets go of the screen again.
+    val lifecycle = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+    val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
         override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { dialog.dismiss() }
-    })
+    }
+    lifecycle?.addObserver(observer)
+    dialog.setOnDismissListener { lifecycle?.removeObserver(observer) }
     dialog.show()
 }

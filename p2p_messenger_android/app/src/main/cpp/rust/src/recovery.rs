@@ -491,7 +491,8 @@ impl P2PCore {
         let own_id = self.my_identity_id().unwrap_or_default();
         // The rows in one transaction: one commit (and fsync) per row made a big restore take minutes under the core lock.
         let in_tx = self.db.as_ref().map_or(false, |c| c.is_autocommit() && c.execute_batch("BEGIN").is_ok());
-        for (gid, key, rows) in data.chats {
+        // A panic below must not leave the connection inside this transaction: every later write would join it and never commit.
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| for (gid, key, rows) in data.chats {
             for m in rows {
                 let mid = m.message_id.as_deref();
                 if mid.map_or(false, |id| self.message_exists_in_chat(id, gid.as_deref(), &key)) {
@@ -520,14 +521,19 @@ impl P2PCore {
                 };
                 self.apply_synced_message_flags(gid.as_deref(), &key, &synced);
             }
-        }
+        }));
         if in_tx {
             if let Some(c) = &self.db {
-                if let Err(e) = c.execute_batch("COMMIT") {
+                if run.is_err() {
+                    let _ = c.execute_batch("ROLLBACK");
+                } else if let Err(e) = c.execute_batch("COMMIT") {
                     error!("Recovery: chat rows could not be committed: {}", e);
                     let _ = c.execute_batch("ROLLBACK");
                 }
             }
+        }
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
         }
     }
 }

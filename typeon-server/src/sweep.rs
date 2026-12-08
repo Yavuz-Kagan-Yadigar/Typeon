@@ -82,6 +82,8 @@ impl ServerCore {
         self.relay_budget.retain(|_, b| mono - b.0 <= RELAY_WINDOW_MS);
         self.relay_pairs.retain(|_, t| mono - *t <= RELAY_WINDOW_MS);
         self.deposit_window.retain(|_, w| mono.saturating_sub(w.0) <= DEPOSIT_WINDOW_MS);
+        self.owner_deposit_window.retain(|_, w| mono.saturating_sub(w.0) <= DEPOSIT_WINDOW_MS);
+        self.rebind_by_enrollment.retain(|_, w| mono.saturating_sub(w.0) <= RATE_WINDOW_MS);
 
 
         let now = now_ms();

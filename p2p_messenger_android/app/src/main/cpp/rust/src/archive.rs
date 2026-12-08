@@ -204,8 +204,8 @@ impl P2PCore {
                     self.delete_pending_sibling_op(row_id);
                     self.apply_edit_to_archive(group_id, chat_key, target_message_id, &text, edited_at_ms.max(0) as u64);
                     match group_id {
-                        Some(gid) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": text}),
-                        None => serde_json::json!({"type": "edit", "peer": chat_key, "message_id": target_message_id, "text": text}),
+                        Some(gid) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": text, "disappearing": self.message_disappears(target_message_id)}),
+                        None => serde_json::json!({"type": "edit", "peer": chat_key, "message_id": target_message_id, "text": text, "disappearing": self.message_disappears(target_message_id)}),
                     }
                 }
                 None => {
@@ -298,7 +298,7 @@ impl P2PCore {
     pub(crate) fn message_exists_with_identity(&self, message_id: &str, identity_id: &str) -> bool {
         let Some(conn) = &self.db else { return false };
         self.known_remote_devices.values().filter(|d| d.identity_id == identity_id).any(|d| conn.query_row(
-            "SELECT 1 FROM messages WHERE message_id = ?1 AND peer_device_fingerprint = ?2 AND group_id IS NULL LIMIT 1",
+            "SELECT 1 FROM messages WHERE message_id = ?1 AND peer_device_fingerprint = ?2 AND COALESCE(group_id, '') = '' LIMIT 1",
             params![message_id, d.device_fingerprint], |_| Ok(()),
         ).is_ok())
     }
@@ -325,6 +325,26 @@ impl P2PCore {
     ///
     /// `message_id` and `status` are stored in the row. A DB read after a reopen must return the real state, not assume "sent". Status updates are written to the same row via `set_message_status`.
     /// `reply_to_message_id` / `reply_to_preview` (see the packet.rs `MessageContent::Text.reply_to_message_id` docs) are persisted in the row, so a reply preview survives a history reload.
+    /// The newest ordering time (`timestamp` or `sent_at_ms`) of a chat: 1:1 by `peer_fp` (and its canonical device), a group by
+    /// `group_id` (a scheduled row's time is its future delivery: left out). New rows go above it; the clients mark a chat read up to it, so a clock behind the stored rows cannot hide unread rows.
+    pub(crate) fn conversation_newest_ms(&self, peer_fp: &str, group_id: &str) -> u64 {
+        let Some(conn) = &self.db else { return 0 };
+        let r = if group_id.is_empty() {
+            conn.query_row(
+                "SELECT MAX(IFNULL(MAX(timestamp), 0), IFNULL(MAX(sent_at_ms), 0)) FROM messages
+                 WHERE peer_device_fingerprint IN (?1, ?2) AND (group_id IS NULL OR group_id = '')
+                   AND IFNULL(status, '') != 'scheduled'",
+                params![peer_fp, self.canonical_peer_key(peer_fp)], |r| r.get::<_, i64>(0),
+            )
+        } else {
+            conn.query_row(
+                "SELECT MAX(IFNULL(MAX(timestamp), 0), IFNULL(MAX(sent_at_ms), 0)) FROM messages WHERE group_id = ?1 AND IFNULL(status, '') != 'scheduled'",
+                params![group_id], |r| r.get::<_, i64>(0),
+            )
+        };
+        r.unwrap_or(0).max(0) as u64
+    }
+
     pub(crate) fn archive_message(&mut self, peer_device_fingerprint: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, status: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, sent_at_ms: u64) -> Result<(), String> {
         self.archive_message_exp(peer_device_fingerprint, direction, plaintext, message_id, status, reply_to_message_id, reply_to_preview, sent_at_ms, None)
     }
@@ -333,7 +353,12 @@ impl P2PCore {
     pub(crate) fn archive_message_exp(&mut self, peer_device_fingerprint: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, status: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, sent_at_ms: u64, expire_secs: Option<u32>) -> Result<(), String> {
         // The sender's clock: not later than ours, or its messages sort into
         // the future (and land in an archive bucket nobody probes).
-        let sent_at_ms = sent_at_ms.min(current_time_ms());
+        let now = current_time_ms();
+        let sent_at_ms = sent_at_ms.min(now);
+        // Never below the chat's newest row: with our clock behind (or set
+        // back), a new row would sort under older ones and never count as unread.
+        let local_ms = now.max(self.conversation_newest_ms(peer_device_fingerprint, "") + 1);
+        let sent_at_ms = if sent_at_ms >= now { local_ms } else { sent_at_ms };
         let key = match &self.history_key {
             Some(k) => *k,
             None => {
@@ -357,7 +382,7 @@ impl P2PCore {
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO messages (peer_device_fingerprint, direction, encrypted_blob, nonce, timestamp, message_id, status, reply_to_message_id, reply_to_preview, sent_at_ms, expire_secs, expire_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![peer_device_fingerprint, direction, encrypted, nonce_bytes.to_vec(), current_time_ms() as i64, message_id, status, reply_to_message_id, reply_to_preview, sent_col,
+            params![peer_device_fingerprint, direction, encrypted, nonce_bytes.to_vec(), local_ms as i64, message_id, status, reply_to_message_id, reply_to_preview, sent_col,
                 expire_secs, expire_secs.map(|s| first_expiry(direction, s))],
         ).map_err(|e| e.to_string())?;
         if inserted == 0 {
@@ -519,10 +544,11 @@ impl P2PCore {
     /// (`expiry_filter`). Its reactions and seen marks go too. Cheap when nothing is due: an indexed lookup.
     pub(crate) fn expire_due(&mut self) {
         let Some(conn) = &self.db else { return };
-        let due: Vec<(Option<String>, String, String)> = conn
+        // The text is wiped under the history key: without it a due row waits for a later sweep.
+        let due: Vec<(Option<String>, String, String)> = if self.history_key.is_none() { Vec::new() } else { conn
             .prepare("SELECT group_id, peer_device_fingerprint, message_id FROM messages WHERE expire_at_ms <= ?1 AND message_id IS NOT NULL")
             .and_then(|mut st| st.query_map(params![current_time_ms() as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()))
-            .unwrap_or_default();
+            .unwrap_or_default() };
         for (group_id, fp, mid) in due {
             let scope = group_id.unwrap_or_default();
             self.apply_delete_to_archive(Some(scope.as_str()).filter(|g| !g.is_empty()), &fp, &mid);
@@ -647,7 +673,11 @@ impl P2PCore {
     pub(crate) fn archive_group_message_exp(&mut self, group_id: &str, sender_identity_id: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, reply_to_sender_identity_id: Option<&str>, sent_at_ms: u64, relayed_by: Option<&str>, expire_secs: Option<u32>) -> Result<(), String> {
         // The sender's clock: not later than ours, or its messages sort into
         // the future (and land in an archive bucket nobody probes).
-        let sent_at_ms = sent_at_ms.min(current_time_ms());
+        let now = current_time_ms();
+        let sent_at_ms = sent_at_ms.min(now);
+        // See `archive_message_exp`.
+        let local_ms = now.max(self.conversation_newest_ms("", group_id) + 1);
+        let sent_at_ms = if sent_at_ms >= now { local_ms } else { sent_at_ms };
         let key = match &self.history_key {
             Some(k) => *k,
             None => return Err("history key not loaded".to_string()),
@@ -664,7 +694,7 @@ impl P2PCore {
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO messages (peer_device_fingerprint, direction, encrypted_blob, nonce, timestamp, group_id, sender_identity_id, message_id, status, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sent_at_ms, relayed_by, expire_secs, expire_at_ms)
              VALUES ('', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'sent', ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![direction, encrypted, nonce_bytes.to_vec(), current_time_ms() as i64, group_id, sender_identity_id, message_id, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sent_col, relayed_by,
+            params![direction, encrypted, nonce_bytes.to_vec(), local_ms as i64, group_id, sender_identity_id, message_id, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, sent_col, relayed_by,
                 expire_secs, expire_secs.map(|s| first_expiry(direction, s))],
         ).map_err(|e| e.to_string())?;
         if inserted == 0 {
@@ -1011,9 +1041,11 @@ impl P2PCore {
     /// that 1:1/group conversation (see `message_owned_by_sender` for the
     /// caller-side authorization check on the receive path).
     pub(crate) fn apply_edit_to_archive(&mut self, group_id: Option<&str>, peer_device_fingerprint: &str, target_message_id: &str, new_text: &str, edited_at_ms: u64) -> Option<bool> {
-        // None: nothing could be stored (key, DB). Some(false): a stale edit.
+        // None: nothing could be stored (key, DB). Some(false): a stale edit, or no such row.
         let key = self.history_key?;
         let conn = self.db.as_ref()?;
+        // Stored as i64: above i64::MAX it read back near u64::MAX and every later edit was stale.
+        let edited_at_ms = edited_at_ms.min(i64::MAX as u64);
         // Out-of-order check: the edit timestamp stored with the target row is compared. If the incoming edit is older (both values non-zero), it is stale, having arrived after a newer one, and is ignored. Otherwise it would replace the newest text with an older one. If `edited_at_ms == 0` (no ordering info) or `stored == 0` (first edit), it is applied unconditionally.
         let (stored_edit_ts, deleted): (u64, bool) = {
             let read = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
@@ -1056,7 +1088,9 @@ impl P2PCore {
                 params![encrypted, nonce_bytes.to_vec(), new_edit_ts, target_message_id, peer_device_fingerprint],
             ),
         };
-        updated.ok()?;
+        if updated.ok()? == 0 {
+            return Some(false);
+        }
         // Also reflect this to the server's history. See `requeue_archive_row`. Without it, the server archive would keep storing the UNEDITED version of the message, and a
         // new device would see the old text.
         self.requeue_archive_row(group_id, peer_device_fingerprint, target_message_id);

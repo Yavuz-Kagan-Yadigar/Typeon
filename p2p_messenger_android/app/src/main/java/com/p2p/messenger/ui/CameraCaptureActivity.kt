@@ -142,6 +142,8 @@ class CameraCaptureActivity : AppCompatActivity() {
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
+                    // A cancelled scope never runs the block below, so its `finally` would not close the image.
+                    if (isDestroyed) { image.close(); return }
                     // The JPEG decode + rotate of a full-size frame: off the
                     // main thread; the shutter stays disabled meanwhile.
                     lifecycleScope.launch {

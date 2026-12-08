@@ -436,6 +436,7 @@
     <string name="error_app_lock_wrong">Şifre yanlış.</string>
     <string name="error_app_lock_wait">Çok fazla yanlış deneme. %1$d sn sonra tekrar deneyin.</string>
     <string name="msg_app_lock_changed">Şifre değiştirildi.</string>
+    <string name="error_app_lock_change_failed">Şifre değiştirilemedi. Tekrar deneyin.</string>
 
     <!-- Spec dışı, kullanıcı isteği: mesajlara emoji tepkisi. -->
     <string name="title_pick_reaction">Tepki ver</string>

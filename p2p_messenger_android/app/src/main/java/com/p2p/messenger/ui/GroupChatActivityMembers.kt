@@ -493,13 +493,12 @@ internal fun GroupChatActivity.resolveContactByIdentity(identityId: String): Con
 internal fun GroupChatActivity.refreshContactCacheAsync() {
     if (contactCacheRefreshing) return
     contactCacheRefreshing = true
+    // `invokeOnCompletion` also runs for a job cancelled before it started (screen destroyed); a `finally` would not.
     lifecycleScope.launch(Dispatchers.IO) {
         try {
             contactListCache = JSONArray(P2PLib.listContacts())
             contactListCacheAt = System.currentTimeMillis()
         } catch (e: Exception) {
-        } finally {
-            contactCacheRefreshing = false
         }
-    }
+    }.invokeOnCompletion { contactCacheRefreshing = false }
 }

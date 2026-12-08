@@ -52,6 +52,14 @@ object ReadStatePrefs {
         return maxOf(byDevice, byContact)
     }
 
+    /** A deleted contact or group: its read times and pin are removed, so the plain prefs keep no trace of it. */
+    fun forget(context: Context, pinKey: String, vararg readKeys: String) {
+        val edit = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        readKeys.filter { it.isNotEmpty() }.forEach { edit.remove(it) }
+        edit.apply()
+        PinnedChatsPrefs.setPinned(context, pinKey, false)
+    }
+
     fun lastReadAt(context: Context, conversationId: String): Long {
         if (conversationId.isEmpty()) return 0L
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getLong(conversationId, 0L)

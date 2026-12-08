@@ -364,7 +364,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_hardenProcess(_env: JNIEnv,
 /// Signs of a debugger or an instrumentation framework (Frida, Xposed/LSPosed, Substrate) attached to THIS process, comma
 /// separated; empty when none. This is how a root attacker on a running phone reads keys out of memory or hooks the crypto calls.
 /// Rooted phones as such are not reported: only tools inside our process. Best effort: a tool that hides from these checks is
-/// not seen. At most one scan per 10 s; in between the last answer is returned (it runs on every poll turn).
+/// not seen. A clean result is cached for 10 s (it runs on every poll turn); a positive one is scanned again each call, so a
+/// detached tool is noticed at once.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_tamperSigns<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jni::sys::jstring {
     static LAST: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));

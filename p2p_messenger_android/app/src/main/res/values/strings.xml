@@ -471,6 +471,7 @@
     <string name="error_app_lock_wrong">Wrong password.</string>
     <string name="error_app_lock_wait">Too many wrong attempts. Try again in %1$d s.</string>
     <string name="msg_app_lock_changed">Password changed.</string>
+    <string name="error_app_lock_change_failed">The password was not changed. Try again.</string>
 
         <!-- Emoji reactions on messages. -->
     <string name="title_pick_reaction">React</string>

@@ -170,7 +170,7 @@ internal fun GroupChatActivity.handleSiblingGroupMessage(obj: JSONObject) {
     val sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 }
     val replyToMessageId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
     val replyToSenderIdentityId = if (obj.isNull("reply_to_sender_identity_id")) null else obj.optString("reply_to_sender_identity_id").ifEmpty { null }
-    adapter.addMessage(
+    adapter.addIncoming(
         SimpleChatAdapter.Item(
             messageId = localId,
             text = obj.optString("text"),
@@ -209,7 +209,7 @@ internal fun GroupChatActivity.handleIncomingGroupMessage(obj: JSONObject) {
     // message got the literal string "null" here.
     val replyToMessageId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
     val replyToSenderIdentityId = if (obj.isNull("reply_to_sender_identity_id")) null else obj.optString("reply_to_sender_identity_id").ifEmpty { null }
-    adapter.addMessage(
+    adapter.addIncoming(
         SimpleChatAdapter.Item(
             messageId = bubbleId,
             text = obj.optString("text"),

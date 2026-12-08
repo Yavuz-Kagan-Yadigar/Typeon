@@ -38,7 +38,8 @@ fn parse_list<T: for<'de> Deserialize<'de>>(json: String) -> Vec<T> {
 /// Single-object replies: a bad shape is logged, then shown as the default.
 fn parse_or_default<T: for<'de> Deserialize<'de> + Default>(json: String, what: &str) -> T {
     serde_json::from_str(&json).unwrap_or_else(|e| {
-        let head: String = json.chars().take(120).collect();
+        // Only an error reply is echoed: a payload can carry names or text.
+        let head: String = if json.starts_with("Error") { json.chars().take(120).collect() } else { String::new() };
         log::warn!("core {what} reply unparsable ({e}) {head}");
         T::default()
     })
@@ -280,6 +281,10 @@ pub fn list_linked_devices() -> Vec<LinkedDevice> {
 
 pub fn revoke_linked_device(fingerprint: &str) -> Result<(), String> {
     parse_unit(api::revoke_linked_device(fingerprint))
+}
+
+pub fn conversation_newest_ms(peer_fingerprint: &str, group_id: &str) -> u64 {
+    api::conversation_newest_ms(peer_fingerprint, group_id)
 }
 
 pub fn sync_read_state(peer_fingerprint: &str, group_id: &str, read_at_ms: u64) {

@@ -52,7 +52,9 @@ object SelfUpdate {
             status.writeText("$github checking")
         } catch (e: Exception) {}
         worker.execute {
-            val out = ServerLib.checkUpdate(dir(ctx).absolutePath, currentVersion(ctx), force)
+            val out = try {
+                ServerLib.checkUpdate(dir(ctx).absolutePath, currentVersion(ctx), force)
+            } catch (e: Throwable) { "Error: ${e.message}" }
             if (out.startsWith("Error:")) {
                 Log.w(TAG, out)
                 // Server stopped, cancelled or timed out: the core never ended the check, so the `checking` above would stay.

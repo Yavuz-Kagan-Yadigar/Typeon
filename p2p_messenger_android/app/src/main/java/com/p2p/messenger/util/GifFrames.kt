@@ -5,8 +5,8 @@ import java.io.File
 /** Minimal GIF decoder: full-canvas RGBA frames (not premultiplied) + delays. */
 class GifFrames(val width: Int, val height: Int, val frames: Array<ByteArray>, val delaysMs: IntArray, val hasAlpha: Boolean) {
     companion object {
-        /** Null when it is not a GIF, is corrupt, or exceeds [maxFrames] / [maxPixels] (width*height*frames). */
-        fun decode(file: File, maxFrames: Int, maxPixels: Long): GifFrames? = try { parse(file.readBytes(), maxFrames, maxPixels) } catch (e: Exception) { null }
+        /** Null when it is not a GIF, is corrupt, exceeds [maxFrames] / [maxPixels] (width*height*frames), or does not fit in memory. */
+        fun decode(file: File, maxFrames: Int, maxPixels: Long): GifFrames? = try { parse(file.readBytes(), maxFrames, maxPixels) } catch (e: Throwable) { null }
 
         private fun parse(d: ByteArray, maxFrames: Int, maxPixels: Long): GifFrames? {
             if (d.size < 13 || String(d, 0, 3, Charsets.ISO_8859_1) != "GIF") return null

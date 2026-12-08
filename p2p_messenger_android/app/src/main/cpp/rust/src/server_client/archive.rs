@@ -285,6 +285,10 @@ impl P2PCore {
             self.meta_del("ark_purge");
             return;
         }
+        // This server is done; the others still purge (`send_archive_purge`).
+        if self.meta_str(&format!("ark_purged:{server_id}")).as_deref() == Some(keys.as_str()) {
+            return;
+        }
         let now = current_time_ms();
         if self.server_rt.get(server_id).map_or(false, |r| mono_ms() < r.purge_retry_at)
             || self.server_inflight.values().any(|i| matches!(i, ServerInflight::ArchivePurge { .. } | ServerInflight::ArchiveMigrate { .. }))
@@ -405,8 +409,11 @@ impl P2PCore {
     /// One chunk at a time. With nothing left, the replaced keys are dropped.
     pub(super) fn send_archive_purge(&mut self, peer_id: PeerId, server_id: String, keys: String, mut rest: Vec<String>) {
         if rest.is_empty() {
-            // A rotation since this run started added a key: the next sweep purges again.
-            if self.meta_str("ark_purge").as_deref() == Some(keys.as_str()) {
+            // Every history server purges its own buckets: the list goes once all of them have. A rotation since this
+            // run started added a key: the next sweep purges again.
+            self.meta_put(&format!("ark_purged:{server_id}"), &keys);
+            let all = self.purge_targets().iter().all(|s| self.meta_str(&format!("ark_purged:{s}")).as_deref() == Some(keys.as_str()));
+            if all && self.meta_str("ark_purge").as_deref() == Some(keys.as_str()) {
                 self.meta_del("ark_purge");
             }
             return;

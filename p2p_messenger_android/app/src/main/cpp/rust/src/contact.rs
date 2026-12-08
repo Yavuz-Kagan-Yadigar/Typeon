@@ -111,6 +111,10 @@ impl Contact {
             if d.owner_revoked {
                 return;
             }
+            // Already live with at least this proof: nothing changes.
+            if d.status == KnownDeviceStatus::Active && (d.via_signed_chain || !via_signed_chain) {
+                return;
+            }
             // An unverified re-add of a live device does not undo its chain proof.
             if d.status == KnownDeviceStatus::Revoked {
                 d.via_signed_chain = via_signed_chain;

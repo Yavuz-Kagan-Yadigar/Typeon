@@ -414,18 +414,24 @@ fn prompt_passphrase(app: &Rc<App>, on_open: impl FnOnce(Vault) + 'static) {
             move || secrets::load(&data_dir, &passphrase),
             move |result| match result {
                 Ok(vault) => {
-                    dialog.set_visible(false);
+                    // The passphrase must not stay in a hidden toplevel.
+                    entry.set_text("");
+                    dialog.destroy();
                     let continuation = on_open.borrow_mut().take();
                     if let Some(continuation) = continuation {
                         continuation(vault);
                     }
                 }
                 Err(error) => {
-                    // Keep the dialog up so a typo costs one keystroke, not a
-                    // relaunch.
-                    dialog.set_sensitive(true);
-                    app.toast(&error);
+                    // The dialog closed with the response: a fresh one asks
+                    // again, so a typo costs one retype, not a relaunch.
                     entry.set_text("");
+                    dialog.destroy();
+                    app.toast(&error);
+                    let continuation = on_open.borrow_mut().take();
+                    if let Some(continuation) = continuation {
+                        prompt_passphrase(&app, continuation);
+                    }
                 }
             },
         );

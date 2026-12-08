@@ -609,6 +609,8 @@ class GroupChatActivity : AppCompatActivity() {
             return true
         }
 
+        // A picked send time belongs to the chat it was picked in.
+        if (::groupId.isInitialized && adapter.armedAt != null) setArmedSchedule("", groupId, adapter, null)
         groupId = newGroupId
         whiteboard.bind("", groupId)
         // The group's disappearing mode: here, since the group is only known from this point.
@@ -628,6 +630,7 @@ class GroupChatActivity : AppCompatActivity() {
         adapter.updateDisappearPulse()
         seenByPerMessage.clear()
         isLoadingOlderHistory = false
+        progressOlderHistory.visibility = View.GONE
         noMoreOlderHistory = false
         searchMatches = emptyList()
         currentSearchMatchIndex = -1

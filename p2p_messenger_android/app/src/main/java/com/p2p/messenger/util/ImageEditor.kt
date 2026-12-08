@@ -243,7 +243,7 @@ fun <T : Any> AppCompatActivity.openImageEditor(
     val tools = row()
     lateinit var toolViews: Map<EditCanvas.Mode, ImageButton>
     fun select(mode: EditCanvas.Mode) {
-        board.applyCrop() // leaving crop mode keeps the frame
+        if (!board.applyCrop()) return // out of memory (already shown): stay in crop mode, frame kept
         board.mode = if (board.mode == mode) EditCanvas.Mode.NONE else mode
         val m = board.mode
         toolViews.forEach { (k, v) ->
@@ -615,7 +615,7 @@ private class EditCanvas(context: Context) : View(context) {
         /** [ops] on a fresh copy of [base]; null when memory runs out (nothing half-done is kept). */
         fun replay(base: Bitmap, ops: List<Op>): Bitmap? {
             var b = try { base.copy(Bitmap.Config.ARGB_8888, true) } catch (e: Throwable) { null } ?: return null
-            for (op in ops) b = apply(op, b) ?: return null
+            for (op in ops) b = apply(op, b) ?: run { b.recycle(); return null }
             return b
         }
 

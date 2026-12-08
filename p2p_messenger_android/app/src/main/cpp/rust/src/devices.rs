@@ -132,8 +132,8 @@ impl P2PCore {
                 let mut v: Vec<String> = all.iter().filter(|fp| self.device_recently_seen(fp)).cloned().collect();
                 // Nobody recently seen (e.g. `last_seen` not refreshed yet
                 // after an upgrade): fall back to every active device.
+                // Every device revoked: nobody (never the revoked `primary_fp`).
                 if v.is_empty() { v = all; }
-                if v.is_empty() { v.push(primary_fp.to_string()); }
                 v
             }
             None => vec![primary_fp.to_string()],
@@ -157,6 +157,8 @@ impl P2PCore {
             .filter(|c| my_id.as_deref() != Some(c.trusted_identity_id.as_str()))
             // Deleted accounts: every send to them is refused at publish anyway.
             .filter(|c| !self.deleted_identities.contains(&c.trusted_identity_id))
+            // Blocked: their sessions are dropped, a send would handshake them again.
+            .filter(|c| !self.blocked_identities.contains(&c.trusted_identity_id))
             .flat_map(|c| {
                 let active: Vec<String> = c.known_devices.iter()
                     .filter(|d| matches!(d.status, contact::KnownDeviceStatus::Active))
@@ -483,19 +485,24 @@ impl P2PCore {
     /// the device's first-contact mailbox (see `SyncedDevice.mailbox_secrets`).
     pub(crate) fn synced_for_sibling(&self, rec: &DeviceRecord) -> SyncedDevice {
         let mut sd = self.synced_device_from_record(rec);
-        sd.mailbox_secrets = self.stored_pairing_secrets(&rec.device_fingerprint).iter().map(hex::encode).collect();
+        // By position, `pn` then `pk`; "" for one this device lacks.
+        sd.mailbox_secrets = ["pn", "pk"].iter()
+            .map(|kind| self.meta_str(&format!("{}:{}", kind, rec.device_fingerprint)).unwrap_or_default())
+            .collect();
         sd
     }
 
     /// The receiving half of `synced_for_sibling`: kept where this device
-    /// has none of its own for `sd` (first as `pn:`, second as `pk:`).
+    /// has none of its own for `sd` (first as `pn:`, second as `pk:`; an
+    /// invalid or empty entry is skipped, not shifted).
     pub(crate) fn import_mailbox_secrets(&self, sd: &SyncedDevice) {
         if !self.stored_pairing_secrets(&sd.device_fingerprint).is_empty() {
             return;
         }
-        let valid = sd.mailbox_secrets.iter().filter(|s| s.len() == 32 && hex::decode(s).is_ok());
-        for (kind, secret) in ["pn", "pk"].iter().zip(valid) {
-            self.meta_put(&format!("{}:{}", kind, sd.device_fingerprint), secret);
+        for (kind, secret) in ["pn", "pk"].iter().zip(&sd.mailbox_secrets) {
+            if secret.len() == 32 && hex::decode(secret).is_ok() {
+                self.meta_put(&format!("{}:{}", kind, sd.device_fingerprint), secret);
+            }
         }
     }
 

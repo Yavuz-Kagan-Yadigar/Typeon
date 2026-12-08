@@ -72,7 +72,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import com.p2p.messenger.ui.GroupChatActivity.Companion.AVATAR_JPEG_QUALITY
 import com.p2p.messenger.ui.GroupChatActivity.Companion.AVATAR_MAX_DIMENSION
 import com.p2p.messenger.ui.GroupChatActivity.Companion.CONTACT_CACHE_TTL_MS
@@ -217,7 +216,8 @@ internal fun GroupChatActivity.itemFromGroupHistoryJson(obj: JSONObject): Simple
     val replyToSenderIdentityId = if (obj.isNull("reply_to_sender_identity_id")) null else obj.optString("reply_to_sender_identity_id").ifEmpty { null }
     val relayedBy = if (obj.isNull("relayed_by")) null else obj.optString("relayed_by").ifEmpty { null }
     return SimpleChatAdapter.Item(
-        messageId = messageId ?: UUID.randomUUID().toString(),
+        // A row without an id gets one from its content: the same on every load, so the id-based dedupe holds.
+        messageId = messageId ?: "row:$direction:$senderIdentityId:${obj.optLong("timestamp")}:${obj.optString("text").hashCode()}",
         relayedByName = relayedBy?.let { resolveContactByIdentity(it)?.displayName ?: it.take(8) },
         text = obj.optString("text"),
         isMine = isMine,
@@ -334,9 +334,10 @@ internal fun GroupChatActivity.loadOlderGroupHistory() {
             val page = newestPage(localOlder ?: emptyList(), olderAttachments)
             if (page.isNotEmpty()) prependOlderMessages(page)
             else if (localOlder != null) noMoreOlderHistory = true
+            // A switched chat has reset both (`bindToIntent`) and may have a load of its own running.
+            isLoadingOlderHistory = false
+            progressOlderHistory.visibility = View.GONE
         }
-        isLoadingOlderHistory = false
-        progressOlderHistory.visibility = View.GONE
     }
 }
 
@@ -387,7 +388,14 @@ internal fun GroupChatActivity.prependOlderMessages(items: List<SimpleChatAdapte
 internal fun GroupChatActivity.syncGroupReadStateAsync() {
     val gid = groupId
     val now = System.currentTimeMillis()
-    Thread { try { P2PLib.syncReadState("", gid, now) } catch (e: Exception) {} }.start()
+    val ctx = applicationContext
+    Thread {
+        try {
+            P2PLib.syncReadState("", gid, now)
+            // See `syncReadStateAsync`.
+            com.p2p.messenger.util.ReadStatePrefs.markReadAt(ctx, "group:$gid", P2PLib.conversationNewestMs("", gid))
+        } catch (e: Exception) {}
+    }.start()
 }
 
 internal fun GroupChatActivity.scheduleGroupReadWatermark() {

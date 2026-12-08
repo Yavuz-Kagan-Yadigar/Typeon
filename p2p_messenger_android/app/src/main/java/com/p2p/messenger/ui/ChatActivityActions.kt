@@ -390,6 +390,8 @@ internal fun ChatActivity.retryFailedMessage(item: SimpleChatAdapter.Item) {
                 "Error: ${e.message}"
             }
         }
+        // The chat was rebound to another peer meanwhile: this adapter holds that chat now.
+        if (peerDeviceFingerprint != peer) return@launch
         if (result.startsWith("Error:")) {
             Toast.makeText(this@retryFailedMessage, R.string.error_send_failed, Toast.LENGTH_SHORT).show()
             adapter.applyStatus(item.messageId, SimpleChatAdapter.Status.ERROR)

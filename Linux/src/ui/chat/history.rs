@@ -33,12 +33,15 @@ impl ChatView {
                 while let Some(child) = view.messages.first_child() {
                     view.messages.remove(&child);
                 }
-                view.bubbles.borrow_mut().clear();
+                for (_, bubble) in view.bubbles.borrow_mut().drain() {
+                    stop_voice(&bubble);
+                }
                 view.seen_shown.borrow_mut().take();
                 view.order.borrow_mut().clear();
                 view.search_lower.borrow_mut().clear();
                 view.search_matches.borrow_mut().clear();
                 view.search_index.set(0);
+                view.search_count.set_label("");
                 view.exhausted_locally.set(false);
                 view.oldest_timestamp.set(page.oldest);
                 view.oldest_attachment_timestamp.set(page.oldest_attachment);
@@ -235,6 +238,7 @@ impl ChatView {
             let mut bubbles = self.bubbles.borrow_mut();
             for id in &evicted {
                 if let Some(bubble) = bubbles.remove(id) {
+                    stop_voice(&bubble);
                     self.messages.remove(&bubble.root);
                 }
             }

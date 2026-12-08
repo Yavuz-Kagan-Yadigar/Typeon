@@ -32,8 +32,9 @@ fn source(code: &str) -> Option<&'static str> {
     })
 }
 
-/// Swapped once more by the first-start language popup. Tables are leaked: at most two.
+/// Swapped by the first-start language popup. Each language's table is parsed and leaked once (`LOADED`).
 static TABLE: RwLock<Option<&'static HashMap<String, String>>> = RwLock::new(None);
+static LOADED: std::sync::Mutex<Vec<(String, &'static HashMap<String, String>)>> = std::sync::Mutex::new(Vec::new());
 
 /// The language of the desktop session, from names such as `ru_RU.UTF-8`.
 fn system_code(names: &[impl AsRef<str>]) -> &'static str {
@@ -49,8 +50,17 @@ pub fn init(chosen: Option<&str>) -> String {
         Some(code) => code.to_string(),
         None => system_code(&gtk::glib::language_names()).to_string(),
     };
-    let table = source(&code).and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
-    *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(table)));
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    let table = match loaded.iter().find(|(c, _)| *c == code) {
+        Some((_, table)) => *table,
+        None => {
+            let parsed = source(&code).and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
+            let table: &'static HashMap<String, String> = Box::leak(Box::new(parsed));
+            loaded.push((code.clone(), table));
+            table
+        }
+    };
+    *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(table);
     code
 }
 

@@ -323,9 +323,9 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        openAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        val inViewer = openAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
                         // Its one view: the bubble becomes the "opened" row.
-                        if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
+                        if (item.viewOnce && inViewer) adapter.markViewOnceOpened(item.messageId)
                     }
                 }
             }
@@ -339,7 +339,7 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
 /** Photos and videos open in the in-app viewer (MediaViewerActivity); other types go to the system default. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
 /** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
-internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null) {
+internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null): Boolean {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -355,11 +355,11 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
-            return
+            return true
         }
         if (protected) {
             Toast.makeText(this, R.string.disappear_cannot_open, Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             // The file's own extension picks the handler, not the type
@@ -376,6 +376,7 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
     } catch (e: Exception) {
         Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
     }
+    return false
 }
 
 /**

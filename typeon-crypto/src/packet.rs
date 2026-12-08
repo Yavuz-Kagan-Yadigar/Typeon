@@ -446,7 +446,7 @@ pub struct SyncedDevice {
     /// holds (`first_contact_secrets`). Filled only in a `SyncPayload`
     /// (ratchet-encrypted, siblings only). Every device of an identity can then reach
     /// the devices its siblings paired with, and be reached by them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_256")]
     pub mailbox_secrets: Vec<String>,
 }
 
@@ -484,10 +484,11 @@ pub struct SyncedContact {
     #[serde(default)]
     #[serde(with = "serde_bytes")]
     pub avatar_jpeg: Option<Vec<u8>>,
+    #[serde(deserialize_with = "bounded::seq_256")]
     pub devices: Vec<SyncedDevice>,
     /// See `DeviceAddProof`: one for each device that is not the contact's first
     /// device.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_256")]
     pub device_proofs: Vec<DeviceAddProof>,
     /// The generation of the user's last pairing with this contact (0 = never,
     /// e.g. added through a group). A sibling whose removal generation is not
@@ -617,7 +618,17 @@ pub struct SignedHeader {
 
 impl SignedHeader {
     pub fn new(header: MessagePacketHeader) -> Result<Self, String> {
+        if Self::ids_too_long(&header) {
+            return Err("header: id field too long".to_string());
+        }
         Ok(Self { raw: to_cbor(&header)?, parsed: header })
+    }
+
+    /// Any of the three id fields past `MAX_HEADER_ID_LEN`.
+    fn ids_too_long(header: &MessagePacketHeader) -> bool {
+        [&header.sender_identity_id, &header.sender_device_fingerprint, &header.message_id]
+            .iter()
+            .any(|field| field.len() > MAX_HEADER_ID_LEN)
     }
 
     pub fn raw(&self) -> &[u8] {
@@ -647,11 +658,7 @@ impl<'de> Deserialize<'de> for SignedHeader {
         if !rest.is_empty() {
             return Err(serde::de::Error::custom("header: trailing bytes"));
         }
-        let header: &MessagePacketHeader = &parsed;
-        if [&header.sender_identity_id, &header.sender_device_fingerprint, &header.message_id]
-            .iter()
-            .any(|field| field.len() > MAX_HEADER_ID_LEN)
-        {
+        if Self::ids_too_long(&parsed) {
             return Err(serde::de::Error::custom("header: id field too long"));
         }
         Ok(Self { raw, parsed })
@@ -949,7 +956,7 @@ pub enum MessageContent {
         /// Where the file can be fetched besides the sender's devices: `(server address, blob id)` for each of the
         /// sender's servers. The blob id is that server's own (`server_seal::scoped`), so two servers never see the
         /// same id. The receiver asks only these servers, each for its own id.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_256")]
         server_blobs: Vec<(String, String)>,
     },
     /// Typing indicator ("is typing"). It is deliberately not archived, and it does not go
@@ -1019,7 +1026,7 @@ pub enum MessageContent {
     /// list changes and on each new session. A sender deposits mail for that device only at these servers, each with
     /// its own box and seal. `servers`: one server address each (onion multiaddrs ending in `/p2p/<server PeerId>`,
     /// comma separated). `version` rises with each change; an older list is ignored. Acked and retried.
-    InboundServers { version: u64, servers: Vec<String> },
+    InboundServers { version: u64, #[serde(deserialize_with = "bounded::seq_256")] servers: Vec<String> },
     /// A scheduled message (`NetworkEnvelope::Capsule`): the key of the capsule the sender left at this device's
     /// server, due at `deliver_at_ms`. The server holds the capsule until then; the ratchet rotates too often to carry
     /// the message itself. `message_id` is the id the capsule's content is taken under. Acked and retried.
@@ -1061,12 +1068,17 @@ pub enum MessageContent {
         /// `conversation_identity_id`: the counterpart's identity for a 1:1 chat. `group_id`:
         /// for a group chat. `read_at_ms`: the read time. Deliberately not queued for reliable
         /// delivery (like Seen and TypingIndicator). It is resent on the next read.
+        /// `read_floors`: per sender identity, the newest `sent_at_ms` of the received messages
+        /// the reader holds. It is on the sender's clock, so a sibling maps it to its own
+        /// receive times without trusting the reader's clock.
     ReadStateSync {
         #[serde(default)]
         conversation_identity_id: Option<String>,
         #[serde(default)]
         group_id: Option<String>,
         read_at_ms: u64,
+        #[serde(default, deserialize_with = "bounded::seq_256")]
+        read_floors: Vec<(String, u64)>,
     },
         /// Multi-device: signed device revocation, spread to contacts and sibling devices.
         /// The receiver verifies the signature and marks that device `Revoked`.
@@ -1194,12 +1206,13 @@ pub enum MessageContent {
         group_id: Option<String>,
         #[serde(default)]
         conversation_identity_id: Option<String>,
+        #[serde(deserialize_with = "bounded::seq_4096")]
         strokes: Vec<WbStroke>,
         /// 9-byte records: page, then the 8-byte stroke id.
         #[serde(default, with = "serde_bytes")]
         erased: Vec<u8>,
         /// The sender device's signature for each page of `strokes`.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "bounded::seq_256")]
         sigs: Vec<WbPageSig>,
     },
     /// "This is what my board looks like": pages that hold strokes, each with a stroke count and
@@ -1210,6 +1223,7 @@ pub enum MessageContent {
         group_id: Option<String>,
         #[serde(default)]
         conversation_identity_id: Option<String>,
+        #[serde(deserialize_with = "bounded::seq_256")]
         pages: Vec<WbPageDigest>,
     },
     /// Asks the sender of a `WbDigest` for whole pages.
@@ -1228,13 +1242,15 @@ pub enum MessageContent {
         #[serde(default)]
         conversation_identity_id: Option<String>,
         page: u8,
+        #[serde(deserialize_with = "bounded::seq_256")]
         authors: Vec<String>,
+        #[serde(deserialize_with = "bounded::seq_4096")]
         strokes: Vec<WbStroke>,
         /// Erased stroke ids, 8 bytes each.
         #[serde(default, with = "serde_bytes")]
         tombstones: Vec<u8>,
         /// The signature of each device that drew a stroke in `strokes`.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "bounded::seq_256")]
         sigs: Vec<WbPageSig>,
     },
     /// Asks the sender for a freshly encrypted copy of its pending packet `target_message_id`. Sent when that packet was decrypted
@@ -1690,6 +1706,12 @@ pub struct SiblingHistoryEntry {
     /// kept for its timestamp.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_4096")]
     pub reactions: Vec<(String, String, u64)>,
+    /// A deleted row (tombstone, `text` empty): a device without the row keeps it deleted, so an older server
+    /// archive copy cannot bring the text back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_deleted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_edited: bool,
 }
 
 /// Envelope for everything received from the network. The variant tells the packet kinds
@@ -1782,11 +1804,15 @@ mod wire_size_tests {
         };
         let roundtrip = |id: String| {
             let mut buf = Vec::new();
-            ciborium::into_writer(&SignedHeader::new(header(id)).unwrap(), &mut buf).unwrap();
+            // new() refuses long ids itself: bypass it to test the receive side.
+            let parsed = header(id);
+            let signed = SignedHeader { raw: to_cbor(&parsed).unwrap(), parsed };
+            ciborium::into_writer(&signed, &mut buf).unwrap();
             ciborium::from_reader::<SignedHeader, _>(buf.as_slice())
         };
         assert!(roundtrip("m".repeat(MAX_HEADER_ID_LEN)).is_ok());
         assert!(roundtrip("m".repeat(MAX_HEADER_ID_LEN + 1)).is_err());
+        assert!(SignedHeader::new(header("m".repeat(MAX_HEADER_ID_LEN + 1))).is_err());
     }
 }
 

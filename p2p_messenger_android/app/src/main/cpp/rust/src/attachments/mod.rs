@@ -55,6 +55,10 @@ pub fn chunk_size_ok(chunk_size: usize) -> bool {
 /// `server_proto::MAX_BLOB_CHUNK_BYTES`.
 pub const FILE_CHUNK_SIZE_V2: usize = 256 * 1024;
 
+/// Chunk size of local-only `.enc` files (my sticker store, conversion caches). They have no stored size, so this stays
+/// fixed: a change makes every existing copy unreadable. Independent of `FILE_CHUNK_SIZE_V2`.
+pub const LOCAL_CHUNK_SIZE: usize = 256 * 1024;
+
 /// Compile-time guarantee: the chunk size the client picks can NEVER exceed the ceiling the server accepts. Once these two drifted apart,
 /// transfers silently stalled with `TooLarge`.
 const _: () = assert!(FILE_CHUNK_SIZE_V2 + 16 <= crate::server_proto::MAX_BLOB_CHUNK_BYTES);

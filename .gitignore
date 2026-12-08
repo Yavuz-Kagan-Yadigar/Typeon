@@ -128,3 +128,7 @@ debug_db_key.hex
 
 # Tor PT binaries from tools/fetch-pt-binaries.sh (Android ones land in jniLibs, covered by *.so)
 pt-bin/
+
+# Local review reports
+FULL-CODE-REVIEW-*.md
+review-*/

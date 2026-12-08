@@ -20,8 +20,12 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         .build();
     more.add_css_class("flat");
     {
-        let view = view.clone();
-        more.connect_clicked(move |button| view.compose_menu(button));
+        let view = Rc::downgrade(view);
+        more.connect_clicked(move |button| {
+            if let Some(view) = view.upgrade() {
+                view.compose_menu(button);
+            }
+        });
     }
 
     let sticker = gtk::Button::builder()
@@ -31,8 +35,12 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         .build();
     sticker.add_css_class("flat");
     {
-        let view = view.clone();
-        sticker.connect_clicked(move |button| view.sticker_picker(button));
+        let view = Rc::downgrade(view);
+        sticker.connect_clicked(move |button| {
+            if let Some(view) = view.upgrade() {
+                view.sticker_picker(button);
+            }
+        });
     }
 
     let record = gtk::Button::builder()
@@ -62,19 +70,23 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
             t("Voice messages need ffmpeg installed (it captures through PipeWire)."),
         ));
     } else {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let record_time = record_time.clone();
         let record_cancel = record_cancel.clone();
         record.connect_clicked(move |button| {
-            view.toggle_recording(button, &record_time, &record_cancel);
+            if let Some(view) = view.upgrade() {
+                view.toggle_recording(button, &record_time, &record_cancel);
+            }
         });
     }
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let record_time = record_time.clone();
         let record_button = record.clone();
         record_cancel.connect_clicked(move |cancel| {
-            view.cancel_recording(&record_button, &record_time, cancel);
+            if let Some(view) = view.upgrade() {
+                view.cancel_recording(&record_button, &record_time, cancel);
+            }
         });
     }
 
@@ -97,8 +109,12 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     send.add_css_class("suggested-action");
     send.add_css_class("circular");
     {
-        let view = view.clone();
-        send.connect_clicked(move |_| view.send());
+        let view = Rc::downgrade(view);
+        send.connect_clicked(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.send();
+            }
+        });
     }
     // The icon shows the disappearing mode (picked in the compose menu).
     load_disappear_mode(view);
@@ -107,11 +123,13 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     // desktop chat client uses.
     let keys = gtk::EventControllerKey::new();
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         keys.connect_key_pressed(move |_, key, _, state| {
             let is_enter = key == gtk::gdk::Key::Return || key == gtk::gdk::Key::KP_Enter;
             if is_enter && !state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-                view.send();
+                if let Some(view) = view.upgrade() {
+                    view.send();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -120,13 +138,12 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     view.composer.add_controller(keys);
 
     {
-        // Take the buffer out first: `view.composer.buffer()` as the receiver
-        // of a call whose argument moves `view` would borrow and move the same
-        // binding in one expression.
         let buffer = view.composer.buffer();
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         buffer.connect_changed(move |buffer| {
-            view.set_typing(buffer.char_count() > 0);
+            if let Some(view) = view.upgrade() {
+                view.set_typing(buffer.char_count() > 0);
+            }
         });
     }
 
@@ -311,24 +328,27 @@ impl ChatView {
         let preview_for_core = reply_preview.clone();
         let reply_sender_for_core = reply_sender.clone();
         let reply_id_entry = reply_id.clone();
-        let make_entry = move |id: String, status: String| Entry {
-            id,
-            mine: true,
-            sender_identity: own_identity,
-            text: restore.clone(),
-            // A scheduled one sits at its due time.
-            order_key: if armed > 0 && status == "scheduled" { armed } else { now },
-            status: Some(status),
-            reply_preview: reply_preview.clone(),
-            reply_sender: reply_sender.clone(),
-            reply_id: reply_id_entry.clone(),
-            deleted: false,
-            edited: false,
-            attachment: None,
-            seen_by: Vec::new(),
-            reactions: String::new(),
-            expire: expire_secs.map(|secs| (secs, now + secs as u64 * 1000)),
-            relayed_by: None,
+        let make_entry = move |id: String, status: String| {
+            // A scheduled one sits at its due time; a disappearing one counts from then (core scheduled.rs).
+            let start = if armed > 0 && status == "scheduled" { armed } else { now };
+            Entry {
+                id,
+                mine: true,
+                sender_identity: own_identity,
+                text: restore.clone(),
+                order_key: start,
+                status: Some(status),
+                reply_preview: reply_preview.clone(),
+                reply_sender: reply_sender.clone(),
+                reply_id: reply_id_entry.clone(),
+                deleted: false,
+                edited: false,
+                attachment: None,
+                seen_by: Vec::new(),
+                reactions: String::new(),
+                expire: expire_secs.map(|secs| (secs, start + secs as u64 * 1000)),
+                relayed_by: None,
+            }
         };
         let done = move |view: Rc<Self>, result: Result<Entry, String>, text: String| match result {
             Ok(entry) => view.insert_entry(entry, true),
@@ -445,7 +465,12 @@ impl ChatView {
                     // recording ends (or the view goes away).
                     let view = self.clone();
                     let timer = timer.clone();
+                    let generation = view.recording_gen.get().wrapping_add(1);
+                    view.recording_gen.set(generation);
                     glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+                        if view.recording_gen.get() != generation {
+                            return glib::ControlFlow::Break;
+                        }
                         // Chat page gone (switched/closed): this timer keeps the
                         // view alive, so `Drop` never runs — stop the mic here.
                         if timer.root().is_none() {

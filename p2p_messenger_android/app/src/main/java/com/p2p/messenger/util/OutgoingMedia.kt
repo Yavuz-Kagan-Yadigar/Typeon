@@ -178,7 +178,10 @@ object OutgoingMedia {
             val base = fileName.substringBeforeLast('.', fileName)
             return if (!hiRes && opaque) {
                 val out = sibling(src)
-                out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+                if (!out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }) {
+                    out.delete()
+                    throw java.io.IOException("jpeg encode failed")
+                }
                 Prepared(out, "$base.jpg", "image/jpeg")
             } else {
                 val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
@@ -406,7 +409,8 @@ object OutgoingMedia {
                 return Prepared(out, fileName.substringBeforeLast('.', fileName) + ".mp4", "video/mp4")
             }
             return Prepared(out, fileName, mimeType)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // OutOfMemoryError too: a file can declare a huge KEY_MAX_INPUT_SIZE.
             Log.w(TAG, "video left unchanged: ${e.message}")
             out.delete()
             return null

@@ -142,27 +142,29 @@ impl Prefs {
         prefs
     }
 
-    pub fn save(&self) {
+    /// Returns whether the file was written.
+    pub fn save(&self) -> bool {
         if self.path.as_os_str().is_empty() {
-            return;
+            return false;
         }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            // A failed write must not take the app down: the worst case is a
-            // setting that does not survive a restart. tmp + fsync + rename so
-            // a crash cannot leave a torn file (= silent reset to defaults).
-            let tmp = self.path.with_extension("json.tmp");
-            let result = (|| {
-                use std::io::Write;
-                let mut file = std::fs::File::create(&tmp)?;
-                file.write_all(text.as_bytes())?;
-                file.sync_all()?;
-                std::fs::rename(&tmp, &self.path)
-            })();
-            if let Err(e) = result {
-                log::warn!("settings.json not saved: {e}");
-                let _ = std::fs::remove_file(&tmp);
-            }
+        let Ok(text) = serde_json::to_string_pretty(self) else { return false };
+        // A failed write must not take the app down: the worst case is a
+        // setting that does not survive a restart. tmp + fsync + rename so
+        // a crash cannot leave a torn file (= silent reset to defaults).
+        let tmp = self.path.with_extension("json.tmp");
+        let result = (|| {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &self.path)
+        })();
+        if let Err(e) = result {
+            log::warn!("settings.json not saved: {e}");
+            let _ = std::fs::remove_file(&tmp);
+            return false;
         }
+        true
     }
 
     pub fn is_pinned(&self, conversation_id: &str) -> bool {
@@ -189,8 +191,7 @@ impl Prefs {
     /// Writes out anything the read-state helpers deferred. Called on a slow
     /// timer and when the window closes.
     pub fn flush(&mut self) {
-        if self.dirty {
-            self.save();
+        if self.dirty && self.save() {
             self.dirty = false;
         }
     }

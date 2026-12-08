@@ -359,14 +359,18 @@ pub fn show_own_code(app: &Rc<App>) {
             if !dialog.is_visible() {
                 return glib::ControlFlow::Break;
             }
+            // Every tick for 20 s, then every 5 s until the address appears.
+            let attempts_now = attempts.get() + 1;
+            attempts.set(attempts_now);
+            if attempts_now > 40 && attempts_now % 10 != 0 {
+                return glib::ControlFlow::Continue;
+            }
             // The core lock can be held for seconds: query off the GTK thread.
             if in_flight.replace(true) {
                 return glib::ControlFlow::Continue;
             }
             let (qr_slot, code_label, copy, in_flight) =
                 (qr_slot.clone(), code_label.clone(), copy.clone(), in_flight.clone());
-            let attempts_now = attempts.get() + 1;
-            attempts.set(attempts_now);
             crate::app::run_in_background(
                 || {
                     let address = core::node_address();
@@ -382,8 +386,6 @@ pub fn show_own_code(app: &Rc<App>) {
                     let Some((manual, payload)) = found else {
                         if attempts_now >= 40 {
                             code_label.set_label(t("No listening address yet — check your connection."));
-                            // give up: the flag stays set, later ticks are no-ops.
-                            in_flight.set(true);
                         }
                         return;
                     };
@@ -537,7 +539,10 @@ pub fn linked_devices(app: &Rc<App>) {
             if !dialog.is_visible() {
                 return glib::ControlFlow::Break;
             }
-            rebuild();
+            // In the background or minimized: no core round-trip.
+            if dialog.is_active() {
+                rebuild();
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -698,7 +703,10 @@ pub fn pending_messages(app: &Rc<App>) {
             if !dialog.is_visible() {
                 return glib::ControlFlow::Break;
             }
-            rebuild();
+            // In the background or minimized: no core round-trip.
+            if dialog.is_active() {
+                rebuild();
+            }
             glib::ControlFlow::Continue
         });
     }
@@ -863,7 +871,9 @@ pub fn clear_decrypted_cache() {
             continue;
         }
         let path = entry.path();
-        let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        // `file_type` does not follow a symlink: a link is removed, never its target.
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let _ = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
     }
 }
 

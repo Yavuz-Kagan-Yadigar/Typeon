@@ -418,6 +418,7 @@
     <string name="error_app_lock_wrong">密码错误。</string>
     <string name="error_app_lock_wait">错误次数过多。%1$d 秒后再试。</string>
     <string name="msg_app_lock_changed">密码已修改。</string>
+    <string name="error_app_lock_change_failed">无法修改密码，请重试。</string>
 
     <string name="title_pick_reaction">表情回应</string>
     <string name="action_react">回应</string>

@@ -294,16 +294,22 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = crate::util::owner_only(OpenOptions::new().write(true).create_new(true))
         .open(&tmp)
         .map_err(|e| e.to_string())?;
-    // The umask can only strip bits, but chmod BEFORE any secret byte anyway.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let written = (|| {
+        // The umask can only strip bits, but chmod BEFORE any secret byte anyway.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
     }
-    file.write_all(bytes).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     // Persist the rename itself, or a power loss can bring the old file back.
     // (Windows cannot open a directory as a file; NTFS journals the rename.)
     #[cfg(unix)]
@@ -359,8 +365,8 @@ fn remember_archive_seal(vault: &Vault) {
 }
 
 fn archive_cipher() -> Result<ChaCha20Poly1305, String> {
-    let key = (*ARCHIVE_SEAL.lock().unwrap_or_else(|e| e.into_inner())).ok_or(t("the vault is not open"))?;
-    ChaCha20Poly1305::new_from_slice(&key).map_err(|_| t("bad archive key").to_string())
+    let key = Zeroizing::new((*ARCHIVE_SEAL.lock().unwrap_or_else(|e| e.into_inner())).ok_or(t("the vault is not open"))?);
+    ChaCha20Poly1305::new_from_slice(&*key).map_err(|_| t("bad archive key").to_string())
 }
 
 /// Reads the stored archive root key. `Ok(None)` only when no file exists;
@@ -378,11 +384,12 @@ pub fn load_archive_key(dir: &Path) -> Result<Option<[u8; 32]>, String> {
     let nonce_start = ARCHIVE_MAGIC.len();
     let body_start = nonce_start + NONCE_LEN;
     let nonce = Nonce::from_slice(&raw[nonce_start..body_start]);
-    let plain = cipher
-        .decrypt(nonce, &raw[body_start..])
-        .map_err(|_| t("the archive key file cannot be opened").to_string())?;
-    plain
-        .try_into()
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(nonce, &raw[body_start..])
+            .map_err(|_| t("the archive key file cannot be opened").to_string())?,
+    );
+    <[u8; 32]>::try_from(plain.as_slice())
         .map(Some)
         .map_err(|_| t("the archive key file is damaged").to_string())
 }

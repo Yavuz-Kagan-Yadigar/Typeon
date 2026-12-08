@@ -272,11 +272,10 @@ impl P2PCore {
                     self.import_mailbox_secrets(sd);
                 }
                 // Only where this device has no address of its own: the
-                // sibling's copy is older than ours, and each sync replaced
-                // the address that works here (and gave one back to a device
-                // revoked on this side).
+                // sibling's copy is older than ours. A hint only: the sibling's
+                // word must not bind a PeerId to the device.
                 if let Some(addr) = sd.last_addr.as_ref().filter(|_| !self.device_last_addr.contains_key(&sd.device_fingerprint)) {
-                    self.remember_device_addr(&sd.device_fingerprint, addr);
+                    self.remember_dial_hint(&sd.device_fingerprint, addr);
                 }
             }
             // A device counts only if its record is stored for this identity
@@ -422,7 +421,7 @@ impl P2PCore {
                 self.persist_remote_device(&rec);
                 self.known_remote_devices.insert(sd.device_fingerprint.clone(), rec);
                 self.import_mailbox_secrets(sd);
-                if let Some(addr) = &sd.last_addr { self.remember_device_addr(&sd.device_fingerprint, addr); }
+                if let Some(addr) = &sd.last_addr { self.remember_dial_hint(&sd.device_fingerprint, addr); }
             }
         }
         // Blocks made on a sibling (an unblock travels as `SiblingEchoBody::Blocked`).
@@ -590,6 +589,12 @@ impl P2PCore {
                 params![peer_fp, self.canonical_peer_key(peer_fp)], |r| r.get::<_, Option<i64>>(0),
             ).ok().flatten()
         });
+        let conv_identity = if is_group { None } else { self.known_remote_devices.get(peer_fp).map(|d| d.identity_id.clone()) };
+        // Unclamped sender-clock maximum (see `dispatch_received_content_inner`).
+        let received_floor = received_floor.map(|f| match &conv_identity {
+            Some(id) => (f.max(0) as u64).max(self.meta_u64(&format!("rsr:{}", id))) as i64,
+            None => f,
+        });
         let read_at_ms = read_at_ms.max(received_floor.unwrap_or(0).max(0) as u64);
         let gid_owned = if is_group { Some(group_id.to_string()) } else { None };
         let conv_id_owned = if is_group {
@@ -609,10 +614,29 @@ impl P2PCore {
             return;
         }
         self.meta_put(&sent_key, &floor.to_string());
+        // Per sender, on the sender's clock: a sibling maps these to its own receive times (see receive.rs).
+        let read_floors: Vec<(String, u64)> = match (&gid_owned, &conv_id_owned) {
+            (Some(gid), _) => self.db.as_ref().and_then(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT sender_identity_id, MAX(sent_at_ms) AS m FROM messages
+                     WHERE group_id = ?1 AND direction = 'received'
+                       AND sender_identity_id IS NOT NULL AND sent_at_ms IS NOT NULL
+                     GROUP BY sender_identity_id ORDER BY m DESC LIMIT 256",
+                ).ok()?;
+                let rows = stmt.query_map(params![gid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).ok()?;
+                let v: Vec<(String, u64)> = rows.flatten()
+                    .map(|(id, m)| { let raw = self.meta_u64(&format!("rsr:{}:{}", gid, id)); (id, (m.max(0) as u64).max(raw)) })
+                    .collect();
+                Some(v)
+            }).unwrap_or_default(),
+            (None, Some(id)) => vec![(id.clone(), floor)],
+            (None, None) => Vec::new(),
+        };
         let content = MessageContent::ReadStateSync {
             conversation_identity_id: conv_id_owned.clone(),
             group_id: gid_owned.clone(),
             read_at_ms,
+            read_floors,
         };
 
         // Prevent pile-up (same pattern as `request_history_sync`): drop the older pending read-boundary retries for this conversation.
@@ -656,6 +680,50 @@ impl P2PCore {
         for fp in targets {
             let _ = self.send_message_content(fp, &content, None);
         }
+    }
+
+    /// A sibling's `read_floors` on THIS device's clock. Covered: a received row in the chat (`group_id`, else the 1:1 chat key `peer_key`)
+    /// whose `sent_at_ms` is at or below its sender's floor (1:1: the single floor). The result is the newest local receive `timestamp` of a
+    /// covered row, or now when no uncovered row arrived after it (so a later notification or my own echo of that moment counts as read too).
+    /// `None` when no row is covered.
+    pub(crate) fn sibling_read_at_local(&self, group_id: Option<&str>, peer_key: &str, read_floors: &[(String, u64)]) -> Option<u64> {
+        let conn = self.db.as_ref()?;
+        let one_to_one_floor = read_floors.iter().map(|(_, f)| *f).max()?;
+        let floor_of = |sender: Option<&str>| -> Option<u64> {
+            if group_id.is_none() { return Some(one_to_one_floor); }
+            let sender = sender?;
+            read_floors.iter().find(|(id, _)| id == sender).map(|(_, f)| *f)
+        };
+        // (sender, sent_at_ms, local timestamp) of the received rows in the chat, newest arrival first.
+        // ponytail: walks back until the first covered row; a chat with none covered is scanned whole. Bound it by count if that shows up.
+        let mut stmt = match group_id {
+            Some(_) => conn.prepare(
+                "SELECT sender_identity_id, sent_at_ms, timestamp FROM messages
+                 WHERE group_id = ?1 AND direction = 'received' ORDER BY timestamp DESC",
+            ),
+            None => conn.prepare(
+                "SELECT NULL, sent_at_ms, timestamp FROM messages
+                 WHERE peer_device_fingerprint = ?1 AND (group_id IS NULL OR group_id = '') AND direction = 'received'
+                 ORDER BY timestamp DESC",
+            ),
+        }.ok()?;
+        let key = group_id.unwrap_or(peer_key);
+        let mut rows = stmt.query(params![key]).ok()?;
+        let mut uncovered_after = false;
+        while let Ok(Some(r)) = rows.next() {
+            let sender = r.get::<_, Option<String>>(0).ok().flatten();
+            let sent = r.get::<_, Option<i64>>(1).ok().flatten();
+            let ts = r.get::<_, i64>(2).unwrap_or(0);
+            let covered = match (floor_of(sender.as_deref()), sent) {
+                (Some(floor), Some(sent)) if sent > 0 => (sent as u64) <= floor,
+                _ => false,
+            };
+            if covered {
+                return Some(if uncovered_after { ts.max(0) as u64 } else { current_time_ms() });
+            }
+            uncovered_after = true;
+        }
+        None
     }
 
     /// Handles a `ReadStateSync` (read boundary) from the counterpart (NOT a sibling) by applying a BULK seen receipt. The sender identity is the
@@ -968,14 +1036,13 @@ impl P2PCore {
             let Some(identity_id) = self.known_remote_devices.get(&peer_fp).map(|d| d.identity_id.clone()) else { continue };
             if own_id.as_ref() == Some(&identity_id) { continue; }
             for m in self.load_message_history_q(&peer_fp, rows_max, Some(hi), Some(since - 1), false, false) {
-                if m.is_deleted { continue; }
                 let Some(mid) = m.message_id.clone().filter(|id| !id.is_empty()) else { continue };
                 let reactions = self.reaction_rows(&mid);
                 all.push((m.timestamp.min(i64::MAX as u64) as i64, SiblingHistoryEntry {
                     conversation_identity_id: Some(identity_id.clone()),
                     group_id: None,
                     direction: m.direction,
-                    text: m.text,
+                    text: if m.is_deleted { String::new() } else { m.text },
                     message_id: mid,
                     sender_identity_id: None,
                     reply_to_message_id: m.reply_to_message_id,
@@ -985,6 +1052,8 @@ impl P2PCore {
                     relayed_by: None,
                     file: None,
                     reactions,
+                    is_deleted: m.is_deleted,
+                    is_edited: m.is_edited,
                 }));
             }
             // Attachments once per contact (they live under any of its devices).
@@ -1000,14 +1069,13 @@ impl P2PCore {
         }
         for gid in self.groups.keys() {
             for m in self.load_group_message_history_q(gid, rows_max, Some(hi), Some(since - 1), false, false) {
-                if m.is_deleted { continue; }
                 let Some(mid) = m.message_id.clone().filter(|id| !id.is_empty()) else { continue };
                 let reactions = self.reaction_rows(&mid);
                 all.push((m.timestamp.min(i64::MAX as u64) as i64, SiblingHistoryEntry {
                     conversation_identity_id: None,
                     group_id: Some(gid.clone()),
                     direction: m.direction,
-                    text: m.text,
+                    text: if m.is_deleted { String::new() } else { m.text },
                     message_id: mid,
                     sender_identity_id: m.sender_identity_id,
                     reply_to_message_id: m.reply_to_message_id,
@@ -1017,6 +1085,8 @@ impl P2PCore {
                     relayed_by: m.relayed_by,
                     file: None,
                     reactions,
+                    is_deleted: m.is_deleted,
+                    is_edited: m.is_edited,
                 }));
             }
             for e in self.sibling_file_entries(&[], Some(gid), None, since, hi, rows_max, &mut unlimited) {
@@ -1180,7 +1250,6 @@ impl P2PCore {
                 if !unscoped && rows.len() as u32 >= limit { more = true; }
                 for m in rows.into_iter().rev() {
                     if too_old(&m) { break; }
-                    if m.is_deleted { continue; }
                     let mid = match &m.message_id { Some(id) if !id.is_empty() => id.clone(), _ => continue };
                     // Unscoped: skip, do not stop: one long early message used
                     // to cut off every later conversation, on every backfill.
@@ -1193,7 +1262,7 @@ impl P2PCore {
                         conversation_identity_id: Some(identity_id.clone()),
                         group_id: None,
                         direction: m.direction,
-                        text: m.text,
+                        text: if m.is_deleted { String::new() } else { m.text },
                         message_id: mid.clone(),
                         sender_identity_id: None,
                         reply_to_message_id: m.reply_to_message_id,
@@ -1203,6 +1272,8 @@ impl P2PCore {
                         relayed_by: None,
                         file: None,
                         reactions: self.reaction_rows(&mid),
+                        is_deleted: m.is_deleted,
+                        is_edited: m.is_edited,
                     });
                     if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, true); }
                 }
@@ -1244,7 +1315,6 @@ impl P2PCore {
                 if !unscoped && rows.len() as u32 >= limit { more = true; }
                 for m in rows.into_iter().rev() {
                     if too_old(&m) { break; }
-                    if m.is_deleted { continue; }
                     let mid = match &m.message_id { Some(id) if !id.is_empty() => id.clone(), _ => continue };
                     let cost = m.text.len();
                     // see the 1:1 loop above.
@@ -1257,7 +1327,7 @@ impl P2PCore {
                         conversation_identity_id: None,
                         group_id: Some(gid.clone()),
                         direction: m.direction,
-                        text: m.text,
+                        text: if m.is_deleted { String::new() } else { m.text },
                         message_id: mid.clone(),
                         sender_identity_id: m.sender_identity_id,
                         reply_to_message_id: m.reply_to_message_id,
@@ -1267,6 +1337,8 @@ impl P2PCore {
                         relayed_by: m.relayed_by,
                         file: None,
                         reactions: self.reaction_rows(&mid),
+                        is_deleted: m.is_deleted,
+                        is_edited: m.is_edited,
                     });
                     if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, true); }
                 }
@@ -1336,6 +1408,8 @@ impl P2PCore {
                 relayed_by: None,
                 file: None,
                 reactions,
+                is_deleted: false,
+                is_edited: false,
             });
         }
         out
@@ -1433,6 +1507,8 @@ impl P2PCore {
                     server_blobs: Vec::new(),
                 })),
                 reactions,
+                is_deleted: false,
+                is_edited: false,
             });
         }
         out
@@ -1541,6 +1617,9 @@ impl P2PCore {
             // global lookup let a row of another chat suppress this one.
             // `present`: the row is here now (written or already), so its
             // reactions apply.
+            // A text row written here: (group, chat key). Written without queuing a bare copy to the server archive;
+            // queued once below, after its flags and reactions are in.
+            let mut text_row: Option<(Option<String>, String)> = None;
             let (present, written) = if let Some(gid) = e.group_id.clone() {
                 // A group this device left (or never had): a sibling's
                 // backfill must not write its messages back.
@@ -1550,20 +1629,24 @@ impl P2PCore {
                 let sender = e.sender_identity_id.clone().unwrap_or_else(|| own_id.clone());
                 if file_present(self) || (file.is_none() && self.message_exists_in_chat(&e.message_id, Some(gid.as_str()), "")) {
                     // Our sibling holds the author's own copy: a relayed row here is verified too.
-                    // An empty text tells nothing (no text known), so the marker stays. The entry carries no edited
-                    // flag: the sibling's text is the author's, shown without the "(edited)" label.
+                    // An empty text tells nothing (no text known), so the marker stays.
                     if file.is_none() && e.relayed_by.is_none() && !e.text.is_empty() {
-                        self.verify_group_row(&gid, &e.message_id, Some((e.text.as_str(), false)));
+                        self.verify_group_row(&gid, &e.message_id, Some((e.text.as_str(), e.is_edited)));
                     }
                     (true, false)
                 } else if let Some(f) = file {
                     let w = self.apply_sibling_file(peer_fp, &sender, Some(&gid), None, &e.direction, e.sent_at_ms, *f);
                     (w, w)
-                } else if e.text.is_empty() {
+                } else if e.text.is_empty() && !e.is_deleted {
                     (false, false) // reactions of a row this device lacks
                 } else {
+                    self.archive_merging = true;
                     let w = self.archive_group_message(&gid, &sender, &e.direction, e.text.as_bytes(), Some(&e.message_id),
                         e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.reply_to_sender_identity_id.as_deref(), e.sent_at_ms, e.relayed_by.as_deref()).is_ok();
+                    self.archive_merging = false;
+                    if w {
+                        text_row = Some((Some(gid.clone()), String::new()));
+                    }
                     (w, w)
                 }
             } else if let Some(id) = e.conversation_identity_id.clone() {
@@ -1577,23 +1660,35 @@ impl P2PCore {
                     let sender = if e.direction == "sent" { own_id.clone() } else { id.clone() };
                     let w = self.apply_sibling_file(peer_fp, &sender, None, Some(&ck), &e.direction, e.sent_at_ms, *f);
                     (w, w)
-                } else if e.text.is_empty() {
+                } else if e.text.is_empty() && !e.is_deleted {
                     (false, false) // reactions of a row this device lacks
                 } else {
                     let status = if e.direction == "sent" { Some(MessageSendStatus::Sent.as_str()) } else { None };
+                    self.archive_merging = true;
                     let w = self.archive_message(&ck, &e.direction, e.text.as_bytes(), Some(&e.message_id), status,
                         e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.sent_at_ms).is_ok();
+                    self.archive_merging = false;
+                    if w {
+                        text_row = Some((None, ck.clone()));
+                    }
                     (w, w)
                 }
             } else {
                 (false, false)
             };
+            // Only rows written here take the flags: a sibling's backfill does not delete a row this device holds.
+            if let Some((gid, ck)) = &text_row {
+                self.mark_restored_flags(gid.as_deref(), ck, &e.message_id, e.is_deleted, e.is_edited);
+            }
             if present {
                 for (reactor, emoji, at) in e.reactions.iter().take(256) {
                     if emoji.len() <= 64 && reactor.len() <= 128 {
                         self.apply_reaction(&e.message_id, reactor, emoji, *at);
                     }
                 }
+            }
+            if let Some((gid, ck)) = &text_row {
+                self.requeue_archive_row(gid.as_deref(), ck, &e.message_id);
             }
             if written {
                 oldest_written = Some(oldest_written.map_or(e.sent_at_ms, |o| o.min(e.sent_at_ms)));

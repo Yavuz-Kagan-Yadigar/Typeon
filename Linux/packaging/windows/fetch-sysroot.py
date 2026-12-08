@@ -15,7 +15,7 @@ To move to newer packages (or after changing ROOTS):
 
 This resolves the dependencies from the current repo database, takes each
 package's hash from the database and rewrites the lock. The database
-signature is checked with gpgv when TYPEON_MSYS2_KEYRING names a binary
+signature is checked with gpgv; TYPEON_MSYS2_KEYRING (required) names a binary
 keyring (`gpg --dearmor` of msys2.gpg from the msys2-keyring package).
 Review and commit the new lock.
 """
@@ -37,8 +37,7 @@ def sha256(data):
 def check_db_signature(raw):
     keyring = os.environ.get("TYPEON_MSYS2_KEYRING")
     if not keyring:
-        print("warning: TYPEON_MSYS2_KEYRING not set, repo database signature NOT checked")
-        return
+        sys.exit("TYPEON_MSYS2_KEYRING not set: the repo database signature must be checked before pinning hashes")
     sig = fetch(REPO + "clang64.db.sig")
     with tempfile.TemporaryDirectory() as tmp:
         db, sf = os.path.join(tmp, "clang64.db"), os.path.join(tmp, "clang64.db.sig")

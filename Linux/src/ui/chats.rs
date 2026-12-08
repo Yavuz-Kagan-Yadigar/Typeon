@@ -323,7 +323,8 @@ fn newest_direct(fingerprint: &str, message: Option<core::ArchivedMessage>) -> O
     let mut newest: Option<(String, u64, bool)> = None;
 
     // Compared by send time: a history sync stamps every row with the same arrival time.
-    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms } else { m.timestamp });
+    // Never later than arrival: a peer with a fast clock must not hide a newer file.
+    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms.min(m.timestamp) } else { m.timestamp });
     if let Some(message) = message {
         let text = if message.is_deleted {
             t("Message deleted").to_string()
@@ -364,7 +365,8 @@ fn newest_group(group_id: &str, own_identity: &str, message: Option<core::Archiv
     let mut newest: Option<(String, u64, bool)> = None;
 
     // Compared by send time: a history sync stamps every row with the same arrival time.
-    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms } else { m.timestamp });
+    // Never later than arrival: a peer with a fast clock must not hide a newer file.
+    let message_sent = message.as_ref().map(|m| if m.sent_at_ms > 0 { m.sent_at_ms.min(m.timestamp) } else { m.timestamp });
     if let Some(message) = message {
         let text = if message.is_deleted {
             t("Message deleted").to_string()

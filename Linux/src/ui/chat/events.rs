@@ -376,6 +376,7 @@ impl ChatView {
                 widgets.set_visible(false);
             }
             bubble.seen_row.set_visible(false);
+            stop_voice(bubble);
         }
     }
 

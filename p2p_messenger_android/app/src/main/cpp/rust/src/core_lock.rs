@@ -90,7 +90,7 @@ pub(crate) mod lock_watch {
 
     pub(crate) fn acquired(at: &'static std::panic::Location<'static>) {
         if let Ok(mut h) = HOLDER.lock() { *h = Some(at); }
-        HELD_SINCE.store(crate::current_time_ms(), Ordering::SeqCst);
+        HELD_SINCE.store(crate::mono_ms(), Ordering::SeqCst);
         STARTED.call_once(|| {
             // One log line per doubling of the stall (10 s, 20 s, 40 s, ...), not one every 5 s for the whole stall. The thread sleeps until
             // the next log is due, and parks while nobody holds the lock.
@@ -106,7 +106,7 @@ pub(crate) mod lock_watch {
                         stall_since = since;
                         next_log_ms = STALL_LOG_AFTER_MS;
                     }
-                    let held = crate::current_time_ms().saturating_sub(since);
+                    let held = crate::mono_ms().saturating_sub(since);
                     // The idle wait holds the lock by design; the watchdog reports it only after 60 s.
                     let idle_wait = PHASE.lock().map(|p| *p == "wait_network").unwrap_or(false);
                     let due = if idle_wait { next_log_ms.max(60_000) } else { next_log_ms };
@@ -128,7 +128,7 @@ pub(crate) mod lock_watch {
     }
     pub(crate) fn released() {
         let since = HELD_SINCE.swap(0, Ordering::SeqCst);
-        let held = crate::current_time_ms().saturating_sub(since);
+        let held = crate::mono_ms().saturating_sub(since);
         // A hold of a second or more stops the swarm (and a call's media) for that long.
         if since != 0 && held >= 1_000 {
             let phase = PHASE.lock().map(|p| *p).unwrap_or("?");

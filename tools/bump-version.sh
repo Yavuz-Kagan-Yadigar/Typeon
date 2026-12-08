@@ -7,6 +7,7 @@ V=$1
 cd "$(dirname "$0")/.."
 for g in p2p_messenger_android/app/build.gradle p2p_messenger_android_server/app/build.gradle; do
     code=$(sed -n 's/^ *versionCode \([0-9]*\)/\1/p' "$g")
+    case $code in ''|*[!0-9]*) echo "no single numeric versionCode in $g" >&2; exit 1 ;; esac
     sed -i "s/^\( *versionCode\) $code/\1 $((code + 1))/; s/^\( *versionName\) \".*\"/\1 \"$V\"/" "$g"
 done
 for c in Linux typeon-server; do

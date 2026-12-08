@@ -384,11 +384,7 @@ impl P2PCore {
         // Running downloads are charged at their declared size: each offer
         // alone fitting the limit let 8 of them overshoot it together.
         // Failed partials stay on disk for resume: counted too, or offers that are never served to the end filled the disk past the limit.
-        let failed_on_disk: u64 = self.db.as_ref().and_then(|c| c.query_row(
-            "SELECT COALESCE(SUM(bytes_transferred), 0) FROM files WHERE status = 'failed' AND direction = 'received'",
-            [], |r| r.get::<_, i64>(0),
-        ).ok()).unwrap_or(0).max(0) as u64;
-        let in_flight: u64 = self.active_downloads.values().map(|d| d.total_size).sum::<u64>().saturating_add(failed_on_disk);
+        let in_flight = self.download_bytes_charged(file_id);
         let auto_download_requested = (sticker
                 || self.node_mode_enabled && in_flight.saturating_add(total_size) <= self.history_storage_limit_bytes)
             && self.active_downloads.len() < 8
@@ -479,6 +475,17 @@ impl P2PCore {
         })
     }
 
+    /// What downloads hold against the storage limit: running ones at their
+    /// declared size, plus failed partials kept on disk for resume (except
+    /// `file_id`'s own, which its declared size covers).
+    fn download_bytes_charged(&self, file_id: &str) -> u64 {
+        let failed_on_disk: u64 = self.db.as_ref().and_then(|c| c.query_row(
+            "SELECT COALESCE(SUM(bytes_transferred), 0) FROM files WHERE status = 'failed' AND direction = 'received' AND file_id != ?1",
+            params![file_id], |r| r.get::<_, i64>(0),
+        ).ok()).unwrap_or(0).max(0) as u64;
+        self.active_downloads.values().map(|d| d.total_size).sum::<u64>().saturating_add(failed_on_disk)
+    }
+
     /// Restarts downloads for files from `reconnected` devices whose download is partial or failed, so the file arrives once the source is back. Only received files in state 'downloading' that are no longer in `active_downloads` (the process died or gave up), or 'failed', are touched. 'offered' files the user has not started are left alone.
     /// `server_back`: a server was just enrolled, so any partial download may have its blob there, and every row is a candidate.
     /// A row without chunk hashes (an offer that carries none) is never a candidate: `download_file` refuses it every time.
@@ -504,8 +511,7 @@ impl P2PCore {
             // the storage limit. The rest waits for a later reconnect or a tap.
             if self.active_downloads.len() >= 8 { break; }
             if self.active_downloads.values().filter(|d| d.peer_device_fingerprint == owner_fp).count() >= 4 { continue; }
-            let in_flight: u64 = self.active_downloads.values().map(|d| d.total_size).sum();
-            if in_flight.saturating_add(total_size) > self.history_storage_limit_bytes { continue; }
+            if self.download_bytes_charged(&file_id).saturating_add(total_size) > self.history_storage_limit_bytes { continue; }
             // Once per process run, unless the download has made progress since (see `handle_chunk_response`). A file that fails every time would
             // otherwise restart on every reconnect of its owner. After that it waits for a tap.
             if !self.auto_resumed_downloads.insert(file_id.clone()) { continue; }
@@ -944,7 +950,7 @@ impl P2PCore {
         // Every chunk already matched the signed offer's `chunk_hashes`, so the
         // file is the sender's; its plaintext SHA-256 is checked again on
         // every open (`decrypt_file_from_disk_with`).
-        let Some(mut state) = self.active_downloads.remove(file_id) else { return };
+        let Some(state) = self.active_downloads.remove(file_id) else { return };
         // A zero-byte file has no chunk, so no chunk write made its `.enc`:
         // every open failed with "No such file".
         if state.total_chunks == 0 {
@@ -953,8 +959,10 @@ impl P2PCore {
             }
         }
         // Chunks are written without a sync each (`write_verified_chunk_at_with`): one sync before the row says complete.
+        // Chunks are written in place, so an older, longer file's tail is cut to the exact `.enc` length here.
         if let Ok(p) = self.enc_path_for(file_id) {
-            let _ = std::fs::OpenOptions::new().write(true).open(p).and_then(|f| f.sync_data());
+            let enc_len = state.total_size + state.total_chunks as u64 * 16;
+            let _ = std::fs::OpenOptions::new().write(true).open(p).and_then(|f| { f.set_len(enc_len)?; f.sync_data() });
         }
         // the peer's `sticker` flag forced this download and
         // makes the chat decode it on sight. Only a real sticker keeps it:
@@ -974,7 +982,6 @@ impl P2PCore {
                 }
             }
         }
-        zeroize::Zeroize::zeroize(&mut state.file_key);
         if let Some(conn) = &self.db {
             let _ = conn.execute("UPDATE files SET status = 'complete' WHERE file_id = ?1", params![file_id]);
         }
@@ -993,9 +1000,7 @@ impl P2PCore {
         let peer_fp = self.peer_for_file(file_id);
         // The partial `.enc` stays for the next attempt to resume from (`download_file`). Its size on disk goes into `bytes_transferred`, which the
         // quota counts for 'failed' rows too.
-        if let Some(mut state) = self.active_downloads.remove(file_id) {
-            zeroize::Zeroize::zeroize(&mut state.file_key);
-        }
+        self.active_downloads.remove(file_id);
         self.download_request_ids.retain(|_, (fid, _)| fid != file_id);
         let on_disk = self.enc_path_for(file_id).ok()
             .and_then(|p| std::fs::metadata(p).ok())
@@ -1085,12 +1090,16 @@ impl P2PCore {
                         }
                     }
                 }
+                // Server to server: two servers both saying "not yet" would
+                // swap at round-trip rate, so that hop is throttled too.
+                let server_to_server = from_server
+                    && next_peer.is_some_and(|p| self.file_server_blob(file_id, &p).is_some());
                 match next_peer {
-                    Some(peer) => {
+                    Some(peer) if !server_to_server => {
                         warn!("Source file/chunk not found, switching to an ALTERNATIVE source: file_id={} new_peer={}", file_id, crate::log_id(&peer));
                         self.request_next_chunk(file_id);
                     }
-                    None if from_server => {
+                    _ if from_server => {
                         // Time-limited retry (see `DOWNLOAD_GIVE_UP_TIMEOUT_MS`, 10 min): if the upload finishes, the download recovers on its own. If not, it
                         // still gives up. We do not treat this as a permanent error.
                         // Not at once: the server answers in about a second, and that would cause a request loop at round-trip rate for the whole 10 min. One probe
@@ -1103,7 +1112,7 @@ impl P2PCore {
                         }
                         info!("File not ready on server yet (upload may still be running): file_id={}", file_id);
                     }
-                    None => {
+                    _ => {
                         self.fail_download(file_id, "File/chunk not found on peer");
                     }
                 }

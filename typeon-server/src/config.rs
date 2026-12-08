@@ -34,7 +34,7 @@ pub fn join_code(store: &Store, rotate: bool) -> Result<String, String> {
 
 /// Returns the public join token. A new one is made when there is none, when the old one expired
 /// (`PUBLIC_CODE_TTL_MS`), when its invite row is gone (for example a `data` restore from an old backup), or
-/// with `rotate`. The old invite row is deleted, so the old code stops working at once.
+/// with `rotate`. The old public invite rows are deleted, so the old code stops working at once.
 ///
 /// Unlike every other invite, this token is kept in clear (`meta`), so the CLI and the app can show the code again.
 /// A copy of an unkeyed database therefore gives a working join code until it expires or is rotated (at most 3 days).
@@ -49,12 +49,13 @@ pub fn public_join_token(store: &Store, rotate: bool) -> Result<String, String> 
         .and_then(|v| hex::decode(String::from_utf8_lossy(&v).trim().as_bytes()).ok())
         .filter(|raw| !raw.is_empty());
     if let Some(raw) = &old {
-        let hash = Sha256::digest(raw);
-        if !rotate && store.invite_uses_left(hash.as_slice(), now) == Some(-1) {
+        if !rotate && store.invite_uses_left(Sha256::digest(raw).as_slice(), now) == Some(-1) {
             return Ok(hex::encode(raw));
         }
-        let _ = store.delete_invite(hash.as_slice());
     }
+    // Every public invite row, not only the one `meta` names: a crash before `meta_set` below, or two processes
+    // rotating at once, leaves rows no stored token points at.
+    store.delete_invites_labeled(PUBLIC_JOIN_LABEL)?;
     let mut raw = [0u8; 20];
     rand::rngs::OsRng.fill_bytes(&mut raw);
     store.create_invite(Sha256::digest(raw).as_slice(), PUBLIC_JOIN_LABEL, 0, now + PUBLIC_CODE_TTL_MS, now)?;
@@ -97,13 +98,14 @@ impl ServerConfig {
 /// code would become invalid.
 pub(super) fn load_or_generate_keypair(store: &Store) -> Result<libp2p::identity::Keypair, String> {
     if let Some(bytes) = store.meta_get("libp2p_key") {
-        if let Ok(kp) = libp2p::identity::Keypair::from_protobuf_encoding(&bytes) {
-            return Ok(kp);
-        }
-        warn!("Stored libp2p key could not be read, generating a new one");
+        // Never replaced here: a new key is a new PeerId, and every invite code stops working. The bytes stay for
+        // recovery; deleting the `libp2p_key` meta row starts the server under a new identity.
+        return libp2p::identity::Keypair::from_protobuf_encoding(&bytes)
+            .map_err(|e| format!("Stored libp2p key could not be read ({e}); the server identity was not replaced"));
     }
     let kp = libp2p::identity::Keypair::generate_ed25519();
     let encoded = kp.to_protobuf_encoding().map_err(|e| e.to_string())?;
-    store.meta_set("libp2p_key", &encoded)?;
+    // Insert only: a key that `meta_get` failed to read (a busy or failing DB) is not overwritten.
+    store.meta_insert("libp2p_key", &encoded)?;
     Ok(kp)
 }

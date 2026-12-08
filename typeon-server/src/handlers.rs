@@ -506,8 +506,9 @@ impl ServerCore {
         let now = now_ms();
         let mono = mono_ms();
         // One global budget for the authorised work of every anonymous connection together: PeerIds are free, so a
-        // per-peer limit alone does not bound it. Taken only once the secret checked out (`take_anon_budget`): junk
-        // with unknown boxes or wrong secrets would otherwise use it up and refuse every real deposit on the server.
+        // per-peer limit alone does not bound it. Taken only for a request about to be written (`take_anon_budget`):
+        // junk with unknown boxes, wrong secrets or refused deposits would otherwise use it up and refuse every real
+        // deposit on the server.
         // ponytail: a refused request still costs one hash and one indexed lookup, bounded only per connection
         // (`check_rate`) and by the connection limits; add a miss budget that drops connections if floods show up.
         let limits = self.config.limits.clone();
@@ -525,9 +526,6 @@ impl ServerCore {
                     self.stats.rejected += 1;
                     return ServerResponse::Err(ServerErrorCode::UnknownMailbox);
                 };
-                if !self.take_anon_budget(mono) {
-                    return ServerResponse::Err(ServerErrorCode::RateLimited);
-                }
                 // Per box, repeats included: a client stuck re-depositing the same envelope (a handshake storm,
                 // about one a second) is stopped here, whatever PeerId it comes from.
                 // This connection's own share comes first, so one sender cannot use up the box for the others.
@@ -566,18 +564,33 @@ impl ServerCore {
                     return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
                 }
                 // Scheduled (`Deposit.not_before_ms`): held out of the box until due. A minute's skew counts as now.
-                if not_before_ms > now as u64 + 60_000 {
-                    if not_before_ms > now as u64 + server_proto::MAX_SCHEDULE_AHEAD_MS
-                        || self.store.scheduled_count(&mailbox) >= server_proto::MAX_SCHEDULED_PER_MAILBOX
-                    {
-                        return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
-                    }
+                let scheduled = not_before_ms > now as u64 + 60_000;
+                if scheduled
+                    && (not_before_ms > now as u64 + server_proto::MAX_SCHEDULE_AHEAD_MS
+                        || self.store.scheduled_count(&mailbox) >= server_proto::MAX_SCHEDULED_PER_MAILBOX)
+                {
+                    return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
+                }
+                // All of the owner's boxes together, so one enrolled device cannot drain the global budget below
+                // with real deposits (acked at once) spread over its own boxes.
+                if !owner_window_admit(self.owner_deposit_window.entry(owner.clone()).or_insert((mono, 0)), mono) {
+                    return ServerResponse::Err(ServerErrorCode::RateLimited);
+                }
+                // Last, right before the write: a request refused by any check above costs no token, so a holder of
+                // one valid secret cannot drain the budget with deposits its full box refuses.
+                if !self.take_anon_budget(mono) {
+                    return ServerResponse::Err(ServerErrorCode::RateLimited);
+                }
+                if scheduled {
                     // Held rows count toward the disk budget, the box and the owner quota from now (see the checks above).
                     return match self.store.deposit_scheduled(&mailbox, &sealed, &owner, &cancel_hash, not_before_ms as i64) {
                         Ok(()) => {
                             self.note_total_written(store::mail_row_bytes(&mailbox, &sealed));
                             self.note_anon_done(peer, mono);
                             if let Some(win) = self.deposit_window.get_mut(&mailbox) {
+                                win.1 += row_bytes as u64;
+                            }
+                            if let Some(win) = self.conns.get_mut(&peer).and_then(|c| c.anon_boxes.get_mut(&mailbox)) {
                                 win.1 += row_bytes as u64;
                             }
                             // No seq yet: a `Cancel` matches the cancel hash alone.
@@ -633,7 +646,7 @@ impl ServerCore {
         }
     }
 
-    /// One token of the global anonymous budget (`ANON_BUCKET_CAP`), for a request whose secret checked out.
+    /// One token of the global anonymous budget (`ANON_BUCKET_CAP`), for a request that passed every other check.
     fn take_anon_budget(&mut self, mono: u64) -> bool {
         let ok = anon_bucket_take(&mut self.anon_bucket, mono);
         if !ok {

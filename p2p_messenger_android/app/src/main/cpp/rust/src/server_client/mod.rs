@@ -653,7 +653,7 @@ impl P2PCore {
             s.clone()
         }).collect();
         for r in &keyless {
-            self.persist_server(r);
+            let _ = self.persist_server(r);
         }
 
         // Stored rows may still hold private LAN addresses. See
@@ -671,7 +671,7 @@ impl P2PCore {
         }
         for r in cleaned {
             warn!("Local network address removed from server address: {}", crate::log_id(&r.server_id));
-            self.persist_server(&r);
+            let _ = self.persist_server(&r);
             if let Some(slot) = self.servers.iter_mut().find(|s| s.server_id == r.server_id) {
                 *slot = r;
             }
@@ -776,10 +776,10 @@ impl P2PCore {
     /// enrolled, and the UI said "Connected", but the row was not on disk. On the next start the app did not
     /// know the server at all, and envelopes silently fell back to the direct peer path. A silent failure is the
     /// most expensive kind to diagnose.
-    fn persist_server(&self, rec: &ServerRecord) {
+    fn persist_server(&self, rec: &ServerRecord) -> Result<(), String> {
         let Some(conn) = &self.db else {
             error!("Could not write server record to disk: database not found ({})", crate::log_id(&rec.server_id));
-            return;
+            return Err("Database not open".to_string());
         };
         // A copy of the database must not be enough to `Rebind` the enrollment or to spend the token. It is
         // sealed, like the archive queue.
@@ -790,7 +790,7 @@ impl P2PCore {
             self.seal_local_blob(&rec.enroll_libp2p_sk),
         ) else {
             error!("Could not write server record to disk: no local key ({})", crate::log_id(&rec.server_id));
-            return;
+            return Err("Could not seal the server record".to_string());
         };
         let written = conn.execute(
             "INSERT OR REPLACE INTO servers
@@ -802,8 +802,14 @@ impl P2PCore {
             ],
         );
         match written {
-            Ok(_) => info!("Server record written to disk: {}", crate::log_id(&rec.server_id)),
-            Err(e) => error!("Server record NOT written to disk ({}): {}", crate::log_id(&rec.server_id), e),
+            Ok(_) => {
+                info!("Server record written to disk: {}", crate::log_id(&rec.server_id));
+                Ok(())
+            }
+            Err(e) => {
+                error!("Server record NOT written to disk ({}): {}", crate::log_id(&rec.server_id), e);
+                Err(format!("Could not save the server: {e}"))
+            }
         }
     }
 
@@ -875,7 +881,7 @@ impl P2PCore {
             rec.token = invite.token;
             // `enrollment_id` stays. `begin_enrollment` tries the token first and falls back to `Rebind` when the
             // server refuses it. A spent token pasted again must not cost a working enrollment.
-            self.persist_server(&rec);
+            self.persist_server(&rec)?;
             if let Some(r) = self.servers.iter_mut().find(|s| s.server_id == server_id) {
                 *r = rec;
             }
@@ -909,7 +915,7 @@ impl P2PCore {
             added_at: current_time_ms(),
         };
         let history = rec.store_history;
-        self.persist_server(&rec);
+        self.persist_server(&rec)?;
         self.servers.push(rec);
         if history {
             self.backfill_server_archive();
@@ -1018,12 +1024,14 @@ impl P2PCore {
 
 
     pub(crate) fn set_server_routing(&mut self, server_id: &str, enabled: bool) -> Result<(), String> {
-        let Some(rec) = self.servers.iter_mut().find(|s| s.server_id == server_id) else {
+        let Some(mut rec) = self.servers.iter().find(|s| s.server_id == server_id).cloned() else {
             return Err("Server not found".to_string());
         };
         rec.route_messages = enabled;
-        let rec = rec.clone();
-        self.persist_server(&rec);
+        self.persist_server(&rec)?;
+        if let Some(slot) = self.servers.iter_mut().find(|s| s.server_id == server_id) {
+            *slot = rec;
+        }
         self.note_inbound_servers_change();
         // Uploads go to routing servers only. With none left, the queue never drained and counted as pending work
         // for good.
@@ -1053,7 +1061,7 @@ impl P2PCore {
             }
         }
         for rec in &changed {
-            self.persist_server(rec);
+            let _ = self.persist_server(rec);
             // History off here (or moved elsewhere): delete what this server holds, as `remove_server` does. Sent once.
             // If the server is unreachable now, it stays.
             if !rec.store_history {
@@ -1136,7 +1144,7 @@ impl P2PCore {
         if held.is_some_and(|h| h as u64 >= version) || version > i64::MAX as u64 {
             return;
         }
-        let kept: Vec<String> = servers.iter().take(MAX_INBOUND_SERVERS).filter_map(|a| valid_server_address(a)).collect();
+        let kept: Vec<String> = servers.iter().filter_map(|a| valid_server_address(a)).take(MAX_INBOUND_SERVERS).collect();
         let _ = conn.execute(
             "INSERT OR REPLACE INTO peer_inbound_servers (device_fp, version, servers) VALUES (?1, ?2, ?3)",
             params![device_fp, version as i64, serde_json::to_string(&kept).unwrap_or_default()],

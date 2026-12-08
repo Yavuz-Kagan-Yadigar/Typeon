@@ -291,6 +291,7 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
         let mut location = None;
         let mut length: Option<u64> = None;
         let mut chunked = false;
+        let mut range_start: Option<u64> = None;
         let mut line = String::new();
         for i in 0..100 {
             line.clear();
@@ -311,6 +312,7 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
                     "location" => location = Some(v.to_string()),
                     "content-length" => length = v.parse().ok(),
                     "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                    "content-range" => range_start = v.strip_prefix("bytes ").and_then(|r| r.split('-').next()).and_then(|n| n.trim().parse().ok()),
                     _ => {}
                 }
             }
@@ -320,7 +322,7 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
             url = if loc.starts_with('/') { format!("https://{host}{loc}") } else { loc };
             continue;
         }
-        if from > 0 && status == 200 {
+        if from > 0 && (status == 200 || (status == 206 && range_start != Some(from))) {
             return Err("range ignored".into());
         }
         if status != if from > 0 { 206 } else { 200 } {
@@ -400,7 +402,11 @@ fn set_status(dir: &Path, github: Option<&str>, state: &str) {
     let prev = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
     let github = github.unwrap_or_else(|| prev.split(' ').next().filter(|v| !v.is_empty()).unwrap_or("-"));
     let state = state.replace('\n', " ");
-    let _ = std::fs::write(dir.join("status"), format!("{github} {state}"));
+    // Readers never see a half-written file.
+    let tmp = dir.join("status.tmp");
+    if std::fs::write(&tmp, format!("{github} {state}")).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("status"));
+    }
     if state != "checking" && !state.starts_with("downloading") {
         let _ = std::fs::write(dir.join("checked"), b"");
     }

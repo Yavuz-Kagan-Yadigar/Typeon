@@ -343,6 +343,11 @@ object CallMedia {
                     var sink: AudioSink? = null
                     try {
                         sink = audioSinks.getOrPut(slot) { AudioSink() }
+                        // stop() ran between the check above and the put: the sink is not this call's.
+                        if (!running || generation != gen) {
+                            if (audioSinks.remove(slot, sink)) sink.release()
+                            return
+                        }
                         sink.feed(f, 2)
                     } catch (e: Exception) {
                         Log.w(TAG, "Audio decode failed (slot $slot), resetting", e)
@@ -511,6 +516,8 @@ object CallMedia {
          *  pad with silence (more after each one), and drop output when a
          *  network burst has queued more than [MAX_BUFFER_MS]. */
         private fun play(pcm: ByteArray) {
+            // A lane still decoding after `release()` (its join timed out) must not open a new track.
+            if (released) return
             val t = track ?: newTrack().also { track = it; written = 0 }
             val frameBytes = 2 * outChannels
             val buffered = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
@@ -592,7 +599,10 @@ object CallMedia {
                 it.play()
             }
 
+        @Volatile private var released = false
+
         fun release() {
+            released = true
             try { track?.stop() } catch (_: Exception) {}
             track?.release()
             try { dec.stop() } catch (_: Exception) {}
@@ -1193,7 +1203,7 @@ object CallMedia {
          *  slow vendor codec, so the codec is let go on a thread of its own. */
         fun release() {
             released = true
-            Thread({ synchronized(this) { reset() } }, "call-video-release").start()
+            Thread({ synchronized(this) { reset(); surface.release() } }, "call-video-release").start()
         }
     }
 }

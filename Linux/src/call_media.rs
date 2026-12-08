@@ -150,7 +150,30 @@ struct Shared {
 /// video call 30 s+ to show a frame.
 pub fn prewarm() {
     let _ = std::thread::Builder::new().name("gst-init".into()).spawn(|| {
-        let _ = gst::init();
+        local_sources_only();
+    });
+}
+
+/// Removes every URI source that can reach beyond local files and devices
+/// (http, rtsp, smb via giosrc, ...) from this process's GStreamer registry.
+/// A received media file is played by GStreamer: a stream it typefinds as a
+/// playlist or manifest must not make it fetch anything over the clearnet.
+pub fn local_sources_only() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if gst::init().is_err() {
+            return;
+        }
+        const LOCAL: &[&str] = &["file", "pushfile", "fd", "appsrc", "v4l2"];
+        let registry = gst::Registry::get();
+        for feature in registry.features(gst::ElementFactory::static_type()) {
+            let Some(factory) = feature.downcast_ref::<gst::ElementFactory>() else { continue };
+            if factory.uri_type() == gst::URIType::Src
+                && factory.uri_protocols().iter().any(|p| !LOCAL.contains(&p.as_str()))
+            {
+                registry.remove_feature(&feature);
+            }
+        }
     });
 }
 
@@ -178,25 +201,26 @@ impl CallMedia {
             mic: Mutex::new(None),
             avc_only: AtomicBool::new(false),
         });
-        let mut threads = Vec::new();
+        // Built first: a failed spawn below drops it, and `Drop` stops and joins
+        // the threads already running.
+        let mut media = CallMedia { shared, threads: Vec::new() };
         {
-            let s = shared.clone();
-            threads.push(std::thread::Builder::new().name("call-audio-tx".into()).spawn(move || audio_tx(s)).map_err(|e| e.to_string())?);
+            let s = media.shared.clone();
+            media.threads.push(std::thread::Builder::new().name("call-audio-tx".into()).spawn(move || audio_tx(s)).map_err(|e| e.to_string())?);
         }
         // Video on its own thread: a decoder build (hundreds of ms on VA-API
         // or D3D11) must not hold up the audio behind it.
         let (video_in, video_out) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
         {
-            let s = shared.clone();
-            threads.push(std::thread::Builder::new().name("call-video-rx".into()).spawn(move || receive_video(s, video_out)).map_err(|e| e.to_string())?);
+            let s = media.shared.clone();
+            media.threads.push(std::thread::Builder::new().name("call-video-rx".into()).spawn(move || receive_video(s, video_out)).map_err(|e| e.to_string())?);
         }
         {
-            let s = shared.clone();
-            threads.push(std::thread::Builder::new().name("call-rx".into()).spawn(move || receive(s, video_in)).map_err(|e| e.to_string())?);
+            let s = media.shared.clone();
+            media.threads.push(std::thread::Builder::new().name("call-rx".into()).spawn(move || receive(s, video_in)).map_err(|e| e.to_string())?);
         }
-        let media = CallMedia { shared, threads };
         if video {
-            media.set_camera(true);
+            restart_camera(&media.shared);
         }
         Ok(media)
     }
@@ -255,10 +279,13 @@ impl CallMedia {
     }
 
     /// Off releases the camera device (the LED goes out), on opens it again.
+    /// The pipeline work runs on its own thread; the camera lock orders
+    /// quick toggles, and the last one wins.
     pub fn set_camera(&self, on: bool) {
         log::info!("call: camera {}", if on { "on" } else { "off" });
         self.shared.camera_on.store(on, Ordering::Relaxed);
-        restart_camera(&self.shared);
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new().name("call-camera-restart".into()).spawn(move || restart_camera(&shared));
     }
 
     /// True while `slot`'s voice stands clear of its noise floor.
@@ -271,14 +298,20 @@ impl CallMedia {
             .is_some_and(|lane| lane.level.speaking_until_ms.load(Ordering::Relaxed) > crate::util::now_ms())
     }
 
-    /// A participant left: free its decoders.
+    /// A participant left: free its decoders. Pipeline teardown can wait on
+    /// streaming threads, so it runs on its own thread.
     pub fn drop_slot(&self, slot: u8) {
-        if let Some(lane) = self.shared.audio.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot) {
-            remove_audio_lane(&self.shared, lane);
-        }
-        if let Some(mut lane) = self.shared.video.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot) {
-            lane.teardown();
-        }
+        let shared = self.shared.clone();
+        let _ = std::thread::Builder::new().name("call-drop-slot".into()).spawn(move || {
+            let audio = shared.audio.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
+            if let Some(lane) = audio {
+                remove_audio_lane(&shared, lane);
+            }
+            let video = shared.video.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
+            if let Some(mut lane) = video {
+                lane.teardown();
+            }
+        });
     }
 }
 
@@ -861,7 +894,7 @@ fn build_decoder(shared: &Shared, slot: u8, hevc: bool, rotation: u8) -> Result<
     };
     let p = launch(&format!(
         "appsrc name=src is-live=true format=time do-timestamp=true \
-         caps=\"video/x-{codec},stream-format=byte-stream,alignment=au\" ! {parse} ! video/x-{codec},width=(int)[16,4096],height=(int)[16,4096] ! {decoder} ! \
+         caps=\"video/x-{codec},stream-format=byte-stream,alignment=au\" ! {parse} ! video/x-{codec},width=(int)[16,1920],height=(int)[16,1920] ! {decoder} ! \
          videoconvert ! video/x-raw,format=RGBA ! {flip}appsink name=out sync=false max-buffers=2 drop=true \
          caps=\"video/x-raw,format=RGBA\""
     ))?;

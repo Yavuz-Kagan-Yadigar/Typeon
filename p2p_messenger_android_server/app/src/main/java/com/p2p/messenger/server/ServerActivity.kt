@@ -70,7 +70,11 @@ class ServerActivity : AppCompatActivity() {
 
     /** Update block: status line, last check, spinner while a check runs. */
     private fun refreshUpdate() {
-        val status = SelfUpdate.status(this)
+        // Reads the update files: off the main thread.
+        bg<SelfUpdate.Status?>({ SelfUpdate.status(this) }, { null }) { status -> if (status != null) showUpdate(status) }
+    }
+
+    private fun showUpdate(status: SelfUpdate.Status) {
         findViewById<TextView>(R.id.update_status).text = status.text
         findViewById<TextView>(R.id.update_last_check).text = status.lastCheck
         findViewById<View>(R.id.update_progress).visibility = if (status.busy) View.VISIBLE else View.GONE
@@ -214,8 +218,6 @@ class ServerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        // The delayed restart of `restartServerService` must not fire into a
-        // destroyed activity.
         handler.removeCallbacksAndMessages(null)
         try { unregisterReceiver(screenOff) } catch (e: IllegalArgumentException) { }
         lockDialog?.dismiss()
@@ -243,8 +245,7 @@ class ServerActivity : AppCompatActivity() {
      * no-op while a core is already running.
      */
     private fun restartServerService() {
-        stopService(Intent(this, ServerService::class.java))
-        handler.postDelayed({ startServerService() }, 600)
+        if (!ServerService.restartCore(stopFirst = true)) startServerService()
     }
 
     private fun startServerService() {
@@ -604,7 +605,7 @@ class ServerActivity : AppCompatActivity() {
                 // blob files while they are copied and deleted.
                 val stopped = ServerService.core.submit(java.util.concurrent.Callable { ServerLib.stopServer() }).get()
                 if (stopped.startsWith("Error:")) throw java.io.IOException(stopped)
-                val needed = from.listFiles()?.sumOf { it.length() } ?: 0L
+                val needed = from.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 if (android.os.StatFs(to.parentFile!!.absolutePath).availableBytes < needed) {
                     throw java.io.IOException(getString(R.string.err_storage_no_space))
                 }

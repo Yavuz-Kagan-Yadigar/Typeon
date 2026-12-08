@@ -143,7 +143,10 @@ pub(crate) fn image_ok(path: &str) -> Option<(i32, i32)> {
 
 /// True only for plain container formats (MP4/MOV/M4A, WebM/MKV, Ogg, WAV,
 /// FLAC, MP3). Anything else, such as an HLS playlist, must not reach GStreamer.
+/// A tag (ID3) can still front a playlist, so network sources are also removed
+/// from GStreamer before anything is played.
 pub fn playable_media(path: &str) -> bool {
+    crate::call_media::local_sources_only();
     use std::io::Read;
     let mut head = [0u8; 12];
     let n = match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
@@ -553,13 +556,18 @@ pub fn save_copy(app: &Rc<App>, path: &str, suggested_name: &str) {
         let shown = target.display().to_string();
         let app = app.clone();
         crate::app::run_in_background(
-            move || {
-                let copied = std::fs::copy(&source, &target);
-                // A decrypted private photo: owner-only whenever the
-                // destination filesystem supports Unix permissions (best
-                // effort on a FAT/exFAT stick).
+            move || -> std::io::Result<u64> {
+                // A decrypted private file: owner-only before any byte is
+                // written, whenever the destination filesystem supports Unix
+                // permissions (best effort on a FAT/exFAT stick). set_mode
+                // covers an overwritten file, which keeps its old mode.
+                let mut input = std::fs::File::open(&source)?;
+                let mut output = crate::util::owner_only(
+                    std::fs::OpenOptions::new().write(true).create(true).truncate(true),
+                )
+                .open(&target)?;
                 let _ = crate::util::set_mode(&target, 0o600);
-                copied
+                std::io::copy(&mut input, &mut output)
             },
             move |result| match result {
                 Ok(_) => app.toast(&tf!("Saved to {}", shown)),

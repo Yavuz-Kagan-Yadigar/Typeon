@@ -147,7 +147,8 @@ pub(crate) fn erase_data_dir(data_dir: &std::path::Path) -> std::io::Result<()> 
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            // `file_type` does not follow symlinks: a link is unlinked, never walked.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 remove_files(&path);
             } else {
                 let _ = std::fs::remove_file(&path);

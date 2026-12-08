@@ -152,7 +152,7 @@ impl P2PCore {
         }
     }
 
-    /// (rows read, rows that did not open).
+    /// (rows tried with the key, rows that did not open).
     pub(crate) fn load_ratchet_states_from_db_inner(&mut self) -> (usize, usize) {
         let enc_key = match &self.skipped_key_encryption_key {
             Some(k) => *k,
@@ -187,10 +187,12 @@ impl P2PCore {
         if let Ok(rows) = rows {
             for row in rows.flatten() {
                 let (peer_fp, encrypted, nonce_bytes) = row;
-                read += 1;
+                // A corrupt nonce says nothing about the key: such a row is not counted either way.
                 if nonce_bytes.len() != 12 {
+                    error!("Ratchet state has a corrupt nonce ({}), skipping", crate::log_id(&peer_fp));
                     continue;
                 }
+                read += 1;
                 let nonce = Nonce::from_slice(&nonce_bytes);
                 let plaintext = match cipher.decrypt(nonce, encrypted.as_slice()) {
                     Ok(p) => zeroize::Zeroizing::new(p),

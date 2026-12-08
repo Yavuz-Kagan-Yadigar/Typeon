@@ -15,6 +15,14 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_syncReadState<'local>(mut e
     });
 }
 
+/// The chat's newest ordering time (see `conversation_newest_ms`): the chat counts as read up to at least this.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_conversationNewestMs<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>) -> jlong {
+    let peer: String = jstr(&mut env, &peer_device_fingerprint).unwrap_or_default();
+    let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
+    catch_panic(move || core_lock().conversation_newest_ms(&peer, &gid) as jlong).unwrap_or(0)
+}
+
 /// The chat's disappearing mode in seconds, 0 = off (see `disappear_mode`).
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_getDisappearMode<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>) -> jlong {

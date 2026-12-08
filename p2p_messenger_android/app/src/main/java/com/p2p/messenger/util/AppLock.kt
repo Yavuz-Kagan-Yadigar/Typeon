@@ -158,6 +158,8 @@ object AppLock {
 
     /** Password check for flows outside the lock screen (password change). It applies the same wait and failure counting as the
      *  prompt. Returns false while waiting. */
+    /** One attempt at a time: a screen recreated by a rotation cannot start guesses alongside one still being checked. */
+    @Synchronized
     fun verifyThrottled(context: Context, password: String): Boolean {
         if (retryWaitSeconds(context) > 0) return false
         val ok = verify(context, password)
@@ -238,8 +240,10 @@ object AppLock {
         purgePending = true
         purgeContext = context.applicationContext
         val wait = (leftAt + excursionLimitMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        mainHandler.removeCallbacks(purgeLater)
-        mainHandler.postDelayed(purgeLater, wait)
+        // An alarm, not a Handler delay: the uptime clock stops while the locked phone sleeps.
+        val alarms = context.getSystemService(android.app.AlarmManager::class.java)
+        alarms.cancel(purgeLater)
+        alarms.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + wait, "typeon:purge", purgeLater, mainHandler)
     }
 
     /** `lockNow` during a trusted excursion: the purge waits for the excursion to end. */
@@ -247,7 +251,7 @@ object AppLock {
     @Volatile private var purgeContext: Context? = null
     @Volatile private var excursionLimitMs = MAX_EXCURSION_MS
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private val purgeLater = Runnable {
+    private val purgeLater = android.app.AlarmManager.OnAlarmListener {
         val context = purgeContext
         if (purgePending && context != null) {
             purgePending = false
@@ -293,7 +297,7 @@ object AppLock {
         if (bgAt != 0L && SystemClock.elapsedRealtime() - bgAt > BACKGROUND_LOCK_MS) unlocked = false
         if ((wasUnlocked && !unlocked) || purgePending) {
             purgePending = false
-            mainHandler.removeCallbacks(purgeLater)
+            activity.getSystemService(android.app.AlarmManager::class.java).cancel(purgeLater)
             purgePlainCache(activity)
         }
         // After the timeouts above. Skipping them here let the call screen's own stop renew `backgroundedAt`, so the app opened

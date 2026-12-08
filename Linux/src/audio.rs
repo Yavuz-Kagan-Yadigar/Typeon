@@ -19,19 +19,25 @@ use std::process::{Child, Command, Stdio};
 /// A capture in progress.
 pub struct Recording {
     child: Child,
+    /// ffmpeg's stderr, drained on its own thread so a full pipe cannot stall the recording.
+    stderr: Option<std::thread::JoinHandle<String>>,
     path: PathBuf,
     started_at: u64,
 }
 
-/// Whether voice messages are possible at all on this machine.
+/// Whether voice messages are possible at all on this machine. Probed once:
+/// every chat view asks, on the GTK thread.
 pub fn is_available() -> bool {
-    Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    })
 }
 
 impl Recording {
@@ -47,19 +53,27 @@ impl Recording {
         let mut command = Command::new("ffmpeg");
         // If this process dies without dropping the recording, ffmpeg gets
         // SIGTERM instead of keeping the microphone open.
+        let parent = std::process::id() as i32;
         unsafe {
             use std::os::unix::process::CommandExt;
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 extern "C" {
                     fn prctl(option: i32, ...) -> i32;
+                    fn getppid() -> i32;
                 }
                 const PR_SET_PDEATHSIG: i32 = 1;
-                const SIGTERM: u64 = 15;
-                prctl(PR_SET_PDEATHSIG, SIGTERM);
+                const SIGTERM: i32 = 15;
+                if prctl(PR_SET_PDEATHSIG, SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // The parent died before the signal was armed: never start.
+                if getppid() != parent {
+                    return Err(std::io::Error::other("parent exited"));
+                }
                 Ok(())
             });
         }
-        let child = command
+        let mut child = command
             .args([
                 "-hide_banner",
                 "-loglevel", "error",
@@ -83,9 +97,17 @@ impl Recording {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| tf!("could not start ffmpeg: {}", error))?;
+        let stderr = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+                text
+            })
+        });
 
         Ok(Self {
             child,
+            stderr,
             path,
             started_at: crate::util::now_ms(),
         })
@@ -114,14 +136,14 @@ impl Recording {
         // above did not land.
         drop(self.child.stdin.take());
 
-        let output = self
+        let status = self
             .child
-            .wait_with_output()
+            .wait()
             .map_err(|error| tf!("ffmpeg did not finish: {}", error))?;
+        let stderr = self.stderr.take().and_then(|h| h.join().ok()).unwrap_or_default();
 
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            let detail = detail.trim();
+        if !status.success() {
+            let detail = stderr.trim();
             let _ = std::fs::remove_file(&self.path);
             return Err(if detail.is_empty() {
                 t("recording failed — is a microphone connected?").to_string()

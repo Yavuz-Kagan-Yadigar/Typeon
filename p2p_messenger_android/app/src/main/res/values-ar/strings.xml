@@ -427,6 +427,7 @@
     <string name="error_app_lock_wrong">كلمة المرور غير صحيحة.</string>
     <string name="error_app_lock_wait">محاولات خاطئة كثيرة. حاول مرة أخرى بعد %1$d ث.</string>
     <string name="msg_app_lock_changed">تم تغيير كلمة المرور.</string>
+    <string name="error_app_lock_change_failed">تعذّر تغيير كلمة المرور. حاول مرة أخرى.</string>
 
     <string name="title_pick_reaction">تفاعل</string>
     <string name="action_react">تفاعل</string>

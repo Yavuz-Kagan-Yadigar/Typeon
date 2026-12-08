@@ -61,6 +61,14 @@ impl ChatView {
             if !entry.reactions.is_empty() {
                 self.apply_reactions(&entry.id, &entry.reactions);
             }
+            // The card keeps its own state: a copy that is already complete
+            // must update it, or a click would start a download that never reports.
+            // Only upward: an older copy must not pull a finished card back.
+            if let (Some(attachment), Some(state)) = (&entry.attachment, &existing.attachment) {
+                if attachment.status == "complete" && *state.status.borrow() != "complete" {
+                    self.apply_attachment_state(&entry.id, "complete", None);
+                }
+            }
             return;
         }
 

@@ -331,12 +331,16 @@ struct ChatView {
     /// In-progress voice recording, if any. Held here rather than in the
     /// button's closure so leaving the chat can stop it (see the `Drop` impl).
     recording: RefCell<Option<crate::audio::Recording>>,
+    /// Bumped per recording, so an earlier recording's tick timer stops.
+    recording_gen: Cell<u32>,
     /// Bubble ids matching the current in-chat search, oldest first, plus which
     /// one is currently focused. Like the Android chat, this searches what is
     /// loaded rather than firing a network request — scrolling up loads more.
     search_matches: RefCell<Vec<String>>,
     search_index: Cell<usize>,
-    /// Group read receipts waiting for the 700 ms flush (device, message id).
+    /// The search bar's "N of M" label.
+    search_count: gtk::Label,
+    /// Group read receipts waiting for the 700 ms flush (sender identity, message id).
     seen_batch: RefCell<Vec<(String, String)>>,
     /// The bubble whose `seen_row` is showing: only my newest seen message.
     seen_shown: RefCell<Option<String>>,
@@ -353,11 +357,15 @@ impl Drop for ChatView {
         if let Some(recording) = self.recording.borrow_mut().take() {
             recording.cancel();
         }
-        // A picked send time holds only while this chat is open.
-        if self.schedule_armed.get() > 0 {
-            let (peer, group) = self.chat_keys();
-            let _ = core::arm_schedule(&peer, &group, 0);
-        }
+    }
+}
+
+/// A voice message player of a bubble that goes away (deleted, slid out, evicted, chat closed) stops with it.
+fn stop_voice(bubble: &Bubble) {
+    let voice = bubble.attachment.as_ref().and_then(|state| state.voice.as_ref());
+    if let Some(media) = voice.and_then(|voice| voice.media.borrow_mut().take()) {
+        media.set_playing(false);
+        media.clear();
     }
 }
 
@@ -371,15 +379,16 @@ impl ChatView {
         if let Some(recording) = self.recording.borrow_mut().take() {
             recording.cancel();
         }
+        // A picked send time holds only while this chat is open.
+        if self.schedule_armed.replace(0) > 0 {
+            let (peer, group) = self.chat_keys();
+            crate::app::run_in_background(move || core::arm_schedule(&peer, &group, 0), |_| {});
+        }
         // A page fetch still in flight must not refill the view.
         self.load_gen.set(self.load_gen.get() + 1);
         let bubbles: Vec<Rc<Bubble>> = self.bubbles.borrow_mut().drain().map(|(_, bubble)| bubble).collect();
         for bubble in bubbles {
-            let voice = bubble.attachment.as_ref().and_then(|state| state.voice.as_ref());
-            if let Some(media) = voice.and_then(|voice| voice.media.borrow_mut().take()) {
-                media.set_playing(false);
-                media.clear();
-            }
+            stop_voice(&bubble);
         }
         self.order.borrow_mut().clear();
         while let Some(child) = self.messages.first_child() {
@@ -389,6 +398,7 @@ impl ChatView {
         self.search_matches.borrow_mut().clear();
         self.seen_deferred.borrow_mut().clear();
         self.seen_shown.borrow_mut().take();
+        self.whiteboard.close();
     }
 
     fn is_group(&self) -> bool {
@@ -534,8 +544,10 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         typing_active: Cell::new(false),
         account_deleted: Cell::new(false),
         recording: RefCell::new(None),
+        recording_gen: Cell::new(0),
         search_matches: RefCell::new(Vec::new()),
         search_index: Cell::new(0),
+        search_count: gtk::Label::new(None),
         search_lower: RefCell::new(HashMap::new()),
         seen_batch: RefCell::new(Vec::new()),
         seen_shown: RefCell::new(None),
@@ -562,8 +574,12 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
             .build();
         cancel.add_css_class("flat");
         {
-            let view = view.clone();
-            cancel.connect_clicked(move |_| view.clear_reply());
+            let view = Rc::downgrade(&view);
+            cancel.connect_clicked(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.clear_reply();
+                }
+            });
         }
         box_.append(&icon);
         box_.append(&reply_label);
@@ -635,8 +651,17 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     view.mark_read_and_sync();
     *view.app().active_conversation.borrow_mut() = Some(conversation.key());
     {
-        let view = view.clone();
+        // Shown again (back to the same chat in the narrow layout) after `hidden` cleared it.
+        let view = Rc::downgrade(&view);
+        page.connect_shown(move |_| {
+            let Some(view) = view.upgrade() else { return };
+            *view.app().active_conversation.borrow_mut() = Some(view.conversation.key());
+        });
+    }
+    {
+        let view = Rc::downgrade(&view);
         page.connect_hidden(move |_| {
+            let Some(view) = view.upgrade() else { return };
             // Not when nobody is looking (see `flush_deferred_reads`).
             if view.is_watched() || view.seen_deferred.borrow().is_empty() {
                 view.mark_read_and_sync();
@@ -650,14 +675,19 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     }
 
     {
-        let view = view.clone();
-        fetch_history.connect_clicked(move |_| view.fetch_server_history());
+        let view = Rc::downgrade(&view);
+        fetch_history.connect_clicked(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.fetch_server_history();
+            }
+        });
     }
 
     // Infinite scroll upward.
     {
-        let view = view.clone();
+        let view = Rc::downgrade(&view);
         scroller.vadjustment().connect_value_changed(move |adjustment| {
+            let Some(view) = view.upgrade() else { return };
             view.follow_bottom
                 .set(adjustment.upper() - adjustment.page_size() - adjustment.value() < 80.0);
             view.update_shading();
@@ -675,9 +705,9 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     // Stick to the bottom: new rows grow `upper` only at the next layout,
     // so the snap happens here, when the size actually changes.
     {
-        let view = view.clone();
+        let view = Rc::downgrade(&view);
         scroller.vadjustment().connect_changed(move |adjustment| {
-            if view.follow_bottom.get() {
+            if view.upgrade().is_some_and(|view| view.follow_bottom.get()) {
                 // `changed` fires inside the scroller's size allocation; a
                 // value set there moved the scrollbar but not the content
                 // (the viewport kept the old offset until the next scroll).
@@ -692,20 +722,21 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
 
     // Live events.
     {
-        let view = view.clone();
-        main.app.subscribe(&page_content, move |event| view.handle_event(event));
-    }
-
-    // The page is gone. Many handlers on this view's widgets hold the view
-    // itself, so it may never be dropped: release the heavy part (bubbles,
-    // textures, players, a recording) here instead of in `Drop`.
-    {
         let view = Rc::downgrade(&view);
-        page_content.connect_destroy(move |_| {
+        main.app.subscribe(&page_content, move |event| {
             if let Some(view) = view.upgrade() {
-                view.teardown();
+                view.handle_event(event);
             }
         });
+    }
+
+    // This handler owns the view: every handler on the view's own widgets
+    // holds it weakly (a strong one would be a cycle and the view would never
+    // be freed). The page is gone: release bubbles, players, a recording and
+    // the whiteboard window.
+    {
+        let view = view.clone();
+        page_content.connect_destroy(move |_| view.teardown());
     }
 
     // Connection/typing subtitle.

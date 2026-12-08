@@ -146,9 +146,6 @@ const KEYFRAME_MIN_MS: u64 = 1_000;
 /// sends audio every 60-120 ms; a muted one only video and the 1 s state packet.
 const STALL_MS: u64 = 800;
 const STALL_MUTED_MS: u64 = 1_500;
-/// A direct link silent for longer is not stalled but unused (the device sends
-/// over the relay): stop doubling the upload.
-const STALL_MAX_MS: u64 = 30_000;
 
 /// How often the one-way delay base is re-measured, see `Remote::delay_min`.
 const BASE_WINDOW: Duration = Duration::from_secs(30);

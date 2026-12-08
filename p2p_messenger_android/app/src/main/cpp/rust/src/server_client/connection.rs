@@ -440,7 +440,7 @@ impl P2PCore {
                             r.token.clear();
                         }
                         let r = r.clone();
-                        self.persist_server(&r);
+                        let _ = self.persist_server(&r);
                     }
                 }
                 if enrolled {
@@ -461,7 +461,7 @@ impl P2PCore {
                     // The token is single use. Keeping it does no good, and leaking it does harm.
                     r.token.clear();
                     let r = r.clone();
-                    self.persist_server(&r);
+                    let _ = self.persist_server(&r);
                 }
                 // A new enrollment (a reset server numbers its mail from 1 again): old cursors would skip every new
                 // item for good.
@@ -939,7 +939,7 @@ impl P2PCore {
             if let Some(r) = self.servers.iter_mut().find(|s| s.server_id == server_id) {
                 r.token.clear();
                 let r = r.clone();
-                self.persist_server(&r);
+                let _ = self.persist_server(&r);
             }
         }
         // `Internal` is the server's own trouble (SQLite busy, disk). Dropping on it lost one queued archive record per sweep
@@ -1039,7 +1039,7 @@ impl P2PCore {
                     if let Some(r) = self.servers.iter_mut().find(|s| s.server_id == server_id) {
                         r.enrollment_id = None;
                         let r = r.clone();
-                        self.persist_server(&r);
+                        let _ = self.persist_server(&r);
                     }
                 }
                 self.requeue_failed_deposit(&inflight);
@@ -1057,7 +1057,7 @@ impl P2PCore {
                     if r.enrollment_id.is_some() {
                         r.enrollment_id = None;
                         let r = r.clone();
-                        self.persist_server(&r);
+                        let _ = self.persist_server(&r);
                     }
                 }
                 self.requeue_failed_deposit(&inflight);

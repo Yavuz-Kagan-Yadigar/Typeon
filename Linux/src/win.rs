@@ -34,7 +34,11 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     // SAFETY: all buffers are valid NUL-terminated UTF-16 for the call.
     let status = if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let command = wide(format!("\"{}\" {BACKGROUND_ARG}", exe.display()));
+        // Built from the OS path itself: `display()` would be lossy.
+        let mut command = std::ffi::OsString::from("\"");
+        command.push(&exe);
+        command.push(format!("\" {BACKGROUND_ARG}"));
+        let command = wide(command);
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -121,8 +125,14 @@ thread_local! {
 fn copy_wide(dst: &mut [u16], text: &str) {
     // Leave room for the terminating NUL (the struct starts zeroed).
     let room = dst.len() - 1;
+    let mut copied = 0;
     for (slot, unit) in dst.iter_mut().take(room).zip(text.encode_utf16()) {
         *slot = unit;
+        copied += 1;
+    }
+    // A cut between the two halves of a surrogate pair drops the lone half.
+    if copied > 0 && (0xD800..0xDC00).contains(&dst[copied - 1]) {
+        dst[copied - 1] = 0;
     }
 }
 

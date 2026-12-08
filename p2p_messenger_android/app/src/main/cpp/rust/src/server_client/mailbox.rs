@@ -561,9 +561,6 @@ impl P2PCore {
         if cursors.is_empty() {
             return;
         }
-        if let Some(rt) = self.server_rt.get_mut(server_id) {
-            rt.fetch_due_at = mono_ms() + SERVER_FETCH_SWEEP_INTERVAL_MS;
-        }
         let req = ServerRequest::Fetch {
             cursors,
             max_items: MAX_FETCH_BATCH_ITEMS,
@@ -575,6 +572,7 @@ impl P2PCore {
             // would be fetched until the next reconnect.
             if let Some(rt) = self.server_rt.get_mut(server_id) {
                 rt.fetch_inflight = true;
+                rt.fetch_due_at = mono_ms() + SERVER_FETCH_SWEEP_INTERVAL_MS;
             }
         }
     }

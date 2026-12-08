@@ -59,33 +59,38 @@ impl FontManager {
     ///
     /// This must be called **before** applying the theme stylesheet.
     pub fn register_active(&mut self) -> Option<String> {
-        if let Some(id) = &self.active_id {
-            if let Some(font) = self.custom_fonts.get(id) {
-                let name = &font.family_name;
-                log::debug!(
-                    "register_active: font family={name} path={}",
-                    font.path.display()
-                );
-                #[cfg(windows)]
-                if !crate::win::register_font(&font.path) {
-                    log::warn!("could not register font {}", font.path.display());
+        let font = self.active_id.as_ref().and_then(|id| self.custom_fonts.get(id));
+        // Make it visible to Pango: copy into the user font directory, and
+        // take out the ones no longer active (that directory serves every app).
+        #[cfg(not(windows))]
+        {
+            let fonts_dir = gtk::glib::user_data_dir().join("fonts");
+            let target = font.map(|font| {
+                let ext = font.path.extension().and_then(|e| e.to_str()).unwrap_or("ttf");
+                fonts_dir.join(format!("typeon-{}.{ext}", font.id))
+            });
+            for entry in std::fs::read_dir(&fonts_dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("typeon-"));
+                if ours && Some(&path) != target.as_ref() {
+                    let _ = std::fs::remove_file(&path);
                 }
-                // Make it visible to Pango: copy into the user font directory.
-                #[cfg(not(windows))]
-                {
-                    let fonts_dir = gtk::glib::user_data_dir().join("fonts");
-                    let ext = font.path.extension().and_then(|e| e.to_str()).unwrap_or("ttf");
-                    let target = fonts_dir.join(format!("typeon-{}.{ext}", font.id));
-                    if !target.exists() && std::fs::create_dir_all(&fonts_dir).is_ok() {
-                        if let Err(e) = std::fs::copy(&font.path, &target) {
-                            log::warn!("could not install font: {e}");
-                        }
+            }
+            if let (Some(font), Some(target)) = (font, &target) {
+                if !target.exists() && std::fs::create_dir_all(&fonts_dir).is_ok() {
+                    if let Err(e) = std::fs::copy(&font.path, target) {
+                        log::warn!("could not install font: {e}");
                     }
                 }
-                return Some(name.clone());
             }
         }
-        None
+        let font = font?;
+        log::debug!("register_active: font family={} path={}", font.family_name, font.path.display());
+        #[cfg(windows)]
+        if !crate::win::register_font(&font.path) {
+            log::warn!("could not register font {}", font.path.display());
+        }
+        Some(font.family_name.clone())
     }
 
     /// Set which custom font is currently active (by id).

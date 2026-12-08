@@ -80,7 +80,7 @@ impl P2PCore {
         let dir = self.attachments_dir()?.join("plain_cache");
         let _ = std::fs::create_dir_all(&dir);
         let tmp = dir.join(format!(".sticker-{}.jxl", uuid::Uuid::new_v4()));
-        attachments::decrypt_file_from_disk_with(&enc_path, &tmp, &file_key, id, attachments::FILE_CHUNK_SIZE_V2)
+        attachments::decrypt_file_from_disk_with(&enc_path, &tmp, &file_key, id, attachments::LOCAL_CHUNK_SIZE)
             .inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
         Ok(tmp)
     }
@@ -104,17 +104,22 @@ impl P2PCore {
         }
         let (encrypted_key, key_nonce) = self.wrap_file_key(&file_key)?;
         let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
-        let (_, id) = attachments::encrypt_file_to_disk_with(src, &tmp, &file_key, attachments::FILE_CHUNK_SIZE_V2)
+        let (_, id) = attachments::encrypt_file_to_disk_with(src, &tmp, &file_key, attachments::LOCAL_CHUNK_SIZE)
             .inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })?;
         let conn = self.db.as_ref().ok_or("DB not open")?;
         let origin = origin.filter(|o| valid_sticker_origin(o)).map_or_else(|| format!("jxl:{id}"), str::to_string);
-        // Same bytes, or the same origin (a WhatsApp sticker encoded twice): kept once.
-        if let Ok(have) = conn.query_row("SELECT id FROM stickers WHERE id = ?1 OR origin_id = ?2", params![id, origin], |r| r.get::<_, String>(0)) {
-            if self.sticker_enc_path(&have).is_ok_and(|p| p.exists()) {
-                let _ = std::fs::remove_file(&tmp);
-                return Ok(have);
-            }
-            // The row's file is gone (interrupted restore, manual cleanup): this copy replaces the row.
+        // Same bytes, or the same origin (a WhatsApp sticker encoded twice): kept once. Two rows can match (one by id,
+        // one by origin): any with its file wins; rows whose file is gone (interrupted restore, manual cleanup) are
+        // replaced by this copy, so the rename below never overwrites a live row's file.
+        let matches: Vec<String> = conn
+            .prepare("SELECT id FROM stickers WHERE id = ?1 OR origin_id = ?2")
+            .and_then(|mut st| st.query_map(params![id, origin], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<String>>>())
+            .unwrap_or_default();
+        if let Some(have) = matches.iter().find(|h| self.sticker_enc_path(h).is_ok_and(|p| p.exists())) {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(have.clone());
+        }
+        for have in &matches {
             let _ = conn.execute("DELETE FROM stickers WHERE id = ?1", params![have]);
         }
         let enc = dir.join(format!("{id}.enc"));
@@ -455,8 +460,8 @@ impl P2PCore {
         }
     }
 
-    /// `.enc` files in `attachments/` with no `files` row: left by a process killed while encrypting an outgoing file (the row is written
-    /// only when the encryption is done). Only files untouched for an hour, so no encryption still running is hit. Called at start.
+    /// `.enc` files in `attachments/` with no `files` row (a process killed while encrypting an outgoing file; the row is written
+    /// only when the encryption is done), and in `stickers/` with no `stickers` row. Only files untouched for an hour, so no encryption still running is hit. Called at start.
     pub(crate) fn sweep_orphan_enc_files(&self) {
         let (Some(conn), Ok(dir)) = (&self.db, self.attachments_dir()) else { return };
         // Temporary files of a sticker store or a conversion cache write a killed process left; nothing runs yet at start.
@@ -469,20 +474,23 @@ impl P2PCore {
                 }
             }
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(id) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".enc")) else { continue };
-            let old = entry.metadata().ok().and_then(|m| m.modified().ok())
-                .and_then(|t| t.elapsed().ok())
-                .map_or(false, |age| age.as_secs() > 3600);
-            if !old || !is_safe_file_id(id) {
-                continue;
-            }
-            let known = conn.query_row("SELECT 1 FROM files WHERE file_id = ?1", params![id], |_| Ok(())).is_ok();
-            if !known {
-                info!("Orphan attachment file removed: {}", id);
-                let _ = std::fs::remove_file(&path);
+        // Attachments without a `files` row, and stickers without a `stickers` row (a delete whose file removal failed).
+        for (dir, table) in [(Some(dir), "SELECT 1 FROM files WHERE file_id = ?1"), (self.stickers_dir().ok(), "SELECT 1 FROM stickers WHERE id = ?1")] {
+            let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(id) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".enc")) else { continue };
+                let old = entry.metadata().ok().and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .map_or(false, |age| age.as_secs() > 3600);
+                if !old || !is_safe_file_id(id) {
+                    continue;
+                }
+                let known = conn.query_row(table, params![id], |_| Ok(())).is_ok();
+                if !known {
+                    info!("Orphan encrypted file removed: {}", id);
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
     }

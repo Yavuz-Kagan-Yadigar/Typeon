@@ -73,7 +73,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import com.p2p.messenger.ui.ChatActivity.Companion.MAX_ATTACHMENT_SIZE
 import com.p2p.messenger.ui.ChatActivity.Companion.PREVIEW_JPEG_QUALITY
 import com.p2p.messenger.ui.ChatActivity.Companion.PREVIEW_MAX_DIMENSION
@@ -143,7 +142,8 @@ internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapte
     val isDeleted = obj.optBoolean("is_deleted", false)
     val isEdited = obj.optBoolean("is_edited", false)
     return SimpleChatAdapter.Item(
-        messageId = messageId ?: UUID.randomUUID().toString(),
+        // A row without an id gets one from its content: the same on every load, so the id-based dedupe holds.
+        messageId = messageId ?: "row:$direction:${obj.optLong("timestamp")}:${text.hashCode()}",
         text = text,
         isMine = direction == "sent",
         timestamp = timestamp,
@@ -218,10 +218,10 @@ internal fun ChatActivity.loadOlderHistory() {
             if (page.isNotEmpty()) prependOlderMessages(page)
             // an empty page from the local archive is the end of it.
             else if (localOlder != null) noMoreOlderHistory = true
+            // A switched chat has reset both (`bindToIntent`) and may have a load of its own running.
+            isLoadingOlderHistory = false
+            progressOlderHistory.visibility = View.GONE
         }
-        // Local archive only: scrolling sends nothing to the network.
-        isLoadingOlderHistory = false
-        progressOlderHistory.visibility = View.GONE
     }
 }
 
@@ -324,7 +324,14 @@ internal fun ChatActivity.prependOlderMessages(items: List<SimpleChatAdapter.Ite
 internal fun ChatActivity.syncReadStateAsync() {
     val peer = peerDeviceFingerprint
     val now = System.currentTimeMillis()
-    Thread { try { P2PLib.syncReadState(peer, "", now) } catch (e: Exception) { } }.start()
+    val ctx = applicationContext
+    Thread {
+        try {
+            P2PLib.syncReadState(peer, "", now)
+            // Up to the newest row too: with this clock behind the stored rows, "now" left them unread.
+            com.p2p.messenger.util.ReadStatePrefs.markReadAt(ctx, peer, P2PLib.conversationNewestMs(peer, ""))
+        } catch (e: Exception) { }
+    }.start()
 }
 
 /** Sends the 'read up to here' boundary to the other side. Debounced: many calls are collected into one packet (the Rust side cancels a pending

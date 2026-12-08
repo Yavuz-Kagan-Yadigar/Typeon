@@ -135,7 +135,7 @@ pub(super) fn build_search_bar(view: &Rc<ChatView>) -> (gtk::Revealer, gtk::Sear
         .hexpand(true)
         .build();
 
-    let count = gtk::Label::new(None);
+    let count = view.search_count.clone();
     count.add_css_class("dim-label");
     count.add_css_class("caption");
 
@@ -172,29 +172,41 @@ pub(super) fn build_search_bar(view: &Rc<ChatView>) -> (gtk::Revealer, gtk::Sear
     let bar = gtk::Revealer::builder().reveal_child(false).child(&row).build();
 
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let count = count.clone();
         entry.connect_search_changed(move |entry| {
-            view.run_search(&entry.text(), &count);
+            if let Some(view) = view.upgrade() {
+                view.run_search(&entry.text(), &count);
+            }
         });
     }
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let count = count.clone();
-        next.connect_clicked(move |_| view.step_search(1, &count));
+        next.connect_clicked(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.step_search(1, &count);
+            }
+        });
     }
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let count = count.clone();
-        previous.connect_clicked(move |_| view.step_search(-1, &count));
+        previous.connect_clicked(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.step_search(-1, &count);
+            }
+        });
     }
     {
-        let view = view.clone();
+        let view = Rc::downgrade(view);
         let bar = bar.clone();
         let entry = entry.clone();
         close.connect_clicked(move |_| {
             entry.set_text("");
-            view.clear_search_highlight();
+            if let Some(view) = view.upgrade() {
+                view.clear_search_highlight();
+            }
             bar.set_reveal_child(false);
         });
     }

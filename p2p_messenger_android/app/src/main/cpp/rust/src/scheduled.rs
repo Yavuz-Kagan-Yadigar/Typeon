@@ -24,8 +24,12 @@ use zeroize::Zeroize;
 /// sender's deposit rows (a deposit that did not go through is tried again until then).
 const SCHEDULED_KEEP_MS: u64 = 7 * 24 * 3600 * 1000;
 
-/// Keys one sender device may have waiting here. Bounds what a contact can make this device store.
-const MAX_SCHEDULED_KEYS_PER_PEER: i64 = 64;
+/// Keys not yet due one sender device may have waiting here (its own cap is 32 per mailbox).
+pub(crate) const MAX_SCHEDULED_KEYS_PER_PEER: i64 = 64;
+
+/// All keys one sender device may have here, past-due ones (kept `SCHEDULED_KEEP_MS`) included. Bounds what a contact
+/// can make this device store.
+const MAX_SCHEDULED_KEYS_KEPT_PER_PEER: i64 = 1024;
 
 /// Earliest due time accepted: a scheduled message due sooner is just a message.
 pub(crate) const MIN_SCHEDULE_AHEAD_MS: u64 = 60_000;
@@ -227,31 +231,53 @@ impl P2PCore {
         }
         siblings.retain(|(fp, _, _)| self.scheduled_reachable(fp));
         targets.extend(siblings);
-        // The archive clamps a send time to now; the bubble sits at its due time.
+        // The archive clamps a send time to now; the bubble sits at its due time. A disappearing one counts from
+        // that time too, so it stays (and can be changed) until it goes out.
         if let Some(conn) = &self.db {
             let _ = conn.execute(
-                "UPDATE messages SET status = 'scheduled', sent_at_ms = ?1 WHERE message_id = ?2 AND direction = 'sent' AND COALESCE(group_id, '') = ?3",
+                "UPDATE messages SET status = 'scheduled', sent_at_ms = ?1, expire_at_ms = ?1 + expire_secs * 1000
+                 WHERE message_id = ?2 AND direction = 'sent' AND COALESCE(group_id, '') = ?3",
                 params![deliver_at_ms as i64, bubble_id, group_id.unwrap_or("")],
+            );
+            let _ = conn.execute(
+                "UPDATE files SET expire_at_ms = ?1 + expire_secs * 1000 WHERE file_id = ?2 AND direction = 'sent' AND expire_secs > 0",
+                params![deliver_at_ms as i64, bubble_id],
             );
         }
         let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
-        for (fp, copy_id, content) in targets {
-            let mut key = [0u8; 32];
-            OsRng.fill_bytes(&mut key);
+        // Every copy is sealed and written before any key goes out: a failure leaves no copy behind.
+        let seal = |conn: Option<&rusqlite::Connection>, fp: &str, copy_id: String, content: &MessageContent| -> Result<(String, MessageContent), String> {
+            let mut key = zeroize::Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(&mut key[..]);
             let capsule_id = uuid::Uuid::new_v4().to_string();
-            let body = server_seal::seal_capsule(&key, &capsule_id, &ciborium_bytes(&content)?)?;
+            let body = server_seal::seal_capsule(&key[..], &capsule_id, &ciborium_bytes(content)?)?;
             // `message_id` only names the deposit here (server dedup and cancel); the receiver takes the id from the key.
             let envelope = NetworkEnvelope::Capsule(packet::Capsule { capsule_id: capsule_id.clone(), message_id: capsule_id.clone(), body });
-            let (enc, nonce) = seal_with(&enc_key, &key).ok_or("Key encryption failed")?;
-            if let Some(conn) = &self.db {
+            let (enc, nonce) = seal_with(&enc_key, &*key).ok_or("Key encryption failed")?;
+            if let Some(conn) = conn {
                 conn.execute(
                     "INSERT INTO scheduled_out (capsule_id, bubble_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at, deposited)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
                     params![capsule_id, bubble_id, group_id, chat_fp, fp, copy_id, ciborium_bytes(&envelope)?, enc, nonce.to_vec(), deliver_at_ms as i64],
                 ).map_err(|e| e.to_string())?;
             }
-            let notice = MessageContent::ScheduledKey { capsule_id, key: key.to_vec(), message_id: copy_id, deliver_at_ms };
-            key.zeroize();
+            Ok((capsule_id.clone(), MessageContent::ScheduledKey { capsule_id, key: key.to_vec(), message_id: copy_id, deliver_at_ms }))
+        };
+        let mut notices: Vec<(String, String, MessageContent)> = Vec::new();
+        for (fp, copy_id, content) in targets {
+            match seal(self.db.as_ref(), &fp, copy_id, &content) {
+                Ok((capsule_id, notice)) => notices.push((capsule_id, fp, notice)),
+                Err(e) => {
+                    if let Some(conn) = &self.db {
+                        for (capsule_id, _, _) in &notices {
+                            let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id]);
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        for (_, fp, notice) in notices {
             if let Err(e) = self.send_message_content(fp.clone(), &notice, None) {
                 warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&fp), e);
             }
@@ -279,9 +305,33 @@ impl P2PCore {
             return;
         }
         let now = current_time_ms();
+        let cutoff = now.saturating_sub(SCHEDULED_KEEP_MS) as i64;
+        // A message none of whose copies reached a server is never sent: its bubble fails before its rows go.
+        let lost: Vec<(String, Option<String>, String)> = self.db.as_ref().and_then(|conn| {
+            let mut st = conn.prepare(
+                "SELECT bubble_id, group_id, chat_fp FROM scheduled_out WHERE deliver_at < ?1
+                 GROUP BY bubble_id HAVING MAX(deposited) = 0",
+            ).ok()?;
+            let rows = st.query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+            Some(rows.flatten().collect())
+        }).unwrap_or_default();
+        for (bubble_id, group_id, chat_fp) in lost {
+            let changed = self.db.as_ref().map_or(0, |c| {
+                c.execute("UPDATE messages SET status = 'error' WHERE message_id = ?1 AND direction = 'sent' AND status = 'scheduled'", params![bubble_id]).unwrap_or(0)
+                    + c.execute("UPDATE files SET send_status = 'error' WHERE file_id = ?1 AND direction = 'sent' AND send_status = 'scheduled'", params![bubble_id]).unwrap_or(0)
+            });
+            if changed > 0 {
+                let mut ev = serde_json::json!({"type": "status", "peer": self.canonical_peer_key(&chat_fp), "message_id": bubble_id, "status": "error"});
+                if let Some(gid) = group_id {
+                    ev["group_id"] = serde_json::Value::String(gid);
+                }
+                self.attachment_events.push(ev.to_string());
+            }
+        }
         let rows: Vec<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = match &self.db {
             Some(conn) => {
-                let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![now.saturating_sub(SCHEDULED_KEEP_MS) as i64]);
+                let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![cutoff]);
+                let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
                 let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0") else { return };
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
@@ -450,6 +500,15 @@ impl P2PCore {
             mark(self, 0);
             return Err(e);
         }
+        // A target `finish_schedule` dropped (its server unreachable now) got no new copy: it keeps the old one rather
+        // than nothing.
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "UPDATE scheduled_out SET superseded = 0 WHERE bubble_id = ?1 AND superseded = 1 AND NOT EXISTS
+                 (SELECT 1 FROM scheduled_out n WHERE n.bubble_id = scheduled_out.bubble_id AND n.target_fp = scheduled_out.target_fp AND n.superseded = 0)",
+                params![bubble_id],
+            );
+        }
         self.withdraw_superseded(bubble_id);
         if let Some((blob, nonce)) = self.history_key.and_then(|k| seal_with(&k, new_text.as_bytes())) {
             if let Some(conn) = &self.db {
@@ -463,30 +522,39 @@ impl P2PCore {
     }
 
     /// A `ScheduledKey` from `peer_fp` (authenticated by the ratchet): kept until the capsule comes.
-    pub(crate) fn store_capsule_key(&mut self, peer_fp: &str, capsule_id: &str, key: &[u8], message_id: &str, deliver_at_ms: u64) {
-        let Some(enc_key) = self.skipped_key_encryption_key else { return };
+    /// false: not kept for now (storage not ready, or too many waiting from this sender), so the notice is not acked
+    /// and its sender sends it again.
+    pub(crate) fn store_capsule_key(&mut self, peer_fp: &str, capsule_id: &str, key: &[u8], message_id: &str, deliver_at_ms: u64) -> bool {
+        let Some(enc_key) = self.skipped_key_encryption_key else { return false };
         let now = current_time_ms();
         if key.len() != 32 || capsule_id.len() > 64 || message_id.is_empty() || message_id.len() > 128
             || deliver_at_ms > now + server_proto::MAX_SCHEDULE_AHEAD_MS + 24 * 3600 * 1000
         {
             warn!("Scheduled message key refused ({})", crate::log_id(peer_fp));
-            return;
+            return true;
         }
-        let Some(conn) = &self.db else { return };
+        let Some(conn) = &self.db else { return false };
         let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![now.saturating_sub(SCHEDULED_KEEP_MS) as i64]);
-        let held: i64 = conn
-            .query_row("SELECT COUNT(*) FROM scheduled_keys WHERE peer_fp = ?1 AND length(enc_key) > 0", params![peer_fp], |r| r.get(0))
-            .unwrap_or(i64::MAX);
-        if held >= MAX_SCHEDULED_KEYS_PER_PEER {
-            warn!("Too many scheduled messages waiting from {}, key dropped", crate::log_id(peer_fp));
-            return;
+        // A repeat of a notice already kept (or cancelled) is not counted against the caps.
+        let (pending, held): (i64, i64) = conn
+            .query_row(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM scheduled_keys WHERE capsule_id = ?2) THEN 0
+                   ELSE (SELECT COUNT(*) FROM scheduled_keys WHERE peer_fp = ?1 AND length(enc_key) > 0 AND deliver_at > ?3) END,
+                 CASE WHEN EXISTS (SELECT 1 FROM scheduled_keys WHERE capsule_id = ?2) THEN 0
+                   ELSE (SELECT COUNT(*) FROM scheduled_keys WHERE peer_fp = ?1 AND length(enc_key) > 0) END",
+                params![peer_fp, capsule_id, now as i64], |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((i64::MAX, i64::MAX));
+        if pending >= MAX_SCHEDULED_KEYS_PER_PEER || held >= MAX_SCHEDULED_KEYS_KEPT_PER_PEER {
+            warn!("Too many scheduled messages waiting from {}, key not kept yet", crate::log_id(peer_fp));
+            return false;
         }
-        let Some((enc, nonce)) = seal_with(&enc_key, key) else { return };
+        let Some((enc, nonce)) = seal_with(&enc_key, key) else { return false };
         // OR IGNORE: a repeat of the notice must not move the key to another sender or id, nor bring back a cancelled one.
-        let _ = conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO scheduled_keys (capsule_id, peer_fp, message_id, enc_key, nonce, deliver_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![capsule_id, peer_fp, message_id, enc, nonce.to_vec(), deliver_at_ms as i64],
-        );
+        ).is_ok()
     }
 
     /// A `ScheduledCancel`: the key is replaced by an empty tombstone (kept `SCHEDULED_KEEP_MS`), so a copy the server

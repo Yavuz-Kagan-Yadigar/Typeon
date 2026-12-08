@@ -467,6 +467,7 @@
     <string name="error_app_lock_wrong">Невірний пароль.</string>
     <string name="error_app_lock_wait">Забагато невдалих спроб. Спробуйте знову через %1$d с.</string>
     <string name="msg_app_lock_changed">Пароль змінено.</string>
+    <string name="error_app_lock_change_failed">Не вдалося змінити пароль. Спробуйте ще раз.</string>
 
     <!-- Емодзі-реакції на повідомлення. -->
     <string name="title_pick_reaction">Реакція</string>

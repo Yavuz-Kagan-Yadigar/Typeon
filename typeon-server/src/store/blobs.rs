@@ -107,8 +107,13 @@ impl Store {
             .flatten()
     }
 
-    pub fn blob_touch(&self, blob_id: &str, now: i64) {
-        let _ = self.conn.execute("UPDATE blobs SET last_served_at = ?2 WHERE blob_id = ?1", params![blob_id, now]);
+    /// Stamps `last_served_at` with `now` unless it is younger than `min_gap_ms`: a per-chunk call writes at most once
+    /// per gap.
+    pub fn blob_touch(&self, blob_id: &str, now: i64, min_gap_ms: i64) {
+        let _ = self.conn.execute(
+            "UPDATE blobs SET last_served_at = ?2 WHERE blob_id = ?1 AND last_served_at <= ?2 - ?3",
+            params![blob_id, now, min_gap_ms],
+        );
     }
 
     /// `true` if `owner` owned the blob. The caller then removes the file.

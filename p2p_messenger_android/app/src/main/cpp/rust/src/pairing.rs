@@ -414,14 +414,9 @@ impl P2PCore {
         Ok(nonce.to_vec())
     }
 
-    /// The sender read a code this device shows: `pairing_proof` is made from
-    /// a nonce this device issued, that is still valid and that no other
-    /// identity used.
-    pub(crate) fn pairing_proof_valid(&self, exchange: &IdentityExchange) -> bool {
-        self.pairing_proof_issued_at(exchange).is_some()
-    }
-
-    /// As `pairing_proof_valid`, with the time the proving code was issued
+    /// Some when the sender read a code this device shows: `pairing_proof` is
+    /// made from a nonce this device issued, that is still valid and that no
+    /// other identity used. The value is the time the proving code was issued
     /// (ms): a contact deleted here comes back only through a code issued
     /// after the deletion. A link code counts as issued at 0.
     pub(crate) fn pairing_proof_issued_at(&self, exchange: &IdentityExchange) -> Option<u64> {
@@ -439,7 +434,7 @@ impl P2PCore {
             .max()
     }
 
-    /// As `pairing_proof_valid`, for the link code this device shows now.
+    /// As `pairing_proof_issued_at`, for the link code this device shows now.
     pub(crate) fn link_proof_valid(&self, exchange: &IdentityExchange) -> bool {
         self.link_request_nonce.len() == 16
             && self.link_request_open_until > current_time_ms()
@@ -980,7 +975,10 @@ impl P2PCore {
                 let known = &self.known_remote_devices;
                 self.pairing_reply_peer.retain(|fp, _| known.contains_key(fp));
             }
-            if self.pairing_reply_peer.len() < 256 {
+            // A replayed IX over another peer must not take over a mapping whose connection is still up.
+            let held = self.pairing_reply_peer.get(&exchange.device_fingerprint)
+                .map_or(false, |p| *p != pid && self.swarm.as_ref().map_or(false, |s| s.is_connected(p)));
+            if self.pairing_reply_peer.len() < 256 && !held {
                 self.pairing_reply_peer.insert(exchange.device_fingerprint.clone(), pid);
             }
         }
@@ -1300,6 +1298,8 @@ impl P2PCore {
             &exchange.device_fingerprint[..8.min(exchange.device_fingerprint.len())], knew_device_before, as_sibling, reply_due,
             peer_readded_us, self.pairing_mailbox_subs.contains_key(&exchange.device_fingerprint));
         if (first_contact || peer_readded_us || link_proved) && reply_due {
+            // An entry older than both gates (this one and `answer_revoked_sibling`'s 10 min) no longer gates anything.
+            self.last_identity_exchange_reply.retain(|_, t| now.saturating_sub(*t) < 10 * 60_000);
             self.last_identity_exchange_reply.insert(exchange.device_fingerprint.clone(), now);
             // We started this pairing ourselves (QR/manual subscribed the peer's
             // mailbox): our fresh IX is already on its way, so the reply may be

@@ -169,6 +169,7 @@ impl P2PCore {
         if self.downloads_busy() > 0 { r.push(format!("downloads={}", self.downloads_busy())); }
         if self.blob_upload_can_run() { r.push(format!("blob_uploads={}", self.server_blob_uploads.len())); }
         if !self.deferred_incoming.is_empty() && self.storage_keys_ready() { r.push(format!("deferred_incoming={}", self.deferred_incoming.len())); }
+        if self.anon_busy() { r.push("anon_deposit".into()); }
         if self.call.is_some() { r.push("call".into()); }
         r.join(",")
     }

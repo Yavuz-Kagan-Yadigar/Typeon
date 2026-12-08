@@ -339,6 +339,12 @@ pub(crate) struct DownloadState {
     pub(crate) retry_at: u64,
 }
 
+impl Drop for DownloadState {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.file_key);
+    }
+}
+
 /// Envelope delivery events collected INSIDE the `RUNTIME.block_on` block of `poll_events` (under the swarm borrow), and processed AFTER the block ends,
 /// when `self` can be accessed freely. Same "collect first, then process" pattern as `incoming` (see poll_events).
 /// See `ENVELOPE_PROTOCOL`: collected under the swarm borrow, handled afterwards.

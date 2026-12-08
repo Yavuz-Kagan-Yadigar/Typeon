@@ -320,10 +320,11 @@ impl P2PCore {
         }
         let mut held: Vec<(libp2p::swarm::ConnectionId, u64)> = Vec::new();
         let mut done: Vec<libp2p::swarm::ConnectionId> = Vec::new();
+        // A vouched group member's hint peer: the first packet that binds it goes over this connection (`vouched_hint_peer`).
+        let hints: std::collections::HashSet<PeerId> = self.known_remote_devices.keys().filter_map(|fp| self.vouched_hint_peer(fp)).collect();
         for (cid, (peer, at)) in &self.unknown_inbound {
             let open = self.peer_conns.get(peer).map_or(false, |v| v.contains(cid));
-            // A vouched group member's hint peer: the first packet that binds it goes over this connection (`vouched_hint_peer`).
-            let hinted = self.known_remote_devices.keys().any(|fp| self.vouched_hint_peer(fp) == Some(*peer));
+            let hinted = hints.contains(peer);
             if !open || self.node_mode_enabled || self.is_known_peer(peer) || hinted {
                 done.push(*cid);
             } else {

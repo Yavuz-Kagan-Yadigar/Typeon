@@ -108,6 +108,9 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 
 /// Copies DPAPI's LocalAlloc'd output out, wipes and frees it.
 fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    if out.pbData.is_null() {
+        return Vec::new();
+    }
     // SAFETY: on success DPAPI hands back `cbData` valid bytes at `pbData`,
     // owned by us and released with LocalFree.
     unsafe {

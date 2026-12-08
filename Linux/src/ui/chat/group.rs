@@ -46,12 +46,17 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
             let view = view.clone();
             let group_id = group_id.clone();
             let identity = identity.clone();
+            let (list_weak, row_weak) = (list.downgrade(), row.downgrade());
             remove.connect_clicked(move |_| {
                 let (group_id, identity, view) = (group_id.clone(), identity.clone(), view.clone());
+                let (list, row) = (list_weak.clone(), row_weak.clone());
                 crate::app::run_in_background(
                     move || core::remove_from_group(&group_id, &identity),
                     move |removed| {
                         if removed {
+                            if let (Some(list), Some(row)) = (list.upgrade(), row.upgrade()) {
+                                list.remove(&row);
+                            }
                             view.app().toast(t("Member removed."));
                             view.app().refresh_caches();
                         } else {

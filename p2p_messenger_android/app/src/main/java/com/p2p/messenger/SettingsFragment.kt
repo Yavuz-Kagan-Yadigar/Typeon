@@ -465,6 +465,8 @@ class SettingsFragment : Fragment() {
         updateLastCheckView = null
         updateProgressView = null
         checkUpdatesButton = null
+        serversContainer = null
+        displayNameValue = null
     }
 
     // -----------------------------------------------------------------

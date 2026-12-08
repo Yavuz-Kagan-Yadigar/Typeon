@@ -255,20 +255,20 @@ object NotificationHelper {
         }
     }
 
-    /** When a message is edited, the notification for that contact is updated with the new text, if one is still on
-     *  screen. If none is (the user already saw it and dismissed it), no new notification is created. An edit is not a
-     *  "new message" event worth notifying about. See the "edit" branch of P2PService.maybeNotify. */
-    fun updateMessageNotificationIfShowing(context: Context, peerDeviceFingerprint: String, newText: String) {
+    /** When a message is edited, the notification for that contact is updated with the new text, if it still shows
+     *  that message. Otherwise (dismissed, or a newer message shows) nothing changes. An edit is not a "new message"
+     *  event worth notifying about. See the "edit" branch of P2PService.maybeNotify. */
+    fun updateMessageNotificationIfShowing(context: Context, peerDeviceFingerprint: String, messageId: String, newText: String) {
         val id = peerDeviceFingerprint.hashCode()
-        if (!isNotificationActive(context, id)) return
+        if (messageId.isEmpty() || shownMessageId[id] != messageId || !isNotificationActive(context, id)) return
         showMessageNotification(context, peerDeviceFingerprint, newText, alert = false)
     }
 
     /** See `updateMessageNotificationIfShowing`. This is the group version. */
-    fun updateGroupMessageNotificationIfShowing(context: Context, groupId: String, newText: String) {
+    fun updateGroupMessageNotificationIfShowing(context: Context, groupId: String, messageId: String, newText: String) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val id = ("group:$groupId").hashCode()
-        if (!isNotificationActive(context, id)) return
+        if (messageId.isEmpty() || shownMessageId[id] != messageId || !isNotificationActive(context, id)) return
         // The sender's name is not carried by the live edit event (see the Rust `group_edit` event). The existing notification
         // already contains the sender name, so a generic label is enough here.
         val groupName = resolveGroupName(groupId) ?: groupId.take(8)

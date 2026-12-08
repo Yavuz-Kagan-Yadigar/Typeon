@@ -348,7 +348,7 @@ impl P2PCore {
 
     /// Mailbox topic name of a ratchet session. It is derived with HKDF from the session's root key, so
     /// network observers cannot tie it to a device fingerprint (see SECURITY.md). The root key changes at
-    /// each DH/KEM rotation (every 30 min, see ratchet.rs), so the topic rotates too.
+    /// each DH/KEM rotation (every 5 min, `RATCHET_ROTATION_MS`), so the topic rotates too.
     ///
     /// Known limit: before any ratchet session exists (the first IdentityExchange and HandshakeInit pair),
     /// `publish.rs` uses the fingerprint-based name `p2p_msg_<fingerprint>` instead. Ongoing conversation

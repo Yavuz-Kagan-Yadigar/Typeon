@@ -575,7 +575,7 @@ fn an_unlimited_invite_never_runs_out() {
 fn a_deleted_invite_stops_working() {
     let s = Store::open_in_memory().unwrap();
     s.create_invite(b"pub", "herkese-acik", 0, 0, 0).unwrap();
-    s.delete_invite(b"pub").unwrap();
+    s.delete_invites_labeled("herkese-acik").unwrap();
     assert!(!s.consume_invite(b"pub", 10).unwrap(), "rotated code must invalidate the old one");
     assert_eq!(s.invite_uses_left(b"pub", 0), None);
 }
@@ -609,6 +609,20 @@ fn a_failed_enrollment_does_not_spend_the_invite() {
     assert_eq!(s.invite_uses_left(b"h", 0), Some(1), "the use came back with the rollback");
     assert!(s.enroll_with_invite(b"h", 1, &e).unwrap());
     assert!(!s.enroll_with_invite(b"h", 1, &e).unwrap(), "spent");
+}
+
+/// A revoke landing between `handle_enroll`'s block check and the write is not overwritten with an active row.
+#[test]
+fn a_revoke_before_the_enroll_write_wins() {
+    let s = Store::open_in_memory().unwrap();
+    s.create_invite(b"h", "x", 1, 0, 0).unwrap();
+    let id = enroll(&s, b"aaaa", "peerA");
+    let mut e = s.enrollment_by_peer("peerA").unwrap();
+    s.revoke_enrollment(&id).unwrap();
+    e.enroll_pk = vec![9; 32];
+    assert!(s.enroll_with_invite(b"h", 1, &e).is_err());
+    assert_eq!(s.enrollment_by_peer("peerA").unwrap().state, EnrollmentState::Revoked);
+    assert_eq!(s.invite_uses_left(b"h", 0), Some(1), "a refused write spends no use");
 }
 
 #[test]
@@ -795,7 +809,7 @@ fn blob_gc_spares_recently_served_files() {
     s.blob_finish("bl_1", b"h", 0).unwrap();
     assert!(s.blobs_to_gc(500, 1000).is_empty(), "must not be deleted before TTL expires");
     // A file still being downloaded must keep living.
-    s.blob_touch("bl_1", 900);
+    s.blob_touch("bl_1", 900, 0);
     assert!(s.blobs_to_gc(1500, 1000).is_empty());
     assert_eq!(s.blobs_to_gc(2000, 1000), vec!["bl_1".to_string()]);
 }

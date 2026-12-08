@@ -208,10 +208,11 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         val (peer, groupId) = Pair(peer, groupId)
         io.execute {
             val strokes = WhiteboardView.parsePage(P2PLib.whiteboardPage(peer, groupId, shown))
-            P2PLib.whiteboardMarkRead(peer, groupId, shown)
             ui.post {
                 if (shown != page || peer != this.peer || groupId != this.groupId) return@post
                 board.strokes = strokes
+                // Read only once it is on screen.
+                io.execute { P2PLib.whiteboardMarkRead(peer, groupId, shown) }
                 setUnread(unread and (1 shl shown).inv())
             }
         }
@@ -360,7 +361,10 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
                     ui.post { Toast.makeText(activity, R.string.whiteboard_page_full, Toast.LENGTH_SHORT).show() }
                 }
             }
-            ui.post { if (step.page == page) loadPage() else goToPage(step.page) }
+            ui.post {
+                if (peer != this.peer || groupId != this.groupId) return@post
+                if (step.page == page) loadPage() else goToPage(step.page)
+            }
         }
         scheduleTicks()
     }

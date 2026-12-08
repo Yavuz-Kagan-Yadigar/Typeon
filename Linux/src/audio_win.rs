@@ -48,7 +48,12 @@ impl Recording {
         // Hard cap: a recording nobody stops must not run forever (ffmpeg `-t 600`).
         let weak = pipeline.downgrade();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(600));
+            for _ in 0..600 {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if weak.upgrade().is_none() {
+                    return;
+                }
+            }
             if let Some(p) = weak.upgrade() {
                 p.send_event(gst::event::Eos::new());
             }
@@ -91,8 +96,12 @@ impl Recording {
     }
 
     /// Throws the recording away.
+    /// Off the calling thread: stopping the WASAPI source can block, and the
+    /// caller is usually the GTK thread.
     pub fn cancel(self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
-        let _ = std::fs::remove_file(&self.path);
+        std::thread::spawn(move || {
+            let _ = self.pipeline.set_state(gst::State::Null);
+            let _ = std::fs::remove_file(&self.path);
+        });
     }
 }

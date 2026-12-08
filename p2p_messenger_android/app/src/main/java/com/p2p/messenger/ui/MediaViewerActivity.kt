@@ -433,6 +433,8 @@ class MediaViewerActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        // The hidden window takes VideoView's surface, and VideoView releases this player with it. `onPrepared` sets the new one.
+        videoMediaPlayer = null
         // View once: leaving the screen (Home, recents, screen off) ends the one view. A rotation does not.
         if (viewOnceId != null && !isChangingConfigurations) finish()
     }

@@ -55,7 +55,7 @@ for f in "$T"/*; do
     cp "$f" "dist/$name"
 done
 
-echo y | tools/sign-update.sh "$TAG"
+tools/sign-update.sh "$TAG"
 
 if [ -f dist/SHA256SUMS ] && ! cmp -s dist/SHA256SUMS "$T/SHA256SUMS"; then
     old=$(sed -n 's/.*typeon-client-\(.*\)\.apk$/\1/p' dist/SHA256SUMS | head -n1)

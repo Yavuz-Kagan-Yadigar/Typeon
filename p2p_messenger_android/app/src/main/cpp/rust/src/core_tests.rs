@@ -315,17 +315,17 @@ mod review_oct2026_tests {
             signature_pq: Vec::new(),
         };
         // No proof, another nonce, the right nonce taken over by another device.
-        assert!(!me.pairing_proof_valid(&with(Vec::new())));
-        assert!(!me.pairing_proof_valid(&with(packet::pairing_nonce_proof(&[8; 16], &peer_fp))));
-        assert!(!me.pairing_proof_valid(&with(packet::pairing_nonce_proof(&[7; 16], &"c".repeat(64)))));
+        assert!(me.pairing_proof_issued_at(&with(Vec::new())).is_none());
+        assert!(me.pairing_proof_issued_at(&with(packet::pairing_nonce_proof(&[8; 16], &peer_fp))).is_none());
+        assert!(me.pairing_proof_issued_at(&with(packet::pairing_nonce_proof(&[7; 16], &"c".repeat(64)))).is_none());
         let good = with(packet::pairing_nonce_proof(&[7; 16], &peer_fp));
-        assert!(me.pairing_proof_valid(&good));
+        assert!(me.pairing_proof_issued_at(&good).is_some());
         // A device with a contact already: the link code makes no further one.
         assert_eq!(me.evaluate_sender_device(&"d".repeat(64), &"e".repeat(64), false, "x", Some(current_time_ms())), DeviceCheckOutcome::NewContactTofu);
-        assert!(!me.pairing_proof_valid(&good));
+        assert!(me.pairing_proof_issued_at(&good).is_none());
         // The code is not shown.
         me.link_request_open_until = 0;
-        assert!(!me.pairing_proof_valid(&good));
+        assert!(me.pairing_proof_issued_at(&good).is_none());
     }
 
     #[test]
@@ -741,6 +741,33 @@ mod recovery_tests {
         assert!(!core.unknown_group_has_room(gid), "query error: no room");
     }
 
+    /// A sibling's read floors are on the senders' clocks: only covered rows count, mapped to local receive time.
+    #[test]
+    fn sibling_read_floors_map_to_local_receive_time() {
+        let dir = std::env::temp_dir().join(format!("typeon-readfloor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = core_on_disk(&dir);
+        core.db.as_ref().unwrap().execute_batch(
+            "INSERT INTO messages (peer_device_fingerprint, direction, encrypted_blob, nonce, timestamp, group_id, sender_identity_id, sent_at_ms) VALUES
+               ('', 'received', x'00', x'00', 5000, 'g', 'a', 1000),
+               ('', 'received', x'00', x'00', 6000, 'g', 'b', 2000),
+               ('', 'received', x'00', x'00', 7000, 'g', 'a', 3000);
+             INSERT INTO messages (peer_device_fingerprint, direction, encrypted_blob, nonce, timestamp, sent_at_ms) VALUES
+               ('p', 'received', x'00', x'00', 10, 9000000000000000);").unwrap();
+        let f = |v: &[(&str, u64)]| v.iter().map(|(a, b)| (a.to_string(), *b)).collect::<Vec<_>>();
+        // a's newest (arrived at 7000) is not covered: read up to b's row only.
+        assert_eq!(core.sibling_read_at_local(Some("g"), "", &f(&[("a", 1000), ("b", 2000)])), Some(6000));
+        // Everything covered: now, whatever the reader's clock said.
+        assert!(core.sibling_read_at_local(Some("g"), "", &f(&[("a", 3000), ("b", 2000)])).unwrap() > 7000);
+        assert_eq!(core.sibling_read_at_local(Some("g"), "", &f(&[("c", u64::MAX)])), None);
+        assert_eq!(core.sibling_read_at_local(Some("g"), "", &[]), None);
+        // 1:1 sender clock far ahead: still covered by its own floor.
+        assert!(core.sibling_read_at_local(None, "p", &f(&[("x", 9000000000000000)])).is_some());
+        assert_eq!(core.sibling_read_at_local(None, "p", &f(&[("x", 8999999999999999)])), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// duplicates from an older build are merged at start, then the
     /// UNIQUE index makes a second archive of one id a no-op.
     #[test]
@@ -894,11 +921,17 @@ mod recovery_tests {
         let entry = |id: &str, at: u64| SiblingHistoryEntry {
             conversation_identity_id: None, group_id: Some(gid.clone()), direction: "received".into(), text: "t".into(),
             message_id: id.into(), sender_identity_id: Some("x".into()), reply_to_message_id: None, reply_to_preview: None,
-            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(),
+            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(), is_deleted: false, is_edited: false,
         };
         core.apply_sibling_history("", vec![entry("m1", 1), entry("m2", current_time_ms() + 1_000)], false);
         assert!(!core.message_exists_in_chat("m1", Some(gid.as_str()), ""), "cleared row stays gone");
         assert!(core.message_exists_in_chat("m2", Some(gid.as_str()), ""), "a newer row still arrives");
+        // A tombstone: written deleted where the row is missing, never deletes a row held here.
+        let tomb = |id: &str| SiblingHistoryEntry { text: String::new(), is_deleted: true, ..entry(id, current_time_ms() + 1_000) };
+        core.apply_sibling_history("", vec![tomb("m6"), tomb("m2")], false);
+        let deleted = |id: &str| core.db.as_ref().unwrap()
+            .query_row("SELECT is_deleted FROM messages WHERE message_id = ?1", params![id], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((deleted("m6"), deleted("m2")), (1, 0));
         // No window, or a window no press of ours opened to this sibling: automatic.
         core.sibling_fetch_open.insert(("sib".into(), 1_000, 0), (gid.clone(), current_time_ms()));
         for (from, window) in [("sib", None), ("sib", Some((2_000, 0))), ("other", Some((1_000, 0)))] {
@@ -1132,7 +1165,7 @@ mod recovery_tests {
         let entry = |id: &str, at: u64| SiblingHistoryEntry {
             conversation_identity_id: Some("id1".into()), group_id: None, direction: "received".into(), text: "t".into(),
             message_id: id.into(), sender_identity_id: None, reply_to_message_id: None, reply_to_preview: None,
-            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(),
+            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(), is_deleted: false, is_edited: false,
         };
         core.apply_sibling_history("", vec![entry("m1", 1), entry("m2", current_time_ms() + 1_000)], false);
         assert!(!core.message_exists_in_chat("m1", None, "dev1"), "cleared row stays gone");
@@ -1208,7 +1241,7 @@ mod recovery_tests {
         let entry = SiblingHistoryEntry {
             conversation_identity_id: None, group_id: Some(gid.clone()), direction: "received".into(), text: "old".into(),
             message_id: "m1".into(), sender_identity_id: Some("x".into()), reply_to_message_id: None, reply_to_preview: None,
-            reply_to_sender_identity_id: None, sent_at_ms: 100, relayed_by: None, file: None, reactions: Vec::new(),
+            reply_to_sender_identity_id: None, sent_at_ms: 100, relayed_by: None, file: None, reactions: Vec::new(), is_deleted: false, is_edited: false,
         };
         core.apply_sibling_history("", vec![entry.clone()], false);
         assert!(!core.message_exists_in_chat("m1", Some(gid.as_str()), ""));
@@ -1459,7 +1492,7 @@ mod recovery_tests {
         let entry = |id: &str, at: u64| SiblingHistoryEntry {
             conversation_identity_id: None, group_id: Some(gid.clone()), direction: "received".into(), text: "t".into(),
             message_id: id.into(), sender_identity_id: Some("x".into()), reply_to_message_id: None, reply_to_preview: None,
-            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(),
+            reply_to_sender_identity_id: None, sent_at_ms: at, relayed_by: None, file: None, reactions: Vec::new(), is_deleted: false, is_edited: false,
         };
         // Press [100, 1000), cursor at 100. A cut page down to 500, budget
         // left but no sibling connected: cursor back up to 501.
@@ -1784,6 +1817,8 @@ mod fanout_staleness_tests {
         assert_eq!(all, vec!["dead".to_string(), "live".to_string()], "all stale: everyone, not just the primary");
         core.touch_device_seen("live");
         assert_eq!(core.fanout_targets("dead"), vec!["live".to_string()], "a packet from live makes dead skippable");
+        for d in core.known_remote_devices.values_mut() { d.is_active = false; }
+        assert!(core.fanout_targets("dead").is_empty(), "every device revoked: nobody");
     }
 
     /// A group "Fetch older history" asks every live device of a member, not
@@ -2644,6 +2679,16 @@ mod scheduled_tests {
         core.store_capsule_key("xa", "c3", &key, "conv3", current_time_ms() + 3_600_000);
         assert_eq!(core.receive_capsule(capsule("c3")), Ok(None), "a cancel before its key still holds");
         assert!(!core.message_exists_with_id("conv2") && !core.message_exists_with_id("conv3"));
+
+        // Past-due keys (kept for repeats) do not count against the pending cap; "c1" above is still pending.
+        let cap = crate::scheduled::MAX_SCHEDULED_KEYS_PER_PEER;
+        for i in 0..cap {
+            assert!(core.store_capsule_key("xa", &format!("old{i}"), &key, &format!("o{i}"), current_time_ms() - 60_000));
+        }
+        for i in 0..cap - 1 {
+            assert!(core.store_capsule_key("xa", &format!("new{i}"), &key, &format!("n{i}"), current_time_ms() + 3_600_000));
+        }
+        assert!(!core.store_capsule_key("xa", "over", &key, "over", current_time_ms() + 3_600_000), "pending cap");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

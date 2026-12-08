@@ -338,7 +338,7 @@ impl ChatView {
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         list.add_css_class("boxed-list");
         for (name, _) in &targets {
-            list.append(&adw::ActionRow::builder().title(name.as_str()).activatable(true).build());
+            list.append(&adw::ActionRow::builder().title(glib::markup_escape_text(name).as_str()).activatable(true).build());
         }
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -531,22 +531,35 @@ impl ChatView {
                 // with the local id they can map to their own bubble.
                 // Collected and sent from ONE worker per 700 ms burst, not a
                 // thread per bubble.
-                if let Some(sender) = self.sender_device(&entry.sender_identity) {
-                    self.seen_batch.borrow_mut().push((sender, entry.id.clone()));
-                    if self.watermark_pending.replace(true) {
-                        return;
-                    }
-                    let view = self.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(700), move || {
-                        view.watermark_pending.set(false);
-                        let batch = std::mem::take(&mut *view.seen_batch.borrow_mut());
-                        bg_serial(move || {
-                            for (sender, id) in batch {
-                                core::send_seen_receipt(&sender, &id, Some(id.clone()));
-                            }
-                        });
-                    });
+                self.seen_batch.borrow_mut().push((entry.sender_identity.clone(), entry.id.clone()));
+                if self.watermark_pending.replace(true) {
+                    return;
                 }
+                let view = self.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(700), move || {
+                    view.watermark_pending.set(false);
+                    let batch: Vec<(Option<String>, String, String)> = std::mem::take(&mut *view.seen_batch.borrow_mut())
+                        .into_iter()
+                        .map(|(identity, id)| (view.sender_device(&identity), identity, id))
+                        .collect();
+                    bg_serial(move || {
+                        // A member missing from the cached contacts (joined
+                        // since the last refresh) is looked up in the core once.
+                        let mut fresh: Option<Vec<core::ContactSummary>> = None;
+                        for (device, identity, id) in batch {
+                            let device = device.or_else(|| {
+                                fresh
+                                    .get_or_insert_with(core::list_contacts)
+                                    .iter()
+                                    .find(|contact| contact.identity_id == identity)
+                                    .and_then(|contact| contact.active_device_fingerprint.clone())
+                            });
+                            if let Some(device) = device {
+                                core::send_seen_receipt(&device, &id, Some(id.clone()));
+                            }
+                        }
+                    });
+                });
             }
         }
     }
@@ -600,6 +613,19 @@ impl ChatView {
         let key = self.conversation.key();
         self.app().prefs.borrow_mut().mark_read_now(&key);
         self.main.refresh_chats();
+        // Also up to the chat's newest row: with this clock behind the stored
+        // rows, "now" alone left them unread.
+        let (fingerprint, group_id) = match &self.conversation {
+            Conversation::Direct { fingerprint, .. } => (fingerprint.clone(), String::new()),
+            Conversation::Group { group_id, .. } => (String::new(), group_id.clone()),
+        };
+        let main = self.main.clone();
+        crate::app::run_in_background(move || core::conversation_newest_ms(&fingerprint, &group_id), move |newest| {
+            if newest > util::now_ms() {
+                main.app.prefs.borrow_mut().mark_read_at(&key, newest);
+                main.refresh_chats();
+            }
+        });
     }
 
     /// Local, *and* tells my other devices so this chat is not left unread on

@@ -103,6 +103,9 @@ const DEPOSIT_BYTES_PER_BOX_WINDOW: u64 = 16 * 1024 * 1024;
 /// stuck re-depositing (a one-a-second handshake storm) hits it within the window.
 const DEPOSITS_PER_BOX_WINDOW: u32 = 1_200;
 const DEPOSIT_WINDOW_MS: u64 = 60 * 60 * 1000;
+/// Deposits all boxes of one owner take together per `DEPOSIT_WINDOW_MS`, so an enrolled device cannot use up the
+/// global anonymous budget (`ANON_BUCKET_CAP`) with real deposits spread over its own boxes.
+const DEPOSITS_PER_OWNER_WINDOW: u32 = 10_000;
 /// One anonymous connection (PeerId) takes at most this share of a box's window, so one holder of a shared deposit
 /// secret (a group member, anyone with a shown QR code) cannot use up the box for every other sender alone.
 /// ponytail: PeerIds are free, so `PEER_SHARE_OF_BOX_WINDOW` connections still can; only the global anonymous budget
@@ -343,6 +346,8 @@ pub struct ServerCore {
     /// Mailbox to (window start `mono_ms`, bytes deposited, deposits). See `DEPOSIT_BYTES_PER_BOX_WINDOW` and
     /// `DEPOSITS_PER_BOX_WINDOW`.
     deposit_window: HashMap<String, (u64, u64, u32)>,
+    /// Box owner (enrollment id) to (window start `mono_ms`, deposits). See `DEPOSITS_PER_OWNER_WINDOW`.
+    owner_deposit_window: HashMap<Vec<u8>, (u64, u32)>,
     /// (`mono_ms` of the last refill, tokens): see `ANON_BUCKET_CAP`.
     anon_bucket: (u64, f64),
     /// See `CHUNK_BUCKET_CAP`.
@@ -469,6 +474,8 @@ impl ServerCore {
             let _ = std::fs::set_permissions(&config.blob_dir, std::fs::Permissions::from_mode(0o700));
         }
 
+        // Before the lock below: the migration takes the same lock for its own run.
+        store::migrate_to_keyed(&config.data_dir.join("typeon_server.db"))?;
         // One process per data dir. A second server on the same DB and Tor state would fight over both. Released
         // when the core is dropped.
         let lock = std::fs::OpenOptions::new()
@@ -580,6 +587,7 @@ impl ServerCore {
             live_interest: HashMap::new(),
             notified: HashMap::new(),
             deposit_window: HashMap::new(),
+            owner_deposit_window: HashMap::new(),
             anon_bucket: (mono_ms(), ANON_BUCKET_CAP),
             chunk_bucket: (mono_ms(), CHUNK_BUCKET_CAP),
             last_sweep: None,
@@ -838,6 +846,10 @@ mod tests {
         let h2 = Sha256::digest(hex::decode(&t2).unwrap());
         assert_eq!(s.invite_uses_left(h2.as_slice(), now_ms() + PUBLIC_CODE_TTL_MS - 60_000), Some(-1));
         assert_eq!(s.invite_uses_left(h2.as_slice(), now_ms() + PUBLIC_CODE_TTL_MS + 60_000), None);
+        let orphan = Sha256::digest(b"orphan");
+        s.create_invite(orphan.as_slice(), PUBLIC_JOIN_LABEL, 0, 0, 0).unwrap();
+        public_join_token(&s, true).unwrap();
+        assert_eq!(s.invite_uses_left(orphan.as_slice(), 0), None, "rotate drops public rows no token points at");
     }
 
     #[test]
@@ -874,6 +886,17 @@ mod tests {
             let mut peer = (0, 0);
             assert!(charge_verify(&mut peer, &mut pool, 1_000, 64, REGISTER_VERIFIES_PER_PEER, REGISTER_VERIFIES_PER_MINUTE));
         }
+    }
+
+    /// One owner's deposits over all its boxes stop at `DEPOSITS_PER_OWNER_WINDOW`, and the window rolls over.
+    #[test]
+    fn an_owner_takes_only_so_many_deposits_per_window() {
+        let mut win = (1_000, 0);
+        for _ in 0..DEPOSITS_PER_OWNER_WINDOW {
+            assert!(owner_window_admit(&mut win, 1_000));
+        }
+        assert!(!owner_window_admit(&mut win, 1_000));
+        assert!(owner_window_admit(&mut win, 1_000 + DEPOSIT_WINDOW_MS + 1), "a new window");
     }
 
     /// Per-box deposit rate: the count stops a re-deposit loop (repeats count too), the bytes stop a junk flood, and

@@ -149,7 +149,7 @@ pub(crate) fn restore_conversion(out: &std::path::Path, kind: &str, owner: &str,
         let parts: Vec<&str> = name.split('.').collect();
         let tmp = out.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()));
         let decrypted = hex::decode(parts[2]).map_err(|e| e.to_string()).and_then(|salt| {
-            attachments::decrypt_file_from_disk_with(&path, &tmp, &conversion_cache_key(file_key, &salt, kind), parts[3], attachments::FILE_CHUNK_SIZE_V2)
+            attachments::decrypt_file_from_disk_with(&path, &tmp, &conversion_cache_key(file_key, &salt, kind), parts[3], attachments::LOCAL_CHUNK_SIZE)
         });
         if decrypted.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -177,20 +177,30 @@ pub(crate) fn keep_conversion(out: &std::path::Path, kind: &str, owner: &str, fi
     }
     let Some(dir) = conversion_cache_dir(out) else { return };
     let _ = std::fs::create_dir_all(&dir);
-    for old in conversion_cache_files(&dir, owner, |k| k == kind) {
-        let _ = std::fs::remove_file(old);
-    }
     let mut salt = [0u8; 16];
     {
         use rand::RngCore;
         OsRng.fill_bytes(&mut salt);
     }
     let tmp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-    let r = attachments::encrypt_file_to_disk_with(out, &tmp, &conversion_cache_key(file_key, &salt, kind), attachments::FILE_CHUNK_SIZE_V2)
-        .and_then(|(_, sha)| std::fs::rename(&tmp, dir.join(format!("{kind}.{owner}.{}.{sha}.cache", hex::encode(salt)))).map_err(|e| e.to_string()));
-    if let Err(e) = r {
-        warn!("Conversion not cached ({kind}): {e}");
-        let _ = std::fs::remove_file(&tmp);
+    let r = attachments::encrypt_file_to_disk_with(out, &tmp, &conversion_cache_key(file_key, &salt, kind), attachments::LOCAL_CHUNK_SIZE)
+        .and_then(|(_, sha)| {
+            let path = dir.join(format!("{kind}.{owner}.{}.{sha}.cache", hex::encode(salt)));
+            std::fs::rename(&tmp, &path).map(|_| path).map_err(|e| e.to_string())
+        });
+    match r {
+        // The older copies go only once the new one is in place.
+        Ok(path) => {
+            for old in conversion_cache_files(&dir, owner, |k| k == kind) {
+                if old != path {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+        }
+        Err(e) => {
+            warn!("Conversion not cached ({kind}): {e}");
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -260,7 +270,7 @@ pub(crate) fn sticker_first_frame_unlocked(id: &str) -> Result<String, String> {
 fn decrypt_sticker_file(enc_path: &std::path::Path, file_key: &[u8; 32], cache: &std::path::Path, id: &str) -> Result<std::path::PathBuf, String> {
     let _ = std::fs::create_dir_all(cache);
     let tmp = cache.join(format!(".sticker-{}.jxl", uuid::Uuid::new_v4()));
-    attachments::decrypt_file_from_disk_with(enc_path, &tmp, file_key, id, attachments::FILE_CHUNK_SIZE_V2)?;
+    attachments::decrypt_file_from_disk_with(enc_path, &tmp, file_key, id, attachments::LOCAL_CHUNK_SIZE)?;
     Ok(tmp)
 }
 

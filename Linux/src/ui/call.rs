@@ -57,6 +57,10 @@ struct CallUi {
     camera: gtk::ToggleButton,
     tiles: RefCell<HashMap<u8, Tile>>,
     media: RefCell<Option<CallMedia>>,
+    /// `CallMedia::start` is running on a worker.
+    media_pending: Cell<bool>,
+    /// Bumped by `stop_media`: a start that finishes under an older value is stale.
+    media_gen: Cell<u32>,
     state: RefCell<String>,
     video: Cell<bool>,
     /// Our own call not created yet (start_call still in flight).
@@ -143,6 +147,7 @@ impl CallUi {
     fn open(app: &Rc<App>, video: bool) -> Rc<Self> {
         install_css();
         let window = adw::Window::builder()
+            .application(&app.application)
             .title(t("Call"))
             .default_width(760)
             .default_height(560)
@@ -235,6 +240,8 @@ impl CallUi {
             camera,
             tiles: RefCell::new(HashMap::new()),
             media: RefCell::new(None),
+            media_pending: Cell::new(false),
+            media_gen: Cell::new(0),
             state: RefCell::new("idle".into()),
             video: Cell::new(video),
             starting: Cell::new(false),
@@ -436,23 +443,40 @@ impl CallUi {
     }
 
     fn start_media(self: &Rc<Self>) {
-        if self.media.borrow().is_some() {
+        if self.media.borrow().is_some() || self.media_pending.replace(true) {
             return;
         }
         let (tx, rx) = async_channel::bounded::<Frame>(8);
-        match CallMedia::start(self.video.get(), tx) {
-            Ok(media) => {
-                self.self_view.set_visible(media.camera_on());
-                self.camera.set_active(media.camera_on());
-                media.set_muted(self.mute.is_active());
-                media.set_speaker_muted(self.speaker.is_active());
-                *self.media.borrow_mut() = Some(media);
-            }
-            Err(e) => {
-                self.app.toast(&tf!("Audio/video unavailable: {}", e));
+        let (video, generation) = (self.video.get(), self.media_gen.get());
+        let weak = Rc::downgrade(self);
+        // Building the pipelines and opening the camera takes long enough to
+        // freeze every window: done on a worker, installed here.
+        crate::app::run_in_background(move || CallMedia::start(video, tx), move |result| {
+            let Some(ui) = weak.upgrade().filter(|ui| ui.media_gen.get() == generation) else {
+                if let Ok(media) = result {
+                    std::thread::spawn(move || drop(media));
+                }
                 return;
+            };
+            ui.media_pending.set(false);
+            match result {
+                Ok(media) => {
+                    ui.self_view.set_visible(media.camera_on());
+                    ui.camera.set_active(media.camera_on());
+                    media.set_muted(ui.mute.is_active());
+                    media.set_speaker_muted(ui.speaker.is_active());
+                    *ui.media.borrow_mut() = Some(media);
+                }
+                Err(e) => {
+                    ui.app.toast(&tf!("Audio/video unavailable: {}", e));
+                    return;
+                }
             }
-        }
+            ui.run_frames(rx);
+        });
+    }
+
+    fn run_frames(self: &Rc<Self>, rx: async_channel::Receiver<Frame>) {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(frame) = rx.recv().await {
@@ -484,6 +508,8 @@ impl CallUi {
         // `CallMedia` is plain `Send` data
         // (Arc + join handles + GStreamer objects), so hand the teardown to a
         // worker thread instead — the core owns the call state either way.
+        self.media_gen.set(self.media_gen.get().wrapping_add(1));
+        self.media_pending.set(false);
         if let Some(media) = self.media.borrow_mut().take() {
             std::thread::spawn(move || drop(media));
         }
@@ -656,15 +682,19 @@ fn device_pill(toggle: &gtk::ToggleButton, input: bool) -> gtk::Box {
         // Listed on every open: headsets come and go mid-call.
         popover.connect_show({
             let (known, show_name) = (known.clone(), show_name.clone());
+            // Enumerating starts a GStreamer device monitor: off the GTK thread.
             move |_| {
-                menu.remove_all();
-                *known.borrow_mut() = crate::call_media::audio_devices(input);
-                show_name();
-                for (id, label) in std::iter::once((String::new(), t("System default").to_string())).chain(known.borrow().iter().cloned()) {
-                    let item = gio::MenuItem::new(Some(&label), None);
-                    item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
-                    menu.append_item(&item);
-                }
+                let (menu, known, show_name) = (menu.clone(), known.clone(), show_name.clone());
+                crate::app::run_in_background(move || crate::call_media::audio_devices(input), move |devices| {
+                    menu.remove_all();
+                    *known.borrow_mut() = devices;
+                    show_name();
+                    for (id, label) in std::iter::once((String::new(), t("System default").to_string())).chain(known.borrow().iter().cloned()) {
+                        let item = gio::MenuItem::new(Some(&label), None);
+                        item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+                        menu.append_item(&item);
+                    }
+                });
             }
         });
         popover.connect_closed(move |_| show_name());

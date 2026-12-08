@@ -43,7 +43,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_encodeJxlAnimated<'local>(
     let count = env.get_array_length(&frames).unwrap_or(0).max(0) as usize;
     let mut delays = vec![0i32; env.get_array_length(&delays_ms).unwrap_or(0).max(0) as usize];
     let mut pixels: Vec<Vec<u8>> = Vec::new();
-    let result = if width < 2 || height < 2 || count > attachments::MAX_ANIMATION_FRAMES || delays.len() != count
+    let result = if width < 2 || height < 2 || count == 0 || count > attachments::MAX_ANIMATION_FRAMES || delays.len() != count
         || env.get_int_array_region(&delays_ms, 0, &mut delays).is_err()
     {
         let _ = env.exception_clear();
@@ -339,7 +339,7 @@ pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u3
             return None;
         }
         let mut addr = std::ptr::null_mut();
-        if AndroidBitmap_lockPixels(raw_env, raw_bitmap, &mut addr) != 0 || addr.is_null() {
+        if AndroidBitmap_lockPixels(raw_env, raw_bitmap, &mut addr) != 0 {
             return None;
         }
         // unlocked on every exit, a panic included.
@@ -351,6 +351,9 @@ pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u3
             }
         }
         let _unlock = Unlock(raw_env, raw_bitmap);
+        if addr.is_null() {
+            return None;
+        }
         let src = std::slice::from_raw_parts(addr as *const u8, len);
         for y in 0..h {
             rgba.extend_from_slice(&src[y * stride..y * stride + w * 4]);

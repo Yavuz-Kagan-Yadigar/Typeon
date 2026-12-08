@@ -887,11 +887,13 @@ mod tests {
 
 /// Is `addr` an onion address? A server address is nothing else. Any other kind (an
 /// IP, or a DNS name that may resolve to a private address) is refused in invites and
-/// server records. The first component decides.
+/// server records. It must start `/dns*/<host>.onion/tcp/<port>`, the only form the dial transport takes.
 pub fn is_onion_server_addr(addr: &str) -> bool {
     let mut parts = addr.split('/').skip(1);
-    match (parts.next(), parts.next()) {
-        (Some("dns" | "dns4" | "dns6"), Some(host)) => host.len() > ".onion".len() && host.ends_with(".onion"),
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("dns" | "dns4" | "dns6"), Some(host), Some("tcp"), Some(port)) => {
+            host.len() > ".onion".len() && host.ends_with(".onion") && port.parse::<u16>().is_ok_and(|p| p != 0)
+        }
         // `/onion3/` is refused: the dial transport takes only `/dns*/<host>.onion/tcp/<port>`.
         _ => false,
     }
@@ -980,6 +982,10 @@ mod onion_addr_tests {
             "/onion3/abcdef:42612/p2p/12D3KooW",
             "/dns/.onion/tcp/1",
             "/dns/abcdef.onion./tcp/1",
+            "/dns/abcdef.onion",
+            "/dns/abcdef.onion/udp/1",
+            "/dns/abcdef.onion/tcp/x",
+            "/dns/abcdef.onion/tcp/0",
             "/ip4/10.0.0.1/tcp/1/dns/abcdef.onion",
             "abcdef.onion",
             "",

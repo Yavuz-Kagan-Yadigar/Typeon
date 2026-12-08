@@ -308,6 +308,11 @@ impl Board {
         &self.inner.toggle
     }
 
+    /// The chat is closed: its board window goes with it.
+    pub fn close(&self) {
+        self.inner.window.destroy();
+    }
+
     pub fn handle_event(&self, event: &Event) {
         if event.kind != "whiteboard" {
             return;
@@ -329,7 +334,7 @@ impl Board {
                     // a remote (or core-bumped) page count past the UI
                     // cap must not grow `page_count` beyond it — the pager
                     // (and `1u32 << page` below) would go out of range.
-                    let reached = u32::try_from(p).unwrap_or(0) + 1;
+                    let reached = u32::try_from(p).unwrap_or(u32::MAX).saturating_add(1);
                     st.page_count = st.page_count.max(reached.min(MAX_PAGES));
                     changed_here |= p == st.page as u64;
                 }
@@ -650,7 +655,7 @@ impl Inner {
                                 .undo
                                 .iter_mut()
                                 .rev()
-                                .find(|s| s.ids.is_empty() && s.live && s.page == page)
+                                .find(|s| s.ids.is_empty() && s.live && s.page == page && s.strokes.iter().any(|a| a.points == stroke.points))
                             {
                                 step.ids = ids.clone();
                             }
@@ -668,7 +673,12 @@ impl Inner {
                             }
                         }
                         Err(_) => {
-                            st.undo.pop_back();
+                            // This add's own step only: other adds may be in flight.
+                            if let Some(at) = st.undo.iter().rposition(|s| {
+                                s.ids.is_empty() && s.live && s.page == page && s.strokes.iter().any(|a| a.points == stroke.points)
+                            }) {
+                                st.undo.remove(at);
+                            }
                         }
                     }
                 }
@@ -987,11 +997,13 @@ impl Inner {
             let Ok(file) = result else { return };
             let Some(path) = file.path() else { return };
             let ok = (|| -> Result<(), gtk::cairo::Error> {
-                let surface = gtk::cairo::PdfSurface::new(WIDTH, HEIGHT, &path)?;
-                // Cairo created the file world-readable; a whiteboard page is
-                // private conversation content, so clamp it to owner-only as
-                // soon as it exists. Best effort: FAT/exFAT cannot do chmod.
+                // A whiteboard page is private conversation content: the file
+                // is created owner-only before Cairo opens it, and an existing
+                // one is clamped. Best effort: FAT/exFAT cannot do chmod.
+                let _ = crate::util::owner_only(std::fs::OpenOptions::new().write(true).create(true).truncate(true))
+                    .open(&path);
                 let _ = crate::util::set_mode(&path, 0o600);
+                let surface = gtk::cairo::PdfSurface::new(WIDTH, HEIGHT, &path)?;
                 let cr = gtk::cairo::Context::new(&surface)?;
                 cr.set_source_rgb(0.0, 0.0, 0.0);
                 cr.paint()?;

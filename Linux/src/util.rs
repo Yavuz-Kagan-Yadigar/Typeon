@@ -98,7 +98,7 @@ fn decoded_texture(bytes: &[u8]) -> Option<(gdk::Texture, usize)> {
 /// Hex-encoded image bytes as the core sends them (`avatar_hex`,
 /// `preview_hex`) — JSON cannot carry raw binary.
 pub fn texture_from_hex(hex_string: &str) -> Option<gdk::Texture> {
-    use std::hash::{Hash, Hasher};
+    use std::hash::BuildHasher;
     // Lists rebuild on every event; decode each distinct image once.
     // GTK main thread only (the textures are not Send), hence thread_local.
     // an entry-count cap alone let 256 distinct large previews pin
@@ -112,10 +112,10 @@ pub fn texture_from_hex(hex_string: &str) -> Option<gdk::Texture> {
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<u64, (Option<gdk::Texture>, usize)>> =
             std::cell::RefCell::new(std::collections::HashMap::new());
+        // Random keys: a peer cannot craft an image whose key matches another one.
+        static KEYS: std::collections::hash_map::RandomState = std::collections::hash_map::RandomState::new();
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    hex_string.hash(&mut hasher);
-    let key = hasher.finish();
+    let key = KEYS.with(|keys| keys.hash_one(hex_string));
     if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).map(|(texture, _)| texture.clone())) {
         return hit;
     }
@@ -434,7 +434,7 @@ pub fn split_leading_quote(text: &str) -> (Option<(String, String)>, &str) {
     // Whitespace before the marker (a newline typed first) must not hide it.
     if let Some(body) = text.trim_start().strip_prefix(START) {
         if let (Some(sep), Some(end)) = (body.find('\u{2063}'), body.find(END)) {
-            let (id, preview) = (&body[..sep], &body[sep + '\u{2063}'.len_utf8()..end]);
+            let (id, preview) = (&body[..sep], body.get(sep + '\u{2063}'.len_utf8()..end).unwrap_or(""));
             if sep < end && marker_ok(id, preview) {
                 let rest = &body[end + END.len()..];
                 return (Some((id.to_string(), unquote_preview(preview))), rest.strip_prefix('\n').unwrap_or(rest));
@@ -477,6 +477,13 @@ mod quote_tests {
         // A broken marker before a good one: the good one still converts.
         let broken = "\u{2062}\u{2064}x";
         assert_eq!(super::quote_plain(&format!("{broken} {q}")), format!("{broken} > Alıntı1"));
+    }
+
+    #[test]
+    fn end_before_separator() {
+        let t = "\u{2062}\u{2064}id\u{2064}\u{2062}\u{2063}x";
+        assert!(super::split_leading_quote(t).0.is_none());
+        assert_eq!(super::quote_plain(t), t);
     }
 }
 
@@ -521,11 +528,12 @@ pub fn prepare_outgoing(
     // A vector image would be rasterized: it goes as it is, as on Android.
     let converted = if is_image(mime) && mime != "image/svg+xml" {
         image_for_sending(source, name, hi_res, &out)
-    } else if is_video(mime) {
+    } else if is_video(mime) && media_magic(source) {
         let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("mp4");
         let out = out.with_extension(ext);
+        // Local file only: a playlist named .mp4 must not make ffmpeg fetch anything.
         let ok = std::process::Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"])
             .arg(source)
             .args(["-map", "0:v?", "-map", "0:a?", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1"])
             .args(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-c", "copy"])

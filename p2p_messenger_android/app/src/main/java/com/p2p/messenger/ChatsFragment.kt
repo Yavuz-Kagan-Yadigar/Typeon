@@ -229,6 +229,7 @@ class ChatsFragment : Fragment() {
                     if (result.startsWith("Error:")) {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_LONG).show()
                     } else {
+                        com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), "group:${message.contactId}", "group:${message.contactId}")
                         Toast.makeText(requireContext(), R.string.msg_group_deleted, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -250,6 +251,7 @@ class ChatsFragment : Fragment() {
                     if (result.startsWith("Error:")) {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_LONG).show()
                     } else {
+                        com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), "group:${message.contactId}", "group:${message.contactId}")
                         Toast.makeText(requireContext(), R.string.msg_left_group, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -324,6 +326,7 @@ class ChatsFragment : Fragment() {
                     if (result.startsWith("Error:")) {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_SHORT).show()
                     } else {
+                        com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), message.realContactId, message.contactId, "contact:${message.realContactId}")
                         Toast.makeText(requireContext(), R.string.msg_contact_deleted, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }

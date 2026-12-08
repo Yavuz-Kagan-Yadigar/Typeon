@@ -403,6 +403,7 @@
     <string name="error_app_lock_wrong">Неверный пароль.</string>
     <string name="error_app_lock_wait">Слишком много неверных попыток. Повторите через %1$d с.</string>
     <string name="msg_app_lock_changed">Пароль изменён.</string>
+    <string name="error_app_lock_change_failed">Не удалось изменить пароль. Попробуйте ещё раз.</string>
     <string name="title_pick_reaction">Реакция</string>
     <string name="action_react">Реагировать</string>
     <string name="action_remove_reaction">Убрать мою реакцию</string>

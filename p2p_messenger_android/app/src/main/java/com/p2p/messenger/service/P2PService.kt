@@ -661,13 +661,13 @@ class P2PService : Service() {
             "edit" -> {
                 val peer = obj.optString("peer")
                 if (peer.isNotEmpty() && activeConversationId != peer) {
-                    NotificationHelper.updateMessageNotificationIfShowing(applicationContext, peer, shownText(obj, obj.optString("text")))
+                    NotificationHelper.updateMessageNotificationIfShowing(applicationContext, peer, obj.optString("message_id"), shownText(obj, obj.optString("text")))
                 }
             }
             "group_edit" -> {
                 val groupId = obj.optString("group_id")
                 if (groupId.isNotEmpty() && activeConversationId != "group:$groupId") {
-                    NotificationHelper.updateGroupMessageNotificationIfShowing(applicationContext, groupId, shownText(obj, obj.optString("text")))
+                    NotificationHelper.updateGroupMessageNotificationIfShowing(applicationContext, groupId, obj.optString("message_id"), shownText(obj, obj.optString("text")))
                 }
             }
                         // Attachments produce notifications too, not only text messages.
@@ -716,7 +716,7 @@ class P2PService : Service() {
         .build()
 
     /** Last connection text shown in the ongoing notification; null = not checked yet. */
-    private var fgStatusText: String? = null
+    @Volatile private var fgStatusText: String? = null
     private var fgStatusCheckedAt = 0L
 
     /**

@@ -194,7 +194,7 @@ impl P2PCore {
                         return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
                     }
                 }
-                // see `pairing_proof_valid`: only a device that read a code
+                // see `pairing_proof_issued_at`: only a device that read a code
                 // this device shows becomes a contact.
                 if pairing_proved_at.is_none() {
                     info!("TOFU rejected: sender has not read this device's code ({})", crate::log_id(&identity_id));
@@ -425,8 +425,13 @@ impl P2PCore {
                     .filter(|d| d.status == contact::KnownDeviceStatus::Active)
                     .map(|d| d.device_fingerprint.clone()).collect())
                 .unwrap_or_default();
+            // A rename or photo change made during the block was not sent to them (`contact_device_targets`): send the current profile now.
+            let content = MessageContent::ProfileUpdate { avatar_jpeg: self.get_own_avatar(), display_name: self.own_display_name() };
             for fp in fps {
                 let _ = self.ensure_handshake(&fp);
+                if let Err(e) = self.send_message_content(fp.clone(), &content, None) {
+                    error!("ProfileUpdate after unblock could not be sent ({}): {}", crate::log_id(&fp), e);
+                }
             }
             return true;
         }
@@ -1115,6 +1120,8 @@ impl P2PCore {
         }
         self.ratchets.remove(fp);
         if let Some(peer_id) = self.device_to_peer_id.remove(fp) {
+            // No more circuits or reservations through it.
+            self.known_relay_peers.remove(&peer_id);
             if disconnect {
                 if let Some(swarm) = &mut self.swarm {
                     let _ = swarm.disconnect_peer_id(peer_id);
@@ -1324,9 +1331,6 @@ impl P2PCore {
         self.pairing_mailbox_subs.clear();
         self.pairing_reply_peer.clear();
         self.verified_device_adds.clear();
-        for d in self.active_downloads.values_mut() {
-            zeroize::Zeroize::zeroize(&mut d.file_key);
-        }
         self.active_downloads.clear();
         self.auto_resumed_downloads.clear();
         self.message_status.clear();

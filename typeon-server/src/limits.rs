@@ -135,6 +135,16 @@ pub(super) fn box_window_admit(win: &mut (u64, u64, u32), now: u64, bytes: u64, 
     Ok(())
 }
 
+/// One deposit against its owner's window (start `mono_ms`, deposits) over all of the owner's boxes
+/// (`DEPOSITS_PER_OWNER_WINDOW`).
+pub(super) fn owner_window_admit(win: &mut (u64, u32), now: u64) -> bool {
+    if now.saturating_sub(win.0) > DEPOSIT_WINDOW_MS {
+        *win = (now, 0);
+    }
+    win.1 = win.1.saturating_add(1);
+    win.1 <= DEPOSITS_PER_OWNER_WINDOW
+}
+
 /// Takes one token from the global anonymous bucket (`ANON_BUCKET_CAP`), refilled by the time since the last call.
 pub(super) fn anon_bucket_take(bucket: &mut (u64, f64), now: u64) -> bool {
     anon_bucket_take_with(bucket, now, ANON_BUCKET_CAP, ANON_REFILL_PER_MS)

@@ -65,7 +65,13 @@ class LinkDeviceActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!done) handler.post(pollAdopted)
+        pausedQrAttempts?.let { pausedQrAttempts = null; tryBuildQr(it) }
     }
+
+    private val onScreen get() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+
+    /** A QR retry that came due while the screen was paused; `onResume` runs it. */
+    private var pausedQrAttempts: Int? = null
 
     override fun onPause() {
         super.onPause()
@@ -92,7 +98,8 @@ class LinkDeviceActivity : AppCompatActivity() {
         if (!haveBytes) {
             // Fast retries first, then a slow one for as long as the screen is open (Tor can need minutes).
             if (attemptsLeft <= 0) statusText.text = getString(R.string.link_device_network_not_ready)
-            handler.postDelayed({ tryBuildQr(maxOf(attemptsLeft - 1, 0)) }, if (attemptsLeft > 0) 500L else 5000L)
+            val next = maxOf(attemptsLeft - 1, 0)
+            handler.postDelayed({ if (onScreen) tryBuildQr(next) else { pausedQrAttempts = next } }, if (attemptsLeft > 0) 500L else 5000L)
             return
         }
         if (bmp == null) {
@@ -131,7 +138,9 @@ class LinkDeviceActivity : AppCompatActivity() {
                         done = true
                         Toast.makeText(this@LinkDeviceActivity, R.string.link_device_success, Toast.LENGTH_LONG).show()
                         finish()
-                    } else {
+                    } else if (onScreen) {
+                        // One queued poll at most: `onResume` may have queued one while this check ran.
+                        handler.removeCallbacks(this)
                         handler.postDelayed(this, 2000)
                     }
                 }

@@ -107,6 +107,9 @@ pub(crate) struct WbOutbox {
     first_at: u64,
     last_at: u64,
     digest_at: u64,
+    /// Digests of others that arrived while this outbox held ops, per device:
+    /// answered once the outbox is sent (`wb_sweep`).
+    deferred: Vec<(String, Vec<WbPageDigest>)>,
 }
 
 struct Board {
@@ -364,11 +367,11 @@ impl P2PCore {
         if !stroke_ok(stroke) || self.wb_is_tombstoned(board, &stroke.id) {
             return false;
         }
-        if *used + stroke.points.len() > MAX_PAGE_BYTES + REMOTE_PAGE_SLACK {
-            return false;
-        }
         let Some(sealed) = self.wb_seal(&stroke.points) else { return false };
         let added = sealed.len();
+        if *used + added > MAX_PAGE_BYTES + REMOTE_PAGE_SLACK {
+            return false;
+        }
         let inserted = conn
             .prepare_cached(
                 "INSERT OR IGNORE INTO wb_strokes (board, page, stroke_id, author, shade, points, width, sig) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -673,6 +676,7 @@ impl P2PCore {
             first_at: now,
             last_at: now,
             digest_at: 0,
+            deferred: Vec::new(),
         });
         if outbox.strokes.is_empty() && outbox.erased.is_empty() {
             outbox.first_at = now;
@@ -781,6 +785,9 @@ impl P2PCore {
                 let board = Board { key, group_id: outbox.group_id, conversation_identity_id: outbox.conversation_identity_id };
                 let targets = self.wb_targets(&board);
                 self.wb_send_digest(&board, targets);
+                for (peer_fp, pages) in outbox.deferred {
+                    self.wb_on_digest(&peer_fp, board.group_id.clone(), board.conversation_identity_id.clone(), pages);
+                }
             }
         }
     }
@@ -1053,13 +1060,19 @@ impl P2PCore {
     /// Their board summary: pull every page that differs from mine.
     pub(crate) fn wb_on_digest(&mut self, peer_fp: &str, group_id: Option<String>, conversation_identity_id: Option<String>, pages: Vec<WbPageDigest>) -> serde_json::Value {
         let Some((board, _, _)) = self.wb_incoming_board(peer_fp, &group_id, &conversation_identity_id) else { return noop() };
-        if pages.len() > MAX_PAGES as usize || !self.wb_pull_allowed("digest", &board.key, peer_fp, 1) {
+        if pages.len() > MAX_PAGES as usize {
             return noop();
         }
         // Strokes of mine are still on their way out: the pages differ only
         // by those, and pulling now moved two full pages each time one side
-        // paused while both were drawing. My own digest follows the flush.
-        if self.wb_outbox.get(&board.key).map_or(false, |o| !o.strokes.is_empty() || !o.erased.is_empty()) {
+        // paused while both were drawing. The digest is answered after my
+        // own (newest per device kept).
+        if let Some(o) = self.wb_outbox.get_mut(&board.key).filter(|o| !o.strokes.is_empty() || !o.erased.is_empty()) {
+            o.deferred.retain(|(fp, _)| fp != peer_fp);
+            o.deferred.push((peer_fp.to_string(), pages));
+            return noop();
+        }
+        if !self.wb_pull_allowed("digest", &board.key, peer_fp, 1) {
             return noop();
         }
         self.wb_prune_departed(&board);

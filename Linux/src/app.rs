@@ -245,7 +245,8 @@ impl App {
 
     fn dispatch(self: &Rc<Self>, raw: &str) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-            eprintln!("typeon: dropped an unparsable event: {}", raw.chars().take(120).collect::<String>());
+            // Not the payload: it can carry message text.
+            eprintln!("typeon: dropped an unparsable event ({} bytes)", raw.len());
             return;
         };
         let kind = value
@@ -570,8 +571,9 @@ impl App {
             .as_deref()
             .map(|open| open == conversation_id)
             .unwrap_or(false);
-        // Any app window counts (the whiteboard has its own).
-        let is_focused = self.application.windows().iter().any(|window| window.is_active());
+        // Only the main window shows the open chat; a focused whiteboard or
+        // call window does not.
+        let is_focused = self.window().is_some_and(|window| window.is_active());
         // Visible and focused means the user is already looking at it.
         // A locked window is not: the content is hidden behind the lock
         // page, so a message that arrives then must still be announced.
@@ -808,8 +810,16 @@ fn set_power_save(enabled: bool) {
 
 /// metered link or not (see `core::set_metered`) — worker thread: it
 /// takes the core lock.
+/// Workers apply one at a time and always the latest value, so a flapping
+/// link cannot leave an older value applied last.
 pub fn set_metered(metered: bool) {
-    std::thread::spawn(move || core::set_metered(metered));
+    static LATEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static APPLY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LATEST.store(metered, std::sync::atomic::Ordering::Relaxed);
+    std::thread::spawn(|| {
+        let _one_at_a_time = APPLY.lock();
+        core::set_metered(LATEST.load(std::sync::atomic::Ordering::Relaxed));
+    });
 }
 
 /// A disappearing message's content never goes into a notification (it would outlive the message there).

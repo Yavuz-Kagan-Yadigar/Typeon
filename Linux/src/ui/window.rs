@@ -321,7 +321,19 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
     // watcher hid. The call window stays: `ui::call` hides the caller there.
     {
         let (locked, hidden, main) = (locked.clone(), hidden.clone(), main.clone());
+        let (activity, input_app) = (activity.clone(), app.clone());
         app.application.connect_window_added(move |_, added| {
+            // Input in any other window (Settings, a viewer) is activity too.
+            let controller = gtk::EventControllerLegacy::new();
+            controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let (activity, app) = (activity.clone(), input_app.clone());
+            controller.connect_event(move |_, _| {
+                let now = util::now_ms();
+                activity.set(now);
+                app.last_input.set(now);
+                glib::Propagation::Proceed
+            });
+            added.add_controller(controller);
             let (locked, hidden, main) = (locked.clone(), hidden.clone(), main.clone());
             added.connect_visible_notify(move |other| {
                 if locked.get()
@@ -388,6 +400,7 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
                         }
                         None => {
                             error.set_text("");
+                            entry.set_text("");
                             stack.set_visible_child(&host);
                             // Unlocked first: the windows shown again below
                             // must not be caught by the lock's own hook.
@@ -435,12 +448,12 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
             if now.saturating_sub(activity.get()) < IDLE_LOCK_MS {
                 return glib::ControlFlow::Continue;
             }
-            // Working in another window (Settings, a call) is not idle time.
+            // A focused call window is not idle time.
             if app
                 .application
                 .windows()
                 .iter()
-                .any(|other| other.is_active() && !is_same_window(other, &main))
+                .any(|other| other.is_active() && crate::ui::call::is_call_window(other))
             {
                 activity.set(now);
                 return glib::ControlFlow::Continue;

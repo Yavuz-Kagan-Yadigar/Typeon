@@ -81,6 +81,24 @@ object ShareIntake {
         return armed.also { armed = null }
     }
 
+    /** A copy of a share from another app with only what is used here (text, URIs). The sender controls the extras: one
+     *  of a class this app does not have throws on the first read, and later in the chat screen would kill the process
+     *  with P2PService. null: the extras cannot be read. */
+    fun sanitize(share: Intent): Intent? = try {
+        Intent(share.action).also { clean ->
+            clean.type = share.type
+            text(share)?.let { clean.putExtra(Intent.EXTRA_TEXT, it) }
+            val uris = uris(share)
+            if (share.action == Intent.ACTION_SEND_MULTIPLE) {
+                clean.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            } else {
+                uris.firstOrNull()?.let { clean.putExtra(Intent.EXTRA_STREAM, it) }
+            }
+        }
+    } catch (e: RuntimeException) {
+        null
+    }
+
     fun text(share: Intent): String? =
         share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }
 

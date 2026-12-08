@@ -175,6 +175,8 @@ class StorageActivity : AppCompatActivity() {
                     if (a.optString("status") == "offered") return@mapNotNull null
                     // My own sent files: the only copy anyone can fetch from, not removable.
                     if (a.optString("direction") == "sent") return@mapNotNull null
+                    // Disappearing (view-once too): shown only in its chat, under that screen's screenshot block.
+                    if (a.optInt("expire_secs", 0) > 0 || a.optBoolean("view_once")) return@mapNotNull null
                     StorageAttachment(
                         fileId = a.optString("file_id"),
                         name = a.optString("file_name"),
@@ -375,6 +377,8 @@ class StorageAttachmentsAdapter(
         if (cached == null && bytes != null && holder.image != null) {
             // Decode off the main thread; a recycled cell (tag changed) drops the result.
             decoder.execute {
+                // Scrolled past before its turn: nobody shows it.
+                if (holder.image.tag != fileId) return@execute
                 val bmp = ImagePreview.decodeBytes(bytes, 256) ?: return@execute
                 holder.image.post {
                     thumbs.put(fileId, bmp)

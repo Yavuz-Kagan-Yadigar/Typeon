@@ -117,20 +117,25 @@ impl P2PCore {
             sent_map = now_map;
         }
         let own_keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
-        let update = sign_group_update(
-            &group.group_id, new_version, change, &group.name, &members_after, &vouched,
-            &self.vouch_proofs(&vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
-        )?;
+        let sign = |vouched: &[GroupMemberDevice]| sign_group_update(
+            &group.group_id, new_version, change, &group.name, &members_after, vouched,
+            &self.vouch_proofs(vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
+        );
+        let mut update = sign(&vouched)?;
+        let mut vouched_sent = true;
         // every member device carries ~4 KB of keys (+ a proof). Past the
-        // 1 MiB envelope cap the update failed `MessageTooLarge` per member,
-        // after the founder had applied it: refuse it here instead. 64 KiB
-        // for the packet around it (header, hybrid signatures, encryption).
-        // Any change that carries the lists (a Rename or an avatar too); a
-        // Remove/Delete must always go out.
-        if !matches!(change, GroupChange::Remove(_) | GroupChange::Delete) {
-            check_group_update_size(&update)?;
+        // 1 MiB envelope cap the update fails `MessageTooLarge` per member:
+        // refuse it here. 64 KiB for the packet around it (header, hybrid
+        // signatures, encryption). A Remove/Delete must always go out, so a
+        // too-large one is signed again without the vouched devices.
+        if let Err(e) = check_group_update_size(&update) {
+            if !matches!(change, GroupChange::Remove(_) | GroupChange::Delete) {
+                return Err(e);
+            }
+            update = sign(&[])?;
+            vouched_sent = false;
         }
-        if !full {
+        if !full && vouched_sent {
             self.meta_put(&sent_key, &serde_json::to_string(&sent_map).unwrap_or_default());
         }
         // what this device applies now, for the same-version tie-break.
@@ -554,13 +559,19 @@ impl P2PCore {
             if now.saturating_sub(v.parse::<u64>().unwrap_or(0)) < LEAVE_REQUEST_DEFER_MS {
                 continue;
             }
-            self.meta_del(&k);
             // "glr:<group>:<member>": a group id holds no ':'.
-            let Some((group_id, member)) = k["glr:".len()..].split_once(':') else { continue };
-            if self.groups.get(group_id).map_or(false, |g| g.is_member(member)) {
-                if let Err(e) = self.remove_from_group(group_id, member, false) {
-                    warn!("Deferred leave not applied (group={}): {}", group_id, e);
-                }
+            let Some((group_id, member)) = k["glr:".len()..].split_once(':') else { self.meta_del(&k); continue };
+            let own_id = self.my_identity_id();
+            let pending = self.groups.get(group_id)
+                .is_some_and(|g| g.is_member(member) && own_id.as_deref() == Some(g.founder_identity_id.as_str()));
+            if !pending {
+                self.meta_del(&k);
+                continue;
+            }
+            // Kept on failure: the next sweep tries again.
+            match self.remove_from_group(group_id, member, false) {
+                Ok(()) => self.meta_del(&k),
+                Err(e) => warn!("Deferred leave not applied yet (group={}): {}", group_id, e),
             }
         }
     }
@@ -885,11 +896,19 @@ impl P2PCore {
                     self.pending_group_messages.insert((group_id.clone(), member_identity_id.clone()), unsent);
                     continue;
                 }
+                // One transaction: a kill between the delete and the re-insert
+                // lost the unsent tail from disk.
+                let tx = self.db.as_ref().and_then(|c| c.unchecked_transaction().ok());
                 self.remove_persisted_pending_group_messages(&group_id, &member_identity_id);
-                if !unsent.is_empty() {
-                    for content in &unsent {
-                        self.persist_pending_group_message(&group_id, &member_identity_id, content);
+                for content in &unsent {
+                    self.persist_pending_group_message(&group_id, &member_identity_id, content);
+                }
+                if let Some(tx) = tx {
+                    if let Err(e) = tx.commit() {
+                        error!("group_sync_sweep: pending group queue not rewritten (group={}): {}", group_id, e);
                     }
+                }
+                if !unsent.is_empty() {
                     self.pending_group_messages.insert((group_id.clone(), member_identity_id.clone()), unsent);
                 }
             }
@@ -1530,8 +1549,8 @@ impl P2PCore {
             // Only the founder signed it, not the device. It is kept apart from `device_last_addr`/`device_onion_addr`, whose PeerIds bind a connection to
             // the device (ConnectionEstablished, `record_peer_id_if_known`). As one of those, a founder could make any PeerId "the member" and take our
             // sends to it.
-            if let Some(addr) = d.last_addr.as_deref().filter(|a| a.parse::<Multiaddr>().ok().is_some_and(|m| is_onion_multiaddr(&m) && extract_peer_id(&m).is_some())) {
-                self.meta_put(&format!("vah:{}", d.device_fingerprint), addr);
+            if let Some(addr) = d.last_addr.as_deref() {
+                self.remember_dial_hint(&d.device_fingerprint, addr);
             }
             info!(
                 "New contact added via group (founder vouching, NOT VERIFIED): {} / {}",

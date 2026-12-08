@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val MAX_RECOVERY_FILE_BYTES = 64 * 1024 * 1024
+        const val STATE_IMPORT_DEVICE_NAME = "import_device_name"
     }
 
     private lateinit var statusText: TextView
@@ -86,8 +87,14 @@ class MainActivity : AppCompatActivity() {
      *  dialog's view is dismissed while the user browses in SAF. */
     private var pendingImportDeviceName: String = "Device"
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_IMPORT_DEVICE_NAME, pendingImportDeviceName)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString(STATE_IMPORT_DEVICE_NAME)?.let { pendingImportDeviceName = it }
         // The database and key work is slow, so it does not run on the main thread. A loading screen
         // is shown meanwhile. The real layout and its fragments are created only after the core is up.
         setContentView(android.widget.FrameLayout(this).apply {
@@ -189,12 +196,16 @@ class MainActivity : AppCompatActivity() {
 
     /** Content from the share sheet. It is held until the user picks a chat, then sent
      *  (see util.ShareIntake). */
-    private fun handleShare(intent: Intent?) {
-        if (!com.p2p.messenger.util.ShareIntake.isShare(intent)) return
+    private fun handleShare(received: Intent?) {
+        if (!com.p2p.messenger.util.ShareIntake.isShare(received)) return
+        val intent = com.p2p.messenger.util.ShareIntake.sanitize(received!!) ?: run {
+            android.widget.Toast.makeText(this, R.string.error_attachment_open_failed, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         // The share target is exported. A sender that grants no read access to its URIs makes
         // `startActivity` throw SecurityException (the grant is passed on to the chat screen), which
         // would kill the app. Such a share is refused.
-        if (com.p2p.messenger.util.ShareIntake.uris(intent!!).any {
+        if (com.p2p.messenger.util.ShareIntake.uris(intent).any {
                 checkCallingOrSelfUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED
             }) {
             android.widget.Toast.makeText(this, R.string.error_attachment_open_failed, android.widget.Toast.LENGTH_SHORT).show()
@@ -363,6 +374,8 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 null
+            } catch (e: OutOfMemoryError) {
+                null
             }
             if (bytes == null) {
                 withContext(Dispatchers.Main) {
@@ -403,10 +416,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@launch
             }
+            // The archive root key comes back with the recovery file, but it lived only in the core's
+            // memory. After a restart it would be lost, and a new random key would split the server archive.
+            com.p2p.messenger.util.ArchiveKeyManager.persistIfNew(applicationContext)
             withContext(Dispatchers.Main) {
-                // The archive root key comes back with the recovery file, but it lived only in the core's
-                // memory. After a restart it would be lost, and a new random key would split the server archive.
-                com.p2p.messenger.util.ArchiveKeyManager.persistIfNew(applicationContext)
                 statusText.text = getString(R.string.lbl_id_short, ltr(identityId.take(8)))
                 startNetworkService()
                 ensureBatteryOptimizationExemption()

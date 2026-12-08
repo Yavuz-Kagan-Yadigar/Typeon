@@ -544,8 +544,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             return
         }
         val v = holder.itemView
-        v.animate().translationX((if (item.isMine) 1f else -1f) * v.width).alpha(0f).setDuration(300L).withEndAction { drop() }.start()
+        // A cancelled animation skips its end action: `onViewRecycled` runs the drop then.
+        slidingDrops[v] = drop
+        v.animate().translationX((if (item.isMine) 1f else -1f) * v.width).alpha(0f).setDuration(300L).withEndAction { slidingDrops.remove(v)?.invoke() }.start()
     }
+
+    private val slidingDrops = HashMap<View, () -> Unit>()
 
     private fun bindDisappear(holder: BubbleViewHolder, item: Item) {
         if (item.expireSecs <= 0 || item.isDeleted) {
@@ -574,6 +578,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         disappearHolders.remove(holder)
         // A slid-out row comes back for another message.
         holder.itemView.animate().cancel()
+        // Not during the recycle itself: the list must not change inside a layout pass.
+        slidingDrops.remove(holder.itemView)?.let { drop -> android.os.Handler(android.os.Looper.getMainLooper()).post { drop() } }
         holder.itemView.translationX = 0f
         holder.itemView.alpha = 1f
         val fileId = holder.itemView.getTag(R.id.layoutVoiceMessage) as? String
@@ -676,9 +682,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** The time picked with "+" > Schedule (core `arm_schedule`): my rows added while it is set are scheduled for it. */
     var armedAt: Long? = null
 
-    fun addMessage(added: Item) {
-        val at = armedAt
-        val item = if (at != null && added.isMine && added.status != Status.ERROR) added.copy(status = Status.SCHEDULED, sentAtMs = at) else added
+    /** A row from an event (incoming, or my sibling device's copy): never takes the armed schedule. */
+    fun addIncoming(added: Item) = addMessage(added, armed = false)
+
+    fun addMessage(added: Item, armed: Boolean = true) {
+        val at = armedAt.takeIf { armed }
+        // A scheduled disappearing row counts from its due time, as the core's row does (scheduled.rs `finish_schedule`).
+        val item = if (at != null && added.isMine && added.status != Status.ERROR) added.copy(status = Status.SCHEDULED, sentAtMs = at,
+            expireAtMs = if (added.expireSecs > 0) at + added.expireSecs * 1000L else added.expireAtMs) else added
         // One message can arrive several times over different paths (direct, server, sibling device).
         // The add is idempotent by `messageId`: if a row with that id exists, no new bubble
         // is added. Rows with random UUIDs (failed or optimistic rows) are already unique.

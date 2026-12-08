@@ -172,7 +172,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             // The isNull() check matters: org.json's optString(key, "") only falls back on a MISSING key, not an explicit JSON null. Rust always sends this key,
             // so without the check every received message would get the literal string 'null' here.
             val replyToMessageId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
-            adapter.addMessage(
+            adapter.addIncoming(
                 SimpleChatAdapter.Item(
                     messageId = messageId,
                     text = obj.optString("text"),
@@ -197,7 +197,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             val messageId = obj.optString("message_id")
             val sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 }
             val replyToMessageId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
-            adapter.addMessage(
+            adapter.addIncoming(
                 SimpleChatAdapter.Item(
                     messageId = messageId,
                     text = obj.optString("text"),
@@ -241,7 +241,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             val attachmentCaption = obj.optString("caption", "")
             val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
             val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
-            adapter.addMessage(
+            adapter.addIncoming(
                 SimpleChatAdapter.Item(
                     messageId = obj.optString("file_id"),
                     text = "",

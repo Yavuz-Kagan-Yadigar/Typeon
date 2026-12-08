@@ -369,7 +369,7 @@ fn the_enrol_keypair_is_per_server_and_persists() {
     let second = ServerRecord { server_id: b.clone(), enroll_libp2p_sk: Vec::new(), ..core.servers[0].clone() };
     core.servers.push(second);
     for rec in core.servers.clone() {
-        core.persist_server(&rec);
+        core.persist_server(&rec).unwrap();
     }
     core.load_servers_from_db();
     let (pa, pb) = (core.enrol_peer_id(&a).unwrap(), core.enrol_peer_id(&b).unwrap());

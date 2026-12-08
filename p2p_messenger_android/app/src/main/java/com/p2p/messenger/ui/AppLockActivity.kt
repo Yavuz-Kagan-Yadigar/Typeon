@@ -88,9 +88,8 @@ class AppLockActivity : AppCompatActivity() {
                 val ok = if (createMode) {
                     AppLock.setPassword(this@AppLockActivity, entered)
                 } else {
-                    AppLock.verify(this@AppLockActivity, entered)
+                    AppLock.verifyThrottled(this@AppLockActivity, entered)
                 }
-                if (!ok && !createMode) AppLock.noteFailedAttempt(this@AppLockActivity)
                 // Unlock here, not on Main: a rotation cancels the scope before withContext runs
                 // and a correct password would be lost.
                 if (ok) {

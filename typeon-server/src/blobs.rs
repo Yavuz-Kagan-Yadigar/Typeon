@@ -129,7 +129,7 @@ impl ServerCore {
         self.store.add_blob_bytes(&e.enrollment_id, growth as i64);
         self.note_total_written(growth as usize);
         // An upload in progress is not garbage (see `Store::blobs_to_gc`).
-        self.store.blob_touch(&blob_id, now);
+        self.store.blob_touch(&blob_id, now, 0);
         if let Err(msg) = self.store.blob_record_chunk(&blob_id, chunk_index, growth as usize) {
             error!("blob_record_chunk: {msg}");
             return ServerResponse::Err(ServerErrorCode::Internal);
@@ -261,10 +261,9 @@ impl ServerCore {
             self.stats.rejected += 1;
             return ServerResponse::Err(ServerErrorCode::RateLimited);
         }
-        // Touched once per download (chunk 0), not once per chunk, which would be a DB write per chunk.
-        if chunk_index == 0 {
-            self.store.blob_touch(&file_id, now_ms());
-        }
+        // Any chunk keeps the file alive (a resumed download may never ask for chunk 0), but at most one DB write
+        // an hour per file.
+        self.store.blob_touch(&file_id, now_ms(), 60 * 60 * 1000);
         // The stride is the one `handle_blob_put` stored with the blob (from `BlobPut.chunk_size`). A fixed
         // stride here would read from the wrong offsets.
         match attachments::read_chunk_from_disk_with(&self.blob_path(&file_id), chunk_index, state.chunk_size as usize) {

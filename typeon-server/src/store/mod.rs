@@ -131,7 +131,7 @@ pub fn test_secret(mailbox_id: &str) -> [u8; 32] {
 }
 
 /// Bump on every change to `init_schema`, or existing databases skip the migration.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 /// Bytes an archive record is charged against its quota and the server-wide budget.
 pub fn archive_row_bytes(rec: &ArchiveRecord) -> usize {
@@ -181,6 +181,17 @@ fn migrate_plain_to_keyed(path: &Path, key: &str) -> Result<(), String> {
     if !path.exists() || open_keyed(path, key).is_ok() {
         return Ok(());
     }
+    // A running server holds `server.lock` (`ServerCore::new`) and keeps writing to the plain file: renaming the copy
+    // over it would lose those writes. Held until this function returns.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path.with_file_name("server.lock"))
+        .map_err(|e| format!("DB encryption migration: lock file: {e}"))?;
+    if lock.try_lock().is_err() {
+        return Err("DB encryption migration: a server process is using this data directory; stop it first".into());
+    }
     let err = |e: rusqlite::Error| format!("DB encryption migration: {e}");
     let objects = |c: &Connection| c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0));
     let tmp = path.with_extension("db.enc");
@@ -223,15 +234,23 @@ fn migrate_plain_to_keyed(path: &Path, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// With a DB key set, encrypts a plain database at `db_path` (`migrate_plain_to_keyed`). `ServerCore::new` calls it
+/// before it takes `server.lock`, because the migration takes that lock itself.
+pub fn migrate_to_keyed(db_path: &Path) -> Result<(), String> {
+    let key = DB_KEY.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    match key {
+        Some(k) => migrate_plain_to_keyed(db_path, &zeroize::Zeroizing::new(hex::encode(&k[..]))),
+        None => Ok(()),
+    }
+}
+
 impl Store {
     pub fn open(db_path: &Path) -> Result<Store, String> {
+        migrate_to_keyed(db_path)?;
         let key = DB_KEY.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let key_hex = key.as_ref().map(|k| zeroize::Zeroizing::new(hex::encode(&k[..])));
         let conn = match &key_hex {
-            Some(k) => {
-                migrate_plain_to_keyed(db_path, k)?;
-                open_keyed(db_path, k)?
-            }
+            Some(k) => open_keyed(db_path, k)?,
             None => Connection::open(db_path).map_err(|e| format!("DB could not be opened: {e}"))?,
         };
         // Incremental auto-vacuum, so the file shrinks after mail is acked (see `incremental_vacuum`). It only takes
@@ -383,6 +402,8 @@ impl Store {
                 );
                 CREATE INDEX IF NOT EXISTS idx_mail_scheduled_due ON mail_scheduled (not_before_ms);
                 CREATE INDEX IF NOT EXISTS idx_mail_scheduled_box ON mail_scheduled (mailbox_id);
+                -- `scheduled_owner_bytes` runs on every deposit.
+                CREATE INDEX IF NOT EXISTS idx_mail_scheduled_owner ON mail_scheduled (owner);
                 -- Replaced by `idx_mail_hash` (created below, after the column).
                 DROP INDEX IF EXISTS idx_mail_dedup;
                 DROP INDEX IF EXISTS idx_mail_fetch;
@@ -524,6 +545,14 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    /// Fails if `key` already exists.
+    pub fn meta_insert(&self, key: &str, value: &[u8]) -> Result<(), String> {
+        self.conn
+            .execute("INSERT INTO meta (k, v) VALUES (?1, ?2)", params![key, value])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// The wall clock stepped forward by `shift` and the step was accepted:
     /// every deadline stamped on the old clock (at or before `upto`) moves
     /// with it, so it keeps the time it had left. Without this a corrected
@@ -550,6 +579,13 @@ impl Store {
             "UPDATE archive SET updated_at = updated_at + ?1 WHERE updated_at <= ?2",
             params![shift, upto],
         );
+        // `mail_scheduled.not_before_ms` is the sender's own time, not stamped by this clock: it stays.
+        let _ = self.conn.execute(
+            "UPDATE invites SET created_at = created_at + ?1,
+                    expires_at = CASE WHEN expires_at = 0 THEN 0 ELSE expires_at + ?1 END
+             WHERE created_at <= ?2",
+            params![shift, upto],
+        );
         let _ = tx.commit();
     }
 
@@ -567,6 +603,12 @@ impl Store {
         let _ = self.conn.execute("UPDATE blobs SET created_at = ?2 WHERE created_at < ?1", params![floor, now]);
         let _ = self.conn.execute("UPDATE enrollments SET last_seen_at = ?2 WHERE last_seen_at < ?1", params![floor, now]);
         let _ = self.conn.execute("UPDATE archive SET updated_at = ?2 WHERE updated_at < ?1", params![floor, now]);
+        let _ = self.conn.execute(
+            "UPDATE invites SET expires_at = CASE WHEN expires_at = 0 THEN 0 ELSE ?2 + (expires_at - created_at) END,
+                    created_at = ?2
+             WHERE created_at < ?1",
+            params![floor, now],
+        );
         let _ = tx.commit();
     }
 

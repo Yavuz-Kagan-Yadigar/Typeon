@@ -441,6 +441,13 @@ pub fn revoke_linked_device(device_fingerprint: &str) -> String {
     }))
 }
 
+/// The chat's newest ordering time (see `conversation_newest_ms`): mark a chat read up to at least this.
+pub fn conversation_newest_ms(peer_device_fingerprint: &str, group_id: &str) -> u64 {
+    let peer = peer_device_fingerprint.to_string();
+    let gid = group_id.to_string();
+    catch_panic(move || core_lock().conversation_newest_ms(&peer, &gid)).unwrap_or(0)
+}
+
 pub fn sync_read_state(peer_device_fingerprint: &str, group_id: &str, read_at_ms: u64) {
     let peer = peer_device_fingerprint.to_string();
     let gid = group_id.to_string();
@@ -1592,10 +1599,10 @@ pub fn prune_chat_before(kind: &str, id: &str, before_ms: i64) -> String {
 pub fn remove_local_attachments(file_ids: &[String]) -> String {
     let ids = file_ids.to_vec();
     ok_result(catch_panic(move || {
-        let mut core = core_lock();
         let mut first_err = None;
+        // The lock per file: a long selection does not stall the poll loop.
         for id in &ids {
-            if let Err(e) = core.remove_local_attachment(id) {
+            if let Err(e) = core_lock().remove_local_attachment(id) {
                 first_err.get_or_insert(e);
             }
         }

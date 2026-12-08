@@ -304,11 +304,12 @@ impl NetworkBehaviour for OnionIdentify {
 
     fn on_swarm_event(&mut self, event: libp2p::swarm::FromSwarm) {
         use libp2p::swarm::FromSwarm;
+        // Only what identify uses; no address of this host reaches it but an onion.
         match event {
-            FromSwarm::NewListenAddr(_) | FromSwarm::ExpiredListenAddr(_) => {}
-            FromSwarm::ExternalAddrConfirmed(e) if !is_onion_multiaddr(e.addr) => {}
-            FromSwarm::ExternalAddrExpired(e) if !is_onion_multiaddr(e.addr) => {}
-            e => self.0.on_swarm_event(e),
+            FromSwarm::ConnectionEstablished(_) | FromSwarm::ConnectionClosed(_) | FromSwarm::DialFailure(_) => self.0.on_swarm_event(event),
+            FromSwarm::ExternalAddrConfirmed(e) if is_onion_multiaddr(e.addr) => self.0.on_swarm_event(event),
+            FromSwarm::ExternalAddrExpired(e) if is_onion_multiaddr(e.addr) => self.0.on_swarm_event(event),
+            _ => {}
         }
     }
 

@@ -72,12 +72,23 @@ class ServerService : Service() {
 
         /**
          * Starts the native core again inside the running service (after a
-         * storage move stopped it). The service stays in the foreground the
-         * whole time, so this works with the app in the background, where
-         * Android 12+ refuses to start a service.
+         * storage move stopped it, or with [stopFirst] to apply changed
+         * settings). The service stays in the foreground the whole time, so
+         * this works with the app in the background, where Android 12+
+         * refuses to start a service. False: no service is running.
          */
-        fun restartCore() {
-            instance?.startCore()
+        fun restartCore(stopFirst: Boolean = false): Boolean {
+            val service = instance ?: return false
+            if (stopFirst) core.execute {
+                try {
+                    val r = ServerLib.stopServer()
+                    if (r.startsWith("Error:")) Log.w(TAG, "stopServer: $r")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Server could not be stopped: ${e.message}")
+                }
+            }
+            service.startCore()
+            return true
         }
 
         fun isNodeMode(context: Context): Boolean =
@@ -125,7 +136,8 @@ class ServerService : Service() {
 
         fun setBlobDir(context: Context, dir: java.io.File) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putString(KEY_BLOB_DIR, dir.absolutePath).apply()
+                .edit().putString(KEY_BLOB_DIR, dir.absolutePath).commit()
+                .let { if (!it) throw java.io.IOException("blob dir setting not saved") }
         }
 
         /**

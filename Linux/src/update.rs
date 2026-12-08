@@ -103,6 +103,8 @@ pub fn status_text() -> String {
         tf!("Downloading… {} MB", mb.trim())
     } else if github == installed {
         t("Up to date").to_string()
+    } else if failed_marker(github).exists() {
+        tf!("Installing {} failed. Typeon waits for a newer release.", github)
     } else if state == "waiting" {
         t("New release is still being built").to_string()
     } else if state == "ready" {
@@ -263,14 +265,20 @@ fn platform_install(zip: &Path, version: &str) -> Result<(), String> {
     let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "''"));
     let staging = dir().join("unpacked");
     // Typeon starts again whatever happens (finally); a failed copy leaves a
-    // marker so this version is not retried every day.
+    // marker so this version is not retried every day. Literal paths only: a
+    // `[` in a user folder name is a wildcard to `-Path`. GStreamer loads every
+    // plugin in its folder, so plugins the new version dropped are removed.
     let script = format!(
         "$ErrorActionPreference='Stop'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
          try {{ \
-         if (Test-Path {s}) {{ Remove-Item -Recurse -Force {s} }}; \
+         if (Test-Path -LiteralPath {s}) {{ Remove-Item -LiteralPath {s} -Recurse -Force }}; \
          Expand-Archive -Force -LiteralPath {z} -DestinationPath {s}; \
-         Copy-Item -Recurse -Force (Join-Path {s} 'Typeon\\*') {r}; \
-         Remove-Item -Recurse -Force {s}; Remove-Item -Force {z} \
+         $new = Join-Path {s} 'Typeon'; \
+         Get-ChildItem -LiteralPath (Join-Path {r} 'lib\\gstreamer-1.0') -File -ErrorAction SilentlyContinue | \
+         Where-Object {{ -not (Test-Path -LiteralPath (Join-Path $new ('lib\\gstreamer-1.0\\' + $_.Name))) }} | \
+         ForEach-Object {{ Remove-Item -LiteralPath $_.FullName -Force }}; \
+         Get-ChildItem -LiteralPath $new | ForEach-Object {{ Copy-Item -LiteralPath $_.FullName -Destination {r} -Recurse -Force }}; \
+         Remove-Item -LiteralPath {s} -Recurse -Force; Remove-Item -LiteralPath {z} -Force \
          }} catch {{ Set-Content -LiteralPath {f} -Value $_.ToString() }} \
          finally {{ Start-Process -FilePath {e} -ArgumentList '{bg}' }}",
         pid = std::process::id(),

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::gio;
 use gtk::glib;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::app::{self, App};
 use crate::i18n;
@@ -19,6 +19,13 @@ use crate::i18n::t;
 use crate::secrets;
 use crate::ui::{dialogs, onboarding};
 use crate::util;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// Settings the core takes live, applied off the GTK thread (see `network_page`).
+static APPLY_ORDER: Mutex<()> = Mutex::new(());
+static NODE_MODE_WANTED: AtomicBool = AtomicBool::new(false);
+static STORAGE_LIMIT_WANTED: AtomicU64 = AtomicU64::new(0);
 
 pub fn present(app: &Rc<App>) {
     present_page(app, None);
@@ -216,7 +223,13 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
             prefs.save();
             drop(prefs);
             // Unlike Tor this one is live — the core takes it immediately.
-            std::thread::spawn(move || core::set_node_mode(enabled));
+            // Each thread applies the newest value under one lock, so quick
+            // toggles cannot leave the core opposite to the saved setting.
+            NODE_MODE_WANTED.store(enabled, Ordering::SeqCst);
+            std::thread::spawn(|| {
+                let _order = APPLY_ORDER.lock();
+                core::set_node_mode(NODE_MODE_WANTED.load(Ordering::SeqCst));
+            });
         });
     }
     connectivity.add(&node);
@@ -251,7 +264,11 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
             let latest = latest.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
                 if latest.get() == ticket {
-                    std::thread::spawn(move || core::set_history_storage_limit_bytes(bytes));
+                    STORAGE_LIMIT_WANTED.store(bytes, Ordering::SeqCst);
+                    std::thread::spawn(|| {
+                        let _order = APPLY_ORDER.lock();
+                        core::set_history_storage_limit_bytes(STORAGE_LIMIT_WANTED.load(Ordering::SeqCst));
+                    });
                 }
             });
         });
@@ -437,8 +454,13 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
     {
         let app = app.clone();
         let id = entry.server_id.clone();
+        let reverting = Rc::new(Cell::new(false));
         history.connect_active_notify(move |row| {
+            if reverting.replace(false) {
+                return;
+            }
             let (app, id, on, row) = (app.clone(), id.clone(), row.is_active(), row.clone());
+            let reverting = reverting.clone();
             let data_dir = app.data_dir.clone();
             app::run_in_background(
                 move || {
@@ -456,7 +478,8 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
                 move |result| {
                     if let Err(e) = result {
                         app.toast(&e);
-                        if on {
+                        if on && row.is_active() {
+                            reverting.set(true);
                             row.set_active(false);
                         }
                     }
@@ -1528,8 +1551,10 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
     // A response closes the dialog: a refused passphrase greys out Apply
     // instead, so the typed text is not lost.
     let refresh = {
-        let dialog = dialog.clone();
+        // Weak: the entry is the dialog's child, a strong ref would be a cycle.
+        let dialog = dialog.downgrade();
         move |entry: &gtk::PasswordEntry| {
+            let Some(dialog) = dialog.upgrade() else { return };
             let text = entry.text();
             dialog.set_response_enabled("apply", text.is_empty() || crate::ui::widgets::password_problem(&text).is_none());
         }
@@ -1568,7 +1593,44 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
     dialog.present();
 }
 
+/// The file carries every long-term key: on a passphrase-protected vault the
+/// current passphrase is asked first, so an unattended open session cannot
+/// export them.
 fn export_recovery(app: &Rc<App>) {
+    if !secrets::is_passphrase_protected(&app.data_dir) {
+        choose_recovery_passphrase(app);
+        return;
+    }
+    let Some(window) = app.window() else { return };
+    let entry = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
+    entry.set_placeholder_text(Some(t("Passphrase")));
+    let dialog = adw::MessageDialog::new(Some(&window), Some(t("Export a recovery file")), Some(t("Enter your passphrase.")));
+    dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&entry)));
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.add_response("next", t("Continue"));
+    dialog.set_default_response(Some("next"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_appearance("next", adw::ResponseAppearance::Suggested);
+    let app = app.clone();
+    dialog.connect_response(None, move |_, response| {
+        let current = Zeroizing::new(entry.text().to_string());
+        entry.set_text("");
+        if response != "next" {
+            return;
+        }
+        let (app, data_dir) = (app.clone(), app.data_dir.clone());
+        app::run_in_background(
+            move || secrets::load(&data_dir, &current).map(drop),
+            move |result| match result {
+                Ok(()) => choose_recovery_passphrase(&app),
+                Err(error) => app.toast(&error),
+            },
+        );
+    });
+    dialog.present();
+}
+
+fn choose_recovery_passphrase(app: &Rc<App>) {
     let app_for_prompt = app.clone();
     let Some(window) = app.window() else { return };
 
@@ -1622,7 +1684,9 @@ fn export_recovery(app: &Rc<App>) {
     dialog.present();
 }
 
-fn save_recovery_bytes(app: &Rc<App>, mut bytes: Vec<u8>) {
+fn save_recovery_bytes(app: &Rc<App>, bytes: Vec<u8>) {
+    // Wiped on every path, a cancelled dialog included.
+    let bytes = Zeroizing::new(bytes);
     let Some(window) = app.window() else { return };
     let dialog = gtk::FileDialog::builder().modal(false)
         .title(t("Save recovery file"))
@@ -1632,83 +1696,62 @@ fn save_recovery_bytes(app: &Rc<App>, mut bytes: Vec<u8>) {
     dialog.save(Some(&window), gio::Cancellable::NONE, move |result| {
         let Ok(file) = result else { return };
         let Some(path) = file.path() else { return };
-        // Every long-term key is in this file: owner-only from the first byte.
-        // Fresh temp file (`create_new` => the 0600 mode really applies), checked
-        // chmod, fsync, then rename over the target.
-        use std::io::Write;
-        // A unique temp name in the target's directory, so an unrelated file
-        // that happens to share a fixed temp name is never touched.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
-        let target_name =
-            path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let tmp = path.with_file_name(format!(
-            ".{target_name}.{}.{}.tmp",
-            std::process::id(),
-            nanos
-        ));
         // FAT and exFAT have no Unix permissions, so the file cannot be
         // private there. The key set is not written to such a location, not
         // even with a warning, however it is passphrase-wrapped.
         let refused = t("Recovery file not written: that location cannot make it private. \
                        Choose a folder inside your home directory.");
-        // Only a file this `create_new` call actually created may ever be
-        // deleted again.
-        let mut created = false;
-        let mut refused_here = false;
-        let written = crate::util::owner_only(std::fs::OpenOptions::new().write(true).create_new(true))
-            .open(&tmp)
-            .and_then(|mut file| {
-                created = true;
-                let _ = crate::util::set_mode(&tmp, 0o600);
-                let private = crate::util::is_private(&tmp);
-                if !private {
-                    // The mode is checked BEFORE the first secret byte is
-                    // written: the key set never reaches a location that
-                    // cannot keep it to its owner.
-                    refused_here = true;
-                    return Ok(());
-                }
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .and_then(|()| {
-                if refused_here {
-                    // Nothing was written: the empty temp file goes away and
-                    // the target is left exactly as it was.
-                    return Ok(());
-                }
-                std::fs::rename(&tmp, &path)
-            });
-        // Wipe the plaintext from memory whether or not the write succeeded.
-        bytes.zeroize();
-        if written.is_err() && created {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        if refused_here {
-            let _ = std::fs::remove_file(&tmp);
-            app.toast(refused);
-            return;
-        }
-        match written {
-            Ok(()) => {
-                // The rename keeps the mode, but the file is checked once
-                // more where it ended up: a location that cannot make it
-                // private must not keep the key set either.
-                // A failed stat proves nothing about the mode: keep the file.
-                let private = crate::util::is_private(&path);
-                if private {
-                    app.toast(&tf!("Recovery file written to {}", path.display()));
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                    app.toast(refused);
-                }
-            }
-            Err(error) => app.toast(&tf!("Could not write the file: {}", error)),
-        }
+        let shown = path.clone();
+        // Disk work (write, fsync, rename) stays off the main thread.
+        app::run_in_background(
+            move || write_private_file(&path, &bytes),
+            move |written| match written {
+                Ok(true) => app.toast(&tf!("Recovery file written to {}", shown.display())),
+                Ok(false) => app.toast(refused),
+                Err(error) => app.toast(&tf!("Could not write the file: {}", error)),
+            },
+        );
     });
+}
+
+/// Writes `bytes` to `path` owner-only: a fresh temp file (`create_new`, so
+/// the 0600 mode really applies) whose mode is checked before the first byte,
+/// fsync, then rename over the target. `Ok(false)`: the location cannot make
+/// the file private, so nothing is left there.
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Write;
+    // A unique temp name in the target's directory, so an unrelated file
+    // that happens to share a fixed temp name is never touched.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let target_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let tmp = path.with_file_name(format!(".{target_name}.{}.{}.tmp", std::process::id(), nanos));
+    // Only a file this `create_new` call actually created may be deleted.
+    let mut file =
+        crate::util::owner_only(std::fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
+    let _ = crate::util::set_mode(&tmp, 0o600);
+    if !crate::util::is_private(&tmp) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(false);
+    }
+    let synced = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Closed before the rename: Windows will not move an open file.
+    drop(file);
+    let written = synced.and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    // The rename keeps the mode, but the file is checked once more where it
+    // ended up. A failed stat proves nothing about the mode: keep the file.
+    if !crate::util::is_private(path) {
+        let _ = std::fs::remove_file(path);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 // --- theming ---
