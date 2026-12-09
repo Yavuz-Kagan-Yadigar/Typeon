@@ -543,6 +543,9 @@ impl P2PCore {
         migrate("CREATE TABLE IF NOT EXISTS scheduled_out (capsule_id TEXT PRIMARY KEY, bubble_id TEXT NOT NULL, group_id TEXT, chat_fp TEXT NOT NULL, target_fp TEXT NOT NULL, copy_id TEXT NOT NULL, envelope BLOB NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL, deposited INTEGER NOT NULL DEFAULT 0)")?;
         // An edited capsule's old copies: kept (and not deposited again) until the new ones are on a server.
         migrate("ALTER TABLE scheduled_out ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")?;
+        // A target device with no server: this device keeps the content (`envelope` = content sealed with the storage key,
+        // `enc_key` empty) and sends it itself at the due time (`send_due_local_scheduled`).
+        migrate("ALTER TABLE scheduled_out ADD COLUMN local INTEGER NOT NULL DEFAULT 0")?;
         // Per-chat drafts (chat_tools.rs): this device only, never synced.
         migrate("CREATE TABLE IF NOT EXISTS drafts (chat_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL)")?;
         // Disappearing attachments, as `messages`. `expire_secs = 0`: my own sent file, hidden, its `.enc` kept until `expire_at_ms` so a

@@ -143,7 +143,7 @@ class MessageSearchActivity : AppCompatActivity() {
             json.put("in", if (saved) ChatActivity.SAVED_CHAT else groupId(v) ?: contactId(v) ?: v)
         }
         filters["after"]?.let { v -> day(v)?.let { json.put("after_ms", it) } }
-        filters["before"]?.let { v -> day(v)?.let { json.put("before_ms", it) } }
+        filters["before"]?.let { v -> day(v)?.let { json.put("before_ms", it + 86_400_000L - 1) } }
         return json
     }
 

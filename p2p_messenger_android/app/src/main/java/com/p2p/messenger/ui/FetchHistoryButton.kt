@@ -38,7 +38,9 @@ class FetchHistoryButton(
 
     /** Call from the list's scroll listener. */
     fun update() {
-        button.visibility = if (pending || !recycler.canScrollVertically(-1)) View.VISIBLE else View.GONE
+        // Saved messages have no peer or server history to ask (the core refuses it).
+        val saved = !isGroup && runCatching(chatKey).getOrNull() == ChatActivity.SAVED_CHAT
+        button.visibility = if (!saved && (pending || !recycler.canScrollVertically(-1))) View.VISIBLE else View.GONE
     }
 
     /** Call on `history_backfilled`. True if this button had asked for it. */

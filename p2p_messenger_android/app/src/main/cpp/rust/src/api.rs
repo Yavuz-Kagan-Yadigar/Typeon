@@ -644,6 +644,11 @@ pub fn arm_schedule(peer_device_fingerprint: &str, group_id: &str, at_ms: u64) -
     }).unwrap_or_else(|e| Err(format!("panic: {}", e)))
 }
 
+/// The earliest due time (wall-clock ms) of a scheduled message this device sends itself, 0 = none.
+pub fn next_local_scheduled_ms() -> u64 {
+    catch_panic(|| crate::core_lock_read().next_local_scheduled_ms()).unwrap_or(0)
+}
+
 /// Cancels a scheduled message not due yet.
 pub fn cancel_scheduled(message_id: &str) -> bool {
     let id = message_id.to_string();

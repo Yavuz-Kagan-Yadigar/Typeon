@@ -329,20 +329,25 @@ impl P2PCore {
     /// `group_id` (a scheduled row's time is its future delivery: left out). New rows go above it; the clients mark a chat read up to it, so a clock behind the stored rows cannot hide unread rows.
     pub(crate) fn conversation_newest_ms(&self, peer_fp: &str, group_id: &str) -> u64 {
         let Some(conn) = &self.db else { return 0 };
-        let r = if group_id.is_empty() {
-            conn.query_row(
-                "SELECT MAX(IFNULL(MAX(timestamp), 0), IFNULL(MAX(sent_at_ms), 0)) FROM messages
-                 WHERE peer_device_fingerprint IN (?1, ?2) AND (group_id IS NULL OR group_id = '')
-                   AND IFNULL(status, '') != 'scheduled'",
-                params![peer_fp, self.canonical_peer_key(peer_fp)], |r| r.get::<_, i64>(0),
-            )
-        } else {
-            conn.query_row(
-                "SELECT MAX(IFNULL(MAX(timestamp), 0), IFNULL(MAX(sent_at_ms), 0)) FROM messages WHERE group_id = ?1 AND IFNULL(status, '') != 'scheduled'",
-                params![group_id], |r| r.get::<_, i64>(0),
-            )
+        // Runs on every archived row: each query walks its index (`idx_messages_*`, `idx_messages_*_sent`) down from
+        // the newest entry, so it stops at the first non-scheduled row instead of reading the whole chat.
+        // max(timestamp, sent_at_ms) over the rows = max(timestamp, COALESCE(NULLIF(sent_at_ms, 0), timestamp)).
+        let newest = |col: &str, key: &str| -> i64 {
+            let one_to_one = if col == "group_id" { "" } else { "AND (group_id IS NULL OR group_id = '')" };
+            ["timestamp", "COALESCE(NULLIF(sent_at_ms, 0), timestamp)"].iter().map(|expr| conn.query_row(
+                &format!("SELECT {expr} FROM messages WHERE {col} = ?1 {one_to_one} AND IFNULL(status, '') != 'scheduled'
+                          ORDER BY {expr} DESC LIMIT 1"),
+                params![key], |r| r.get::<_, Option<i64>>(0),
+            ).ok().flatten().unwrap_or(0)).max().unwrap_or(0)
         };
-        r.unwrap_or(0).max(0) as u64
+        let r = if group_id.is_empty() {
+            let canonical = self.canonical_peer_key(peer_fp);
+            let a = newest("peer_device_fingerprint", peer_fp);
+            if canonical == peer_fp { a } else { a.max(newest("peer_device_fingerprint", &canonical)) }
+        } else {
+            newest("group_id", group_id)
+        };
+        r.max(0) as u64
     }
 
     pub(crate) fn archive_message(&mut self, peer_device_fingerprint: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, status: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, sent_at_ms: u64) -> Result<(), String> {

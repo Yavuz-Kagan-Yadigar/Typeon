@@ -132,6 +132,8 @@ class ChatActivity : AppCompatActivity() {
     internal var loadingNewer = false
     /** A restored draft is being put into the input: no typing notice for it. */
     internal var restoringDraft = false
+    /** The stored draft of this chat was read (`restoreDraft`): until then an empty composer does not clear it. */
+    internal var draftLoaded = false
     internal lateinit var outbox: OutboxTab
     private lateinit var whiteboard: WhiteboardPanel
     internal val localMessages = mutableListOf<SimpleChatAdapter.Item>()
@@ -668,12 +670,16 @@ class ChatActivity : AppCompatActivity() {
         if (::peerDeviceFingerprint.isInitialized && adapter.armedAt != null) setArmedSchedule(peerDeviceFingerprint, "", adapter, null)
         val input = findViewById<EditText>(R.id.edtMessage)
         if (::peerDeviceFingerprint.isInitialized) {
-            saveDraft(peerDeviceFingerprint, input.text.toString())
+            saveDraft(peerDeviceFingerprint, input.text.toString(), draftLoaded)
             input.text.clear()
         }
         peerDeviceFingerprint = newPeer
         newerGap = false
-        restoreDraft(input, newPeer, { peerDeviceFingerprint == newPeer }) { restoringDraft = it }
+        // A jump or downward load of the previous chat may still be running: its early return leaves these set.
+        jumpPending = false
+        loadingNewer = false
+        draftLoaded = false
+        restoreDraft(input, newPeer, { peerDeviceFingerprint == newPeer }, { draftLoaded = true }) { restoringDraft = it }
         whiteboard.bind(peerDeviceFingerprint, "")
         findViewById<View>(R.id.whiteboardHandle).visibility = if (isSaved) View.GONE else View.VISIBLE
         btnSticker.visibility = if (isSaved) View.GONE else View.VISIBLE
@@ -877,7 +883,7 @@ class ChatActivity : AppCompatActivity() {
         super.onPause()
         // finish() in onCreate (no peer in the intent) still delivers onPause.
         if (!::peerDeviceFingerprint.isInitialized) return
-        saveDraft(peerDeviceFingerprint, findViewById<EditText>(R.id.edtMessage).text.toString())
+        saveDraft(peerDeviceFingerprint, findViewById<EditText>(R.id.edtMessage).text.toString(), draftLoaded)
         P2PService.removeMessageListener(messageListener)
         if (P2PService.activeConversationId == peerDeviceFingerprint) {
             P2PService.activeConversationId = null

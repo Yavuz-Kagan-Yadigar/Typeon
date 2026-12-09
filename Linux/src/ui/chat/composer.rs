@@ -311,7 +311,6 @@ impl ChatView {
                         view.set_schedule(&anchor, at);
                         view.app().toast(&tf!("Everything you send in this chat now goes out at {}.", util::format_bubble_time(at)));
                     }
-                    Err(error) if error.contains("no server") => view.app().toast(t("This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.")),
                     Err(error) => view.app().toast(&tf!("Could not schedule: {}", error)),
                 });
             });

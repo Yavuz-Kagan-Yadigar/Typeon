@@ -1244,6 +1244,9 @@ impl P2PCore {
         // See `awaiting_confirmation`. This is the ONLY real end-to-end delivery guarantee for Text (outside groups), Edit, Delete and HistorySyncRequest. Unlike
         // `pending_envelopes`, it continues until the peer acknowledges, or until `TEXT_RETRY_GIVE_UP_MS` (7 days) passes. After the incoming packets, an Ack read in this turn stops the retry (and
         // the suspect probe) that is due in the same turn.
+        // Scheduled copies this device keeps itself (no server at the recipient) whose time has come.
+        lock_watch::phase("scheduled_local");
+        self.send_due_local_scheduled();
         lock_watch::phase("retry_unconfirmed");
         self.retry_unconfirmed_messages();
         lock_watch::phase("sibling_push");

@@ -409,6 +409,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The newest ordering time skips scheduled rows, takes the larger of receive time and send time, and is read from
+    /// the index (it runs on every archived row), never by a scan of the chat.
+    #[test]
+    fn conversation_newest_ms_uses_the_index() {
+        let (mut core, dir) = core_on_disk("newest");
+        core.archive_message("xa", "received", b"a", Some("m1"), None, None, None, 1000).unwrap();
+        let first = core.conversation_newest_ms("xa", "");
+        assert!(first > 1000, "receive time (now) counts");
+        core.archive_message("xa", "sent", b"b", Some("m2"), Some("sent"), None, None, 2000).unwrap();
+        let conn = core.db.as_ref().unwrap();
+        conn.execute("UPDATE messages SET status = 'scheduled', sent_at_ms = ?1 WHERE message_id = 'm2'", params![first as i64 + 10_000_000]).unwrap();
+        let newest = core.conversation_newest_ms("xa", "");
+        assert!(newest >= first && newest < first + 10_000_000, "a scheduled row's future time is left out");
+        core.archive_group_message("g1", "Y", "received", b"g", Some("m3"), None, None, None, 5000, None).unwrap();
+        assert!(core.conversation_newest_ms("", "g1") > 0);
+        assert_eq!(core.conversation_newest_ms("", "nope"), 0);
+        for (col, expr) in [("peer_device_fingerprint", "timestamp"), ("group_id", "COALESCE(NULLIF(sent_at_ms, 0), timestamp)")] {
+            let plan: Vec<String> = core.db.as_ref().unwrap()
+                .prepare(&format!("EXPLAIN QUERY PLAN SELECT {expr} FROM messages WHERE {col} = 'x' AND IFNULL(status, '') != 'scheduled' ORDER BY {expr} DESC LIMIT 1")).unwrap()
+                .query_map([], |r| r.get::<_, String>(3)).unwrap().flatten().collect();
+            assert!(plan.iter().any(|p| p.contains("USING INDEX")) && !plan.iter().any(|p| p.contains("TEMP B-TREE")), "{col}/{expr}: {plan:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn drafts_round_trip() {
         let (core, dir) = core_on_disk("drafts");

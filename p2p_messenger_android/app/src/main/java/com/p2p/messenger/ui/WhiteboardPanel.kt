@@ -7,6 +7,7 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfDocument
@@ -16,6 +17,8 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -25,6 +28,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.color.MaterialColors
@@ -156,6 +160,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     fun bind(peer: String, groupId: String) {
         this.peer = peer
         this.groupId = groupId
+        host.animate().cancel()
+        animating = false
+        settle(0f)
         host.visibility = View.GONE
         tab.open = false
         undoStack.clear()
@@ -168,14 +175,41 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         refreshInfo()
     }
 
+    /** True while the board slides; taps on the tab are ignored until it stops. */
+    private var animating = false
+
+    /** Moves the board (laid out at full size, so the canvas never sees a zero
+     *  size) by [y] and the tab with it; the clip keeps the board off the top bar. */
+    private fun settle(y: Float) {
+        host.translationY = y
+        handle.translationY = y
+        host.clipBounds = if (y == 0f) null else Rect(0, -y.toInt(), host.width, host.height)
+    }
+
     private fun toggle() {
+        if (animating) return
         tab.open = !isOpen
+        animating = true
         if (isOpen) {
-            host.visibility = View.GONE
+            host.animate().translationY(-host.height.toFloat()).setDuration(200)
+                .setInterpolator(AccelerateInterpolator())
+                .setUpdateListener { settle(host.translationY) }
+                .withEndAction {
+                    host.visibility = View.GONE
+                    settle(0f)
+                    animating = false
+                }.start()
             return
         }
         if (!built) build()
         host.visibility = View.VISIBLE
+        host.doOnPreDraw {
+            settle(-host.height.toFloat())
+            host.animate().translationY(0f).setDuration(250)
+                .setInterpolator(DecelerateInterpolator())
+                .setUpdateListener { settle(host.translationY) }
+                .withEndAction { settle(0f); animating = false }.start()
+        }
         io.execute { P2PLib.whiteboardOpen(peer, groupId) }
         refreshInfo()
         loadPage()

@@ -663,7 +663,6 @@
   "Schedule": "Запланировать",
   "Pick a time at least a minute from now.": "Выберите время не раньше чем через минуту.",
   "Pick a time within 30 days.": "Выберите время в пределах 30 дней.",
-  "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "Этот контакт не использует сервер, поэтому сообщение не может там ждать. Для запланированных сообщений получателю нужен сервер.",
   "Could not schedule: {}": "Не удалось запланировать: {}",
   "Scheduled: {}": "Запланировано: {}",
   "Too late to cancel: the message is already due.": "Отменить уже нельзя: время сообщения наступило.",

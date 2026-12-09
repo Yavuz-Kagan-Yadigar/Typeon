@@ -22,6 +22,7 @@ mod wipe_coverage_tests {
         "peer_conns",  // connection ids. Rebuilt together with the network.
         "conn_rank",                     // same, per connection id
         "lan_listeners",                 // swarm listener ids, rebuilt with the network
+        "lan_gate",                      // emptied by `lan_direct_refresh` in the wipe (no contact left)
         "unknown_inbound",               // same, per connection id
         "server_rpc_timeouts",           // connection health counter
         "advertised_onion",              // our own address; rebuilt with the network
@@ -2253,6 +2254,34 @@ mod fable_review_tests {
         assert_eq!(core.contacts[&cid].display_name, "Bob");
     }
 
+    /// A contact typed from a code stays a redial target until its device's IdentityExchange arrives (the first
+    /// dial often fails on a cold Tor, and an adder without a server has no other path), and not after.
+    #[test]
+    fn a_code_contact_is_redialed_until_its_device_answers() {
+        let dir = std::env::temp_dir().join(format!("typeon-pairtarget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = P2PCore::new();
+        core.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        let (id, fp) = ("a".repeat(64), "b".repeat(64));
+        let addr = "/dns/x.onion/tcp/1/p2p/12D3KooWD3eckifWpRn9wQpMG9R9hX3sD158z7EqHWmweQAJU5SA";
+        core.pair_with_code(id.clone(), fp.clone(), "Maya", addr, &[7u8; 16]).unwrap();
+        assert!(core.pairing_mailbox_subs.is_empty(), "no swarm: only the stored pairing window counts");
+        assert_eq!(core.pending_pairing_targets(), vec![fp.clone()]);
+        // The window is over: no more dials.
+        core.meta_put(&format!("cunp:{}", id), "1");
+        assert!(core.pending_pairing_targets().is_empty());
+        core.meta_put(&format!("cunp:{}", id), &(current_time_ms() + 60_000).to_string());
+        // Its IdentityExchange arrived (device record stored): done.
+        core.known_remote_devices.insert(fp.clone(), DeviceRecord {
+            device_fingerprint: fp.clone(), identity_id: id.clone(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        });
+        assert!(core.pending_pairing_targets().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// stored sessions that all fail to open (wrong key) keep
     /// the send gate shut; the right key opens it.
     #[test]
@@ -2752,6 +2781,62 @@ mod scheduled_tests {
         core.db.as_ref().unwrap().execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = 'new'", []).unwrap();
         core.withdraw_superseded("b1");
         assert!(!has(&core, "old") && has(&core, "new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod local_schedule_tests {
+    use super::*;
+
+    fn on_disk(dir: &std::path::Path, name: &str) -> P2PCore {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut c = P2PCore::new();
+        c.init_db(d.to_str().unwrap(), &[1u8; 32]).unwrap();
+        c.ratchets_loaded = true;
+        c.history_key = Some([2u8; 32]);
+        c.skipped_key_encryption_key = Some([3u8; 32]);
+        c
+    }
+
+    /// A contact with no server: the message stays here (no capsule, no key sent), can be edited and cancelled, and
+    /// goes out through the normal send path once due.
+    #[test]
+    fn a_contact_without_a_server_gets_a_local_copy_sent_when_due() {
+        let dir = std::env::temp_dir().join(format!("typeon-localsched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut a, mut b) = (on_disk(&dir, "a"), on_disk(&dir, "b"));
+        a.generate_identity("a".into()).unwrap();
+        let b_fp = b.generate_identity("b".into()).unwrap().0;
+        a.known_remote_devices.insert(b_fp.clone(), b.own_devices[&b_fp].clone());
+        let at = current_time_ms() + 120_000;
+        a.arm_schedule(&b_fp, "", at).expect("no server is no longer refused");
+        let id = a.schedule_message(b_fp.clone(), "hi".into(), None, None, None, at).unwrap();
+        let row = |a: &P2PCore, id: &str| a.db.as_ref().unwrap().query_row(
+            "SELECT local, deposited FROM scheduled_out WHERE bubble_id = ?1", params![id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        ).ok();
+        assert_eq!(row(&a, &id), Some((1, 0)), "kept here");
+        assert!(a.awaiting_confirmation.is_empty() && a.pending_envelopes.is_empty(), "no capsule key went out");
+        assert_eq!(a.next_local_scheduled_ms(), at);
+        assert!(a.list_outbox(&b_fp, "").to_string().contains(&id), "listed in the outbox");
+
+        a.edit_scheduled(&id, "hello").unwrap();
+        a.send_due_local_scheduled();
+        assert!(!a.awaiting_confirmation.contains_key(&id), "not due yet");
+
+        a.db.as_ref().unwrap().execute("UPDATE scheduled_out SET deliver_at = 1 WHERE bubble_id = ?1", params![id]).unwrap();
+        a.send_due_local_scheduled();
+        let sent = a.awaiting_confirmation.get(&id).expect("sent under the bubble id, retried until acked");
+        assert!(matches!(&sent.regen_content, Some(MessageContent::Text { text, .. }) if text == "hello"), "the edited text");
+        assert_eq!(row(&a, &id), Some((1, 1)));
+        assert_eq!(a.next_local_scheduled_ms(), 0);
+
+        let id2 = a.schedule_message(b_fp.clone(), "later".into(), None, None, None, at).unwrap();
+        assert!(a.cancel_scheduled(&id2));
+        assert_eq!(row(&a, &id2), None);
+        assert!(!a.message_exists_with_id(&id2));
+        assert_eq!(a.next_local_scheduled_ms(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

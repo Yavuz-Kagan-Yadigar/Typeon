@@ -334,7 +334,10 @@ impl P2PCore {
         // the sender's, a read boundary built from it stays below their newest
         // messages; `sync_read_state` uses this unclamped maximum (sender clock).
         let raw_floor_key = match &content {
-            MessageContent::Text { group_id: Some(g), .. } | MessageContent::FileOffer { group_id: Some(g), .. } => Some(format!("rsr:{}:{}", g, sender_identity_id)),
+            // A group this device holds only: any other id would leave one meta row per made-up group.
+            MessageContent::Text { group_id: Some(g), .. } | MessageContent::FileOffer { group_id: Some(g), .. } => {
+                self.groups.contains_key(g).then(|| format!("rsr:{}:{}", g, sender_identity_id))
+            }
             MessageContent::Text { group_id: None, .. } | MessageContent::FileOffer { group_id: None, .. } => Some(format!("rsr:{}", sender_identity_id)),
             _ => None,
         };

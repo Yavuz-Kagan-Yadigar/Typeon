@@ -1303,7 +1303,8 @@ impl P2PCore {
         self.known_remote_devices.clear();
         self.contacts.clear();
         self.identity_to_contact.clear();
-        self.lan_gate.set(Default::default(), Default::default());
+        // Empty gate, LAN direct listeners and connections closed (no contact is left).
+        self.lan_direct_refresh();
         self.ratchets.clear();
         self.groups.clear();
         self.awaiting_confirmation.clear();

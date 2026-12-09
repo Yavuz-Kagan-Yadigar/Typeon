@@ -134,6 +134,8 @@ object P2PLib {
     external fun armSchedule(peerDeviceFingerprint: String, groupId: String, atMs: Long): String
     /** Cancels a scheduled message not due yet. */
     external fun cancelScheduled(messageId: String): Boolean
+    /** Earliest due time (wall-clock ms) of a scheduled message this device sends itself (recipient has no server), 0 = none. */
+    external fun nextLocalScheduledMs(): Long
     external fun getDisappearMode(peerDeviceFingerprint: String, groupId: String): Long
     external fun setDisappearMode(peerDeviceFingerprint: String, groupId: String, secs: Long)
 

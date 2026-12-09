@@ -338,6 +338,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_armSchedule<'local>(mut env
     }
 }
 
+/// The earliest due time (wall-clock ms) of a scheduled message this device sends itself (no server at the
+/// recipient), 0 = none. The service sets an alarm for it.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_nextLocalScheduledMs<'local>(_env: JNIEnv<'local>, _class: JClass<'local>) -> jlong {
+    crate::api::next_local_scheduled_ms().min(i64::MAX as u64) as jlong
+}
+
 /// Cancels a scheduled message not due yet (see `cancel_scheduled`).
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_cancelScheduled<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, message_id: JString<'local>) -> jboolean {

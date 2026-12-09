@@ -663,7 +663,6 @@
  "Schedule": "Programar",
  "Pick a time at least a minute from now.": "Elige una hora al menos un minuto después de ahora.",
  "Pick a time within 30 days.": "Elige una hora dentro de 30 días.",
- "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "Este contacto no usa ningún servidor, así que el mensaje no puede esperar allí. Los mensajes programados requieren que el destinatario use un servidor.",
  "Could not schedule: {}": "No se pudo programar: {}",
  "Scheduled: {}": "Programado: {}",
  "Too late to cancel: the message is already due.": "Demasiado tarde para cancelar: ya llegó la hora del mensaje.",

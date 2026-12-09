@@ -223,7 +223,7 @@ class PanicActivity : Activity(), OutsideApp {
 
     /**
      * Wipes now. With the vault open (core running), the core first tells linked devices and servers (`panicPrepare`, at most
-     * about 3 s); then the recovery files this app wrote, then everything local; the restart brings the app up as a fresh install.
+     * about 3 s); then the recovery files this app wrote, then everything local; then the process just ends (nothing reopens).
      */
     private fun panic() {
         if (wiping) return
@@ -239,7 +239,7 @@ class PanicActivity : Activity(), OutsideApp {
             }
             try { com.p2p.messenger.util.LocalWipe.deleteRecoveryExports(app) } catch (e: Throwable) { }
             com.p2p.messenger.util.LocalWipe.wipe(app)
-            Handler(Looper.getMainLooper()).post { com.p2p.messenger.util.AppRestarter.restart(app) }
+            Handler(Looper.getMainLooper()).post { try { app.stopService(Intent(app, com.p2p.messenger.service.P2PService::class.java)) } catch (e: Throwable) { }; finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()) }
         }.start()
     }
 }

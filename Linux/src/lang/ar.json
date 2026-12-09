@@ -663,7 +663,6 @@
   "Schedule": "جدولة",
   "Pick a time at least a minute from now.": "اختر وقتًا بعد دقيقة على الأقل من الآن.",
   "Pick a time within 30 days.": "اختر وقتًا خلال 30 يومًا.",
-  "This contact uses no server, so the message cannot wait there. Scheduled messages need the recipient to use a server.": "جهة الاتصال هذه لا تستخدم خادمًا، لذا لا يمكن للرسالة أن تنتظر هناك. تتطلب الرسائل المجدولة أن يستخدم المستلم خادمًا.",
   "Could not schedule: {}": "تعذّرت الجدولة: {}",
   "Scheduled: {}": "مجدولة: {}",
   "Too late to cancel: the message is already due.": "فات أوان الإلغاء: حان وقت الرسالة.",

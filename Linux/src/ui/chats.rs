@@ -633,7 +633,7 @@ fn day_start_ms(date: &str, days: f64) -> Option<u64> {
 }
 
 /// The core's filter object. `in:` takes a chat name ("saved" = Saved messages);
-/// `before:`/`after:` leave the given day out.
+/// `before:`/`after:` include the given day.
 fn filter_json(main: &Rc<MainUi>, filters: &[(String, String)]) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for (key, value) in filters {
@@ -654,11 +654,11 @@ fn filter_json(main: &Rc<MainUi>, filters: &[(String, String)]) -> serde_json::V
                 };
                 serde_json::json!(id)
             }
-            "before" => match day_start_ms(value, 0.0) {
+            "before" => match day_start_ms(value, 1.0) {
                 Some(ms) => serde_json::json!(ms.saturating_sub(1)),
                 None => continue,
             },
-            _ => match day_start_ms(value, 1.0) {
+            _ => match day_start_ms(value, 0.0) {
                 Some(ms) => serde_json::json!(ms),
                 None => continue,
             },

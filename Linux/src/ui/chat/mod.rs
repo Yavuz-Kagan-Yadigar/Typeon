@@ -439,6 +439,8 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         .label(fetch_history_label())
         .halign(gtk::Align::Center)
         .margin_top(8)
+        // Saved messages have no peer or server history to ask (the core refuses it).
+        .visible(!conversation.is_saved())
         .build();
     fetch_history.add_css_class("flat");
     let timeline = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();

@@ -6,7 +6,6 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
-import android.util.Log
 
 /** Copies [text] marked sensitive: no clipboard preview, and keyboards that
  *  honour the flag keep it out of their history and cloud sync. */

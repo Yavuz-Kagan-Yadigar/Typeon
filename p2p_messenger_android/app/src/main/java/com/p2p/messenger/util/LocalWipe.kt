@@ -22,6 +22,8 @@ object LocalWipe {
         // can write files (or re-create a Keystore key) after the delete below.
         // The marker makes the next process start wipe again before anything opens.
         try { marker(app).createNewFile() } catch (e: Exception) { com.p2p.messenger.util.Log.w("LocalWipe", "marker: ${e.message}") }
+        // Message previews in the shade outlive the process: they go first.
+        try { androidx.core.app.NotificationManagerCompat.from(app).cancelAll() } catch (e: Exception) { }
         deleteAll(app)
     }
 

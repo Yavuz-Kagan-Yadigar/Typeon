@@ -10,7 +10,10 @@
 //! The user picks a time for a chat (`arm_schedule`); while it is set, every text and attachment sent in that chat
 //! is scheduled instead of sent (`send_message`, `send_group_message_with_status`, `finish_outgoing_file`,
 //! `finish_outgoing_group_file` ask `armed_schedule`). A copy goes to each device of the contact (or of every group
-//! member) and to this device's siblings (as a `SiblingEcho`). A device that lists no inbound server cannot get one.
+//! member) and to this device's siblings (as a `SiblingEcho`). A device that lists no inbound server gets a local copy
+//! instead: this device keeps the content (`scheduled_out.local`) and sends it through the normal send path at the due
+//! time (`send_due_local_scheduled`, every poll turn; Android also sets an alarm for `next_local_scheduled_ms`). A local
+//! copy needs this device running at (or after) the due time.
 //! Before the due time, a delete withdraws the copies and an edit seals them again with the new text.
 //!
 //! Everything lives in the DB (`scheduled_out`, `scheduled_loc`, `scheduled_keys`), so a restart loses nothing: an
@@ -36,8 +39,6 @@ pub(crate) const MIN_SCHEDULE_AHEAD_MS: u64 = 60_000;
 
 /// An edit or delete this close to the due time could cross the server's release: refused.
 const LAST_CHANGE_MS: u64 = 10_000;
-
-const NO_SERVER: &str = "This contact has no server, so a message cannot wait there. Scheduled messages need the recipient to use a server.";
 
 /// `(target device, copy id, content)`: one capsule.
 type Target = (String, String, MessageContent);
@@ -66,17 +67,6 @@ impl P2PCore {
             return Ok(());
         }
         self.check_schedule_time(at_ms)?;
-        // Said now, not at the first send: nobody in this chat could get a scheduled message.
-        let devices: Vec<String> = if group_id.is_empty() {
-            self.fanout_targets(peer_fp)
-        } else {
-            let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
-            let group = self.groups.get(group_id).cloned_group()?;
-            group.other_members(&own_identity_id).iter().flat_map(|m| self.active_devices_for_identity(m)).collect()
-        };
-        if !devices.iter().any(|fp| self.scheduled_reachable(fp)) {
-            return Err(NO_SERVER.to_string());
-        }
         self.schedule_armed.insert(key, at_ms);
         Ok(())
     }
@@ -200,12 +190,16 @@ impl P2PCore {
                 }
             }
         }
-        // The server holds at most `MAX_SCHEDULED_PER_MAILBOX` capsules per box; one more would be refused.
+        if targets.is_empty() {
+            return Err("No device in this chat can get this message".to_string());
+        }
+        // The server holds at most `MAX_SCHEDULED_PER_MAILBOX` capsules per box; one more would be refused. Local copies
+        // have no cap.
         if let Some(conn) = &self.db {
             let now = current_time_ms() as i64;
-            for (fp, _, _) in &targets {
+            for (fp, _, _) in targets.iter().filter(|(fp, _, _)| self.scheduled_reachable(fp)) {
                 let pending: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM scheduled_out WHERE target_fp = ?1 AND superseded = 0 AND deliver_at > ?2",
+                    "SELECT COUNT(*) FROM scheduled_out WHERE target_fp = ?1 AND superseded = 0 AND local = 0 AND deliver_at > ?2",
                     params![fp, now], |r| r.get(0),
                 ).unwrap_or(0);
                 if pending >= server_proto::MAX_SCHEDULED_PER_MAILBOX {
@@ -219,18 +213,21 @@ impl P2PCore {
         };
         let echo = MessageContent::SiblingEcho { conversation_identity_id, group_id: group_id.map(str::to_string), body: echo };
         let siblings: Vec<Target> = self.sibling_active_devices().into_iter().map(|fp| (fp, uuid::Uuid::new_v4().to_string(), echo.clone())).collect();
-        self.finish_schedule(bubble_id, group_id, chat_fp, targets, siblings, deliver_at_ms)
+        self.finish_schedule(bubble_id, group_id, chat_fp, targets, siblings, deliver_at_ms, true)
     }
 
-    /// Seals and deposits the capsules, and sends their keys. A target device without an inbound server is left out;
-    /// when that leaves no contact device, nothing is sent and it fails (the caller keeps or drops the row).
-    fn finish_schedule(&mut self, bubble_id: &str, group_id: Option<&str>, chat_fp: &str, mut targets: Vec<Target>, mut siblings: Vec<Target>, deliver_at_ms: u64) -> Result<(), String> {
-        targets.retain(|(fp, _, _)| self.scheduled_reachable(fp));
-        if targets.is_empty() {
-            return Err(NO_SERVER.to_string());
-        }
-        siblings.retain(|(fp, _, _)| self.scheduled_reachable(fp));
+    /// Seals and deposits the capsules, and sends their keys. A target device without an inbound server gets a local
+    /// copy (`allow_local`) or is left out (an edit: it keeps its old copy). Nothing left: nothing is written, it fails.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_schedule(&mut self, bubble_id: &str, group_id: Option<&str>, chat_fp: &str, mut targets: Vec<Target>, siblings: Vec<Target>, deliver_at_ms: u64, allow_local: bool) -> Result<(), String> {
         targets.extend(siblings);
+        if !allow_local {
+            targets.retain(|(fp, _, _)| self.scheduled_reachable(fp));
+        }
+        if targets.is_empty() {
+            return Err("No device in this chat can get this message".to_string());
+        }
+        let targets: Vec<(Target, bool)> = targets.into_iter().map(|t| { let r = self.scheduled_reachable(&t.0); (t, r) }).collect();
         // The archive clamps a send time to now; the bubble sits at its due time. A disappearing one counts from
         // that time too, so it stays (and can be changed) until it goes out.
         if let Some(conn) = &self.db {
@@ -246,7 +243,19 @@ impl P2PCore {
         }
         let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
         // Every copy is sealed and written before any key goes out: a failure leaves no copy behind.
-        let seal = |conn: Option<&rusqlite::Connection>, fp: &str, copy_id: String, content: &MessageContent| -> Result<(String, MessageContent), String> {
+        let seal = |conn: Option<&rusqlite::Connection>, fp: &str, copy_id: String, content: &MessageContent, reachable: bool| -> Result<(String, Option<MessageContent>), String> {
+            if !reachable {
+                let row_id = uuid::Uuid::new_v4().to_string();
+                let (sealed, nonce) = seal_with(&enc_key, &ciborium_bytes(content)?).ok_or("Key encryption failed")?;
+                if let Some(conn) = conn {
+                    conn.execute(
+                        "INSERT INTO scheduled_out (capsule_id, bubble_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at, deposited, local)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, x'', ?8, ?9, 0, 1)",
+                        params![row_id, bubble_id, group_id, chat_fp, fp, copy_id, sealed, nonce.to_vec(), deliver_at_ms as i64],
+                    ).map_err(|e| e.to_string())?;
+                }
+                return Ok((row_id, None));
+            }
             let mut key = zeroize::Zeroizing::new([0u8; 32]);
             OsRng.fill_bytes(&mut key[..]);
             let capsule_id = uuid::Uuid::new_v4().to_string();
@@ -261,11 +270,11 @@ impl P2PCore {
                     params![capsule_id, bubble_id, group_id, chat_fp, fp, copy_id, ciborium_bytes(&envelope)?, enc, nonce.to_vec(), deliver_at_ms as i64],
                 ).map_err(|e| e.to_string())?;
             }
-            Ok((capsule_id.clone(), MessageContent::ScheduledKey { capsule_id, key: key.to_vec(), message_id: copy_id, deliver_at_ms }))
+            Ok((capsule_id.clone(), Some(MessageContent::ScheduledKey { capsule_id, key: key.to_vec(), message_id: copy_id, deliver_at_ms })))
         };
-        let mut notices: Vec<(String, String, MessageContent)> = Vec::new();
-        for (fp, copy_id, content) in targets {
-            match seal(self.db.as_ref(), &fp, copy_id, &content) {
+        let mut notices: Vec<(String, String, Option<MessageContent>)> = Vec::new();
+        for ((fp, copy_id, content), reachable) in targets {
+            match seal(self.db.as_ref(), &fp, copy_id, &content, reachable) {
                 Ok((capsule_id, notice)) => notices.push((capsule_id, fp, notice)),
                 Err(e) => {
                     if let Some(conn) = &self.db {
@@ -278,6 +287,7 @@ impl P2PCore {
             }
         }
         for (_, fp, notice) in notices {
+            let Some(notice) = notice else { continue };
             if let Err(e) = self.send_message_content(fp.clone(), &notice, None) {
                 warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&fp), e);
             }
@@ -333,7 +343,7 @@ impl P2PCore {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
-                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0") else { return };
+                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0 AND local = 0") else { return };
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                     .map(|rows| rows.flatten().collect())
                     .unwrap_or_default()
@@ -354,7 +364,7 @@ impl P2PCore {
     /// Capsule ids of my scheduled messages not due yet: their server locations are kept for a cancel.
     pub(crate) fn scheduled_capsules(&self) -> Vec<String> {
         let Some(conn) = &self.db else { return Vec::new() };
-        let Ok(mut st) = conn.prepare("SELECT capsule_id FROM scheduled_out WHERE deliver_at > ?1") else { return Vec::new() };
+        let Ok(mut st) = conn.prepare("SELECT capsule_id FROM scheduled_out WHERE deliver_at > ?1 AND local = 0") else { return Vec::new() };
         st.query_map(params![current_time_ms() as i64], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
@@ -405,6 +415,16 @@ impl P2PCore {
     fn withdraw_capsules(&mut self, capsules: &[(String, String)]) {
         let enc_key = self.skipped_key_encryption_key;
         for (capsule_id, target_fp) in capsules {
+            // A local copy never left this device: dropping the row is all.
+            let local = self.db.as_ref().map_or(false, |c| c.query_row(
+                "SELECT local FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id], |r| r.get::<_, i64>(0),
+            ).map_or(false, |v| v == 1));
+            if local {
+                if let Some(conn) = &self.db {
+                    let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id]);
+                }
+                continue;
+            }
             let locs: Vec<(String, String, i64, Vec<u8>, Vec<u8>)> = self.db.as_ref().and_then(|c| {
                 let mut st = c.prepare("SELECT server_id, mailbox, seq, cancel_enc, nonce FROM scheduled_loc WHERE capsule_id = ?1").ok()?;
                 let rows = st.query_map(params![capsule_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?;
@@ -461,17 +481,29 @@ impl P2PCore {
             return Err("Too late to change this message".to_string());
         }
         let enc_key = self.skipped_key_encryption_key.ok_or("Storage keys not loaded yet")?;
-        let rows: Vec<(String, Option<String>, String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(String, Option<String>, String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64, i64)> = {
             let conn = self.db.as_ref().ok_or("No database")?;
-            let mut st = conn.prepare("SELECT capsule_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE bubble_id = ?1 AND superseded = 0")
+            let mut st = conn.prepare("SELECT capsule_id, group_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at, local FROM scheduled_out WHERE bubble_id = ?1 AND superseded = 0")
                 .map_err(|e| e.to_string())?;
-            let rows = st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
+            let rows = st.query_map(params![bubble_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))
                 .map_err(|e| e.to_string())?;
             rows.flatten().collect()
         };
-        let Some((_, group_id, chat_fp, _, _, _, _, _, deliver_at)) = rows.first().cloned() else { return Err("Too late to change this message".to_string()) };
-        let (mut targets, mut siblings, mut old) = (Vec::new(), Vec::new(), Vec::new());
-        for (capsule_id, _, _, target_fp, copy_id, envelope, enc, nonce, _) in rows {
+        let Some((_, group_id, chat_fp, _, _, _, _, _, deliver_at, _)) = rows.first().cloned() else { return Err("Too late to change this message".to_string()) };
+        let (mut targets, mut siblings, mut old, mut locals) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (capsule_id, _, _, target_fp, copy_id, envelope, enc, nonce, _, local) in rows {
+            if local == 1 {
+                // Kept here: sealed again in place, written once the capsules (if any) went through.
+                let raw = zeroize::Zeroizing::new(open_with(&enc_key, &envelope, &nonce).ok_or("Scheduled message unreadable")?);
+                let mut content = MessageContent::from_cbor(&raw).map_err(|e| e.to_string())?;
+                if !set_scheduled_text(&mut content, new_text) {
+                    return Err("Only a text can be changed".to_string());
+                }
+                let (sealed, nonce) = seal_with(&enc_key, &ciborium_bytes(&content)?).ok_or("Key encryption failed")?;
+                locals.push((capsule_id, sealed, nonce));
+                continue;
+            }
             let key = zeroize::Zeroizing::new(open_with(&enc_key, &enc, &nonce).ok_or("Scheduled message key unreadable")?);
             let Ok(NetworkEnvelope::Capsule(c)) = NetworkEnvelope::from_cbor(&envelope) else { return Err("Scheduled message unreadable".to_string()) };
             let mut content = MessageContent::from_cbor(&server_seal::open_capsule(&key, &c.capsule_id, &c.body)?).map_err(|e| e.to_string())?;
@@ -495,21 +527,28 @@ impl P2PCore {
                 let _ = conn.execute("UPDATE scheduled_out SET superseded = ?1 WHERE capsule_id = ?2", params![v, capsule_id]);
             }
         };
-        mark(self, 1);
-        if let Err(e) = self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at) {
-            mark(self, 0);
-            return Err(e);
+        if !old.is_empty() {
+            mark(self, 1);
+            if let Err(e) = self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at, false) {
+                mark(self, 0);
+                return Err(e);
+            }
+            // A target `finish_schedule` dropped (its server unreachable now) got no new copy: it keeps the old one rather
+            // than nothing.
+            if let Some(conn) = &self.db {
+                let _ = conn.execute(
+                    "UPDATE scheduled_out SET superseded = 0 WHERE bubble_id = ?1 AND superseded = 1 AND NOT EXISTS
+                     (SELECT 1 FROM scheduled_out n WHERE n.bubble_id = scheduled_out.bubble_id AND n.target_fp = scheduled_out.target_fp AND n.superseded = 0)",
+                    params![bubble_id],
+                );
+            }
+            self.withdraw_superseded(bubble_id);
         }
-        // A target `finish_schedule` dropped (its server unreachable now) got no new copy: it keeps the old one rather
-        // than nothing.
         if let Some(conn) = &self.db {
-            let _ = conn.execute(
-                "UPDATE scheduled_out SET superseded = 0 WHERE bubble_id = ?1 AND superseded = 1 AND NOT EXISTS
-                 (SELECT 1 FROM scheduled_out n WHERE n.bubble_id = scheduled_out.bubble_id AND n.target_fp = scheduled_out.target_fp AND n.superseded = 0)",
-                params![bubble_id],
-            );
+            for (row_id, sealed, nonce) in &locals {
+                let _ = conn.execute("UPDATE scheduled_out SET envelope = ?1, nonce = ?2 WHERE capsule_id = ?3", params![sealed, nonce.to_vec(), row_id]);
+            }
         }
-        self.withdraw_superseded(bubble_id);
         if let Some((blob, nonce)) = self.history_key.and_then(|k| seal_with(&k, new_text.as_bytes())) {
             if let Some(conn) = &self.db {
                 let _ = conn.execute(
@@ -519,6 +558,57 @@ impl P2PCore {
             }
         }
         Ok(())
+    }
+
+    /// The earliest due time of a local copy not sent yet (wall-clock ms), 0 = none. Android sets its alarm for it.
+    pub(crate) fn next_local_scheduled_ms(&self) -> u64 {
+        self.db.as_ref()
+            .and_then(|c| c.query_row(
+                "SELECT MIN(deliver_at) FROM scheduled_out WHERE local = 1 AND deposited = 0 AND superseded = 0", [], |r| r.get::<_, Option<i64>>(0),
+            ).ok().flatten())
+            .map_or(0, |at| at.max(1) as u64)
+    }
+
+    /// Sends the local copies that are due, through the normal send path (live, or queued and retried like any
+    /// message). Every poll turn; after a restart or an unlock the overdue ones go at the first turn. The row stays
+    /// (`deposited` = 1) so the Ack still finds its bubble (`scheduled_acked`).
+    pub(crate) fn send_due_local_scheduled(&mut self) {
+        let next = self.next_local_scheduled_ms();
+        if next == 0 || next > current_time_ms() || !self.ratchets_loaded {
+            return;
+        }
+        let Some(enc_key) = self.skipped_key_encryption_key else { return };
+        let rows: Vec<(String, String, String, Vec<u8>, Vec<u8>, String)> = self.db.as_ref().and_then(|c| {
+            let mut st = c.prepare(
+                "SELECT capsule_id, target_fp, copy_id, envelope, nonce, bubble_id FROM scheduled_out
+                 WHERE local = 1 AND deposited = 0 AND superseded = 0 AND deliver_at <= ?1",
+            ).ok()?;
+            let rows = st.query_map(params![current_time_ms() as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).ok()?;
+            Some(rows.flatten().collect())
+        }).unwrap_or_default();
+        for (row_id, target_fp, copy_id, sealed, nonce, bubble_id) in rows {
+            // Marked first: a copy that fails for good (device gone) is not tried every turn.
+            if let Some(conn) = &self.db {
+                let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![row_id]);
+                // Once out, the bubble sits (and shows its time) at the due time, as `scheduled_acked` does.
+                let _ = conn.execute(
+                    "UPDATE messages SET timestamp = COALESCE(sent_at_ms, timestamp) WHERE message_id = ?1 AND direction = 'sent' AND status = 'scheduled'",
+                    params![bubble_id],
+                );
+                let _ = conn.execute(
+                    "UPDATE files SET created_at = COALESCE(NULLIF(sent_at_ms, 0), created_at) WHERE file_id = ?1 AND direction = 'sent' AND send_status = 'scheduled'",
+                    params![bubble_id],
+                );
+            }
+            let content = open_with(&enc_key, &sealed, &nonce).map(zeroize::Zeroizing::new).and_then(|raw| MessageContent::from_cbor(&raw).ok());
+            let Some(content) = content else {
+                warn!("Local scheduled message unreadable, dropped");
+                continue;
+            };
+            if let Err(e) = self.send_message_content_inner(target_fp.clone(), &content, None, Some(copy_id), None, None) {
+                warn!("Local scheduled message could not be sent ({}): {}", crate::log_id(&target_fp), e);
+            }
+        }
     }
 
     /// A `ScheduledKey` from `peer_fp` (authenticated by the ratchet): kept until the capsule comes.

@@ -78,6 +78,8 @@ class P2PService : Service() {
         /** Coalescing of network change events (see `notifyNetworkChangedInBackground`). */
         private const val NETWORK_CHANGE_DEBOUNCE_MS = 2000L
         const val ACTION_WAKE_POLL = "com.p2p.messenger.action.WAKE_POLL"
+        /** The scheduled-send alarm (see `armScheduledSend`), delivered to [DozeWakeReceiver]. */
+        const val ACTION_SCHEDULED_SEND = "com.p2p.messenger.action.SCHEDULED_SEND"
 
         /** Registered by UI components (for example ChatActivity) that want to be notified as decrypted messages arrive. Kept simple and static rather than a full
          *  pub-sub bus, since this is a single-process app.
@@ -333,6 +335,7 @@ class P2PService : Service() {
                 } finally {
                                         // After every turn, decide again which stage of power-save we are in.
                     refreshCoreBusy()
+                    armScheduledSend()
                     if (!isRunning) {
                         // onDestroy ran during the blocking wait above: do not
                         // take the wake lock or set the alarm again.
@@ -501,6 +504,37 @@ class P2PService : Service() {
             )
         } catch (e: Exception) {
             Log.w(TAG, "Doze wake alarm could not be set: ${e.message}")
+        }
+    }
+
+    /** The due time the scheduled-send alarm is set for, 0 = none (this process). */
+    private var scheduledAlarmAt = 0L
+
+    /**
+     * A scheduled message this device sends itself (the recipient has no server; core scheduled.rs) needs the core
+     * awake at its due time: an alarm for the earliest one, checked after every turn, so a new, sent or cancelled one
+     * moves it. Exact when allowed (SCHEDULE_EXACT_ALARM), otherwise the inexact idle alarm (a few minutes late in
+     * Doze). The alarm outlives the process; after a reboot it is set again once the vault is open and the core runs.
+     */
+    private fun armScheduledSend() {
+        val at = try { P2PLib.nextLocalScheduledMs() } catch (e: Throwable) { return }
+        if (at == scheduledAlarmAt) return
+        scheduledAlarmAt = at
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val intent = Intent(this, DozeWakeReceiver::class.java).setAction(ACTION_SCHEDULED_SEND)
+            val pending = android.app.PendingIntent.getBroadcast(
+                this, 1, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            when {
+                at == 0L -> am.cancel(pending)
+                Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms() ->
+                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pending)
+                else -> am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pending)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Scheduled send alarm could not be set: ${e.message}")
         }
     }
 
@@ -1084,7 +1118,19 @@ class P2PService : Service() {
     }
 }
 
-/** Target of the Doze wake alarm; not exported. */
+/** Target of the Doze wake alarm and the scheduled-send alarm; not exported. */
 class DozeWakeReceiver : android.content.BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) = P2PService.onDozeAlarm()
+    override fun onReceive(context: Context, intent: Intent) {
+        // A scheduled message is due but the process died: start the service (an exact alarm may start a foreground
+        // service from the background; an inexact one may be refused, then the next app start sends it).
+        if (intent.action == P2PService.ACTION_SCHEDULED_SEND && !P2PService.alive) {
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, P2PService::class.java))
+            } catch (e: Exception) {
+                com.p2p.messenger.util.Log.w("DozeWakeReceiver", "Service could not be started for a scheduled message: ${e.message}")
+            }
+            return
+        }
+        P2PService.onDozeAlarm()
+    }
 }

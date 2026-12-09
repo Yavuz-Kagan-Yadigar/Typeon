@@ -202,6 +202,8 @@ class ChatsFragment : Fragment() {
      * and group rows also get pin / unpin for the chat (see `togglePin`).
      */
     private fun showChatLongPressMenu(message: ChatAdapter.ChatMessage, row: android.view.View) {
+        // Saved messages: no contact to delete, revoke or pin (same as the desktop list).
+        if (message.contactId == ChatActivity.SAVED_CHAT) return
         // A JNI call that takes the core lock: off the main thread.
         offMain({ isRootDevice() }) { root -> if (row.isAttachedToWindow) showChatLongPressMenu(message, root, row) }
     }

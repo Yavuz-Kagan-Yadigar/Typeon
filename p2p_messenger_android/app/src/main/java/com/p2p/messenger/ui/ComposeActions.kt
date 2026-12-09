@@ -8,6 +8,12 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -59,7 +65,7 @@ internal fun AppCompatActivity.toggleSchedule(peerFp: String, groupId: String, a
                 try { P2PLib.armSchedule(peerFp, groupId, at) } catch (e: Throwable) { "Error: ${e.message}" }
             }
             if (result.startsWith("Error:")) {
-                Toast.makeText(this@toggleSchedule, ScheduleMessage.errorText(this@toggleSchedule, result), Toast.LENGTH_LONG).show()
+                Toast.makeText(this@toggleSchedule, getString(R.string.schedule_failed), Toast.LENGTH_LONG).show()
                 return@launch
             }
             showArmedSchedule(adapter, at)
@@ -104,8 +110,9 @@ internal fun AppCompatActivity.showScheduledMenu(adapter: SimpleChatAdapter, ite
 
 /**
  * The outbox tab: a small bulge standing on the input bar (the whiteboard tab's outline, upside down) with a clock,
- * shown while this chat has scheduled or not yet delivered messages (`listOutbox`). A tap lists them: a scheduled one
- * can be edited or cancelled, an undelivered one cancelled. 1:1 when `groupId()` is empty.
+ * shown while this chat has scheduled or not yet delivered messages (`listOutbox`). A tap slides up a panel listing
+ * them; tap or long-press on one opens the message card menu: a scheduled one can be edited or cancelled, an
+ * undelivered one cancelled. 1:1 when `groupId()` is empty.
  */
 internal class OutboxTab(
     private val activity: AppCompatActivity,
@@ -117,15 +124,20 @@ internal class OutboxTab(
     private var entries: List<JSONObject> = emptyList()
     private val handler = Handler(Looper.getMainLooper())
     private val refreshRunnable = Runnable { refresh() }
+    private var sheet: com.google.android.material.bottomsheet.BottomSheetDialog? = null
+    private val rows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
     init {
         tab.background = Bulge(
             MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceVariant, 0),
             androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule)
         )
-        // Over the bar's 1 dp outline, so the bulge and the bar read as one shape.
-        tab.translationY = activity.resources.displayMetrics.density
+        // Half a dp above the bar: lower, it cut into the bar's outline.
+        tab.translationY = -0.5f * activity.resources.displayMetrics.density
         tab.setOnClickListener { showList() }
+        activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { sheet?.dismiss() }
+        })
     }
 
     /** Debounced: a burst of status events reads the outbox once. */
@@ -146,7 +158,9 @@ internal class OutboxTab(
             }
             if (p != peer() || g != groupId()) return@launch
             entries = list
-            tab.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+            val open = sheet?.isShowing == true
+            if (open && list.isEmpty()) sheet?.dismiss() else if (open) fillRows()
+            tab.visibility = if (list.isEmpty()) View.GONE else if (open) View.INVISIBLE else View.VISIBLE
         }
     }
 
@@ -157,26 +171,78 @@ internal class OutboxTab(
         else activity.getString(R.string.outbox_row_pending, text)
     }
 
+    /** The list slides up as a bottom sheet (drag down, tap outside or back closes it), topped by the same bulge. */
     private fun showList() {
-        val list = entries
-        if (list.isEmpty()) return
-        AlertDialog.Builder(activity)
-            .setTitle(R.string.outbox_title)
-            .setItems(list.map { label(it) }.toTypedArray()) { _, i -> showActions(list[i]) }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        if (entries.isEmpty() || sheet?.isShowing == true) return
+        val dp = activity.resources.displayMetrics.density
+        val fill = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceVariant, 0)
+        val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(View(activity).apply {
+            background = Bulge(fill, androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule))
+            contentDescription = activity.getString(R.string.outbox_title)
+            setOnClickListener { sheet?.dismiss() }
+        }, LinearLayout.LayoutParams((96 * dp).toInt(), (26 * dp).toInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = -1 // under the panel's top edge: no seam between the two
+        })
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(fill)
+                val r = 20 * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
+        }
+        panel.addView(TextView(activity).apply {
+            setText(R.string.outbox_title)
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding((20 * dp).toInt(), (8 * dp).toInt(), (20 * dp).toInt(), (8 * dp).toInt())
+        })
+        panel.addView(androidx.core.widget.NestedScrollView(activity).apply { addView(rows) })
+        root.addView(panel)
+        fillRows()
+        sheet = com.google.android.material.bottomsheet.BottomSheetDialog(activity).apply {
+            setContentView(root)
+            behavior.skipCollapsed = true
+            behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            // The bulge needs the sheet's own (opaque, rounded) background gone. Set here: the behaviour paints it on first layout.
+            setOnShowListener { (root.parent as? View)?.background = null }
+            setOnDismissListener {
+                (rows.parent as? ViewGroup)?.removeView(rows)
+                if (sheet === this) sheet = null
+                if (entries.isNotEmpty()) tab.visibility = View.VISIBLE
+            }
+            show()
+        }
+        tab.visibility = View.INVISIBLE // it "rose" into the sheet
     }
 
-    private fun showActions(e: JSONObject) {
+    private fun fillRows() {
+        val dp = activity.resources.displayMetrics.density
+        val ripple = TypedValue().also { activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true) }.resourceId
+        rows.removeAllViews()
+        for (e in entries) rows.addView(TextView(activity).apply {
+            text = label(e)
+            textSize = 15f
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            minHeight = (48 * dp).toInt()
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((20 * dp).toInt(), (8 * dp).toInt(), (20 * dp).toInt(), (8 * dp).toInt())
+            if (ripple != 0) setBackgroundResource(ripple)
+            setOnClickListener { showActions(e, it) }
+            setOnLongClickListener { showActions(e, it); true }
+        })
+    }
+
+    private fun showActions(e: JSONObject, row: View) {
         val scheduled = e.optString("kind") == "scheduled"
-        val actions = mutableListOf<Pair<String, () -> Unit>>()
-        if (scheduled && e.optBoolean("editable")) actions += activity.getString(R.string.action_edit_message) to { edit(e) }
-        actions += activity.getString(if (scheduled) R.string.outbox_cancel_scheduled else R.string.outbox_cancel_pending) to { cancel(e, scheduled) }
-        AlertDialog.Builder(activity)
-            .setTitle(label(e))
-            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        val actions = mutableListOf<MessageMenu.Entry>()
+        if (scheduled && e.optBoolean("editable")) actions += MessageMenu.Entry(R.drawable.ic_menu_edit, activity.getString(R.string.action_edit_message)) { edit(e) }
+        actions += MessageMenu.Entry(R.drawable.ic_menu_delete, activity.getString(if (scheduled) R.string.outbox_cancel_scheduled else R.string.outbox_cancel_pending)) { cancel(e, scheduled) }
+        MessageMenu.show(row, true, actions)
     }
 
     private fun edit(e: JSONObject) {

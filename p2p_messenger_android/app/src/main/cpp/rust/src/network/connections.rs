@@ -414,10 +414,40 @@ impl P2PCore {
                 }
             }
         }
+        // A contact added from a code (`pair_with_code`) whose device has not answered yet. It is not in
+        // `known_remote_devices` until its IdentityExchange arrives, so the loop above never dialed the code's
+        // address again after a failed first dial (a cold Tor start often fails it), and an adder without a server
+        // had no other path: "Securing the connection" until the 24 h pairing window ran out. Same as the link target.
+        for fp in self.pending_pairing_targets() {
+            self.try_reconnect_device(&fp, false);
+            let already_queued = self.pending_envelopes.iter().any(|q| {
+                q.target == fp && matches!(q.envelope, NetworkEnvelope::IdentityExchange(_))
+            });
+            if !already_queued && first_sweep_of_minute {
+                if let Err(e) = self.send_identity_exchange(&fp) {
+                    error!("IdentityExchange to a pairing target could not be sent, will retry: {}", e);
+                }
+            }
+        }
         // Multi-device: periodic history backfill from sibling devices, debounced
         // internally (see SIBLING_BACKFILL_INTERVAL_MS). Catches contact messages missed while
         // offline.
         self.request_sibling_backfill();
+    }
+
+    /// Devices of contacts made from a code that have not sent their IdentityExchange yet: listed Active in the
+    /// contact, no device record, and the pairing still open (`cunp:` within the pairing window, or a pairing
+    /// started in this run, `pairing_mailbox_subs`).
+    pub(crate) fn pending_pairing_targets(&self) -> Vec<String> {
+        self.contacts.values()
+            .flat_map(|c| c.known_devices.iter()
+                .filter(|d| d.status == crate::contact::KnownDeviceStatus::Active
+                    && !self.known_remote_devices.contains_key(&d.device_fingerprint))
+                .map(move |d| (c.trusted_identity_id.as_str(), d.device_fingerprint.as_str())))
+            .filter(|(id, fp)| self.pairing_mailbox_subs.contains_key(*fp)
+                || self.meta_u64(&format!("cunp:{}", id)) > current_time_ms())
+            .map(|(_, fp)| fp.to_string())
+            .collect()
     }
 
 }

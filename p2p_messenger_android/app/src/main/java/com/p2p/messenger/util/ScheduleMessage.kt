@@ -10,7 +10,7 @@ import java.util.Calendar
 
 /**
  * Scheduled messages (core scheduled.rs): the text waits at the recipient's server and arrives at the picked time, even
- * when this phone is off then. This picks the time: a date, then a clock time, from one minute to 30 days ahead.
+ * when this phone is off then; a recipient without a server gets it from this phone at that time. This picks the time: a date, then a clock time, from one minute to 30 days ahead.
  */
 object ScheduleMessage {
     private const val MIN_AHEAD_MS = 60_000L
@@ -36,16 +36,10 @@ object ScheduleMessage {
         dates.show()
     }
 
-    /** The core's reason, in the user's language where it is a known one. */
-    fun errorText(context: Context, coreError: String): String = when {
-        coreError.contains("no server") -> context.getString(R.string.schedule_no_server)
-        else -> context.getString(R.string.schedule_failed)
-    }
 
     /** A failed send: the scheduling reason when the chat is armed, otherwise the plain failure. */
     fun sendErrorText(context: Context, coreError: String): String = when {
         coreError.contains("until some are delivered") -> context.getString(R.string.schedule_cap)
-        coreError.contains("no server") -> context.getString(R.string.schedule_no_server)
         else -> context.getString(R.string.error_send_failed)
     }
 }

@@ -9,6 +9,7 @@ import androidx.lifecycle.lifecycleScope
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -165,17 +166,24 @@ internal fun GroupChatActivity.loadNewerGroupHistory() {
     }
 }
 
-/** Stores the composer text of [chatId] (empty clears it). Off the main thread: the core lock. */
-internal fun saveDraft(chatId: String, text: String) {
-    Thread { try { P2PLib.setDraft(chatId, text) } catch (e: Throwable) { } }.start()
+/** Draft reads and writes, one at a time in call order: a send's clear is never overtaken by an older save. */
+private val draftDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
+/** Stores the composer text of [chatId] (empty clears it). Off the main thread: the core lock.
+ *  [loaded] false (the stored draft is not read yet): an empty composer must not clear it. */
+internal fun saveDraft(chatId: String, text: String, loaded: Boolean = true) {
+    if (!loaded && text.isEmpty()) return
+    draftDispatcher.executor.execute { try { P2PLib.setDraft(chatId, text) } catch (e: Throwable) { } }
 }
 
 /** Puts the stored draft of [chatId] into [input], unless something (a share) was typed there meanwhile.
- *  [restoring] is true while the text is set, so the typing notice stays off. */
-internal fun AppCompatActivity.restoreDraft(input: EditText, chatId: String, stillSame: () -> Boolean, restoring: (Boolean) -> Unit) {
+ *  [restoring] is true while the text is set, so the typing notice stays off; [loaded] runs once the draft was read. */
+internal fun AppCompatActivity.restoreDraft(input: EditText, chatId: String, stillSame: () -> Boolean, loaded: () -> Unit, restoring: (Boolean) -> Unit) {
     lifecycleScope.launch {
-        val text = withContext(Dispatchers.IO) { try { P2PLib.getDraft(chatId) } catch (e: Throwable) { "" } }
-        if (text.isEmpty() || !stillSame() || !input.text.isNullOrEmpty()) return@launch
+        val text = withContext(draftDispatcher) { try { P2PLib.getDraft(chatId) } catch (e: Throwable) { "" } }
+        if (!stillSame()) return@launch
+        loaded()
+        if (text.isEmpty() || !input.text.isNullOrEmpty()) return@launch
         restoring(true)
         input.setText(text)
         input.setSelection(input.text.length)
@@ -192,7 +200,9 @@ internal fun AppCompatActivity.acceptPastedMedia(input: EditText, onUris: (List<
         val split = payload.partition { it.uri != null }
         val media = split.first
         val uris = if (media == null) emptyList() else
-            (0 until media.clip.itemCount).mapNotNull { media.clip.getItemAt(it).uri }.filter { it.scheme == "content" }
+            (0 until media.clip.itemCount).mapNotNull { media.clip.getItemAt(it).uri }
+                // Not this app's own providers: a planted clip must not send its private files (same rule as ShareIntake).
+                .filter { it.scheme == "content" && it.authority?.substringAfter('@')?.startsWith(packageName) != true }
         if (uris.isNotEmpty()) onUris(uris)
         split.second
     }

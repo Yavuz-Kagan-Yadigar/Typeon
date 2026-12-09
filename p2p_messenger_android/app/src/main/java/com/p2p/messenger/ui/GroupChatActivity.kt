@@ -122,6 +122,8 @@ class GroupChatActivity : AppCompatActivity() {
     internal var loadingNewer = false
     /** A restored draft is being put into the input: no typing notice or mention popup for it. */
     internal var restoringDraft = false
+    /** The stored draft of this chat was read (`restoreDraft`): until then an empty composer does not clear it. */
+    internal var draftLoaded = false
     internal lateinit var outbox: OutboxTab
     private lateinit var whiteboard: WhiteboardPanel
     internal val localMessages = mutableListOf<SimpleChatAdapter.Item>()
@@ -638,12 +640,16 @@ class GroupChatActivity : AppCompatActivity() {
         if (::groupId.isInitialized && adapter.armedAt != null) setArmedSchedule("", groupId, adapter, null)
         val input = findViewById<EditText>(R.id.edtMessage)
         if (::groupId.isInitialized) {
-            saveDraft(groupId, input.text.toString())
+            saveDraft(groupId, input.text.toString(), draftLoaded)
             input.text.clear()
         }
         groupId = newGroupId
         newerGap = false
-        restoreDraft(input, newGroupId, { groupId == newGroupId }) { restoringDraft = it }
+        // A jump or downward load of the previous chat may still be running: its early return leaves these set.
+        jumpPending = false
+        loadingNewer = false
+        draftLoaded = false
+        restoreDraft(input, newGroupId, { groupId == newGroupId }, { draftLoaded = true }) { restoringDraft = it }
         outbox.refreshSoon()
         whiteboard.bind("", groupId)
         // The group's disappearing mode: here, since the group is only known from this point.
@@ -828,7 +834,7 @@ class GroupChatActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         if (!::groupId.isInitialized) return  // group id is not initialised yet, nothing to load
-        saveDraft(groupId, findViewById<EditText>(R.id.edtMessage).text.toString())
+        saveDraft(groupId, findViewById<EditText>(R.id.edtMessage).text.toString(), draftLoaded)
         P2PService.removeMessageListener(messageListener)
         if (P2PService.activeConversationId == "group:$groupId") {
             P2PService.activeConversationId = null

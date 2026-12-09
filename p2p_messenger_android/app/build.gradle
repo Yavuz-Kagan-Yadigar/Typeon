@@ -251,3 +251,5 @@ task cargoNdkBuild(type: Exec) {
 }
 
 preBuild.dependsOn cargoNdkBuild
+// The .so must be written before the native libs are merged; preBuild alone left a stale .so in one APK.
+tasks.matching { it.name ==~ /merge.*(JniLibFolders|NativeLibs)/ }.configureEach { dependsOn cargoNdkBuild }
