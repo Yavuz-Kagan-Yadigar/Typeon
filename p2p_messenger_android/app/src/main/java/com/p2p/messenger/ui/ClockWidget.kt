@@ -159,10 +159,14 @@ class PanicActivity : Activity(), OutsideApp {
     companion object {
         private const val GAP_MS = 450L
         private const val TAPS = 3
+        /** Three taps within this count, whichever surface caught them: the widget (onCreate / onNewIntent) or this
+         *  window. Process-wide, so taps that reached the launcher while this window was still coming up, or that
+         *  started a new instance after the clock already opened, are not lost. */
+        private const val WINDOW_MS = 1200L
+        private val tapTimes = ArrayDeque<Long>()
     }
 
     private var wiping = false
-    private var taps = 0
     private var slider = false
     private val handler = Handler(Looper.getMainLooper())
     private val single = Runnable { openClock(); close() }
@@ -170,14 +174,14 @@ class PanicActivity : Activity(), OutsideApp {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(View(this).apply {
-            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) tap(); true }
+            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN && !slider) tap(e.eventTime); true }
         }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        tap()
+        tap(android.os.SystemClock.uptimeMillis())
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (!slider) tap()
+        if (!slider) tap(android.os.SystemClock.uptimeMillis())
     }
 
     override fun onDestroy() {
@@ -185,9 +189,13 @@ class PanicActivity : Activity(), OutsideApp {
         super.onDestroy()
     }
 
-    private fun tap() {
+    /** `at`: uptime of the tap (a touch's event time, else when the widget's intent arrived). */
+    private fun tap(at: Long) {
         handler.removeCallbacks(single)
-        if (++taps < TAPS) { handler.postDelayed(single, GAP_MS); return }
+        tapTimes.addLast(at)
+        while (tapTimes.isNotEmpty() && at - tapTimes.first() > WINDOW_MS) tapTimes.removeFirst()
+        if (tapTimes.size < TAPS) { handler.postDelayed(single, GAP_MS); return }
+        tapTimes.clear()
         slider = true
         val size = (minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 0.8f).toInt()
         val root = FrameLayout(this).apply {

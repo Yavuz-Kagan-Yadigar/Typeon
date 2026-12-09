@@ -444,6 +444,23 @@ class ChatActivity : AppCompatActivity() {
             ) {
                 runOnUiThread { handleIncomingEvent(obj); if (isForThisPeer) outbox.refreshSoon() }
             }
+            // A code-made contact whose device refused the code or never answered: the core removed it (no "peer" in
+            // the event). If it was this chat's contact, say why and close the screen.
+            val reason = obj.optString("reason")
+            if (obj.optString("type") == "pairing_failed" && (reason == "code_refused" || reason == "no_answer") && !isSaved) {
+                val fp = peerDeviceFingerprint
+                val gone = try { !P2PLib.listContacts().contains("\"$fp\"") } catch (e: Exception) { false }
+                if (gone) runOnUiThread {
+                    if (isFinishing || fp != peerDeviceFingerprint) return@runOnUiThread
+                    val name = obj.optString("display_name")
+                    android.widget.Toast.makeText(this, when {
+                        reason == "code_refused" -> getString(R.string.msg_pairing_code_refused)
+                        name.isNotBlank() -> getString(R.string.msg_pairing_no_answer, name)
+                        else -> getString(R.string.msg_pairing_no_answer_hidden)
+                    }, android.widget.Toast.LENGTH_LONG).show()
+                    finish()
+                }
+            }
         } catch (e: Exception) {
             // Unparseable event: ignore silently.
         }
