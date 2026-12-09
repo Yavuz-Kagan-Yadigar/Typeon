@@ -753,6 +753,7 @@
     <string name="clock_color">Tema</string>
     <string name="clock_color_light">Claro</string>
     <string name="clock_color_dark">Oscuro</string>
+    <string name="clock_seconds">Mostrar segundos (analógico, gasta más batería)</string>
     <string name="clock_done">Listo</string>
     <string name="lan_only_title">Modo solo LAN</string>
     <string name="lan_only_desc">Solo llega a contactos de la misma red local, sin Tor ni servidores. La app se reinicia.</string>

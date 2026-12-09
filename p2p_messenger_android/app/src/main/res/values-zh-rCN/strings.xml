@@ -705,6 +705,7 @@
     <string name="clock_color">主题</string>
     <string name="clock_color_light">浅色</string>
     <string name="clock_color_dark">深色</string>
+    <string name="clock_seconds">显示秒（指针式，更耗电）</string>
     <string name="clock_done">完成</string>
     <string name="lan_only_title">仅局域网模式</string>
     <string name="lan_only_desc">不使用 Tor 和服务器，只连接同一局域网内的联系人。应用将重启。</string>

@@ -719,6 +719,7 @@
     <string name="clock_color">المظهر</string>
     <string name="clock_color_light">فاتح</string>
     <string name="clock_color_dark">داكن</string>
+    <string name="clock_seconds">إظهار الثواني (تناظرية، تستهلك بطارية أكثر)</string>
     <string name="clock_done">تم</string>
     <string name="lan_only_title">وضع الشبكة المحلية فقط</string>
     <string name="lan_only_desc">يصل فقط إلى جهات الاتصال على الشبكة المحلية نفسها، دون Tor أو خوادم. سيُعاد تشغيل التطبيق.</string>

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Empty dial for the analog clock widget, so the plate behind it shows (ui/ClockWidget.kt). -->
+<!-- Empty dial for the analog clock widget, so the plate behind it shows (ui/ClockWidget.kt). Its large size makes
+     AnalogClock scale the dial and the hands down together to the view's shorter side, like the plate (fitCenter). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
     <solid android:color="#00000000" />
+    <size android:width="600dp" android:height="600dp" />
 </shape>

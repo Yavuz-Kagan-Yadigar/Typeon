@@ -760,6 +760,7 @@
     <string name="clock_color">Тема</string>
     <string name="clock_color_light">Світлий</string>
     <string name="clock_color_dark">Темний</string>
+    <string name="clock_seconds">Показувати секунди (аналоговий, витрачає більше заряду)</string>
     <string name="clock_done">Готово</string>
     <string name="lan_only_title">Лише локальна мережа</string>
     <string name="lan_only_desc">Зв’язок лише з контактами в тій самій локальній мережі, без Tor і серверів. Застосунок перезапуститься.</string>

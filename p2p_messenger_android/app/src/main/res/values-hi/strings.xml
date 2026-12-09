@@ -684,6 +684,7 @@
     <string name="clock_color">थीम</string>
     <string name="clock_color_light">हल्का</string>
     <string name="clock_color_dark">गहरा</string>
+    <string name="clock_seconds">सेकंड दिखाएँ (एनालॉग, ज़्यादा बैटरी खर्च होती है)</string>
     <string name="clock_done">हो गया</string>
     <string name="lan_only_title">सिर्फ़ LAN मोड</string>
     <string name="lan_only_desc">Tor या सर्वर के बिना, सिर्फ़ उसी लोकल नेटवर्क के संपर्कों तक पहुँचता है। ऐप दोबारा शुरू होगा।</string>

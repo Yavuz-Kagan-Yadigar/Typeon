@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Clock widget, analog style (ui/ClockWidget.kt). -->
+<!-- Clock widget, analog style (ui/ClockWidget.kt sets the date's size and its offset below the centre). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/clock_root"
     android:layout_width="match_parent"
@@ -13,9 +13,21 @@
         android:src="@drawable/widget_clock_scallop"
         android:importantForAccessibility="no" />
 
+    <TextClock
+        android:id="@+id/clock_date"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:paddingTop="40dp"
+        android:format12Hour="d MMM, EEE"
+            android:format24Hour="d MMM, EEE"
+            android:maxLines="1"
+            android:includeFontPadding="false"
+            android:textColor="#FFFFFFFF"
+        android:textSize="10sp" />
+
     <AnalogClock
         android:id="@+id/clock_analog"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_margin="8dp" />
+        android:layout_height="match_parent" />
 </FrameLayout>

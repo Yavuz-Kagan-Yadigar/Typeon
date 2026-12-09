@@ -12,14 +12,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -48,15 +52,27 @@ private const val STYLE_STOCK = 2
 private const val STYLE_STACKED = 3
 private const val DEFAULT_ALPHA = 96
 
+/** Text styles: time width and total height (time + date), both in units of the time's text size, and date size / time size. */
+private val FIT = mapOf(
+    STYLE_DIGITAL to floatArrayOf(2.9f, 1.6f, 0.28f),
+    STYLE_STOCK to floatArrayOf(2.9f, 1.6f, 0.26f),
+    STYLE_STACKED to floatArrayOf(1.75f, 2.75f, 0.24f),
+)
+
 class ClockWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         for (id in ids) manager.updateAppWidget(id, views(context, id))
     }
 
+    /** Resized: text sizes follow the new size. */
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
+        manager.updateAppWidget(id, views(context, id))
+    }
+
     override fun onDeleted(context: Context, ids: IntArray) {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        for (id in ids) edit.remove("style_$id").remove("alpha_$id").remove("dark_$id")
+        for (id in ids) edit.remove("style_$id").remove("alpha_$id").remove("dark_$id").remove("seconds_$id")
         edit.apply()
     }
 
@@ -74,22 +90,33 @@ class ClockWidget : AppWidgetProvider() {
             })
             // Light: white plate, dark text. Dark: black plate, white text. The opaque filter colour paints the plate;
             // setImageAlpha alone sets its opacity.
-            val fg = if (dark) Color.WHITE else 0xFF202124.toInt()
-            rv.setInt(R.id.clock_bg, "setColorFilter", if (dark) Color.BLACK else 0xFFF5F5F5.toInt())
-            rv.setInt(R.id.clock_bg, "setImageAlpha", alpha)
-            if (style == STYLE_ANALOG) {
-                // Android 12+: no system dial (it hid the plate) and tinted hands; older ones keep the system dial.
-                if (android.os.Build.VERSION.SDK_INT >= 31) {
-                    rv.setIcon(R.id.clock_analog, "setDial", android.graphics.drawable.Icon.createWithResource(context, R.drawable.widget_clock_nodial))
-                    val tint = ColorStateList.valueOf(fg)
-                    rv.setColorStateList(R.id.clock_analog, "setHourHandTintList", tint)
-                    rv.setColorStateList(R.id.clock_analog, "setMinuteHandTintList", tint)
-                    rv.setColorStateList(R.id.clock_analog, "setSecondHandTintList", tint)
-                }
-            } else {
-                rv.setTextColor(R.id.clock_time, fg)
-                if (style == STYLE_STOCK || style == STYLE_STACKED) rv.setTextColor(R.id.clock_date, fg)
+            var fg = if (dark) Color.WHITE else 0xFF202124.toInt()
+            var plate = if (dark) Color.BLACK else 0xFFF5F5F5.toInt()
+            if (style == STYLE_ANALOG && Build.VERSION.SDK_INT >= 31) {
+                // Android 12+: Material You colours of the wallpaper (read now, so they follow a new wallpaper at the
+                // next update): tinted plate, round hands in two shades, an optional dot for seconds. No system dial
+                // (it hid the plate). Dial and hands share one large size, so AnalogClock scales them together to the
+                // view's shorter side, as the plate is (fitCenter): the hands never reach past it.
+                fun c(light: Int, night: Int) = context.getColor(if (dark) night else light)
+                plate = c(android.R.color.system_accent1_100, android.R.color.system_neutral2_800)
+                val hour = c(android.R.color.system_accent1_700, android.R.color.system_accent1_100)
+                fg = c(android.R.color.system_accent1_500, android.R.color.system_accent1_300)
+                fun icon(res: Int) = Icon.createWithResource(context, res)
+                rv.setIcon(R.id.clock_analog, "setDial", icon(R.drawable.widget_clock_nodial))
+                rv.setIcon(R.id.clock_analog, "setHourHand", icon(R.drawable.widget_clock_hand_hour))
+                rv.setIcon(R.id.clock_analog, "setMinuteHand", icon(R.drawable.widget_clock_hand_minute))
+                // Seconds redraw the widget every second: off unless chosen.
+                rv.setIcon(R.id.clock_analog, "setSecondHand", if (prefs.getBoolean("seconds_$id", false)) icon(R.drawable.widget_clock_hand_second) else null)
+                rv.setColorStateList(R.id.clock_analog, "setHourHandTintList", ColorStateList.valueOf(hour))
+                rv.setColorStateList(R.id.clock_analog, "setMinuteHandTintList", ColorStateList.valueOf(fg))
+                rv.setColorStateList(R.id.clock_analog, "setSecondHandTintList", ColorStateList.valueOf(hour))
             }
+            rv.setInt(R.id.clock_bg, "setColorFilter", plate)
+            rv.setInt(R.id.clock_bg, "setImageAlpha", alpha)
+            rv.setTextColor(R.id.clock_date, fg)
+            if (style != STYLE_ANALOG) rv.setTextColor(R.id.clock_time, fg)
+            if (style == STYLE_STACKED) rv.setTextColor(R.id.clock_minutes, fg)
+            fitText(context, rv, style, id)
             val tap = Intent(context, PanicActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
             )
@@ -97,6 +124,30 @@ class ClockWidget : AppWidgetProvider() {
                 context, id, tap, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             ))
             return rv
+        }
+
+        /**
+         * Text sizes from the widget size (portrait cell: min width x max height, in dp), so the text grows and shrinks
+         * with the widget and the date keeps its ratio to the time. No size known yet: the layout's sizes stay.
+         */
+        private fun fitText(context: Context, rv: RemoteViews, style: Int, id: Int) {
+            val o = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
+            val w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).toFloat()
+            val h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).toFloat()
+            if (w <= 0f || h <= 0f) return
+            val dip = TypedValue.COMPLEX_UNIT_DIP
+            val fit = FIT[style]
+            if (fit == null) {
+                // Analog: the date sits below the centre of the plate, sized to the plate.
+                val plate = minOf(w, h)
+                rv.setTextViewTextSize(R.id.clock_date, dip, plate * 0.08f)
+                rv.setViewPadding(R.id.clock_date, 0, (plate * 0.42f * context.resources.displayMetrics.density).toInt(), 0, 0)
+                return
+            }
+            val time = minOf((w - 16f) / fit[0], (h - 16f) / fit[1]).coerceAtLeast(8f)
+            rv.setTextViewTextSize(R.id.clock_time, dip, time)
+            if (style == STYLE_STACKED) rv.setTextViewTextSize(R.id.clock_minutes, dip, time)
+            rv.setTextViewTextSize(R.id.clock_date, dip, time * fit[2])
         }
     }
 }
@@ -121,6 +172,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
         val opacity = SeekBar(this).apply { max = 255; progress = prefs.getInt("alpha_$id", DEFAULT_ALPHA) }
         val color = radios(R.string.clock_color_light, R.string.clock_color_dark)
         color.check(if (prefs.getBoolean("dark_$id", false)) 1001 else 1000)
+        val seconds = CheckBox(this).apply { setText(R.string.clock_seconds); isChecked = prefs.getBoolean("seconds_$id", false) }
         val done = Button(this).apply {
             setText(R.string.clock_done)
             setOnClickListener {
@@ -128,6 +180,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
                     .putInt("style_$id", style.checkedRadioButtonId - 1000)
                     .putInt("alpha_$id", opacity.progress)
                     .putBoolean("dark_$id", color.checkedRadioButtonId == 1001)
+                    .putBoolean("seconds_$id", seconds.isChecked)
                     .commit()
                 AppWidgetManager.getInstance(this@ClockConfigActivity).updateAppWidget(id, ClockWidget.views(this@ClockConfigActivity, id))
                 setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
@@ -144,6 +197,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
                 addView(opacity)
                 addView(heading(R.string.clock_color))
                 addView(color)
+                addView(seconds)
                 addView(done)
             })
         })
@@ -254,11 +308,12 @@ class PanicActivity : Activity(), OutsideApp {
 
 /**
  * The thumb must be dragged along a Z: top left, top right, bottom left, bottom right. The finger is projected onto the
- * thumb's segment and its two neighbours only (so corners can be rounded but the diagonal cannot be skipped); straying
- * from the line just pauses the thumb. Letting go before the end springs it back to the start; reaching the end calls
+ * thumb's segment only; the next (or previous) segment opens only while the finger is near the corner they share, so a
+ * corner cannot be cut from afar. Straying from the line just pauses the thumb. The line turns red near the end. Letting go before the end springs it back to the start; reaching the end calls
  * [onDone].
  */
 class ZSliderView(context: Context, private val onDone: () -> Unit) : View(context) {
+    private companion object { const val CORNER = 32f }
     private val dp = resources.displayMetrics.density
     private val xs = FloatArray(4)
     private val ys = FloatArray(4)
@@ -269,7 +324,7 @@ class ZSliderView(context: Context, private val onDone: () -> Unit) : View(conte
     private var spring: ValueAnimator? = null
     private val path = Path()
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 10 * dp; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        style = Paint.Style.STROKE; strokeWidth = 18 * dp; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         color = 0x55FFFFFF
     }
     private val passed = Paint(track).apply { color = 0xDDFFFFFF.toInt() }
@@ -338,9 +393,13 @@ class ZSliderView(context: Context, private val onDone: () -> Unit) : View(conte
                 break
             }
         }
+        // White until 60 % of the way, then towards red at the end.
+        val red = androidx.core.graphics.ColorUtils.blendARGB(Color.WHITE, 0xFFE53935.toInt(), ((progress - 0.6f) / 0.4f).coerceIn(0f, 1f))
+        passed.color = red
+        thumb.color = red
         canvas.drawPath(path, passed)
         val (tx, ty) = at(progress)
-        canvas.drawCircle(tx, ty, 20 * dp, thumb)
+        canvas.drawCircle(tx, ty, 24 * dp, thumb)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -356,7 +415,9 @@ class ZSliderView(context: Context, private val onDone: () -> Unit) : View(conte
             MotionEvent.ACTION_MOVE -> {
                 if (!dragging) return false
                 val s = segment(progress)
-                val (t, d) = closest(e.x, e.y, maxOf(0, s - 1), minOf(2, s + 1))
+                // Corner k joins segments k - 1 and k: the finger must reach it to change segment.
+                fun near(k: Int) = hypot(e.x - xs[k], e.y - ys[k]) <= CORNER * dp
+                val (t, d) = closest(e.x, e.y, if (s > 0 && near(s)) s - 1 else s, if (s < 2 && near(s + 1)) s + 1 else s)
                 // Far off the line: the thumb waits where it is until the finger comes back.
                 if (d > 72 * dp) return true
                 progress = t
