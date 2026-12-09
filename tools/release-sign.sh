@@ -7,6 +7,11 @@
 # A versioned file already in dist/ that differs from the release stops the script (sign-update.sh's
 # check); unversioned names (typeon-server-linux, typeon-server.service) are moved to dist/old/ first.
 set -eu
+# apksigner and keytool need java on PATH: take it from JAVA_HOME, else the JDK in ~/tools.
+if ! command -v java >/dev/null 2>&1; then
+    JAVA_HOME=${JAVA_HOME:-$HOME/tools/jdk-21}
+    export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+fi
 TAG=${1:?usage: tools/release-sign.sh vX.Y.Z}
 cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-21}"

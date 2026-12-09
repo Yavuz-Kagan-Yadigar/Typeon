@@ -15,6 +15,11 @@
 #   openssl pkey -in KEY -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
 # Release certificate SHA-256 (hex): TYPEON_RELEASE_CERT_SHA256, else read from the release keystore.
 set -eu
+# apksigner and keytool need java on PATH: take it from JAVA_HOME, else the JDK in ~/tools.
+if ! command -v java >/dev/null 2>&1; then
+    JAVA_HOME=${JAVA_HOME:-$HOME/tools/jdk-21}
+    export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+fi
 TAG=$1
 SIGN="${TYPEON_SIGNING:-$HOME/.config/typeon-signing}"
 KEY="$SIGN/update-ed25519.pem"

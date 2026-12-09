@@ -5,6 +5,11 @@
 # only the private key for updates. Client and server app alike.
 # Usage: sign-release.sh in.apk out.apk
 set -eu
+# apksigner and keytool need java on PATH: take it from JAVA_HOME, else the JDK in ~/tools.
+if ! command -v java >/dev/null 2>&1; then
+    JAVA_HOME=${JAVA_HOME:-$HOME/tools/jdk-21}
+    export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+fi
 K="${TYPEON_SIGNING:-$HOME/.config/typeon-signing}"
 # the newest installed build-tools.
 B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
