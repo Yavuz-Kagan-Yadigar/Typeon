@@ -17,7 +17,8 @@
 set -eu
 
 TB_VERSION="16.0.3"   # verified against sha256sums-signed-build.txt.asc (Tor Browser key EF6E286DDA85EA2A4BA7DE684E2C6E8793298290)
-BASE="https://dist.torproject.org/torbrowser/$TB_VERSION"
+# The archive keeps every release; dist.torproject.org drops a version once the next one is out.
+BASE="https://archive.torproject.org/tor-package-archive/torbrowser/$TB_VERSION"
 
 # platform  sha256-pin  output-dir  lyrebird-name
 TARGETS="
