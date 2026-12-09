@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "p2p_messenger_core"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "android_logger",
  "argon2",
@@ -7742,7 +7742,7 @@ dependencies = [
 
 [[package]]
 name = "typeon-linux"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "argon2",
  "async-channel",

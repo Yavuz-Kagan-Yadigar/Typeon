@@ -50,7 +50,7 @@
     <content_attribute id="social-info">mild</content_attribute>
   </content_rating>
   <releases>
-    <release version="9.1.0" date="2026-12-09">
+    <release version="9.2.0" date="2026-12-09">
       <description>
         <p>Current release of the Linux desktop client.</p>
       </description>

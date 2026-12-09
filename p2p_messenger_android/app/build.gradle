@@ -12,8 +12,8 @@ android {
         // minSdk 29: the platform Opus encoder (call audio) exists from API 29; also covers v3 signing-key rotation (28+).
         minSdk 29
         targetSdk 35
-        versionCode 75
-        versionName "9.1.0"
+        versionCode 76
+        versionName "9.2.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
