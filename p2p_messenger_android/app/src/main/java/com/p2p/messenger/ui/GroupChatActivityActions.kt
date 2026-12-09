@@ -147,6 +147,7 @@ internal fun GroupChatActivity.showGroupEditDeleteDialog(item: SimpleChatAdapter
     // A disappearing message: nothing that copies it out.
     if (!locked) add(R.drawable.ic_menu_copy, R.string.lbl_copy) { copyMessageText(item) }
     if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
     com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }

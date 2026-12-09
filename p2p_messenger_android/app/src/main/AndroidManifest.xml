@@ -7,6 +7,8 @@
         <!-- Needed to query and watch the active Wi-Fi network through ConnectivityManager. See the
          P2PService.bindToWifiIfAvailable documentation. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- LAN-only mode: mDNS needs multicast packets, which Wi-Fi drops without a MulticastLock. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- API 34+: dataSync foreground services are capped at 6 h a day on
@@ -45,10 +47,22 @@
          optimization exemption button in SettingsFragment), but both are needed together. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- App lock: fingerprint or face instead of the password (AppLockActivity, BiometricPrompt). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
         <!-- After a reboot the service is started again by BootReceiver. Without it, no messages
          arrive until the user opens the app by hand. See service/BootReceiver.kt for why the
          hourly WorkManager fallback is not enough on Android 12+. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Clock widget single tap (ui/PanicActivity.openClock): clock apps that may lack ACTION_SHOW_ALARMS. -->
+    <queries>
+        <package android:name="com.google.android.deskclock" />
+        <package android:name="com.android.deskclock" />
+        <package android:name="com.sec.android.app.clockpackage" />
+        <package android:name="com.android.BBKClock" />
+        <package android:name="com.oneplus.deskclock" />
+        <package android:name="com.coloros.alarmclock" />
+    </queries>
 
     <application
         android:name=".P2PApplication"
@@ -152,6 +166,42 @@
         <activity android:name=".ui.PendingMessagesActivity" />
         <!-- Settings → Storage. -->
         <activity android:name=".ui.StorageActivity" />
+        <!-- Search in the messages of every chat (chat list search button). -->
+        <activity android:name=".ui.MessageSearchActivity" />
+
+        <!-- Panic clock (ui/ClockWidget.kt): a home screen clock with no app branding. Its screens live in their own
+             task, stay out of Recents and skip the app lock (P2PApplication, OutsideApp). -->
+        <receiver
+            android:name=".ui.ClockWidget"
+            android:label="@string/clock_widget_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/clock_widget_info" />
+        </receiver>
+        <activity
+            android:name=".ui.ClockConfigActivity"
+            android:label="@string/clock_widget_name"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ui.PanicActivity"
+            android:label="@string/clock_widget_name"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTask"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
                 <!-- Simple in-app viewer for photo and video attachments, at full size and quality. See
              the note on ChatActivity.onAttachmentClicked. -->
         <activity

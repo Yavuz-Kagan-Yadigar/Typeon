@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "Directo en la misma Wi-Fi",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "Cuando los dos estáis en la misma red local, los mensajes y las llamadas van directos en lugar de por Tor. Tu IP local se comparte con este contacto. Los dos tenéis que activarlo.",
  "Checking…": "Comprobando…",
  "The last check did not finish": "La última comprobación no terminó",
  "Last check: {}": "Última comprobación: {}",
@@ -248,6 +250,7 @@
  "Attend": "Unirse",
  "Join the call running in this group": "Únete a la llamada en curso en este grupo",
  "Connected": "Conectado",
+ "Connected directly (Wi-Fi)": "Conectado directamente (Wi-Fi)",
  "Offline · messages will be delivered later": "Sin conexión · los mensajes se entregarán más tarde",
  "Connecting…": "Conectando…",
  "{} member": "{} miembro",
@@ -665,5 +668,21 @@
  "Scheduled: {}": "Programado: {}",
  "Too late to cancel: the message is already due.": "Demasiado tarde para cancelar: ya llegó la hora del mensaje.",
  "Turn off scheduling": "Desactivar programación",
- "Everything you send in this chat now goes out at {}.": "Todo lo que envíes ahora en este chat saldrá el {}."
+ "Everything you send in this chat now goes out at {}.": "Todo lo que envíes ahora en este chat saldrá el {}.",
+ "Saved messages": "Mensajes guardados",
+ "LAN only": "Solo red local",
+ "No messages found": "No se encontraron mensajes",
+ "Messages": "Mensajes",
+ "Notes and messages you keep for yourself": "Notas y mensajes que guardas para ti",
+ "Draft: {}": "Borrador: {}",
+ "Scheduled and unsent messages": "Mensajes programados y sin enviar",
+ "Could not cancel every copy: some were already sent.": "No se pudieron cancelar todas las copias: algunas ya se enviaron.",
+ "Saved to Saved messages": "Guardado en Mensajes guardados",
+ "This message is no longer on this device.": "Este mensaje ya no está en este dispositivo.",
+ "Could not paste the picture: {}": "No se pudo pegar la imagen: {}",
+ "Copy link code": "Copiar código de vinculación",
+ "No camera? Enter this code on your phone instead:": "¿Sin cámara? Introduce este código en tu teléfono:",
+ "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "El modo de red local muestra tu dirección IP a todos en la red local y solo llega a contactos de la misma red. Los servidores y Tor quedan desactivados. Typeon se reinicia al cambiarlo.",
+ "Could not change the setting.": "No se pudo cambiar el ajuste.",
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Busca en nombres de chats y en mensajes. Filtros: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

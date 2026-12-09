@@ -204,7 +204,7 @@ internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, 
     fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
     // A disappearing file: nothing that copies it out (open in another app, save, copy, add sticker, select).
     val locked = Disappear.locked(item)
-    if (item.isMine) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item, null) }
+    if (item.isMine && !isSaved) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item, null) }
     if (!locked) {
         // Always the app chooser (`Intent.createChooser`); a tap still opens in the app.
         add(R.drawable.ic_attachment_file, R.string.action_open_with) { openAttachmentWithChooser(attachment) }
@@ -215,6 +215,7 @@ internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, 
         if (attachment.isSticker && !item.isMine) add(R.drawable.ic_sticker, R.string.action_add_to_my_stickers) { stickerPicker.saveReceived(attachment.fileId) }
     }
     if (com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (!isSaved && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (item.isMine) add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteMessage(item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
     com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)

@@ -87,7 +87,9 @@ impl ChatView {
             image.set_size_request(240, 180);
             image.set_content_fit(gtk::ContentFit::Cover);
             image.add_css_class("attachment-preview");
-            block.append(&image);
+            // Height capped at 180: a Cover picture's natural height grows with the width it is measured at, and the
+            // row is measured wider than the bubble ends up, which left empty space under the caption.
+            block.append(&adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(180).tightening_threshold(180).child(&image).build());
         }
 
         let display_name = if attachment.file_name.is_empty() {

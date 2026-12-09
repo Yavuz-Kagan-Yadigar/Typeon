@@ -117,14 +117,30 @@ impl P2PCore {
             "try_reconnect_device: reconnecting to dropped peer (attempt #{}, force={}, onion candidate={}): {}",
             attempts, force, onion_addr.is_some(), crate::log_id(&peer_id)
         );
+        // LAN-only mode: no onion or relay dial (no Tor). The stored LAN address plus whatever mDNS knows for the peer.
+        if self.lan_active() {
+            let addrs: Vec<Multiaddr> = primary_addr.into_iter().filter(crate::network::lan::is_lan_multiaddr).collect();
+            if let Some(swarm) = &mut self.swarm {
+                let opts = libp2p::swarm::dial_opts::DialOpts::peer_id(peer_id)
+                    .addresses(addrs)
+                    .extend_addresses_through_behaviour()
+                    .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
+                    .build();
+                let _ = swarm.dial(opts);
+            }
+            return true;
+        }
         // `dial_with_relay_fallback` already tries the `primary_addr` AND all known relay candidates. If there is an `.onion` candidate, it is ALSO tried
         // here directly (without going through the relay fallback logic), since it is already a network-independent "direct" address.
-        if let Some(onion) = onion_addr.clone() {
+        // Per-contact LAN direct (`network/lan.rs`): the contact's LAN addresses go in the same dial, first. The
+        // swarm dials them in parallel with the onion, and the first that answers wins.
+        let lan_addrs = self.lan_dial_addrs(fp);
+        if onion_addr.is_some() || !lan_addrs.is_empty() {
             if let Some(swarm) = &mut self.swarm {
                 // with the peer condition, a dial still in flight from
                 // the previous backoff step is not started a second time.
                 let opts = libp2p::swarm::dial_opts::DialOpts::peer_id(peer_id)
-                    .addresses(vec![onion])
+                    .addresses(lan_addrs.into_iter().chain(onion_addr.clone()).collect())
                     .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
                     .build();
                 if let Err(e) = swarm.dial(opts) {
@@ -219,6 +235,8 @@ impl P2PCore {
             .min(current_time_ms().saturating_sub(SIBLING_BACKFILL_INTERVAL_MS - 5 * 60_000));
         self.last_sibling_roster_sync_at = 0;
         self.request_sibling_backfill();
+        // LAN direct: the listener follows the new LAN IPs; their addresses go out from `poll_events`.
+        self.lan_direct_refresh();
     }
 
     /// This device's prekey to hand out, made or rotated when due. `None`

@@ -1030,6 +1030,7 @@ impl P2PCore {
         // An alert of the deleted contact could still be shown and accepted.
         self.pending_device_alerts.retain(|_, a| a.identity_id != contact.trusted_identity_id);
         self.persist_device_alerts();
+        self.lan_direct_forget(&contact.trusted_identity_id, &fingerprints);
         Ok(())
     }
 
@@ -1278,7 +1279,7 @@ impl P2PCore {
                 // They hold other people's identity ids (who reacted, who saw).
                 "message_reactions", "message_seen", "message_delivered", "scheduled_keys", "scheduled_out", "scheduled_loc", "stickers", "sibling_journal",
                 // Folder names are the user's own words.
-                "sticker_folders", "sticker_folder_items",
+                "sticker_folders", "sticker_folder_items", "drafts",
             ] {
                 let _ = conn.execute(&format!("DELETE FROM {}", table), []);
             }
@@ -1302,6 +1303,7 @@ impl P2PCore {
         self.known_remote_devices.clear();
         self.contacts.clear();
         self.identity_to_contact.clear();
+        self.lan_gate.set(Default::default(), Default::default());
         self.ratchets.clear();
         self.groups.clear();
         self.awaiting_confirmation.clear();

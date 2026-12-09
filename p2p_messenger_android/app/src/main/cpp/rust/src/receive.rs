@@ -1210,6 +1210,11 @@ impl P2PCore {
                 }
                 serde_json::json!({"type": "noop"})
             }
+            MessageContent::LanDirect { version, on, addrs } => {
+                self.on_lan_direct(&peer_fp, version, on, addrs);
+                self.send_ack(&peer_fp, &message_id);
+                serde_json::json!({"type": "noop"})
+            }
             MessageContent::ScheduledCancel { capsule_id } => {
                 self.drop_capsule_key(&peer_fp, &capsule_id);
                 self.send_ack(&peer_fp, &message_id);
@@ -1406,9 +1411,9 @@ impl P2PCore {
                     serde_json::json!({"type": "noop"})
                 } else {
                     let own_id = my_id_now.clone().unwrap_or_default();
-                    // Local chat key for 1:1 (the canonical device on this device).
+                    // Local chat key for 1:1 (the canonical device on this device). My own identity: Saved messages.
                     let chat_key = conversation_identity_id.as_ref()
-                        .and_then(|id| self.canonical_device_for_identity(id));
+                        .and_then(|id| if Some(id) == my_id_now.as_ref() { Some(SAVED_CHAT.to_string()) } else { self.canonical_device_for_identity(id) });
                     // A contact deleted on this device only: there is nowhere
                     // to store the echo, ever. Unacked, the sibling sent each
                     // one again for 7 days.
@@ -1733,6 +1738,19 @@ impl P2PCore {
                             } else {
                                 serde_json::json!({"type": "noop"})
                             }
+                        }
+                        // Panic wipe: only a linked device takes it, and only from the identity's primary device.
+                        SiblingEchoBody::RemoteWipe => {
+                            if self.own_device_add.is_some() && my_id_now.as_deref() == Some(peer_fp.as_str()) {
+                                warn!("Remote wipe from the primary device: erasing all local state");
+                                self.send_ack(&peer_fp, &message_id);
+                                self.flush_outbound_acks();
+                                self.wipe_all_local_state();
+                                self.attachment_events.push(serde_json::json!({"type": "remote_wipe"}).to_string());
+                                return Ok(serde_json::json!({"type": "noop"}).to_string());
+                            }
+                            warn!("Remote wipe not from the primary device, ignored (sender={})", crate::log_id(&peer_fp));
+                            serde_json::json!({"type": "noop"})
                         }
                         // The root leaves a group on its own request only (as for `ContactRemoved`); a secondary follows the root.
                         SiblingEchoBody::GroupLeft => match &group_id {

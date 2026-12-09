@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "Aynı Wi-Fi'de doğrudan",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "İkiniz aynı yerel ağdayken mesajlar ve aramalar Tor yerine doğrudan gider. Yerel IP adresiniz bu kişiyle paylaşılır. İkinizin de bunu açması gerekir.",
  "Checking…": "Kontrol ediliyor…",
  "The last check did not finish": "Son kontrol tamamlanmadı",
  "Last check: {}": "Son kontrol: {}",
@@ -248,6 +250,7 @@
  "Attend": "Katıl",
  "Join the call running in this group": "Bu grupta süren aramaya katıl",
  "Connected": "Bağlı",
+ "Connected directly (Wi-Fi)": "Doğrudan bağlı (Wi-Fi)",
  "Offline · messages will be delivered later": "Çevrimdışı · mesajlar daha sonra iletilecek",
  "Connecting…": "Bağlanıyor…",
  "{} member": "{} üye",
@@ -665,5 +668,21 @@
  "Scheduled: {}": "Zamanlandı: {}",
  "Too late to cancel: the message is already due.": "İptal için geç: mesajın zamanı geldi.",
  "Turn off scheduling": "Zamanlamayı kapat",
- "Everything you send in this chat now goes out at {}.": "Bu sohbette şimdi gönderdiğiniz her şey {} saatinde gidecek."
+ "Everything you send in this chat now goes out at {}.": "Bu sohbette şimdi gönderdiğiniz her şey {} saatinde gidecek.",
+ "Saved messages": "Kayıtlı mesajlar",
+ "LAN only": "Yalnızca yerel ağ",
+ "No messages found": "Mesaj bulunamadı",
+ "Messages": "Mesajlar",
+ "Notes and messages you keep for yourself": "Kendiniz için sakladığınız notlar ve mesajlar",
+ "Draft: {}": "Taslak: {}",
+ "Scheduled and unsent messages": "Zamanlanmış ve gönderilmemiş mesajlar",
+ "Could not cancel every copy: some were already sent.": "Her kopya iptal edilemedi: bazıları zaten gönderildi.",
+ "Saved to Saved messages": "Kayıtlı mesajlara kaydedildi",
+ "This message is no longer on this device.": "Bu mesaj artık bu cihazda yok.",
+ "Could not paste the picture: {}": "Resim yapıştırılamadı: {}",
+ "Copy link code": "Bağlantı kodunu kopyala",
+ "No camera? Enter this code on your phone instead:": "Kamera yok mu? Bunun yerine bu kodu telefonunuza girin:",
+ "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "Yerel ağ modu IP adresinizi yerel ağdaki herkese gösterir ve yalnızca aynı ağdaki kişilere ulaşır. Sunucular ve Tor kapalıdır. Değiştirdiğinizde Typeon yeniden başlar.",
+ "Could not change the setting.": "Ayar değiştirilemedi.",
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Sohbet adlarında ve mesajlarda arar. Filtreler: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

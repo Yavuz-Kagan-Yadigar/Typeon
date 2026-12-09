@@ -820,8 +820,10 @@ impl P2PCore {
     /// Multi-device: echoes a 1:1 message, edit, or delete that I sent to my sibling devices, so it also appears as "sent" there.
     /// `peer_fp`: the device of the contact I sent to (its identity is resolved from it).
     pub(crate) fn echo_1to1_to_siblings(&mut self, peer_fp: &str, body: SiblingEchoBody) {
+        // Saved messages travel as a chat with my own identity.
         let identity_id = match self.known_remote_devices.get(peer_fp) {
             Some(d) => d.identity_id.clone(),
+            None if peer_fp == SAVED_CHAT => match self.my_identity_id() { Some(id) => id, None => return },
             None => return,
         };
         let content = MessageContent::SiblingEcho {
@@ -1878,6 +1880,38 @@ impl P2PCore {
             Err(e) => {
                 error!("DeviceLeaving send failed: {}", e);
                 None
+            }
+        }
+    }
+
+    /// Panic wipe, step 1 (primary device only): every active linked device of mine gets `RemoteWipe` and erases itself.
+    /// Returns the packet ids to wait on (ack-tracked; an offline device gets it from its server mailbox later).
+    pub(crate) fn send_remote_wipe(&mut self) -> Vec<String> {
+        let Some(my_id) = self.my_identity_id() else { return Vec::new() };
+        if self.own_device_add.is_some() || self.get_active_own_device_fingerprint().ok().as_deref() != Some(my_id.as_str()) {
+            return Vec::new();
+        }
+        let targets: Vec<String> = self.known_remote_devices.values()
+            .filter(|d| d.identity_id == my_id && d.is_active && d.device_fingerprint != my_id)
+            .map(|d| d.device_fingerprint.clone())
+            .collect();
+        let content = MessageContent::SiblingEcho { conversation_identity_id: None, group_id: None, body: SiblingEchoBody::RemoteWipe };
+        targets.into_iter().filter_map(|fp| match self.send_message_content(fp.clone(), &content, None) {
+            Ok((id, _)) => Some(id),
+            Err(e) => {
+                error!("RemoteWipe send failed ({}): {}", crate::log_id(&fp), e);
+                None
+            }
+        }).collect()
+    }
+
+    /// Panic wipe, step 2: each server is removed as in Settings, which asks it to delete my history archive and
+    /// unregisters my mailboxes (their queued mail goes with them). Best effort: an unreachable server keeps both.
+    pub(crate) fn purge_servers_for_wipe(&mut self) {
+        let ids: Vec<String> = self.servers.iter().map(|s| s.server_id.clone()).collect();
+        for id in ids {
+            if let Err(e) = self.remove_server(&id) {
+                warn!("Panic wipe: server {} not purged: {}", id, e);
             }
         }
     }

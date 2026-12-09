@@ -389,6 +389,20 @@
                         android:text="@string/action_change_app_password" />
                 </LinearLayout>
 
+                <!-- Shown only when a biometric is enrolled (SettingsPrivacy). -->
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/biometric_unlock_switch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="15sp"
+                    android:visibility="gone"
+                    android:text="@string/lbl_biometric_unlock" />
+                <TextView
+                    android:id="@+id/biometric_unlock_desc"
+                    style="@style/Settings.Desc"
+                    android:visibility="gone"
+                    android:text="@string/lbl_biometric_unlock_desc" />
+
                 <View style="@style/Settings.Divider" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
@@ -437,6 +451,17 @@
                     android:alpha="1"
                     android:text="@string/tor_status_disabled"
                     android:textStyle="bold" />
+
+                <View style="@style/Settings.Divider" />
+
+                <!-- LAN only mode (SettingsNetwork.setupLanMode): no Tor, no servers; the app restarts. -->
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/lan_only_switch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="15sp"
+                    android:text="@string/lan_only_title" />
+                <TextView style="@style/Settings.Desc" android:text="@string/lan_only_desc" />
 
                 <View style="@style/Settings.Divider" />
 

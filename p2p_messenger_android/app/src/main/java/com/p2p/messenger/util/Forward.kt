@@ -58,6 +58,36 @@ object Forward {
         }
     }
 
+    /**
+     * "Save": a copy goes straight to Saved messages (core chat "saved"), with the "Forwarded" label, no chat picker.
+     * The plaintext file is copied first: the send takes over the file it is given.
+     */
+    fun save(activity: ComponentActivity, item: SimpleChatAdapter.Item) {
+        if (!canForward(item)) return
+        val app = activity.applicationContext
+        val saved = com.p2p.messenger.ui.ChatActivity.SAVED_CHAT
+        activity.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val attachment = item.attachment
+                    ?: return@withContext try { P2PLib.sendMessage(saved, mark(item.text), null, null, 0L) } catch (e: Throwable) { "Error: ${e.message}" }
+                val path = try { P2PLib.getAttachmentPlaintextPath(attachment.fileId) } catch (e: Throwable) { "Error: ${e.message}" }
+                if (path.startsWith("Error:")) return@withContext path
+                val copy = File(File(app.cacheDir, "outgoing").apply { mkdirs() }, java.util.UUID.randomUUID().toString())
+                try {
+                    File(path).copyTo(copy)
+                    val preview = if (attachment.mimeType.startsWith("image/")) ImagePreview.compressFile(copy, 480, 85) else attachment.previewJpeg
+                    P2PLib.prepareAndSendFile(saved, copy.absolutePath, attachment.fileName, attachment.mimeType, preview,
+                        attachment.durationMs ?: -1, mark(item.caption), "", "", false)
+                } catch (e: Throwable) {
+                    "Error: ${e.message}"
+                } finally {
+                    copy.delete()
+                }
+            }
+            Toast.makeText(app, if (result.startsWith("Error:")) coreErrorText(app, result) else app.getString(R.string.msg_saved_to_saved), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun open(activity: ComponentActivity, pending: List<Pending>) {
         ShareIntake.forward = pending
         activity.startActivity(

@@ -41,7 +41,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_getGroupMessageHistorySince
     safe_new_jstring(&mut env, json)
 }
 
-/// `{"contacts":{<identity_id>:{"peer","message","attachment"}}, "groups":{<group_id>:{"message","attachment"}}}`. `message` is an
+/// `{"contacts":{<identity_id>:{"peer","message","attachment"}}, "groups":{<group_id>:{"message","attachment"}}, "saved":{"message","attachment"}}`. `message` is an
 /// `ArchivedMessage` (no reactions or seen-by), `attachment` an `AttachmentSummary` (no preview). Either may be null.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_chatListPreviews<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
@@ -94,4 +94,55 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_getGroupMessageHistory<'loc
     });
     let json = result.unwrap_or_else(|e| { error!("getGroupMessageHistory panicked: {}", e); "[]".to_string() });
     safe_new_jstring(&mut env, json)
+}
+
+/// Global search over 1:1, group and saved chats. `filtersJson`: `{"from","has","in","after_ms","before_ms"}`, every key optional.
+/// JSON array of hits, newest first (see `P2PCore::search_messages`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_searchMessages<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, query: JString<'local>, filters_json: JString<'local>, limit: jni::sys::jint) -> jstring {
+    let q: String = jstr(&mut env, &query).unwrap_or_default();
+    let f: String = jstr(&mut env, &filters_json).unwrap_or_default();
+    let json = crate::api::search_messages(&q, &f, limit.max(0) as u32);
+    safe_new_jstring(&mut env, json)
+}
+
+/// The page around one message, for a jump from search (see `P2PCore::history_around`). `chat`: group id, peer fingerprint or "saved".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_historyAround<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, chat: JString<'local>, message_id: JString<'local>, n: jni::sys::jint) -> jstring {
+    let c: String = jstr(&mut env, &chat).unwrap_or_default();
+    let m: String = jstr(&mut env, &message_id).unwrap_or_default();
+    let json = crate::api::history_around(&c, &m, n.max(0) as u32);
+    safe_new_jstring(&mut env, json)
+}
+
+/// Stores a chat's draft in the encrypted DB; empty text clears it. "OK" or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_setDraft<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, chat_id: JString<'local>, text: JString<'local>) -> jstring {
+    let c: String = jstr(&mut env, &chat_id).unwrap_or_default();
+    let t: String = jstr(&mut env, &text).unwrap_or_default();
+    let out = crate::api::set_draft(&c, &t);
+    safe_new_jstring(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_getDraft<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, chat_id: JString<'local>) -> jstring {
+    let c: String = jstr(&mut env, &chat_id).unwrap_or_default();
+    let out = crate::api::get_draft(&c);
+    safe_new_jstring(&mut env, out)
+}
+
+/// `{<chat_id>: {"text","updated_at"}}`, for the chat list.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listDrafts<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let out = crate::api::list_drafts();
+    safe_new_jstring(&mut env, out)
+}
+
+/// Everything queued in one chat: scheduled and unconfirmed messages (see `P2PCore::list_outbox`). 1:1 when `groupId` is empty.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listOutbox<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>) -> jstring {
+    let p: String = jstr(&mut env, &peer_device_fingerprint).unwrap_or_default();
+    let g: String = jstr(&mut env, &group_id).unwrap_or_default();
+    let out = crate::api::list_outbox(&p, &g);
+    safe_new_jstring(&mut env, out)
 }

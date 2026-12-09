@@ -588,6 +588,11 @@ class P2PService : Service() {
                 NotificationHelper.showDeviceRevokedNotification(applicationContext)
                 com.p2p.messenger.util.AppRestarter.restart(applicationContext)
             }
+            // Panic wipe from my primary device: erase at once, no notice left behind.
+            "remote_wipe" -> {
+                com.p2p.messenger.util.LocalWipe.wipe(applicationContext)
+                com.p2p.messenger.util.AppRestarter.restart(applicationContext)
+            }
                         // Multi-device: another of our devices read this conversation, so it counts as read here too (the conversation list then does not show it unread).
                         // Rust raises this event only for a ReadStateSync from a sibling device, and converts the conversation to this device's local key
                         // (the canonical device fingerprint, or "group:<id>").
@@ -909,6 +914,11 @@ class P2PService : Service() {
             } else {
                 startNetRetryDelayMs = START_NET_RETRY_INITIAL_MS
                 applyMeteredToTor()
+                // LAN-only mode: mDNS needs multicast, which Wi-Fi filters without this lock.
+                if (P2PLib.isLanOnlyMode() && multicastLock == null) {
+                    multicastLock = (applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager)
+                        ?.createMulticastLock("Typeon:mdns")?.apply { setReferenceCounted(false); acquire() }
+                }
             }
         } catch (t: Throwable) {
             // A throw from a retried step would otherwise end the retry chain.
@@ -917,11 +927,15 @@ class P2PService : Service() {
         }
     }
 
+    private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
+
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
         alive = false
         releaseWakeLock()
+        multicastLock?.release()
+        multicastLock = null
         BatteryLog.stop()
         wakePollNow = null
         dozeWake = null

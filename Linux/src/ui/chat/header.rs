@@ -73,6 +73,10 @@ pub(super) fn build_header(
             .popover(&popover)
             .build(),
     );
+    // Saved messages: nobody to call or draw with.
+    if view.conversation.is_saved() {
+        return header;
+    }
     header.pack_end(view.whiteboard.toggle_button());
     let mut call_buttons = Vec::new();
     for (icon, tip, video) in [("camera-video-symbolic", t("Video call"), true), ("call-start-symbolic", t("Voice call"), false)] {
@@ -173,6 +177,9 @@ fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::But
 
 impl ChatView {
     pub(super) fn refresh_subtitle(self: &Rc<Self>) {
+        if self.conversation.is_saved() {
+            return;
+        }
         match &self.conversation {
             Conversation::Direct { fingerprint, .. } => {
                 let fingerprint = fingerprint.clone();
@@ -180,7 +187,11 @@ impl ChatView {
                 crate::app::run_in_background(
                     move || {
                         if core::is_peer_connected(&fingerprint) {
-                            t("Connected")
+                            if core::own_status().lan_devices.contains(&fingerprint) {
+                                t("Connected directly (Wi-Fi)")
+                            } else {
+                                t("Connected")
+                            }
                         } else if core::has_active_session(&fingerprint) {
                             t("Offline · messages will be delivered later")
                         } else {

@@ -250,7 +250,8 @@ internal fun SettingsFragment.exportRecoveryTo(uri: Uri, passphrase: String) {
     Toast.makeText(requireContext(), R.string.msg_recovery_exporting, Toast.LENGTH_SHORT).show()
     // Taken now: the export runs for seconds and `requireContext()` on the
     // worker threw once the user had left the screen meanwhile.
-    val resolver = requireContext().applicationContext.contentResolver
+    val appContext = requireContext().applicationContext
+    val resolver = appContext.contentResolver
     lifecycleScope.launch(Dispatchers.IO) {
         val bytes = try {
             P2PLib.exportRecovery(passphrase)
@@ -260,7 +261,8 @@ internal fun SettingsFragment.exportRecoveryTo(uri: Uri, passphrase: String) {
         val trimmed = try { P2PLib.lastRecoveryTrimmed() } catch (e: Throwable) { 0 }
         val ok = try {
             if (bytes != null && bytes.isNotEmpty()) {
-                resolver.openOutputStream(uri)?.use { out -> out.write(bytes); true } ?: false
+                (resolver.openOutputStream(uri)?.use { out -> out.write(bytes); true } ?: false)
+                    .also { if (it) com.p2p.messenger.util.LocalWipe.recordRecoveryExport(appContext, uri) }
             } else {
                 false
             }

@@ -323,6 +323,7 @@ class SettingsFragment : Fragment() {
         // Tor is mandatory (the core starts no network without it): no switch, only its status.
         torStatusView = view.findViewById(R.id.tor_status)
         setupTorMode(view)
+        setupLanMode(view)
         val betaSwitch = view.findViewById<SwitchMaterial>(R.id.beta_updates_switch)
         updateStatusView = view.findViewById(R.id.update_status)
         updateLastCheckView = view.findViewById(R.id.update_last_check)

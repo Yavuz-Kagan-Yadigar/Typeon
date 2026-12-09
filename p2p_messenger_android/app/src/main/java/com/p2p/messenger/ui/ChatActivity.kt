@@ -88,6 +88,8 @@ class ChatActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_PEER_DEVICE_FINGERPRINT = "peer_device_fingerprint"
         const val EXTRA_PEER_DISPLAY_NAME = "peer_display_name"
+        /** The note-to-self chat (core `SAVED_CHAT`): passed as the peer fingerprint everywhere. */
+        const val SAVED_CHAT = "saved"
 
         /** When the list is scrolled this close to the top, the next page is requested. */
         private const val LOAD_OLDER_HISTORY_THRESHOLD = 3
@@ -122,6 +124,15 @@ class ChatActivity : AppCompatActivity() {
     }
 
     internal lateinit var peerDeviceFingerprint: String
+    /** "Saved messages": no peer, no handshake, calls, typing, read state or reactions. */
+    internal val isSaved get() = ::peerDeviceFingerprint.isInitialized && peerDeviceFingerprint == SAVED_CHAT
+    /** Search jump (ui/ChatJump.kt): rows newer than the loaded page are not on screen yet. */
+    internal var newerGap = false
+    internal var jumpPending = false
+    internal var loadingNewer = false
+    /** A restored draft is being put into the input: no typing notice for it. */
+    internal var restoringDraft = false
+    internal lateinit var outbox: OutboxTab
     private lateinit var whiteboard: WhiteboardPanel
     internal val localMessages = mutableListOf<SimpleChatAdapter.Item>()
     internal lateinit var adapter: SimpleChatAdapter
@@ -290,6 +301,7 @@ class ChatActivity : AppCompatActivity() {
      */
     private val sessionPollRunnable: Runnable = object : Runnable {
         override fun run() {
+            if (isSaved) return
             val self = this
             // JNI calls wait on the core lock: never on the main thread.
             lifecycleScope.launch {
@@ -385,7 +397,15 @@ class ChatActivity : AppCompatActivity() {
         override fun run() {
             val self = this
             lifecycleScope.launch {
-                val status = withContext(Dispatchers.IO) { ConnectionStatus.current(this@ChatActivity) }
+                val status = withContext(Dispatchers.IO) {
+                    val st = ConnectionStatus.current(this@ChatActivity)
+                    // This chat's contact on a direct LAN connection: say so instead of "via Tor".
+                    val lan = try {
+                        org.json.JSONObject(P2PLib.ownConnectionStatus()).optJSONArray("lan_devices")
+                    } catch (e: Exception) { null }
+                    val onLan = !isSaved && lan != null && (0 until lan.length()).any { lan.optString(it) == peerDeviceFingerprint }
+                    if (onLan && st.level == ConnectionStatus.Level.CONNECTED) st.copy(text = getString(R.string.status_connected_lan)) else st
+                }
                 applyOwnStatus(status)
                 ownStatusPollHandler.removeCallbacks(self)
                 if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
@@ -420,7 +440,7 @@ class ChatActivity : AppCompatActivity() {
             if ((isForThisPeer && !isGroupScoped) || obj.optString("type") == "history_backfilled"
                 || obj.optString("type") == "stickers_changed" || obj.optString("type") == "file_evicted"
             ) {
-                runOnUiThread { handleIncomingEvent(obj) }
+                runOnUiThread { handleIncomingEvent(obj); if (isForThisPeer) outbox.refreshSoon() }
             }
         } catch (e: Exception) {
             // Unparseable event: ignore silently.
@@ -450,6 +470,7 @@ class ChatActivity : AppCompatActivity() {
 
         adapter = SimpleChatAdapter(localMessages)
         adapter.onItemLongPress = { item, bubble -> showEditDeleteDialog(item, bubble) }
+        outbox = OutboxTab(this, adapter, { peerDeviceFingerprint }, { "" })
         adapter.onDisappearStarted = {
             val peer = peerDeviceFingerprint
             Thread { try { P2PLib.startDisappearCountdown(peer, "") } catch (e: Throwable) { } }.start()
@@ -463,7 +484,7 @@ class ChatActivity : AppCompatActivity() {
         adapter.onAttachmentClick = { item -> onAttachmentClicked(item) }
         adapter.onAttachmentLongClick = { item, bubble -> onAttachmentLongClicked(item, bubble) }
         adapter.onReactionsClick = { item -> showReactionsDialog(item) }
-        adapter.onItemDoubleTap = { item, bubble -> showReactionPicker(item, bubble) }
+        adapter.onItemDoubleTap = { item, bubble -> if (!isSaved) showReactionPicker(item, bubble) }
         adapter.onSeenByClick = { item -> showSeenByDialog(item.messageId) }
         adapter.onReplyPreviewClick = { targetMessageId -> scrollToMessage(targetMessageId) }
         adapter.peerName = { txtToolbarTitle.text?.toString() }
@@ -486,6 +507,9 @@ class ChatActivity : AppCompatActivity() {
                 if (chatLayoutManager.findFirstVisibleItemPosition() <= LOAD_OLDER_HISTORY_THRESHOLD) {
                     loadOlderHistory()
                 }
+                if (newerGap && chatLayoutManager.findLastVisibleItemPosition() >= localMessages.size - LOAD_OLDER_HISTORY_THRESHOLD) {
+                    loadNewerHistory()
+                }
                 updateScrollToBottomFabVisibility()
                 fetchHistoryButton.update()
             }
@@ -506,7 +530,7 @@ class ChatActivity : AppCompatActivity() {
         ownStatusDot = PulsingStatusDot(dotOwnStatus)
         imgToolbarAvatar.setOnClickListener { AvatarUtil.openFullscreen(this, toolbarAvatarBytes) }
         // Tapping the top bar opens contact info and 'Files and media' (the 1:1 counterpart of the group chat menu, see showGroupInfoDialog).
-        toolbarTitleView.setOnClickListener { showContactInfoDialog() }
+        toolbarTitleView.setOnClickListener { if (!isSaved) showContactInfoDialog() }
         supportActionBar?.apply {
             setDisplayShowCustomEnabled(true)
             setDisplayShowTitleEnabled(false)
@@ -536,13 +560,15 @@ class ChatActivity : AppCompatActivity() {
             val text = input.text.toString()
             if (text.isNotBlank()) {
                 input.text.clear()
-                sendNewMessage(text)
+                saveDraft(peerDeviceFingerprint, "")
+                sendNewMessage(text).invokeOnCompletion { outbox.refreshSoon() }
             }
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
+                if (restoringDraft) return
                 typingHandler.removeCallbacks(stopTypingRunnable)
                 if (s.isNullOrBlank()) {
                     sendTypingState(false)
@@ -552,6 +578,13 @@ class ChatActivity : AppCompatActivity() {
                 }
             }
         })
+
+        // An image or file pasted (or sent by the keyboard) goes the same way as a picked file.
+        acceptPastedMedia(input) { uris ->
+            if (ensureHandshakeReadyOrWarn()) promptAttachmentCaption(uris = uris) { caption, picked ->
+                sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+            }
+        }
 
         btnAttach.setOnClickListener {
             if (!ensureHandshakeReadyOrWarn()) return@setOnClickListener
@@ -573,7 +606,7 @@ class ChatActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
             if (!ensureHandshakeReadyOrWarn()) return@setOnClickListener
-            showComposeMenu(disappearSecs, adapter.armedAt != null,
+            showComposeMenu(disappearSecs, adapter.armedAt != null, chatTools = !isSaved,
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
                 onSchedule = { toggleSchedule(peerDeviceFingerprint, "", adapter) })
         }
@@ -622,12 +655,32 @@ class ChatActivity : AppCompatActivity() {
         // The photo is not loaded yet: start with the initial-letter badge, and replace it when the background job below fetches the real avatar.
         AvatarUtil.renderInto(imgToolbarAvatar, null, displayName)
 
-        if (::peerDeviceFingerprint.isInitialized && peerDeviceFingerprint == newPeer) return true
+        if (newPeer == SAVED_CHAT) imgToolbarAvatar.setImageResource(R.drawable.ic_bookmark)
+
+        val jumpTo = intent.getStringExtra(EXTRA_JUMP_TO)
+        intent.removeExtra(EXTRA_JUMP_TO)
+        if (::peerDeviceFingerprint.isInitialized && peerDeviceFingerprint == newPeer) {
+            jumpTo?.let { jumpToMessage(it) }
+            return true
+        }
 
         // A picked send time belongs to the chat it was picked in.
         if (::peerDeviceFingerprint.isInitialized && adapter.armedAt != null) setArmedSchedule(peerDeviceFingerprint, "", adapter, null)
+        val input = findViewById<EditText>(R.id.edtMessage)
+        if (::peerDeviceFingerprint.isInitialized) {
+            saveDraft(peerDeviceFingerprint, input.text.toString())
+            input.text.clear()
+        }
         peerDeviceFingerprint = newPeer
+        newerGap = false
+        restoreDraft(input, newPeer, { peerDeviceFingerprint == newPeer }) { restoringDraft = it }
         whiteboard.bind(peerDeviceFingerprint, "")
+        findViewById<View>(R.id.whiteboardHandle).visibility = if (isSaved) View.GONE else View.VISIBLE
+        btnSticker.visibility = if (isSaved) View.GONE else View.VISIBLE
+        txtToolbarSubtitle.visibility = if (isSaved) View.GONE else View.VISIBLE
+        dotPeerStatus.visibility = if (isSaved) View.GONE else View.VISIBLE
+        invalidateOptionsMenu()
+        outbox.refreshSoon()
         // This chat's disappearing mode. Here, not in onCreate: the peer is only known from this point (and changes with a new contact).
         disappearSecs = 0
         Disappear.showMode(btnSend, 0)
@@ -660,6 +713,15 @@ class ChatActivity : AppCompatActivity() {
         toolbarAvatarLoaded = false
         updateComposerLock()
         sessionPollHandler.removeCallbacks(sessionPollRunnable)
+        if (isSaved) {
+            // A note to self needs no secure session: sending is open at once.
+            connectingBanner.visibility = View.GONE
+            handshakeReady = true
+            updateComposerLock()
+            toolbarAvatarLoaded = true
+            if (jumpTo != null) jumpToMessage(jumpTo) else loadHistoryIfAvailable(newPeer)
+            return true
+        }
         sessionPollHandler.post(sessionPollRunnable)
 
         // `listContacts` is a JNI call, so it is not run on the main thread.
@@ -680,7 +742,7 @@ class ChatActivity : AppCompatActivity() {
             }
         }
 
-        loadHistoryIfAvailable(newPeer)
+        if (jumpTo != null) jumpToMessage(jumpTo) else loadHistoryIfAvailable(newPeer)
 
         // Start the handshake if none exists, without waiting for the first message to be typed (see Rust `ensure_handshake`).
         lifecycleScope.launch(Dispatchers.IO) {
@@ -739,6 +801,10 @@ class ChatActivity : AppCompatActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.menu_chat_search, menu)
+        if (isSaved) {
+            menu.findItem(R.id.action_voice_call).isVisible = false
+            menu.findItem(R.id.action_video_call).isVisible = false
+        }
         return true
     }
 
@@ -790,7 +856,8 @@ class ChatActivity : AppCompatActivity() {
         // the conversation that is already open on the screen.
         P2PService.activeConversationId = peerDeviceFingerprint
         P2PService.addMessageListener(messageListener)
-        sessionPollHandler.post(sessionPollRunnable)
+        if (!isSaved) sessionPollHandler.post(sessionPollRunnable)
+        outbox.refreshSoon()
         ownStatusPollHandler.post(ownStatusPollRunnable)
         syncMissedMessages()
         // Rows this device missed (a sender could not reach it) come from my other devices.
@@ -810,6 +877,7 @@ class ChatActivity : AppCompatActivity() {
         super.onPause()
         // finish() in onCreate (no peer in the intent) still delivers onPause.
         if (!::peerDeviceFingerprint.isInitialized) return
+        saveDraft(peerDeviceFingerprint, findViewById<EditText>(R.id.edtMessage).text.toString())
         P2PService.removeMessageListener(messageListener)
         if (P2PService.activeConversationId == peerDeviceFingerprint) {
             P2PService.activeConversationId = null

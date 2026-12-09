@@ -144,6 +144,8 @@ impl P2PCore {
             bulk_dials: HashMap::new(),
             peer_conns: HashMap::new(),
             conn_rank: HashMap::new(),
+            lan_gate: Default::default(),
+            lan_listeners: HashMap::new(),
             unknown_inbound: HashMap::new(),
             server_rpc_timeouts: HashMap::new(),
             envelopes_inflight: HashMap::new(),
@@ -541,6 +543,8 @@ impl P2PCore {
         migrate("CREATE TABLE IF NOT EXISTS scheduled_out (capsule_id TEXT PRIMARY KEY, bubble_id TEXT NOT NULL, group_id TEXT, chat_fp TEXT NOT NULL, target_fp TEXT NOT NULL, copy_id TEXT NOT NULL, envelope BLOB NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL, deposited INTEGER NOT NULL DEFAULT 0)")?;
         // An edited capsule's old copies: kept (and not deposited again) until the new ones are on a server.
         migrate("ALTER TABLE scheduled_out ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")?;
+        // Per-chat drafts (chat_tools.rs): this device only, never synced.
+        migrate("CREATE TABLE IF NOT EXISTS drafts (chat_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL)")?;
         // Disappearing attachments, as `messages`. `expire_secs = 0`: my own sent file, hidden, its `.enc` kept until `expire_at_ms` so a
         // receiver still offline can download it (see `Core::expire_due`).
         migrate("ALTER TABLE files ADD COLUMN expire_secs INTEGER")?;

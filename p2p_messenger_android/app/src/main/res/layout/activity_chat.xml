@@ -430,6 +430,18 @@
 
     </LinearLayout>
 
+    <!-- Outbox tab (ui/ComposeActions.kt OutboxTab): stands on the input bar,
+         centred, while this chat has scheduled or undelivered messages. -->
+    <View
+        android:id="@+id/outboxHandle"
+        android:layout_width="96dp"
+        android:layout_height="26dp"
+        android:visibility="gone"
+        android:contentDescription="@string/outbox_title"
+        app:layout_constraintBottom_toTopOf="@id/layoutMessageInput"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
         <!-- Press-and-hold voice message. While recording, it replaces the input row (see the
          ChatActivity voice recording flow). Sliding right cancels (see txtCancelPill, which
          slides with the finger), and releasing sends. -->

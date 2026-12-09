@@ -545,6 +545,26 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
     let spinner = gtk::Spinner::new();
     spinner.start();
 
+    // The same request as text, for a phone that cannot scan (typed or pasted there).
+    let link_text = gtk::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::Char)
+        .selectable(true)
+        .max_width_chars(48)
+        .justify(gtk::Justification::Center)
+        .build();
+    link_text.add_css_class("monospace");
+    link_text.add_css_class("caption");
+    let copy = gtk::Button::builder().label(t("Copy link code")).halign(gtk::Align::Center).build();
+    {
+        let link_text = link_text.clone();
+        copy.connect_clicked(move |button| button.clipboard().set_text(&link_text.label()));
+    }
+    let text_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
+    text_box.append(&gtk::Label::new(Some(t("No camera? Enter this code on your phone instead:"))));
+    text_box.append(&link_text);
+    text_box.append(&copy);
+
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -553,6 +573,7 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
     content.append(&qr_slot);
     content.append(&spinner);
     content.append(&status);
+    content.append(&text_box);
     // A pending link can be months old (the phone side long gone): without
     // this the only way back to the setup choices was deleting files by hand.
     content.append(&erase_button(app, t("Cancel linking and start over")));
@@ -588,10 +609,11 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         // link window, as Android does when its link screen is left, and drop
         // the code. Mapped again, a fresh one is drawn.
         {
-            let (qr_slot, built_at, shown) = (qr_slot.clone(), built_at.clone(), shown.clone());
+            let (qr_slot, built_at, shown, text_box) = (qr_slot.clone(), built_at.clone(), shown.clone(), text_box.clone());
             page.connect_unmap(move |_| {
                 built_at.set(0);
                 shown.borrow_mut().clear();
+                text_box.set_visible(false);
                 while let Some(child) = qr_slot.first_child() {
                     qr_slot.remove(&child);
                 }
@@ -612,6 +634,7 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
             if !page.is_mapped() || !due || in_flight.replace(true) {
                 return glib::ControlFlow::Continue;
             }
+            let (link_text, text_box) = (link_text.clone(), text_box.clone());
             let (qr_slot, status, attempts, in_flight, built_at, shown) = (
                 qr_slot.clone(),
                 status.clone(),
@@ -631,9 +654,10 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
                     if !payload.is_empty() && std::env::var_os("TYPEON_DEBUG_LINK").is_some() {
                         eprintln!("LINK_QR_HEX={}", payload.iter().map(|b| format!("{b:02x}")).collect::<String>());
                     }
-                    (payload, code)
+                    let text = if payload.is_empty() { String::new() } else { core::device_link_request_text() };
+                    (payload, code, text)
                 },
-                move |(payload, code)| {
+                move |(payload, code, text)| {
                     in_flight.set(false);
                     // Went off screen meanwhile: the build reopened the window.
                     if !page.upgrade().is_some_and(|p| p.is_mapped()) {
@@ -655,6 +679,8 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
                     }
                     attempts.set(0);
                     built_at.set(crate::util::now_ms());
+                    link_text.set_label(&text);
+                    text_box.set_visible(!text.is_empty());
                     if *shown.borrow() == payload {
                         return;
                     }

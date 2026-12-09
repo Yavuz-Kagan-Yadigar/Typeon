@@ -280,6 +280,54 @@ fn build_row(
         row.add_suffix(&block);
     }
 
+    // Per-contact "Direct on same Wi-Fi" (core `set_contact_lan_direct`): a switch in a small dialog, with what it shares.
+    {
+        let lan = gtk::Button::builder()
+            .icon_name("network-wireless-symbolic")
+            .tooltip_text(t("Direct on same Wi-Fi"))
+            .valign(gtk::Align::Center)
+            .build();
+        lan.add_css_class("flat");
+        let app = main.app.clone();
+        let identity_id = contact.identity_id.clone();
+        let name = contact.display_name.clone();
+        lan.connect_clicked(move |_| {
+            let (app, identity_id, name) = (app.clone(), identity_id.clone(), name.clone());
+            let id = identity_id.clone();
+            crate::app::run_in_background(
+                move || core::is_contact_lan_direct(&id),
+                move |on| {
+                    let Some(window) = app.window() else { return };
+                    let switch = adw::SwitchRow::builder()
+                        .title(t("Direct on same Wi-Fi"))
+                        .subtitle(t("When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on."))
+                        .active(on)
+                        .build();
+                    let list = gtk::ListBox::new();
+                    list.add_css_class("boxed-list");
+                    list.set_selection_mode(gtk::SelectionMode::None);
+                    list.append(&switch);
+                    let dialog = adw::MessageDialog::new(Some(&window), Some(&name), None);
+                    dialog.set_extra_child(Some(&list));
+                    dialog.add_response("close", t("Close"));
+                    switch.connect_active_notify(move |row| {
+                        let (id, on, app) = (identity_id.clone(), row.is_active(), app.clone());
+                        crate::app::run_in_background(
+                            move || core::set_contact_lan_direct(&id, on),
+                            move |result| {
+                                if let Err(error) = result {
+                                    app.toast(&error);
+                                }
+                            },
+                        );
+                    });
+                    dialog.present();
+                },
+            );
+        });
+        row.add_suffix(&lan);
+    }
+
     // A contact met through a group is not fully trusted by default. The
     // encryption is the same either way. Only the trust indicator differs, so
     // the button shows only while that indicator is set.

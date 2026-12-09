@@ -597,7 +597,8 @@ pub(crate) fn load_or_generate_libp2p_keypair(app_files_dir: &str) -> libp2p::id
     kp
 }
 
-/// Connection path quality, higher is better: 0 = relay circuit, 1 = Tor (onion dial, or the loopback address an inbound onion connection shows).
+/// Connection path quality, higher is better: 0 = relay circuit, 1 = Tor (onion dial, or the loopback address an inbound onion connection shows),
+/// 2 = direct LAN TCP.
 pub(crate) fn conn_path_rank(addr: &Multiaddr) -> u8 {
     use libp2p::multiaddr::Protocol;
     let relayed = addr.iter().any(|p| matches!(p, Protocol::P2pCircuit))
@@ -614,6 +615,10 @@ pub(crate) fn conn_path_rank(addr: &Multiaddr) -> u8 {
     // Onion-only: a direct clearnet path is not preferred. Only onion (and loopback from our own onion service)
     // is preferred, and clearnet drops to the same lowest level as relay (0). With no TCP transport, clearnet connections are never made at all.
     // This level only guarantees that a clearnet path, if one appears anyway, never ranks above onion.
+    // 2: a direct LAN TCP connection (per-contact LAN direct, or LAN-only mode).
+    if crate::network::lan::is_lan_multiaddr(addr) {
+        return 2;
+    }
     if onion || is_loopback_multiaddr(addr) { 1 } else { 0 }
 }
 

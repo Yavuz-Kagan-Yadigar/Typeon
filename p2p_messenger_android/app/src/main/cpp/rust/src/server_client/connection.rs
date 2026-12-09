@@ -10,6 +10,10 @@ impl P2PCore {
     /// Connection, registration, subscription and fetch upkeep. `poll_events` calls it every turn and it checks
     /// its own interval (the `reconnect_sweep` pattern).
     pub(crate) fn server_sweep(&mut self) {
+        // LAN-only mode: servers are onion-only and Tor is off. Store-and-forward waits; queued mail stays queued.
+        if self.lan_active() {
+            return;
+        }
         // The head upload's `.enc` hash finished on its thread: only the blob path continues. A forced full sweep
         // each turn did a Register diff, a fetch and archive checks for the whole wait.
         let hashed = self.server_blob_uploads.first()

@@ -382,3 +382,43 @@ internal fun SettingsFragment.setupTorMode(view: View) {
         AppRestarter.restart(ctx)
     }
 }
+
+/**
+ * LAN only mode: Tor and the servers are off and only contacts on the same local network are reached. It is stored in the
+ * core and takes effect on the next start, so the app restarts. Turning it on warns first (the IP address shows on the LAN).
+ */
+internal fun SettingsFragment.setupLanMode(view: View) {
+    val switch = view.findViewById<SwitchMaterial>(R.id.lan_only_switch)
+    lifecycleScope.launch {
+        val stored = withContext(Dispatchers.IO) { try { P2PLib.isLanOnlyMode() } catch (e: Throwable) { false } }
+        switch.isChecked = stored
+        switch.setOnCheckedChangeListener { button, checked ->
+            // Also the revert below: back to the stored value changes nothing.
+            if (checked == stored) return@setOnCheckedChangeListener
+            if (!checked) {
+                applyLanMode(button, false)
+                return@setOnCheckedChangeListener
+            }
+            AlertDialog.Builder(requireContext())
+                .setTitle(R.string.lan_only_title)
+                .setMessage(R.string.lan_only_warning)
+                .setPositiveButton(R.string.lan_only_enable) { _, _ -> applyLanMode(button, true) }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> button.isChecked = stored }
+                .setOnCancelListener { button.isChecked = stored }
+                .show()
+        }
+    }
+}
+
+private fun SettingsFragment.applyLanMode(button: android.widget.CompoundButton, enabled: Boolean) {
+    val ctx = requireContext().applicationContext
+    lifecycleScope.launch {
+        val ok = withContext(Dispatchers.IO) { try { P2PLib.setLanOnlyMode(enabled) } catch (e: Throwable) { false } }
+        if (ok) {
+            AppRestarter.restart(ctx)
+        } else {
+            Toast.makeText(ctx, R.string.lan_only_failed, Toast.LENGTH_LONG).show()
+            button.isChecked = !enabled
+        }
+    }
+}

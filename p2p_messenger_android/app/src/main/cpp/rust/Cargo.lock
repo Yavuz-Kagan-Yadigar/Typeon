@@ -3787,6 +3787,7 @@ dependencies = [
  "futures-rustls",
  "hex",
  "hkdf",
+ "if-addrs",
  "jni",
  "jpegxl-rs",
  "jxl-oxide",

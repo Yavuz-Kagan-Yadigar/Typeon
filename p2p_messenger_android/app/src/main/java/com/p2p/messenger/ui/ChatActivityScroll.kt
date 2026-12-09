@@ -167,6 +167,15 @@ internal fun ChatActivity.scrollToLastSettled() {
 }
 
 internal fun ChatActivity.scrollToBottomNow() {
+    // After a search jump the newest rows are not loaded: load them instead.
+    if (newerGap) {
+        newerGap = false
+        localMessages.clear()
+        adapter.notifyDataSetChanged()
+        loadHistoryIfAvailable(peerDeviceFingerprint)
+        hideScrollToBottomFab()
+        return
+    }
     scrollToLastSettled()
     hideScrollToBottomFab()
 }

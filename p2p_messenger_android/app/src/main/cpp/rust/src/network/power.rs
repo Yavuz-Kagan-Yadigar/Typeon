@@ -201,6 +201,13 @@ impl P2PCore {
             "tor_enabled": self.tor_enabled,
             "tor_status": self.tor.as_ref().map(|h| h.status().as_str().to_string()).unwrap_or_else(|| "disabled".to_string()),
             "node_mode": self.node_mode_enabled,
+            // The running network is LAN-only (Tor off, no servers). The stored setting is `lan_only_mode`.
+            "lan_only": self.lan_active(),
+            // Device fingerprints with an open direct LAN TCP connection (`conn_path_rank` 2). The chat status shows "Connected directly (Wi-Fi)" for them.
+            "lan_devices": self.device_to_peer_id.iter()
+                .filter(|(_, pid)| self.peer_conns.get(*pid).map_or(false, |cs| cs.iter().any(|c| self.conn_rank.get(c) == Some(&2))))
+                .map(|(fp, _)| fp.clone())
+                .collect::<Vec<_>>(),
         })
     }
 

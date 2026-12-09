@@ -5,6 +5,7 @@ use super::*;
 mod power;
 mod connections;
 mod publish;
+pub(crate) mod lan;
 
 
 /// Inbound connection slots for peers unknown to this device.
@@ -113,9 +114,10 @@ impl P2PCore {
             }
             return Ok(swarm.local_peer_id().to_string());
         }
-        // The node is onion-only (no TCP transport). Without Tor the swarm could dial
-        // nothing, and the app would sit offline without an error.
-        if !tor_enabled {
+        // The node is onion-only (no TCP transport), unless LAN-only mode is on. Without Tor
+        // the swarm could dial nothing, and the app would sit offline without an error.
+        let lan = self.lan_only_mode();
+        if !tor_enabled && !lan {
             return Err("Tor is off: network runs over Tor only".to_string());
         }
         // The swarm needs the storage keys. The gate opens only after they load. Handshakes
@@ -134,18 +136,28 @@ impl P2PCore {
         // onion-only, so the swarm could dial nothing. The caller retries.
         let state_dir = format!("{}/arti_state", app_files_dir);
         let cache_dir = format!("{}/arti_cache", app_files_dir);
-        let (tor_handle, onion_listen) = tor::TorHandle::launch(&state_dir, &cache_dir, TOR_LIBP2P_PORT)
-            .map_err(|e| format!("Tor network failed to start: {}", e))?;
-        let tor_client = Some(tor_handle.client.clone());
-        let listen_addr = onion_listen.listen_addr();
+        // LAN-only mode (`network/lan.rs`): no arti at all, a TCP listener on every interface (random port, mDNS
+        // tells peers), and the TCP transport dials LAN addresses only.
+        let (tor_handle, onion_listen) = if lan {
+            info!("LAN-only mode: Tor off, TCP + mDNS on the local network");
+            (None, None)
+        } else {
+            let (h, l) = tor::TorHandle::launch(&state_dir, &cache_dir, TOR_LIBP2P_PORT)
+                .map_err(|e| format!("Tor network failed to start: {}", e))?;
+            (Some(h), Some(l))
+        };
+        let tor_client = tor_handle.as_ref().map(|h| h.client.clone());
+        let listen_addr: Multiaddr = match &onion_listen {
+            Some(l) => l.listen_addr(),
+            None => "/ip4/0.0.0.0/tcp/0".parse().map_err(|e: libp2p::multiaddr::Error| e.to_string())?,
+        };
 
         // The swarm is built by hand, not with `SwarmBuilder`. libp2p 0.53's `build()`
         // sets a fixed 10 s timeout on every connection and offers no way to change it.
         // Tor onion dials (circuit build plus Noise) and relay circuits routinely exceed
         // that on mobile data; measured on device: constant "Timeout has been reached".
-        // The transports: arti onion dial, onion inbound (`OnionListen`), relay client. All
-        // use Noise and Yamux, V1Lazy. There is no TCP transport: nothing can dial or
-        // accept a clearnet or local socket.
+        // The transports: arti onion dial, onion inbound (`OnionListen`), relay client, and the gated LAN direct TCP.
+        // All use Noise and Yamux, V1Lazy. No other clearnet or local socket is dialed or accepted.
         let local_peer_id = keypair.public().to_peer_id();
         let (relay_transport, relay_client) = relay::client::new(local_peer_id);
         let transport = {
@@ -153,34 +165,73 @@ impl P2PCore {
             use libp2p::core::transport::Transport as _;
             use libp2p::core::upgrade::Version;
             let noise_for = |kp: &libp2p::identity::Keypair| noise::Config::new(kp).map_err(|e| e.to_string());
-            // Inbound onion streams. A stream must finish Noise and Yamux sooner than an outgoing
-            // dial (see `INBOUND_UPGRADE_SECS`), so a stalled stranger frees its bridge slot.
-            let onion_in_t = libp2p::core::transport::timeout::TransportTimeout::with_ingoing_timeout(
-                onion_listen
-                    .upgrade(Version::V1Lazy)
-                    .authenticate(noise_for(&keypair)?)
-                    .multiplex(tuned_yamux())
-                    .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
-                std::time::Duration::from_secs(tor::INBOUND_UPGRADE_SECS),
-            );
-            let tor_t = tor::ArtiDialTransport::new(tor_client.clone())
-                .upgrade(Version::V1Lazy)
-                .authenticate(noise_for(&keypair)?)
-                .multiplex(tuned_yamux())
-                .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
             let relay_t = relay_transport
                 .upgrade(Version::V1Lazy)
                 .authenticate(noise_for(&keypair)?)
                 .multiplex(tuned_yamux())
                 .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
-            let combined = relay_t
-                .or_transport(tor_t)
-                .or_transport(onion_in_t)
-                .map(|out, _| match out {
-                    futures::future::Either::Left(futures::future::Either::Left(o)) => o,
-                    futures::future::Either::Left(futures::future::Either::Right(o)) => o,
-                    futures::future::Either::Right(o) => o,
-                });
+            let combined = match onion_listen {
+                Some(onion_listen) => {
+                    // Inbound onion streams. A stream must finish Noise and Yamux sooner than an outgoing
+                    // dial (see `INBOUND_UPGRADE_SECS`), so a stalled stranger frees its bridge slot.
+                    let onion_in_t = libp2p::core::transport::timeout::TransportTimeout::with_ingoing_timeout(
+                        onion_listen
+                            .upgrade(Version::V1Lazy)
+                            .authenticate(noise_for(&keypair)?)
+                            .multiplex(tuned_yamux())
+                            .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
+                        std::time::Duration::from_secs(tor::INBOUND_UPGRADE_SECS),
+                    );
+                    let tor_t = tor::ArtiDialTransport::new(tor_client.clone())
+                        .upgrade(Version::V1Lazy)
+                        .authenticate(noise_for(&keypair)?)
+                        .multiplex(tuned_yamux())
+                        .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
+                    // Per-contact LAN direct (`network/lan.rs`): TCP that dials only the gate's addresses, takes inbound
+                    // only from LAN addresses, and after Noise keeps only a gated PeerId. With an empty gate it
+                    // dials nothing and has no listener, so the node stays onion-only.
+                    let gate = self.lan_gate.clone();
+                    let lan_t = lan::LanOnly(libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true)), Some(gate.clone()))
+                        .upgrade(Version::V1Lazy)
+                        .authenticate(noise_for(&keypair)?)
+                        .multiplex(tuned_yamux())
+                        .and_then(move |(p, m), _| {
+                            let ok = gate.allows_peer(&p);
+                            async move {
+                                if ok {
+                                    Ok((p, StreamMuxerBox::new(m)))
+                                } else {
+                                    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "LAN direct: peer not allowed"))
+                                }
+                            }
+                        });
+                    relay_t
+                        .or_transport(tor_t)
+                        .or_transport(onion_in_t)
+                        .or_transport(lan_t)
+                        .map(|out, _| match out {
+                            futures::future::Either::Left(futures::future::Either::Left(futures::future::Either::Left(o))) => o,
+                            futures::future::Either::Left(futures::future::Either::Left(futures::future::Either::Right(o))) => o,
+                            futures::future::Either::Left(futures::future::Either::Right(o)) => o,
+                            futures::future::Either::Right(o) => o,
+                        })
+                        .boxed()
+                }
+                None => {
+                    let lan_t = lan::LanOnly(libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true)), None)
+                        .upgrade(Version::V1Lazy)
+                        .authenticate(noise_for(&keypair)?)
+                        .multiplex(tuned_yamux())
+                        .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
+                    relay_t
+                        .or_transport(lan_t)
+                        .map(|out, _| match out {
+                            futures::future::Either::Left(o) => o,
+                            futures::future::Either::Right(o) => o,
+                        })
+                        .boxed()
+                }
+            };
             libp2p::core::transport::timeout::TransportTimeout::new(
                 combined,
                 std::time::Duration::from_secs(SWARM_CONNECTION_TIMEOUT_SECS),
@@ -253,7 +304,14 @@ impl P2PCore {
                         .with_request_timeout(std::time::Duration::from_secs(ACK_REQUEST_TIMEOUT_SECS)),
                 );
                 let stream = libp2p_stream::Behaviour::new();
-                Ok(P2PBehaviour { kad, identify, file_chunks, relay_client, relay, keepalive, acks, envelopes, stream })
+                // LAN-only mode: the library's 5 min query interval (plus a probe on each new interface) is the only
+                // periodic wake it adds.
+                let mdns: Toggle<libp2p::mdns::tokio::Behaviour> = if lan {
+                    Some(libp2p::mdns::tokio::Behaviour::new(libp2p::mdns::Config::default(), peer_id)?).into()
+                } else {
+                    None.into()
+                };
+                Ok(P2PBehaviour { kad, identify, file_chunks, relay_client, relay, keepalive, acks, envelopes, stream, mdns })
             })(keypair_ref, relay_client)
             .map_err(|e| e.to_string())?;
         let mut swarm = Swarm::new(
@@ -297,7 +355,7 @@ impl P2PCore {
         // transition is tracked from scratch.
         self.tor_was_ready = false;
         self.swarm = Some(swarm);
-        self.tor = Some(tor_handle);
+        self.tor = tor_handle;
         self.tor_dormant = false;
 
         // See `server_client`. Connecting to and registering with configured servers
@@ -310,6 +368,9 @@ impl P2PCore {
                 error!("Could not add default bootstrap relay ({}): {}", addr, e);
             }
         }
+
+        // Per-contact LAN direct: gate and listener from the stored switches.
+        self.lan_direct_refresh();
 
         Ok(peer_id.to_string())
     }

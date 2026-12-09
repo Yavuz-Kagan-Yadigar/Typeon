@@ -89,6 +89,8 @@ impl P2PCore {
         let mut connections_established: Vec<PeerId> = Vec::new();
         // Peers that sent a keepalive with `bye` (shutting down): parked below.
         let mut bye_peers: Vec<PeerId> = Vec::new();
+        // LAN-only mode: peers mDNS found (see `on_lan_peer_found`).
+        let mut lan_found: Vec<PeerId> = Vec::new();
         // See `keepalive_state`. The keepalive arm cannot access all of `self` while the swarm borrow is active, so the map is moved out
         // (see the `mem::take` pattern in `pending_envelopes`), updated freely in the loop, and put back afterwards.
         let mut keepalive_state = std::mem::take(&mut self.keepalive_state);
@@ -180,6 +182,10 @@ impl P2PCore {
                             }
                             listen_addr_changes.extend(addresses.into_iter().map(|a| (a, false)));
                         }
+                        libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Mdns(libp2p::mdns::Event::Discovered(list))) => {
+                            lan_found.extend(list.into_iter().map(|(p, _)| p));
+                        }
+                        libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Mdns(libp2p::mdns::Event::Expired(_))) => {}
                         libp2p::swarm::SwarmEvent::ListenerError { error, .. } => {
                             warn!("Listener error: {}", error);
                         }
@@ -613,11 +619,15 @@ impl P2PCore {
         if !closed_listener_ids.is_empty() {
             self.relay_listeners.retain(|_, (lid, _)| !closed_listener_ids.contains(lid));
         }
+        let lan_addrs_changed = listen_addr_changes.iter().any(|(a, _)| crate::network::lan::is_lan_multiaddr(a));
         for (addr, up) in listen_addr_changes {
             self.own_listen_addrs.retain(|a| *a != addr);
             if up {
                 self.own_listen_addrs.push(addr);
             }
+        }
+        if lan_addrs_changed && !self.lan_active() {
+            self.lan_direct_addrs_changed();
         }
         // A device added from the other side's IdentityExchange (not from a code) had no onion address. It could reach the peer only through a relay,
         // which first needs its own Tor connection to the server. Peers announce their onion address
@@ -662,6 +672,11 @@ impl P2PCore {
                 self.peer_id_to_addr.retain(|p, _| known.contains(p) || servers.contains(p));
             }
             self.peer_id_to_addr.insert(pid, addr);
+        }
+        lan_found.sort();
+        lan_found.dedup();
+        for pid in lan_found {
+            self.on_lan_peer_found(pid);
         }
         for (pid, addr) in new_relay_peers {
             // Addresses reported by Identify are from the peer's OWN point of view. A server's LAN address is unreachable from mobile data, and its

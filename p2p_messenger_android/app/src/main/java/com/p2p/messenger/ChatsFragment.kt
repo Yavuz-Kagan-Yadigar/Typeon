@@ -148,7 +148,11 @@ class ChatsFragment : Fragment() {
 
         // Search by contact or group name.
         view.findViewById<SearchView>(R.id.searchChats).setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            override fun onQueryTextSubmit(query: String?): Boolean = false
+            // Enter searches the messages of every chat (ui/MessageSearchActivity).
+            override fun onQueryTextSubmit(query: String?): Boolean {
+                openMessageSearch(query.orEmpty())
+                return true
+            }
             override fun onQueryTextChange(newText: String?): Boolean {
                 searchQuery = newText ?: ""
                 applyFilter()
@@ -156,12 +160,21 @@ class ChatsFragment : Fragment() {
             }
         })
 
+        view.findViewById<View>(R.id.btnSearchMessages).setOnClickListener {
+            openMessageSearch(searchQuery)
+        }
+
         view.findViewById<FloatingActionButton>(R.id.btnCreateGroup).setOnClickListener {
             showCreateGroupDialog()
         }
 
         refreshList()
         return view
+    }
+
+    private fun openMessageSearch(query: String) {
+        startActivity(Intent(requireContext(), com.p2p.messenger.ui.MessageSearchActivity::class.java)
+            .putExtra(com.p2p.messenger.ui.MessageSearchActivity.EXTRA_QUERY, query))
     }
 
     private fun openGroupChat(message: ChatAdapter.ChatMessage) {
@@ -476,7 +489,8 @@ class ChatsFragment : Fragment() {
                 refreshing = false
                 if (refreshAgain) { refreshAgain = false; refreshList() }
                 if (result == null || !isAdded || view == null) return@post
-                noContactsText.visibility = if (result.isEmpty()) View.VISIBLE else View.GONE
+                // The Saved messages row is always there: it does not count as a chat.
+                noContactsText.visibility = if (result.size <= 1) View.VISIBLE else View.GONE
                 allChatItems = result
                 applyFilter()
             }
@@ -487,6 +501,9 @@ class ChatsFragment : Fragment() {
         val contacts = loadContacts(ctx)
         val groups = loadGroups()
         val previews = try { JSONObject(P2PLib.chatListPreviews()) } catch (e: Exception) { null }
+        val drafts = try { JSONObject(P2PLib.listDrafts()) } catch (e: Exception) { null }
+        fun draftOf(chatId: String) = drafts?.optJSONObject(chatId)?.optString("text")
+            ?.let { com.p2p.messenger.util.Quote.plain(it).replace('\n', ' ').trim() }?.ifEmpty { null }
 
         val duplicateNames = com.p2p.messenger.util.ContactNames.duplicates(contacts.map { it.displayName })
         val contactItems = contacts.map { contact ->
@@ -505,7 +522,8 @@ class ChatsFragment : Fragment() {
                 // device), so a pin survives that.
                 isPinned = PinnedChatsPrefs.isPinned(ctx, contact.contactId),
                 realContactId = contact.contactId,
-                avatarJpeg = contact.avatarHex?.let { hexToBytes(it) }
+                avatarJpeg = contact.avatarHex?.let { hexToBytes(it) },
+                draft = if (fingerprint.isNotEmpty()) draftOf(fingerprint) else null
             )
         }
         val groupItems = groups.map { group ->
@@ -523,14 +541,24 @@ class ChatsFragment : Fragment() {
                 isPinned = PinnedChatsPrefs.isPinned(ctx, "group:${group.groupId}"),
                 avatarJpeg = group.avatarHex?.let { hexToBytes(it) },
                 isGroup = true,
-                isGroupFounder = group.isFounder
+                isGroupFounder = group.isFounder,
+                draft = draftOf(group.groupId)
             )
         }
         // The chat list is ordered by the newest message sent or received, for contacts and groups together on one
         // timeline. A chat with no messages (timestamp = 0) sinks to the BOTTOM, as the descending sort does
         // naturally. Pinned chats (there can be several) stay ABOVE this order, and among themselves are ordered by
         // newest message too.
-        return (contactItems + groupItems)
+        // "Saved messages" (notes to self, core chat "saved") always heads the list.
+        val savedPreview = previewOf(previews?.optJSONObject(ChatActivity.SAVED_CHAT))
+        val savedItem = ChatAdapter.ChatMessage(
+            contactId = ChatActivity.SAVED_CHAT,
+            displayName = ctx.getString(R.string.saved_messages),
+            lastMessage = savedPreview?.text ?: "",
+            timestamp = savedPreview?.timestamp ?: 0L,
+            draft = draftOf(ChatActivity.SAVED_CHAT)
+        )
+        return listOf(savedItem) + (contactItems + groupItems)
             .sortedWith(compareByDescending<ChatAdapter.ChatMessage> { it.isPinned }.thenByDescending { it.timestamp })
     }
 

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.os.Bundle
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -65,7 +66,8 @@ class QrScanActivity : AppCompatActivity() {
             startCamera()
         } else {
             Toast.makeText(this, R.string.error_camera_permission, Toast.LENGTH_LONG).show()
-            finish()
+            // Linking still works with the typed code.
+            if (!linkApproveMode) finish()
         }
     }
 
@@ -74,6 +76,10 @@ class QrScanActivity : AppCompatActivity() {
         setContentView(R.layout.activity_qr_scan)
         supportActionBar?.title = getString(R.string.title_scan_qr)
         cameraExecutor = Executors.newSingleThreadExecutor()
+        if (linkApproveMode) findViewById<View>(R.id.btnEnterLinkCode).apply {
+            visibility = View.VISIBLE
+            setOnClickListener { enterLinkCode() }
+        }
         // Debug builds only (see the debug manifest). A decoded QR sent over adb goes through the same confirm-and-run path as a
         // camera frame. Malformed hex input from adb is ignored, and the camera opens as usual.
         val injected = intent.getStringExtra("debug_qr_hex")
@@ -263,6 +269,34 @@ class QrScanActivity : AppCompatActivity() {
             }
             runOnUiThread { if (!isFinishing) onScanResult(result) }
         }.start()
+    }
+
+    /** Device linking without the camera: the new device's link code, typed or pasted. It goes the same way as a scanned QR
+     *  (peek, compare code, approve). */
+    private fun enterLinkCode() {
+        val field = android.widget.EditText(this).apply {
+            minLines = 3
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            hint = getString(R.string.link_code_hint)
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.link_enter_code)
+            .setView(field)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val text = field.text.toString()
+                // The camera must not start a second confirm meanwhile.
+                if (!alreadyHandled.compareAndSet(false, true)) return@setPositiveButton
+                Thread {
+                    val bytes = try { P2PLib.decodeLinkText(text) } catch (e: Throwable) { ByteArray(0) }
+                    if (bytes.isEmpty()) runOnUiThread {
+                        Toast.makeText(this, R.string.link_code_invalid, Toast.LENGTH_LONG).show()
+                        alreadyHandled.set(false)
+                    } else handleScannedText(QrBinaryCodec.bytesToLatin1String(bytes))
+                }.start()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /** Not at once. A bad code that stays in view would otherwise start a thread, a JNI call and a long toast on every camera frame. */

@@ -135,6 +135,45 @@ class AppLockActivity : AppCompatActivity() {
         if (AppLock.isUnlocked()) finish()
     }
 
+    override fun onResume() {
+        super.onResume()
+        window.decorView.post { maybeBiometric() }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        biometricShown = false
+    }
+
+    /** Once per showing of this screen. */
+    private var biometricShown = false
+
+    /**
+     * Fingerprint or face instead of the password, when turned on in Settings and the vault is already open in this
+     * process (owner decision: a cold start, with the vault closed, always needs the password). Cancel falls back to the password.
+     */
+    private fun maybeBiometric() {
+        if (createMode || biometricShown || isFinishing || AppLock.isUnlocked() || !com.p2p.messenger.util.Vault.isOpen() ||
+            !AppLock.biometricEnabled(this) || !AppLock.biometricAvailable(this)
+        ) return
+        biometricShown = true
+        val builder = android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle(getString(R.string.title_app_lock_unlock))
+            .setNegativeButton(getString(R.string.biometric_use_password), mainExecutor) { _, _ -> }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            builder.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }
+        builder.build().authenticate(android.os.CancellationSignal(), mainExecutor,
+            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                    // The same as a correct password: the vault is open already.
+                    AppLock.clearFailedAttempts(this@AppLockActivity)
+                    AppLock.markUnlocked()
+                    finish()
+                }
+            })
+    }
+
     private fun showError(view: TextView, message: String) {
         view.text = message
         view.visibility = View.VISIBLE

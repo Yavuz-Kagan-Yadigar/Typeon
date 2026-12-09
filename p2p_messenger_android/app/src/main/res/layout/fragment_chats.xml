@@ -30,6 +30,20 @@
                 android:layout_marginStart="12dp"
                 android:visibility="gone"
                 android:contentDescription="@string/desc_syncing"/>
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1"/>
+            <!-- Search in the messages of every chat (ui/MessageSearchActivity). -->
+            <ImageButton
+                android:id="@+id/btnSearchMessages"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/search"
+                android:contentDescription="@string/title_search_messages"/>
         </LinearLayout>
                 <!-- Search by contact or group name. -->
         <androidx.appcompat.widget.SearchView

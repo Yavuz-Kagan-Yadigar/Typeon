@@ -142,7 +142,45 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
         let view = Rc::downgrade(view);
         buffer.connect_changed(move |buffer| {
             if let Some(view) = view.upgrade() {
-                view.set_typing(buffer.char_count() > 0);
+                // A restored draft is not typing.
+                if view.composer.has_focus() {
+                    view.set_typing(buffer.char_count() > 0);
+                }
+                view.note_draft(buffer);
+            }
+        });
+    }
+
+    // Ctrl+V of a picture or of copied files sends them as attachments; text pastes as usual.
+    {
+        let weak = Rc::downgrade(view);
+        view.composer.connect_paste_clipboard(move |text_view| {
+            let clipboard = text_view.clipboard();
+            // A remote clipboard lists mime types only; this adds the GTypes they read as.
+            let formats = clipboard.formats().union_deserialize_types();
+            let files = formats.contains_type(gtk::gdk::FileList::static_type());
+            let picture = formats.contains_type(gtk::gdk::Texture::static_type()) && !formats.contains_type(glib::Type::STRING);
+            if !files && !picture {
+                return;
+            }
+            text_view.stop_signal_emission_by_name("paste-clipboard");
+            let weak = weak.clone();
+            if files {
+                clipboard.read_value_async(gtk::gdk::FileList::static_type(), glib::Priority::DEFAULT, gio::Cancellable::NONE, move |result| {
+                    let (Some(view), Some(list)) = (weak.upgrade(), result.ok().and_then(|v| v.get::<gtk::gdk::FileList>().ok())) else { return };
+                    view.send_files(list.files().iter().filter_map(|file| file.path()).collect());
+                });
+            } else {
+                clipboard.read_texture_async(gio::Cancellable::NONE, move |result| {
+                    let (Some(view), Ok(Some(texture))) = (weak.upgrade(), result) else { return };
+                    // In the plaintext cache: `send_attachment` removes it once sent, the lock page sweeps leftovers.
+                    let path = crate::data_directory().join("attachments/plain_cache").join(format!("paste-{}.png", util::now_ms()));
+                    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+                    match texture.save_to_png(&path) {
+                        Ok(()) => view.send_files(vec![path]),
+                        Err(error) => view.app().toast(&tf!("Could not paste the picture: {}", error)),
+                    }
+                });
             }
         });
     }
@@ -169,11 +207,15 @@ impl ChatView {
         });
         let disappear_label = if self.disappear_mode.get() > 0 { t("Turn off disappearing") } else { t("Disappearing messages") };
         let schedule_label = if self.schedule_armed.get() > 0 { t("Turn off scheduling") } else { t("Schedule message") };
-        let items: [(&str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>); 3] = [
+        let mut items: Vec<(&str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>)> = vec![
             ("mail-attachment-symbolic", t("File"), Box::new(|view, _| view.pick_attachment())),
             ("alarm-symbolic", disappear_label, Box::new(|view, anchor| view.toggle_disappear(anchor))),
             ("appointment-new-symbolic", schedule_label, Box::new(|view, anchor| view.toggle_schedule(anchor))),
         ];
+        // Saved messages never leave my devices: nothing to time.
+        if self.conversation.is_saved() {
+            items.truncate(1);
+        }
         for (icon, label, action) in items {
             let content = gtk::Box::builder().spacing(14).build();
             content.append(&gtk::Image::from_icon_name(icon));
@@ -320,6 +362,7 @@ impl ChatView {
         // Composer clears first; the core call runs off the GTK thread and the
         // bubble appears on its result. A failed send puts the text back.
         buffer.set_text("");
+        self.save_draft();
         self.clear_reply();
         self.set_typing(false);
 
@@ -351,7 +394,10 @@ impl ChatView {
             }
         };
         let done = move |view: Rc<Self>, result: Result<Entry, String>, text: String| match result {
-            Ok(entry) => view.insert_entry(entry, true),
+            Ok(entry) => {
+                view.insert_entry(entry, true);
+                view.refresh_outbox();
+            }
             Err(error) => {
                 view.app().toast(&tf!("Could not send: {}", error));
                 let buffer = view.composer.buffer();
@@ -644,9 +690,64 @@ impl ChatView {
         dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
             let Ok(file) = result else { return };
             let Some(path) = file.path() else { return };
-            let send_view = view.clone();
-            let offer_hi_res = file.basename().is_some_and(|name| util::is_image(&util::guess_mime(&name.to_string_lossy())));
-            view.prompt_attachment_caption(offer_hi_res, move |caption, hi_res| send_view.send_attachment(&path, caption, hi_res));
+            view.send_files(vec![path]);
+        });
+    }
+
+    /// Picked, pasted or dropped files: one asks for a caption first, several go without.
+    pub(super) fn send_files(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
+        let paths: Vec<_> = paths.into_iter().filter(|path| path.is_file()).collect();
+        if let [path] = paths.as_slice() {
+            let (view, path) = (self.clone(), path.clone());
+            let offer_hi_res = path.file_name().is_some_and(|name| util::is_image(&util::guess_mime(&name.to_string_lossy())));
+            self.prompt_attachment_caption(offer_hi_res, move |caption, hi_res| view.send_attachment(&path, caption, hi_res));
+            return;
+        }
+        for path in &paths {
+            self.send_attachment(path, String::new(), false);
+        }
+    }
+
+    /// Remembers the composer text; it is stored as the draft once typing pauses for a second.
+    fn note_draft(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
+        let (start, end) = buffer.bounds();
+        *self.draft_dirty.borrow_mut() = Some(buffer.text(&start, &end, false).to_string());
+        let generation = self.draft_gen.get() + 1;
+        self.draft_gen.set(generation);
+        let view = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            if let Some(view) = view.upgrade().filter(|view| view.draft_gen.get() == generation) {
+                view.save_draft();
+            }
+        });
+    }
+
+    /// Stores unsaved composer text as this chat's draft (blank clears it); the chat list shows it.
+    pub(super) fn save_draft(&self) {
+        let Some(text) = self.draft_dirty.borrow_mut().take() else { return };
+        let text = if text.trim().is_empty() { String::new() } else { text };
+        let (chat, main) = (self.conversation.chat_id(), self.main.clone());
+        // In order with the other writes: a quick send's clear must not be overtaken by the draft before it.
+        serial_in_background(move || core::set_draft(&chat, &text), move |result| {
+            if let Err(error) = result {
+                log::warn!("draft not saved: {error}");
+            }
+            main.refresh_chats();
+        });
+    }
+
+    /// Puts the stored draft into an empty composer.
+    pub(super) fn load_draft(self: &Rc<Self>) {
+        let chat = self.conversation.chat_id();
+        let view = Rc::downgrade(self);
+        app::run_in_background(move || core::draft(&chat), move |text| {
+            let Some(view) = view.upgrade() else { return };
+            let buffer = view.composer.buffer();
+            if text.is_empty() || buffer.char_count() > 0 {
+                return;
+            }
+            buffer.set_text(&text);
+            view.draft_dirty.borrow_mut().take();
         });
     }
 
@@ -716,6 +817,10 @@ impl ChatView {
                             };
                             if sent != source {
                                 let _ = std::fs::remove_file(&sent);
+                            }
+                            // A pasted picture is our own temporary copy.
+                            if source.starts_with(crate::data_directory().join("attachments/plain_cache")) {
+                                let _ = std::fs::remove_file(&source);
                             }
                             outcome.map(|id| super::history::sent_attachment_entry(&conversation, &id))
                         },
@@ -1296,6 +1401,9 @@ impl ChatView {
     /// Fire-and-forget; only sent on a false<->true transition, never per
     /// keystroke.
     pub(super) fn set_typing(&self, typing: bool) {
+        if self.conversation.is_saved() {
+            return;
+        }
         if typing {
             self.last_typing_sent.set(util::now_ms());
         }

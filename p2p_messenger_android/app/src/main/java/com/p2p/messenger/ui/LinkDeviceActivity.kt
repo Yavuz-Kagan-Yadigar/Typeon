@@ -90,7 +90,12 @@ class LinkDeviceActivity : AppCompatActivity() {
                 bmp = try { encodeBinaryAsQrBitmap(bytes, 1000, 1000) } catch (e: Exception) { null }
                 code = try { P2PLib.deviceLinkCode(bytes) } catch (e: Throwable) { "" }
             }
-            handler.post { if (!isDestroyed) showQr(bytes.isNotEmpty(), bmp, code, attemptsLeft) }
+            val text = if (bytes.isNotEmpty()) try { P2PLib.deviceLinkRequestText() } catch (e: Throwable) { "" } else ""
+            handler.post {
+                if (isDestroyed) return@post
+                showQr(bytes.isNotEmpty(), bmp, code, attemptsLeft)
+                if (text.isNotEmpty()) showLinkText(text)
+            }
         }.start()
     }
 
@@ -111,6 +116,21 @@ class LinkDeviceActivity : AppCompatActivity() {
         if (code.isNotEmpty()) {
             statusText.textAlignment = View.TEXT_ALIGNMENT_CENTER
             statusText.text = getString(R.string.link_device_waiting) + "\n\n" + getString(R.string.link_device_code_shown, ltr(code))
+        }
+    }
+
+    /** The request as text, with a Copy button (sensitive clip: kept off the keyboard's history, cleared later). */
+    private fun showLinkText(text: String) {
+        findViewById<TextView>(R.id.link_code_text).apply {
+            this.text = text
+            visibility = View.VISIBLE
+        }
+        findViewById<View>(R.id.link_code_copy).apply {
+            visibility = View.VISIBLE
+            setOnClickListener {
+                com.p2p.messenger.util.copySensitive(this@LinkDeviceActivity, "link", text)
+                Toast.makeText(this@LinkDeviceActivity, R.string.lbl_copied, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

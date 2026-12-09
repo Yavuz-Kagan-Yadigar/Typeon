@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "اتصال مباشر على نفس شبكة Wi-Fi",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "عندما تكونان على نفس الشبكة المحلية، تنتقل الرسائل والمكالمات مباشرة بدلًا من المرور عبر Tor. يُشارَك عنوان IP المحلي الخاص بك مع جهة الاتصال هذه. يجب أن يفعّل كلاكما هذا الخيار.",
   "Updates": "التحديثات",
   "Checking…": "جارٍ التحقق…",
   "The last check did not finish": "لم يكتمل التحقق الأخير",
@@ -249,6 +251,7 @@
   "Attend": "الانضمام",
   "Join the call running in this group": "انضم إلى المكالمة الجارية في هذه المجموعة",
   "Connected": "متصل",
+  "Connected directly (Wi-Fi)": "متصل مباشرةً (Wi-Fi)",
   "Offline · messages will be delivered later": "غير متصل · ستُسلَّم الرسائل لاحقًا",
   "Connecting…": "جارٍ الاتصال…",
   "{} member": "{} عضو",
@@ -665,5 +668,21 @@
   "Scheduled: {}": "مجدولة: {}",
   "Too late to cancel: the message is already due.": "فات أوان الإلغاء: حان وقت الرسالة.",
   "Turn off scheduling": "إيقاف الجدولة",
-  "Everything you send in this chat now goes out at {}.": "كل ما ترسله الآن في هذه الدردشة سيُرسل في {}."
+  "Everything you send in this chat now goes out at {}.": "كل ما ترسله الآن في هذه الدردشة سيُرسل في {}.",
+  "Saved messages": "الرسائل المحفوظة",
+  "LAN only": "الشبكة المحلية فقط",
+  "No messages found": "لم يُعثر على رسائل",
+  "Messages": "الرسائل",
+  "Notes and messages you keep for yourself": "ملاحظات ورسائل تحتفظ بها لنفسك",
+  "Draft: {}": "مسودة: {}",
+  "Scheduled and unsent messages": "الرسائل المجدولة وغير المرسلة",
+  "Could not cancel every copy: some were already sent.": "تعذّر إلغاء كل النسخ: بعضها أُرسل بالفعل.",
+  "Saved to Saved messages": "حُفظت في الرسائل المحفوظة",
+  "This message is no longer on this device.": "لم تعد هذه الرسالة على هذا الجهاز.",
+  "Could not paste the picture: {}": "تعذّر لصق الصورة: {}",
+  "Copy link code": "نسخ رمز الربط",
+  "No camera? Enter this code on your phone instead:": "لا توجد كاميرا؟ أدخل هذا الرمز في هاتفك بدلًا من ذلك:",
+  "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "يُظهر وضع الشبكة المحلية عنوان IP الخاص بك لكل من على الشبكة المحلية ولا يصل إلا إلى جهات الاتصال على الشبكة نفسها. الخوادم وTor متوقفة. يُعاد تشغيل Typeon عند تغييره.",
+  "Could not change the setting.": "تعذّر تغيير الإعداد.",
+  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "يبحث في أسماء المحادثات والرسائل. عوامل التصفية: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

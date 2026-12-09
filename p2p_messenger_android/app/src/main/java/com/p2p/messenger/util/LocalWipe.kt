@@ -34,6 +34,37 @@ object LocalWipe {
         m.delete()
     }
 
+    /**
+     * A recovery file written through SAF: its URI is kept (with a persisted write grant) so a panic wipe can delete it
+     * ([deleteRecoveryExports]). Logout and account delete leave the file alone.
+     */
+    fun recordRecoveryExport(context: Context, uri: android.net.Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (e: Exception) { com.p2p.messenger.util.Log.w("LocalWipe", "no persisted grant: ${e.message}") }
+        val prefs = context.getSharedPreferences(EXPORTS_PREFS, Context.MODE_PRIVATE)
+        val uris = prefs.getStringSet(EXPORTS_KEY, emptySet()).orEmpty() + uri.toString()
+        prefs.edit().putStringSet(EXPORTS_KEY, uris).commit()
+    }
+
+    /** The recovery files this app wrote (content URIs); some may be gone or moved by the user. */
+    fun recoveryExports(context: Context): Set<String> =
+        context.applicationContext.getSharedPreferences(EXPORTS_PREFS, Context.MODE_PRIVATE).getStringSet(EXPORTS_KEY, emptySet()).orEmpty()
+
+    /** Panic wipe: best effort delete of every recorded recovery file. Call before [wipe] (which drops the list). */
+    fun deleteRecoveryExports(context: Context) {
+        val resolver = context.applicationContext.contentResolver
+        for (u in recoveryExports(context)) {
+            try {
+                android.provider.DocumentsContract.deleteDocument(resolver, android.net.Uri.parse(u))
+            } catch (e: Exception) { com.p2p.messenger.util.Log.w("LocalWipe", "recovery file not deleted: ${e.message}") }
+        }
+    }
+
+    private const val EXPORTS_PREFS = "recovery_exports"
+    private const val EXPORTS_KEY = "uris"
+
     /** Outside filesDir, the caches and shared_prefs, so [deleteAll] keeps it. */
     private fun marker(app: Context) = File(app.applicationInfo.dataDir, "wipe_pending")
 

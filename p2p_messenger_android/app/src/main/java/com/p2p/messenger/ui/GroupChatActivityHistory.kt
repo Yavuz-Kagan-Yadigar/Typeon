@@ -413,7 +413,8 @@ internal fun GroupChatActivity.syncMissedGroupMessages() {
     val knownIds = localMessages.mapTo(HashSet()) { it.messageId }
     lifecycleScope.launch {
         val (merged, seenEntries) = withContext(Dispatchers.IO) { readNewestGroupPage(targetGroupId, knownIds) }
-        if (groupId != targetGroupId) return@launch
+        // A search jump shows an older page: the newest rows come by scrolling down (ui/ChatJump.kt).
+        if (groupId != targetGroupId || newerGap || jumpPending) return@launch
         // Recompute existingIds here, right before merging, not before the
         // IO fetch above — loadGroupHistoryIfAvailable can insert
         // concurrently while this fetch is in flight, and a set captured

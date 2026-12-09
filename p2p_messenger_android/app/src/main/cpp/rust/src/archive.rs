@@ -1628,7 +1628,12 @@ impl P2PCore {
                 "attachment": self.list_group_attachments_opt(gid, false, None, 1).into_iter().next(),
             }));
         }
-        serde_json::json!({ "contacts": contacts, "groups": groups })
+        let saved = serde_json::json!({
+            "message": preview_arrival("peer_device_fingerprint", SAVED_CHAT)
+                .and_then(|t| newest_sent(self.load_message_history_opt(SAVED_CHAT, 1, Some(t + 1), false))),
+            "attachment": self.list_attachments_opt(SAVED_CHAT, false, None, 1).into_iter().next(),
+        });
+        serde_json::json!({ "contacts": contacts, "groups": groups, "saved": saved })
     }
 
     pub(crate) fn load_group_message_history_q(&self, group_id: &str, limit: u32, before_timestamp: Option<i64>, after_timestamp: Option<i64>, with_marks: bool, sent_clock: bool) -> Vec<ArchivedMessage> {

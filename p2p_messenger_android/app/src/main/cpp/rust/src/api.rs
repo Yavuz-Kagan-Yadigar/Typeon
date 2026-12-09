@@ -151,6 +151,35 @@ pub fn start_network(node_mode: bool, tor_enabled: bool) -> String {
     }))
 }
 
+/// LAN-only mode (Tor off, TCP + mDNS on the local network, no servers). Stored in the database; takes
+/// effect at the next `start_network`, so the app must restart. Needs `init_database`. false = not stored.
+pub fn set_lan_only_mode(on: bool) -> bool {
+    catch_panic(move || {
+        let core = core_lock();
+        core.db.is_some().then(|| core.set_lan_only_mode(on)).is_some()
+    })
+    .unwrap_or(false)
+}
+
+/// The stored LAN-only setting (not necessarily the running mode: see `"lan_only"` in the connection status).
+pub fn is_lan_only_mode() -> bool {
+    catch_panic(|| crate::core_lock_read().lan_only_mode()).unwrap_or(false)
+}
+
+/// Per-contact "Direct on same Wi-Fi" (`network/lan.rs`). Takes effect at once.
+pub fn set_contact_lan_direct(identity_id: &str, on: bool) -> Result<(), String> {
+    catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().set_contact_lan_direct(identity_id, on)
+    })
+    .unwrap_or_else(Err)
+}
+
+/// The local per-contact LAN direct switch.
+pub fn is_contact_lan_direct(identity_id: &str) -> bool {
+    catch_panic(|| crate::core_lock_read().contact_lan_direct(identity_id)).unwrap_or(false)
+}
+
 /// Tor bridges for the next `start_network`: the user's Snowflake and obfs4 lines (empty = built-in bridges).
 /// `pt_dir`: folder of the PT binary; empty = next to the executable. `always_bridge`: start on a bridge,
 /// never try Direct first. "OK" or "Error: ...".
@@ -414,6 +443,17 @@ pub fn build_device_link_request() -> Vec<u8> {
         Ok(Ok(bytes)) => bytes,
         _ => Vec::new(),
     }
+}
+
+/// The link request as text to type or paste (`device_link_text`); empty until the address is ready.
+pub fn device_link_request_text() -> String {
+    let req = build_device_link_request();
+    if req.is_empty() { String::new() } else { crate::device_link_text(&req) }
+}
+
+/// The request bytes of a typed link code, for `approve_device_link` / `device_link_code`; Err when mistyped.
+pub fn decode_link_text(text: &str) -> Result<Vec<u8>, String> {
+    crate::decode_device_link_text(text)
 }
 
 /// The compare code of a link QR (see `device_link_code`); empty if invalid.
@@ -790,6 +830,40 @@ pub fn chat_list_previews() -> String {
     .unwrap_or_else(|_| r#"{"contacts":{},"groups":{}}"#.to_string())
 }
 
+/// Global search (`P2PCore::search_messages`): JSON array of hits, newest first.
+pub fn search_messages(query: &str, filters_json: &str, limit: u32) -> String {
+    let (q, f) = (query.to_string(), filters_json.to_string());
+    json_list(catch_panic(move || crate::core_lock_read().search_messages(&q, &f, limit.min(500) as usize).to_string()))
+}
+
+/// The page around one message (`P2PCore::history_around`); `{}` when the message is not in that chat.
+pub fn history_around(chat: &str, message_id: &str, n: u32) -> String {
+    let (c, m) = (chat.to_string(), message_id.to_string());
+    catch_panic(move || crate::core_lock_read().history_around(&c, &m, n).to_string()).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Stores a chat's draft; empty text clears it. "OK" or "Error: ...".
+pub fn set_draft(chat_id: &str, text: &str) -> String {
+    let (c, t) = (chat_id.to_string(), text.to_string());
+    ok_result(catch_panic(move || crate::core_lock_read().set_draft(&c, &t)))
+}
+
+pub fn get_draft(chat_id: &str) -> String {
+    let c = chat_id.to_string();
+    catch_panic(move || crate::core_lock_read().get_draft(&c)).unwrap_or_default()
+}
+
+/// `{<chat_id>: {"text","updated_at"}}`.
+pub fn list_drafts() -> String {
+    catch_panic(|| crate::core_lock_read().list_drafts().to_string()).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Everything queued in one chat (`P2PCore::list_outbox`); `group_id` empty = 1:1.
+pub fn list_outbox(peer_device_fingerprint: &str, group_id: &str) -> String {
+    let (p, g) = (peer_device_fingerprint.to_string(), group_id.to_string());
+    json_list(catch_panic(move || crate::core_lock_read().list_outbox(&p, &g).to_string()))
+}
+
 pub fn request_history_sync(peer_device_fingerprint: &str, limit: u32) {
     let fp = peer_device_fingerprint.to_string();
     let _ = catch_panic(move || {
@@ -1136,6 +1210,31 @@ pub fn announce_leaving() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Panic wipe, before the caller erases this device (Android `LocalWipe`, desktop data dir): the primary device tells
+/// its linked devices to wipe themselves (`RemoteWipe`), then asks every server to drop my archive and mailboxes.
+/// Best effort and bounded: returns within about 3 s. The poll loop must keep running meanwhile (it drives the swarm).
+pub fn panic_prepare() {
+    let start = std::time::Instant::now();
+    let budget = |ms: u64| start + std::time::Duration::from_millis(ms);
+    let ids = catch_panic(|| {
+        let _guard = RUNTIME.enter();
+        core_lock().send_remote_wipe()
+    }).unwrap_or_default();
+    // Until every linked device acked (or 2 s): a server purge first would drop wipe copies still on their way to a mailbox.
+    while std::time::Instant::now() < budget(2000)
+        && ids.iter().any(|id| crate::core_lock_read().awaiting_confirmation.contains_key(id))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = catch_panic(|| {
+        let _guard = RUNTIME.enter();
+        core_lock().purge_servers_for_wipe()
+    });
+    // ponytail: no answer is tracked for the purge requests; they get a fixed second on the wire (until 3 s total).
+    let rest = budget(3000).saturating_duration_since(std::time::Instant::now()).min(std::time::Duration::from_millis(1000));
+    std::thread::sleep(rest);
 }
 
 /// Drops the swarm, the Tor handle and the database connection, so the data

@@ -1,0 +1,199 @@
+package com.p2p.messenger.ui
+
+import android.net.Uri
+import android.widget.EditText
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.lifecycle.lifecycleScope
+import com.p2p.messenger.P2PLib
+import com.p2p.messenger.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Both chat screens: jumping to a search result, drafts and pasted media.
+
+/** Intent extra of ChatActivity / GroupChatActivity: open the chat at this message (text or file id). */
+const val EXTRA_JUMP_TO = "jump_to_message"
+
+/**
+ * The page around [messageId] (`historyAround`), in send order, and whether newer rows exist beyond it
+ * (`newest_timestamp` set: the page does not reach the newest row). null when the message is not in the chat.
+ */
+private fun readAround(
+    chat: String, messageId: String,
+    text: (JSONObject) -> SimpleChatAdapter.Item, file: (JSONObject) -> SimpleChatAdapter.Item
+): Pair<List<SimpleChatAdapter.Item>, Boolean>? = try {
+    val obj = JSONObject(P2PLib.historyAround(chat, messageId, CHAT_PAGE_SIZE / 2))
+    val msgs = obj.optJSONArray("messages")
+    if (msgs == null) null else {
+        val atts = obj.optJSONArray("attachments") ?: JSONArray()
+        val items = (0 until msgs.length()).map { text(msgs.getJSONObject(it)) } +
+            (0 until atts.length()).map { file(atts.getJSONObject(it)) }
+        items.distinctBy { it.messageId }.sortedBy { it.orderKey } to !obj.isNull("newest_timestamp")
+    }
+} catch (e: Exception) {
+    null
+}
+
+/**
+ * The next page below a jump: texts archived after [afterText] (oldest first) and the attachments up to the
+ * newest of them. The second value: more rows follow.
+ */
+private fun readNewer(
+    afterFile: Long, texts: () -> String, files: (Long) -> String,
+    text: (JSONObject) -> SimpleChatAdapter.Item, file: (JSONObject) -> SimpleChatAdapter.Item
+): Pair<List<SimpleChatAdapter.Item>, Boolean>? = try {
+    val t = JSONArray(texts()).let { a -> (0 until a.length()).map { text(a.getJSONObject(it)) } }
+    val more = t.size >= CHAT_PAGE_SIZE
+    // ponytail: more than one page of attachments inside one text page loses the oldest of them; "scroll to bottom" reloads the newest page.
+    val upper = if (more) t.maxOf { it.timestamp } + 1 else Long.MAX_VALUE
+    val f = JSONArray(files(upper)).let { a -> (0 until a.length()).map { file(a.getJSONObject(it)) } }.filter { it.timestamp > afterFile }
+    (t + f) to more
+} catch (e: Exception) {
+    null
+}
+
+/** Replaces the list with [page], keeps the downward paging state and highlights the target. */
+private fun applyJumpPage(
+    localMessages: MutableList<SimpleChatAdapter.Item>, adapter: SimpleChatAdapter, page: List<SimpleChatAdapter.Item>
+) {
+    localMessages.clear()
+    localMessages.addAll(page)
+    adapter.notifyDataSetChanged()
+    adapter.dedupeByMessageId()
+}
+
+private fun appendNewer(
+    localMessages: MutableList<SimpleChatAdapter.Item>, adapter: SimpleChatAdapter, page: List<SimpleChatAdapter.Item>
+): Boolean {
+    val existing = localMessages.mapTo(HashSet()) { it.messageId }
+    val fresh = page.filter { it.messageId !in existing }
+    if (fresh.isEmpty()) return false
+    localMessages.addAll(fresh)
+    localMessages.sortWith(compareBy { it.orderKey })
+    adapter.notifyDataSetChanged()
+    return true
+}
+
+internal fun ChatActivity.jumpToMessage(messageId: String) {
+    if (!newerGap && localMessages.any { it.messageId == messageId }) {
+        scrollToMessage(messageId)
+        return
+    }
+    val peer = peerDeviceFingerprint
+    jumpPending = true
+    lifecycleScope.launch {
+        val around = withContext(Dispatchers.IO) { readAround(peer, messageId, { itemFromHistoryJson(it) }, { attachmentItemFromJson(it) }) }
+        if (peer != peerDeviceFingerprint) return@launch
+        jumpPending = false
+        if (around == null) {
+            Toast.makeText(this@jumpToMessage, R.string.msg_search_target_missing, Toast.LENGTH_SHORT).show()
+            if (localMessages.isEmpty()) loadHistoryIfAvailable(peer)
+            return@launch
+        }
+        newerGap = around.second
+        noMoreOlderHistory = false
+        applyJumpPage(localMessages, adapter, around.first)
+        resolveReplyLabels()
+        scrollToMessage(messageId)
+    }
+}
+
+internal fun ChatActivity.loadNewerHistory() {
+    if (!newerGap || loadingNewer || localMessages.isEmpty()) return
+    loadingNewer = true
+    val peer = peerDeviceFingerprint
+    val afterText = localMessages.filter { it.attachment == null }.maxOfOrNull { it.timestamp } ?: 0L
+    val afterFile = localMessages.filter { it.attachment != null }.maxOfOrNull { it.timestamp } ?: afterText
+    lifecycleScope.launch {
+        val page = withContext(Dispatchers.IO) {
+            readNewer(afterFile, { P2PLib.getMessageHistorySince(peer, afterText, CHAT_PAGE_SIZE) },
+                { P2PLib.listAttachmentsBefore(peer, it, CHAT_PAGE_SIZE) }, { itemFromHistoryJson(it) }, { attachmentItemFromJson(it) })
+        }
+        if (peer != peerDeviceFingerprint) return@launch
+        loadingNewer = false
+        if (page == null) return@launch
+        newerGap = page.second
+        if (appendNewer(localMessages, adapter, page.first)) resolveReplyLabels()
+    }
+}
+
+internal fun GroupChatActivity.jumpToGroupMessage(messageId: String) {
+    if (!newerGap && localMessages.any { it.messageId == messageId }) {
+        scrollToMessage(messageId)
+        return
+    }
+    val gid = groupId
+    jumpPending = true
+    lifecycleScope.launch {
+        val around = withContext(Dispatchers.IO) { readAround(gid, messageId, { itemFromGroupHistoryJson(it) }, { itemFromGroupAttachmentJson(it) }) }
+        if (gid != groupId) return@launch
+        jumpPending = false
+        if (around == null) {
+            Toast.makeText(this@jumpToGroupMessage, R.string.msg_search_target_missing, Toast.LENGTH_SHORT).show()
+            if (localMessages.isEmpty()) loadGroupHistoryIfAvailable()
+            return@launch
+        }
+        newerGap = around.second
+        noMoreOlderHistory = false
+        applyJumpPage(localMessages, adapter, around.first)
+        resolveReplyLabels()
+        scrollToMessage(messageId)
+    }
+}
+
+internal fun GroupChatActivity.loadNewerGroupHistory() {
+    if (!newerGap || loadingNewer || localMessages.isEmpty()) return
+    loadingNewer = true
+    val gid = groupId
+    val afterText = localMessages.filter { it.attachment == null }.maxOfOrNull { it.timestamp } ?: 0L
+    val afterFile = localMessages.filter { it.attachment != null }.maxOfOrNull { it.timestamp } ?: afterText
+    lifecycleScope.launch {
+        val page = withContext(Dispatchers.IO) {
+            readNewer(afterFile, { P2PLib.getGroupMessageHistorySince(gid, afterText, CHAT_PAGE_SIZE) },
+                { P2PLib.listGroupAttachmentsBefore(gid, it, CHAT_PAGE_SIZE) }, { itemFromGroupHistoryJson(it) }, { itemFromGroupAttachmentJson(it) })
+        }
+        if (gid != groupId) return@launch
+        loadingNewer = false
+        if (page == null) return@launch
+        newerGap = page.second
+        if (appendNewer(localMessages, adapter, page.first)) resolveReplyLabels()
+    }
+}
+
+/** Stores the composer text of [chatId] (empty clears it). Off the main thread: the core lock. */
+internal fun saveDraft(chatId: String, text: String) {
+    Thread { try { P2PLib.setDraft(chatId, text) } catch (e: Throwable) { } }.start()
+}
+
+/** Puts the stored draft of [chatId] into [input], unless something (a share) was typed there meanwhile.
+ *  [restoring] is true while the text is set, so the typing notice stays off. */
+internal fun AppCompatActivity.restoreDraft(input: EditText, chatId: String, stillSame: () -> Boolean, restoring: (Boolean) -> Unit) {
+    lifecycleScope.launch {
+        val text = withContext(Dispatchers.IO) { try { P2PLib.getDraft(chatId) } catch (e: Throwable) { "" } }
+        if (text.isEmpty() || !stillSame() || !input.text.isNullOrEmpty()) return@launch
+        restoring(true)
+        input.setText(text)
+        input.setSelection(input.text.length)
+        restoring(false)
+    }
+}
+
+/**
+ * Images, videos and files pasted into the input (or inserted by the keyboard) go to [onUris]; plain text pastes as usual.
+ * Only `content:` URIs: a `file:` URI would be opened with this app's own rights.
+ */
+internal fun AppCompatActivity.acceptPastedMedia(input: EditText, onUris: (List<Uri>) -> Unit) {
+    ViewCompat.setOnReceiveContentListener(input, arrayOf("image/*", "video/*", "audio/*", "application/*")) { _, payload ->
+        val split = payload.partition { it.uri != null }
+        val media = split.first
+        val uris = if (media == null) emptyList() else
+            (0 until media.clip.itemCount).mapNotNull { media.clip.getItemAt(it).uri }.filter { it.scheme == "content" }
+        if (uris.isNotEmpty()) onUris(uris)
+        split.second
+    }
+}

@@ -81,6 +81,13 @@ internal fun SettingsFragment.setupNotificationControls(view: View) {
  * are called OFF the main thread.
  */
 internal fun SettingsFragment.setupAppLockControls(view: View) {
+    val biometricSwitch = view.findViewById<SwitchMaterial>(R.id.biometric_unlock_switch)
+    if (AppLock.biometricAvailable(requireContext())) {
+        biometricSwitch.visibility = View.VISIBLE
+        view.findViewById<View>(R.id.biometric_unlock_desc).visibility = View.VISIBLE
+        biometricSwitch.isChecked = AppLock.biometricEnabled(requireContext())
+        biometricSwitch.setOnCheckedChangeListener { _, on -> AppLock.setBiometricEnabled(requireContext(), on) }
+    }
     view.findViewById<Button>(R.id.btn_change_app_password).setOnClickListener {
         val context = requireContext()
         val container = LinearLayout(context).apply {

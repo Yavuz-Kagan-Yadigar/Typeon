@@ -259,8 +259,9 @@ pub(crate) struct P2PBehaviour {
     /// and without this gate every device would be recorded as a relay candidate and fail with "Remote reported resource limit exceeded".
     /// So `known_relay_peers` contains ONLY devices that can really serve (`node_mode=true`).
     pub(crate) relay: Toggle<relay::Behaviour>,
-    // mDNS, UPnP and dcutr are not used: onion-only transport, loopback-only
-    // listener. mDNS would beacon our PeerId on the LAN, and UPnP has nothing to map.
+    /// LAN-only mode only (`network/lan.rs`): finds devices on the local network. Off in the normal onion-only
+    /// mode, where it would beacon our PeerId on the LAN. UPnP and dcutr are never used.
+    pub(crate) mdns: Toggle<libp2p::mdns::tokio::Behaviour>,
 }
 
 /// identify that tells peers only our onion address. Listen addresses (the onion listener's loopback label, relay

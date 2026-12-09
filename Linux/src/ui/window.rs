@@ -54,6 +54,28 @@ impl Conversation {
             Conversation::Group { name, .. } => name.clone(),
         }
     }
+
+    /// My own notes chat: a 1:1 chat whose peer key is `SAVED_CHAT` (core sends nothing to the network).
+    pub fn saved() -> Self {
+        Conversation::Direct {
+            fingerprint: p2p_messenger::SAVED_CHAT.to_string(),
+            contact_id: String::new(),
+            identity_id: String::new(),
+            name: t("Saved messages").to_string(),
+        }
+    }
+
+    pub fn is_saved(&self) -> bool {
+        matches!(self, Conversation::Direct { fingerprint, .. } if fingerprint == p2p_messenger::SAVED_CHAT)
+    }
+
+    /// The core's chat id for drafts and search: group id, peer fingerprint or `SAVED_CHAT`.
+    pub fn chat_id(&self) -> String {
+        match self {
+            Conversation::Direct { fingerprint, .. } => fingerprint.clone(),
+            Conversation::Group { group_id, .. } => group_id.clone(),
+        }
+    }
 }
 
 pub struct MainUi {
@@ -66,6 +88,8 @@ pub struct MainUi {
     /// actions (send, edit, delete, forward, read) emit no core event, so
     /// they call `refresh_chats` themselves.
     pub chats_refresh: RefCell<Option<std::rc::Weak<dyn Fn()>>>,
+    /// Message the next built chat page opens at (global search), instead of the newest page.
+    pub pending_jump: RefCell<Option<String>>,
 }
 
 impl MainUi {
@@ -85,6 +109,13 @@ impl MainUi {
         self.split.set_content(Some(&page));
         self.split.set_show_content(true);
         *self.open.borrow_mut() = Some(conversation);
+    }
+
+    /// Opens `conversation` scrolled to `message_id` (a global search hit); rebuilds it when already open.
+    pub fn open_at(self: &Rc<Self>, conversation: Conversation, message_id: String) {
+        *self.open.borrow_mut() = None;
+        *self.pending_jump.borrow_mut() = Some(message_id);
+        self.open_conversation(conversation);
     }
 
     /// Called when the open conversation stops existing (contact deleted,
@@ -183,6 +214,7 @@ pub fn build_main(app: &Rc<App>, host: &adw::ToastOverlay) {
         split: split.clone(),
         open: RefCell::new(None),
         chats_refresh: RefCell::new(None),
+        pending_jump: RefCell::new(None),
     });
 
     split.set_sidebar(Some(&sidebar(&main)));
@@ -520,7 +552,8 @@ fn sidebar(main: &Rc<MainUi>) -> adw::NavigationPage {
 
     let switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
+        // Narrow: icon over label. Wide (side by side) cut the labels to "C…" next to the status text in a ~1080 px window.
+        .policy(adw::ViewSwitcherPolicy::Narrow)
         .build();
 
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
@@ -584,7 +617,9 @@ fn status_indicator(app: &Rc<App>) -> gtk::Box {
         let text = text.clone();
         move |status: core::OwnStatus| {
             // Tor is the only transport: with it off the network never starts.
-            let (css_class, label) = if !status.tor_enabled {
+            let (css_class, label) = if status.lan_only {
+                ("success", t("LAN only"))
+            } else if !status.tor_enabled {
                 ("error", t("Network off (Tor disabled in Settings)"))
             } else {
                 match status.tor_status.as_str() {

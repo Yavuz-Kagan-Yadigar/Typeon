@@ -417,6 +417,7 @@ internal fun GroupChatActivity.onGroupAttachmentLongClicked(item: SimpleChatAdap
         if (attachment.isSticker && !item.isMine) add(R.drawable.ic_sticker, R.string.action_add_to_my_stickers) { stickerPicker.saveReceived(attachment.fileId) }
     }
     if (com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (item.isMine) add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteGroupMessage(item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
     com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)

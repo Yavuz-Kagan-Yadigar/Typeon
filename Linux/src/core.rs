@@ -81,6 +81,12 @@ pub struct OwnStatus {
     pub tor_status: String,
     #[serde(default)]
     pub node_mode: bool,
+    /// The running network is LAN-only (Tor off, no servers).
+    #[serde(default)]
+    pub lan_only: bool,
+    /// Device fingerprints with an open direct LAN connection.
+    #[serde(default)]
+    pub lan_devices: Vec<String>,
 }
 
 // --- identity / lifecycle ---
@@ -163,6 +169,25 @@ pub fn start_network(node_mode: bool, tor_enabled: bool) -> Result<String, Strin
 
 pub fn set_node_mode(enabled: bool) {
     api::set_node_mode(enabled);
+}
+
+/// LAN-only mode (Tor off, TCP + mDNS on the local network, no servers). Stored in the database; takes
+/// effect after Typeon restarts. false = not stored.
+pub fn set_lan_only_mode(on: bool) -> bool {
+    api::set_lan_only_mode(on)
+}
+
+pub fn is_lan_only_mode() -> bool {
+    api::is_lan_only_mode()
+}
+
+/// Per-contact "Direct on same Wi-Fi" (LAN TCP first, Tor fallback; both sides must turn it on).
+pub fn set_contact_lan_direct(identity_id: &str, on: bool) -> Result<(), String> {
+    api::set_contact_lan_direct(identity_id, on)
+}
+
+pub fn is_contact_lan_direct(identity_id: &str) -> bool {
+    api::is_contact_lan_direct(identity_id)
 }
 
 /// Tor bridges for the next `start_network` (the user's lines, empty = built-in). The PT binary is looked up
@@ -268,6 +293,17 @@ pub fn close_device_link_window() {
 /// linking. Empty for bytes that are not a link request.
 pub fn device_link_code(request: &[u8]) -> String {
     api::device_link_code(request)
+}
+
+/// The link request as text to type or paste on a phone without a camera; empty until the address is ready.
+pub fn device_link_request_text() -> String {
+    api::device_link_request_text()
+}
+
+/// Panic wipe before erasing this device: purges my server archive and mailboxes (a desktop is never the primary, so it
+/// sends no wipe to other devices). Blocks up to about 3 s; not on the GTK thread.
+pub fn panic_prepare() {
+    api::panic_prepare()
 }
 
 /// True once a primary device has adopted us into its identity.
@@ -477,6 +513,36 @@ pub fn message_history_before(
         before_timestamp,
         limit,
     ))
+}
+
+/// Global search; `filters` is `{"from","has","in","after_ms","before_ms"}` (each optional). Hits, newest first.
+pub fn search_messages(query: &str, filters: &serde_json::Value, limit: u32) -> Vec<serde_json::Value> {
+    parse_list(api::search_messages(query, &filters.to_string(), limit))
+}
+
+/// The page around one message (`{"messages","attachments","target_timestamp","newest_timestamp"}`); `{}` if not found.
+/// `chat`: group id, peer fingerprint or `p2p_messenger::SAVED_CHAT`.
+pub fn history_around(chat: &str, message_id: &str, n: u32) -> serde_json::Value {
+    serde_json::from_str(&api::history_around(chat, message_id, n)).unwrap_or_default()
+}
+
+/// Empty text clears the draft.
+pub fn set_draft(chat_id: &str, text: &str) -> Result<(), String> {
+    parse_unit(api::set_draft(chat_id, text))
+}
+
+pub fn draft(chat_id: &str) -> String {
+    api::get_draft(chat_id)
+}
+
+/// `{chat_id: {"text","updated_at"}}`.
+pub fn list_drafts() -> serde_json::Value {
+    serde_json::from_str(&api::list_drafts()).unwrap_or_default()
+}
+
+/// Scheduled and unconfirmed messages of one chat (1:1 when `group_id` is empty).
+pub fn list_outbox(peer_fingerprint: &str, group_id: &str) -> Vec<serde_json::Value> {
+    parse_list(api::list_outbox(peer_fingerprint, group_id))
 }
 
 /// Chat open: newest rows of this chat from my other devices (see the core's `refresh_chat_from_siblings`).

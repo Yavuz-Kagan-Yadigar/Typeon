@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "同一 Wi-Fi 下直连",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "当你们在同一个局域网时，消息和通话会直接传输，而不经过 Tor。你的局域网 IP 会告知此联系人。需要你们双方都开启。",
   "Updates": "更新",
   "Checking…": "正在检查…",
   "The last check did not finish": "上次检查未完成",
@@ -249,6 +251,7 @@
   "Attend": "加入",
   "Join the call running in this group": "加入此群组中正在进行的通话",
   "Connected": "已连接",
+  "Connected directly (Wi-Fi)": "已直接连接（Wi-Fi）",
   "Offline · messages will be delivered later": "离线 · 消息将稍后送达",
   "Connecting…": "连接中…",
   "{} member": "{} 位成员",
@@ -665,5 +668,21 @@
   "Scheduled: {}": "定时：{}",
   "Too late to cancel: the message is already due.": "已来不及取消：消息已到发送时间。",
   "Turn off scheduling": "关闭定时发送",
-  "Everything you send in this chat now goes out at {}.": "现在在此聊天中发送的所有内容都将在 {} 发出。"
+  "Everything you send in this chat now goes out at {}.": "现在在此聊天中发送的所有内容都将在 {} 发出。",
+  "Saved messages": "收藏的消息",
+  "LAN only": "仅局域网",
+  "No messages found": "未找到消息",
+  "Messages": "消息",
+  "Notes and messages you keep for yourself": "留给自己的笔记和消息",
+  "Draft: {}": "草稿：{}",
+  "Scheduled and unsent messages": "定时和未发送的消息",
+  "Could not cancel every copy: some were already sent.": "无法取消全部副本：部分已发送。",
+  "Saved to Saved messages": "已保存到收藏的消息",
+  "This message is no longer on this device.": "此消息已不在本设备上。",
+  "Could not paste the picture: {}": "无法粘贴图片：{}",
+  "Copy link code": "复制关联码",
+  "No camera? Enter this code on your phone instead:": "没有摄像头？请改为在手机上输入此代码：",
+  "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "局域网模式会向本地网络上的所有人显示你的 IP 地址，并且只能联系同一网络中的联系人。服务器和 Tor 将关闭。更改后 Typeon 会重新启动。",
+  "Could not change the setting.": "无法更改此设置。",
+  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "搜索聊天名称和消息。筛选： from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

@@ -111,6 +111,28 @@ object AppLock {
 
     fun isUnlocked(): Boolean = unlocked
 
+    /** Fingerprint/face unlock of the app lock (Settings). Only while the vault is already open in this process:
+     *  a cold start always asks for the password, which opens the vault. */
+    private const val KEY_BIOMETRIC = "app_lock_biometric"
+
+    fun biometricEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BIOMETRIC, false)
+
+    fun setBiometricEnabled(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, on).apply()
+    }
+
+    /** A strong biometric is enrolled and usable. */
+    fun biometricAvailable(context: Context): Boolean {
+        val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
+        val result = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            manager.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        } else {
+            @Suppress("DEPRECATION") manager.canAuthenticate()
+        }
+        return result == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    }
+
     fun markUnlocked() {
         unlocked = true
     }

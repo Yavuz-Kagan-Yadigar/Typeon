@@ -219,3 +219,19 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_processManualEntry<'local>(
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_closeDeviceLinkWindow(_env: JNIEnv, _class: JClass) {
     api::close_device_link_window();
 }
+
+/// The link request as text (grouped Crockford base32 with a check), for a desktop or phone without a camera. Empty until the
+/// network address is ready, like `buildDeviceLinkRequest`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_deviceLinkRequestText<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let out = crate::api::device_link_request_text();
+    safe_new_jstring(&mut env, out)
+}
+
+/// A typed or pasted link code back to the request bytes for `peekDeviceLink` / `deviceLinkCode` / `approveDeviceLink`. Empty when mistyped.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_decodeLinkText<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, text: JString<'local>) -> jni::sys::jbyteArray {
+    let t: String = jstr(&mut env, &text).unwrap_or_default();
+    let bytes = catch_panic(move || crate::api::decode_link_text(&t)).ok().and_then(|r| r.ok()).unwrap_or_default();
+    bytes_to_jbytearray(&mut env, &bytes)
+}

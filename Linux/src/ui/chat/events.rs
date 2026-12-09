@@ -172,6 +172,10 @@ impl ChatView {
                 } else {
                     event.string("status")
                 };
+                // A queued message of this chat went out: the outbox tab may go.
+                if self.bubbles.borrow().contains_key(&id) {
+                    self.refresh_outbox();
+                }
                 self.apply_status(&id, &status);
             }
             (_, "reaction") if self.event_belongs_here(event) => {

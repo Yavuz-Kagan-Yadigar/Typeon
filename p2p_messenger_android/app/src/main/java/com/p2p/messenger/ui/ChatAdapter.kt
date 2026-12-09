@@ -50,7 +50,9 @@ class ChatAdapter(
         val isGroupFounder: Boolean = false,
         /** Blocking targets the PERSON (identity), not a device. So the long-press menu needs the `identity_id`. `contactId` historically
          *  carries the device fingerprint, which does not do the job. Empty on group rows. */
-        val identityId: String = ""
+        val identityId: String = "",
+        /** Unsent composer text of this chat (core drafts): shown as "Draft: ..." instead of the last message. */
+        val draft: String? = null
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -63,7 +65,7 @@ class ChatAdapter(
                 isGroup == other.isGroup &&
                 // `DiffUtil.ItemCallback.areContentsTheSame` uses this `equals`, so every field that `bind` shows must be compared here.
                 // Otherwise a row whose only change is `addedViaGroup` (the "unverified" mark) is not rebound.
-                addedViaGroup == other.addedViaGroup && isGroupFounder == other.isGroupFounder &&
+                addedViaGroup == other.addedViaGroup && isGroupFounder == other.isGroupFounder && draft == other.draft &&
                 (avatarJpeg?.contentEquals(other.avatarJpeg) ?: (other.avatarJpeg == null))
         }
 
@@ -78,6 +80,7 @@ class ChatAdapter(
             result = 31 * result + isGroup.hashCode()
             result = 31 * result + addedViaGroup.hashCode()
             result = 31 * result + isGroupFounder.hashCode()
+            result = 31 * result + (draft?.hashCode() ?: 0)
             result = 31 * result + (avatarJpeg?.contentHashCode() ?: 0)
             return result
         }
@@ -113,9 +116,18 @@ class ChatAdapter(
             val pinPrefix = if (message.isPinned) "📌 " else ""
             val warnPrefix = if (message.addedViaGroup) "⚠ " else ""
             txtName.text = "$pinPrefix$warnPrefix${message.displayName}"
-            txtLastMessage.text = message.lastMessage
+            val draft = message.draft
+            txtLastMessage.text = if (draft == null) message.lastMessage else {
+                val prefix = itemView.context.getString(R.string.lbl_draft_prefix)
+                android.text.SpannableString("$prefix $draft").apply {
+                    val red = com.google.android.material.color.MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorError)
+                    setSpan(android.text.style.ForegroundColorSpan(red), 0, prefix.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             txtTimestamp.text = if (message.timestamp > 0) formatTimestamp(message.timestamp) else ""
             AvatarUtil.renderInto(imgAvatar, message.avatarJpeg, message.displayName)
+            // Saved messages: a bookmark instead of a letter badge.
+            if (message.contactId == com.p2p.messenger.ui.ChatActivity.SAVED_CHAT) imgAvatar.setImageResource(R.drawable.ic_bookmark)
 
             // Avatar tap shows the photo full screen; with no photo (letter
             // badge) it still opens the chat. Long-press stays on the row.

@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "एक ही Wi-Fi पर सीधे",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "जब आप दोनों एक ही लोकल नेटवर्क पर हों, तो मैसेज और कॉल Tor के बजाय सीधे जाते हैं। आपका लोकल IP इस संपर्क के साथ साझा होता है। आप दोनों को इसे चालू करना होगा।",
  "Updates": "अपडेट",
  "Checking…": "जाँच हो रही है…",
  "The last check did not finish": "पिछली जाँच पूरी नहीं हुई",
@@ -249,6 +251,7 @@
  "Attend": "शामिल हों",
  "Join the call running in this group": "इस ग्रुप में चल रही कॉल में शामिल हों",
  "Connected": "कनेक्टेड",
+ "Connected directly (Wi-Fi)": "सीधे कनेक्टेड (Wi-Fi)",
  "Offline · messages will be delivered later": "ऑफ़लाइन · संदेश बाद में पहुँचेंगे",
  "Connecting…": "कनेक्ट हो रहा है…",
  "{} member": "{} सदस्य",
@@ -665,5 +668,21 @@
  "Scheduled: {}": "शेड्यूल: {}",
  "Too late to cancel: the message is already due.": "रद्द करने में देर हो गई: संदेश का समय आ चुका है।",
  "Turn off scheduling": "शेड्यूलिंग बंद करें",
- "Everything you send in this chat now goes out at {}.": "इस चैट में अभी भेजी गई हर चीज़ {} पर जाएगी।"
+ "Everything you send in this chat now goes out at {}.": "इस चैट में अभी भेजी गई हर चीज़ {} पर जाएगी।",
+ "Saved messages": "सहेजे गए संदेश",
+ "LAN only": "केवल लोकल नेटवर्क",
+ "No messages found": "कोई संदेश नहीं मिला",
+ "Messages": "संदेश",
+ "Notes and messages you keep for yourself": "अपने लिए रखे गए नोट्स और संदेश",
+ "Draft: {}": "ड्राफ़्ट: {}",
+ "Scheduled and unsent messages": "शेड्यूल किए गए और न भेजे गए संदेश",
+ "Could not cancel every copy: some were already sent.": "हर कॉपी रद्द नहीं हो सकी: कुछ पहले ही भेजी जा चुकी हैं।",
+ "Saved to Saved messages": "सहेजे गए संदेशों में सहेजा गया",
+ "This message is no longer on this device.": "यह संदेश अब इस डिवाइस पर नहीं है।",
+ "Could not paste the picture: {}": "तस्वीर चिपकाई नहीं जा सकी: {}",
+ "Copy link code": "लिंक कोड कॉपी करें",
+ "No camera? Enter this code on your phone instead:": "कैमरा नहीं है? इसके बजाय यह कोड अपने फ़ोन पर डालें:",
+ "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "लोकल नेटवर्क मोड आपका IP पता लोकल नेटवर्क पर सभी को दिखाता है और केवल उसी नेटवर्क के संपर्कों तक पहुँचता है। सर्वर और Tor बंद रहते हैं। इसे बदलने पर Typeon फिर से शुरू होता है।",
+ "Could not change the setting.": "सेटिंग बदली नहीं जा सकी।",
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "चैट के नाम और संदेशों में खोजता है। फ़िल्टर: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

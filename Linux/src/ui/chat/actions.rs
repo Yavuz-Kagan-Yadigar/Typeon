@@ -18,7 +18,7 @@ impl ChatView {
                 let clip = anchor.clone();
                 actions.push(("edit-copy-symbolic", t("Copy").to_string(), false, Box::new(move || clip.clipboard().set_text(&text))));
                 let (view, edited) = (self.clone(), entry.clone());
-                actions.push(("document-edit-symbolic", t("Edit").to_string(), false, Box::new(move || view.edit_message(&edited))));
+                actions.push(("document-edit-symbolic", t("Edit").to_string(), false, Box::new(move || view.edit_message(&edited.id, &edited.text))));
             }
             let view = self.clone();
             let id = entry.id.clone();
@@ -49,7 +49,8 @@ impl ChatView {
         // Disappearing: nothing that copies it out (copy, reply quote, forward, save, add sticker).
         let locked = entry.expire.is_some();
 
-        if !entry.deleted && !entry.id.starts_with("legacy:") {
+        let saved = self.conversation.is_saved();
+        if !saved && !entry.deleted && !entry.id.starts_with("legacy:") {
             let view = self.clone();
             let entry = entry.clone();
             let anchor = anchor.clone();
@@ -95,18 +96,30 @@ impl ChatView {
 
         // Stickers are not offered: sent as a file they would lose the sticker look.
         if !locked && !entry.deleted && !entry.id.starts_with("legacy:") && !entry.attachment.as_ref().is_some_and(|a| a.sticker) {
-            let view = self.clone();
-            let entry = entry.clone();
-            actions.push((
-                "mail-forward-symbolic",
-                t("Forward").to_string(),
-                false,
-                Box::new(move || view.forward(&entry)),
-            ));
+            {
+                let view = self.clone();
+                let entry = entry.clone();
+                actions.push((
+                    "mail-forward-symbolic",
+                    t("Forward").to_string(),
+                    false,
+                    Box::new(move || view.forward(&entry)),
+                ));
+            }
+            if !saved {
+                let view = self.clone();
+                let entry = entry.clone();
+                actions.push((
+                    "user-bookmarks-symbolic",
+                    t("Save").to_string(),
+                    false,
+                    Box::new(move || view.forward_send(&entry, Conversation::saved(), t("Saved to Saved messages"))),
+                ));
+            }
         }
 
         // Who got my message, with Resend for those who did not (Android: DeliveryInfo.kt).
-        if entry.mine && !entry.deleted && !entry.id.starts_with("legacy:") {
+        if !saved && entry.mine && !entry.deleted && !entry.id.starts_with("legacy:") {
             let view = self.clone();
             let id = entry.id.clone();
             actions.push((
@@ -170,7 +183,7 @@ impl ChatView {
                     "document-edit-symbolic",
                     t("Edit").to_string(),
                     false,
-                    Box::new(move || view.edit_message(&entry)),
+                    Box::new(move || view.edit_message(&entry.id, &entry.text)),
                 ));
             }
             // Delete also works for attachments: the core purges the local file (`purge_attachment_if_exists`).
@@ -334,6 +347,7 @@ impl ChatView {
             .collect();
         targets.extend(groups.into_iter().map(|g| (format!("👥 {}", g.name), Conversation::Group { group_id: g.group_id, name: g.name })));
         targets.sort_by_key(|(name, _)| name.to_lowercase());
+        targets.insert(0, (format!("🔖 {}", t("Saved messages")), Conversation::saved()));
 
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         list.add_css_class("boxed-list");
@@ -350,12 +364,20 @@ impl ChatView {
         dialog.add_response("cancel", t("Cancel"));
         dialog.set_close_response("cancel");
 
-        let (app, entry, dialog_ref, view) = (self.app().clone(), entry.clone(), dialog.clone(), self.clone());
+        let (entry, dialog_ref, view) = (entry.clone(), dialog.clone(), self.clone());
         list.connect_row_activated(move |_, row| {
             dialog_ref.close();
             let Some((_, target)) = targets.get(row.index() as usize).cloned() else { return };
-            let (app, entry, view) = (app.clone(), entry.clone(), view.clone());
-            let target_key = target.key();
+            view.forward_send(&entry, target, t("Forwarded"));
+        });
+        dialog.present();
+    }
+
+    /// Sends a "Forwarded"-marked copy of `entry` to `target`; `done` is the toast on success.
+    pub(super) fn forward_send(self: &Rc<Self>, entry: &Entry, target: Conversation, done: &'static str) {
+        let (app, entry, view) = (self.app().clone(), entry.clone(), self.clone());
+        let target_key = target.key();
+        {
             app::run_in_background(
                 {
                     let entry = entry.clone();
@@ -388,7 +410,7 @@ impl ChatView {
                 },
                 move |result| match result {
                     Ok(()) => {
-                        app.toast(t("Forwarded"));
+                        app.toast(done);
                         // No core event for a local send: show it in the open chat and the list.
                         if target_key == view.conversation.key() {
                             view.reload();
@@ -398,17 +420,16 @@ impl ChatView {
                     Err(error) => app.toast(&tf!("Could not forward: {}", error)),
                 },
             );
-        });
-        dialog.present();
+        }
     }
 
-    pub(super) fn edit_message(self: &Rc<Self>, entry: &Entry) {
+    pub(super) fn edit_message(self: &Rc<Self>, id: &str, text: &str) {
         let view = self.clone();
-        let entry = entry.clone();
+        let (id, old_text) = (id.to_string(), text.to_string());
         let Some(window) = self.app().window() else { return };
 
         let field = gtk::Entry::builder()
-            .text(&entry.text)
+            .text(&old_text)
             .activates_default(true)
             .build();
         let dialog = adw::MessageDialog::new(Some(&window), Some(t("Edit message")), None);
@@ -423,15 +444,15 @@ impl ChatView {
                 return;
             }
             let new_text = field.text().to_string().trim().to_string();
-            if new_text.is_empty() || new_text == entry.text {
+            if new_text.is_empty() || new_text == old_text {
                 return;
             }
             let (direct, target) = match &view.conversation {
                 Conversation::Direct { fingerprint, .. } => (true, fingerprint.clone()),
                 Conversation::Group { group_id, .. } => (false, group_id.clone()),
             };
-            let (id, text) = (entry.id.clone(), new_text.clone());
-            let (view, done_id) = (view.clone(), entry.id.clone());
+            let (done_id, text) = (id.clone(), new_text.clone());
+            let (view, id) = (view.clone(), id.clone());
             crate::app::run_in_background(
                 move || {
                     if direct {
@@ -441,7 +462,10 @@ impl ChatView {
                     }
                 },
                 move |outcome| match outcome {
-                    Ok(()) => view.apply_edit(&done_id, &new_text),
+                    Ok(()) => {
+                        view.apply_edit(&done_id, &new_text);
+                        view.refresh_outbox();
+                    }
                     Err(error) => view.app().toast(&tf!("Edit failed: {}", error)),
                 },
             );
@@ -634,6 +658,9 @@ impl ChatView {
     /// open and close, as the Android activities do) would be pure noise.
     pub(super) fn mark_read_and_sync(&self) {
         self.mark_read();
+        if self.conversation.is_saved() {
+            return;
+        }
         let now = util::now_ms();
         let (fingerprint, group_id) = match &self.conversation {
             Conversation::Direct { fingerprint, .. } => (fingerprint.clone(), String::new()),

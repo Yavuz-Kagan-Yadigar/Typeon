@@ -38,6 +38,7 @@ mod reactions;
 mod events;
 mod group;
 mod disappear;
+mod outbox;
 use header::*;
 use message_list::*;
 use attachments::*;
@@ -348,6 +349,12 @@ struct ChatView {
     /// bubble's text can change (edit, delete, refresh, reload).
     search_lower: RefCell<HashMap<String, String>>,
     whiteboard: crate::ui::whiteboard::Board,
+    /// The clock tab over the composer: shown while this chat has scheduled or unsent messages (see `outbox.rs`).
+    outbox_tab: gtk::Revealer,
+    /// Bumped per composer change; the draft is saved once typing pauses.
+    draft_gen: Cell<u64>,
+    /// Composer text not stored as the draft yet (kept here: the buffer may be gone at teardown).
+    draft_dirty: RefCell<Option<String>>,
 }
 
 impl Drop for ChatView {
@@ -376,6 +383,7 @@ impl ChatView {
 
     /// See the `connect_destroy` in `build`.
     fn teardown(&self) {
+        self.save_draft();
         if let Some(recording) = self.recording.borrow_mut().take() {
             recording.cancel();
         }
@@ -551,6 +559,13 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         search_lower: RefCell::new(HashMap::new()),
         seen_batch: RefCell::new(Vec::new()),
         seen_shown: RefCell::new(None),
+        outbox_tab: gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .halign(gtk::Align::Center)
+            .reveal_child(false)
+            .build(),
+        draft_gen: Cell::new(0),
+        draft_dirty: RefCell::new(None),
         whiteboard: match conversation {
             Conversation::Direct { fingerprint, .. } => crate::ui::whiteboard::Board::new(&main.app, fingerprint, ""),
             Conversation::Group { group_id, .. } => crate::ui::whiteboard::Board::new(&main.app, "", group_id),
@@ -617,6 +632,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     page_content.append(&search_bar);
     page_content.append(&scroller_overlay);
     page_content.append(&typing_indicator);
+    page_content.append(&outbox::outbox_tab(&view));
     reply_island.append(&reply_bar);
     reply_island.append(&composer_bar(&view));
     page_content.append(&reply_island);
@@ -636,8 +652,26 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         .child(&toolbar)
         .build();
 
-    // Load history, then wire everything that can change it.
-    view.reload();
+    // Files dropped anywhere on the chat are sent like picked ones; `:drop(active)` highlights it (theme.rs).
+    {
+        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let view = Rc::downgrade(&view);
+        drop.connect_drop(move |_, value, _, _| {
+            let (Some(view), Ok(files)) = (view.upgrade(), value.get::<gtk::gdk::FileList>()) else { return false };
+            view.send_files(files.files().iter().filter_map(|file| file.path()).collect());
+            true
+        });
+        page_content.add_css_class("chat-drop");
+        page_content.add_controller(drop);
+    }
+
+    // Load history (or the page around a search hit), then wire everything that can change it.
+    match main.pending_jump.take() {
+        Some(message_id) => view.jump_to(message_id),
+        None => view.reload(),
+    }
+    view.load_draft();
+    view.refresh_outbox();
     // Rows this desktop missed (a sender could not reach it) come from my
     // other devices; the answer reloads the chat.
     let (chat_key, is_group) = match conversation {
@@ -662,6 +696,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         let view = Rc::downgrade(&view);
         page.connect_hidden(move |_| {
             let Some(view) = view.upgrade() else { return };
+            view.save_draft();
             // Not when nobody is looking (see `flush_deferred_reads`).
             if view.is_watched() || view.seen_deferred.borrow().is_empty() {
                 view.mark_read_and_sync();
@@ -779,7 +814,8 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         });
     }
 
-    if let Conversation::Direct { fingerprint, .. } = conversation {
+    // Saved messages stay on this device and my own: no handshake.
+    if let (Conversation::Direct { fingerprint, .. }, false) = (conversation, conversation.is_saved()) {
         // Opening a chat proactively starts the handshake if there is not one
         // already, so the first message does not have to wait for it.
         let fingerprint = fingerprint.clone();

@@ -28,6 +28,33 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_setNodeMode(_env: JNIEnv, _
     });
 }
 
+/// See `api::set_lan_only_mode`: stored, takes effect after an app restart.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_setLanOnlyMode(_env: JNIEnv, _class: JClass, enabled: jboolean) -> jboolean {
+    crate::api::set_lan_only_mode(enabled != 0) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_isLanOnlyMode(_env: JNIEnv, _class: JClass) -> jboolean {
+    crate::api::is_lan_only_mode() as jboolean
+}
+
+/// See `api::set_contact_lan_direct`. Returns "OK" or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_setContactLanDirect<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>, enabled: jboolean) -> jstring {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    match crate::api::set_contact_lan_direct(&id, enabled != 0) {
+        Ok(()) => safe_new_jstring(&mut env, "OK"),
+        Err(e) => safe_new_jstring(&mut env, format!("Error: {}", e)),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_isContactLanDirect<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    crate::api::is_contact_lan_direct(&id) as jboolean
+}
+
 /// The `node_address` the other side can dial: onion address only (`/dns/<host>.onion/tcp/<port>/p2p/<peer_id>`, see `P2PCore::get_node_address`).
 /// While the onion service is not yet published (Tor still bootstrapping, no network), this returns an empty string. A listen address is NEVER
 /// returned. Kotlin must show "connecting" in that case.

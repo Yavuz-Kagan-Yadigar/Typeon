@@ -41,6 +41,7 @@ struct Row {
 pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
     let search = gtk::SearchEntry::builder()
         .placeholder_text(t("Search chats"))
+        .tooltip_text(t("Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"))
         .margin_top(6)
         .margin_bottom(6)
         .margin_start(12)
@@ -58,11 +59,23 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
         .description(t("Add a contact from the main menu to start talking."))
         .build();
 
+    // Global search hits (message text, captions, file names), under the chats whose name matches.
+    let results_title = gtk::Label::builder().xalign(0.0).margin_start(12).margin_top(12).visible(false).build();
+    results_title.add_css_class("heading");
+    let results = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    results.add_css_class("navigation-sidebar");
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.append(&list);
+    column.append(&results_title);
+    column.append(&results);
+
     let stack = gtk::Stack::new();
     let scroller = gtk::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&list)
+        .child(&column)
         .build();
     stack.add_named(&scroller, Some("list"));
     stack.add_named(&empty, Some("empty"));
@@ -90,6 +103,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
         let main = main.clone();
         let list = list.clone();
         let stack = stack.clone();
+        let scroller = scroller.clone();
         let query = query.clone();
         let generation = Rc::new(std::cell::Cell::new(0u64));
         // A burst of events collapses into one rebuild.
@@ -102,6 +116,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
             let main = main.clone();
             let list = list.clone();
             let stack = stack.clone();
+            let scroller = scroller.clone();
             let query = query.clone();
             let refresh_cell = refresh_cell_weak.clone();
             let generation = generation.clone();
@@ -127,11 +142,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                         .collect();
 
                     // The rebuild must not throw the reader back to the top.
-                    let adjustment = list
-                        .parent()
-                        .and_then(|viewport| viewport.parent())
-                        .and_downcast::<gtk::ScrolledWindow>()
-                        .map(|scroller| scroller.vadjustment());
+                    let adjustment = Some(scroller.vadjustment());
                     let offset = adjustment.as_ref().map(|a| a.value());
                     while let Some(child) = list.first_child() {
                         list.remove(&child);
@@ -148,7 +159,8 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                     for row in &visible {
                         list.append(&build_row(&main, row, self_refresh.clone()));
                     }
-                    stack.set_visible_child_name(if visible.is_empty() { "empty" } else { "list" });
+                    // While searching the list stays: message hits show under it.
+                    stack.set_visible_child_name(if visible.is_empty() && needle.is_empty() { "empty" } else { "list" });
                     if let (Some(adjustment), Some(offset)) = (adjustment, offset) {
                         glib::idle_add_local_once(move || adjustment.set_value(offset));
                     }
@@ -162,9 +174,47 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
     {
         let refresh = refresh.clone();
         let query = query.clone();
+        let main = main.clone();
+        let search_gen = Rc::new(std::cell::Cell::new(0u64));
         search.connect_search_changed(move |entry| {
-            *query.borrow_mut() = entry.text().to_string();
+            let text = entry.text().to_string();
+            let (free, filters) = split_query(&text);
+            // Chat names match the free text only, not the `from:`/`in:` filters.
+            *query.borrow_mut() = free.clone();
             refresh();
+
+            let mine = search_gen.get() + 1;
+            search_gen.set(mine);
+            while let Some(child) = results.first_child() {
+                results.remove(&child);
+            }
+            if free.is_empty() && filters.is_empty() {
+                results_title.set_visible(false);
+                return;
+            }
+            let filters = filter_json(&main, &filters);
+            let (main, results, results_title, search_gen) = (main.clone(), results.clone(), results_title.clone(), search_gen.clone());
+            // Debounced: the core decrypts rows to search them.
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                if search_gen.get() != mine {
+                    return;
+                }
+                crate::app::run_in_background(
+                    move || core::search_messages(&free, &filters, 50),
+                    move |hits| {
+                        if search_gen.get() != mine {
+                            return;
+                        }
+                        results_title.set_label(if hits.is_empty() { t("No messages found") } else { t("Messages") });
+                        results_title.set_visible(true);
+                        for hit in &hits {
+                            if let Some(row) = hit_row(&main, hit) {
+                                results.append(&row);
+                            }
+                        }
+                    },
+                );
+            });
         });
     }
 
@@ -289,6 +339,29 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
         });
     }
 
+    // My own notes chat, always on top (see `apply_prefs`).
+    let (subtitle, timestamp, _) = newest_direct(p2p_messenger::SAVED_CHAT, preview(&previews["saved"]["message"]))
+        .unwrap_or_else(|| (t("Notes and messages you keep for yourself").to_string(), 0, false));
+    rows.push(Row {
+        incoming: false,
+        unread: false,
+        pinned: false,
+        pin_key: p2p_messenger::SAVED_CHAT.to_string(),
+        conversation: Conversation::saved(),
+        subtitle,
+        timestamp,
+        avatar_hex: None,
+        ready: true,
+    });
+
+    // An unsent draft replaces the preview, as on the phone.
+    let drafts = core::list_drafts();
+    for row in rows.iter_mut() {
+        if let Some(text) = drafts[row.conversation.chat_id()]["text"].as_str().filter(|text| !text.trim().is_empty()) {
+            row.subtitle = tf!("Draft: {}", util::preview_text(text, 64));
+        }
+    }
+
     rows
 }
 
@@ -306,8 +379,10 @@ fn apply_prefs(main: &Rc<MainUi>, rows: &mut Vec<Row>) {
     // Pinned first, then most recent activity — `ChatsFragment` sorts the same
     // way, and a stable order matters because the whole list is rebuilt.
     rows.sort_by(|a, b| {
-        b.pinned
-            .cmp(&a.pinned)
+        b.conversation
+            .is_saved()
+            .cmp(&a.conversation.is_saved())
+            .then(b.pinned.cmp(&a.pinned))
             .then(b.timestamp.cmp(&a.timestamp))
             .then_with(|| a.conversation.title().cmp(&b.conversation.title()))
     });
@@ -396,7 +471,11 @@ fn newest_group(group_id: &str, own_identity: &str, message: Option<core::Archiv
 }
 
 fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBoxRow {
-    let avatar = adw::Avatar::new(40, Some(&row.conversation.title()), true);
+    let saved = row.conversation.is_saved();
+    let avatar = adw::Avatar::new(40, Some(&row.conversation.title()), !saved);
+    if saved {
+        avatar.set_icon_name(Some("user-bookmarks-symbolic"));
+    }
     if let Some(texture) = row.avatar_hex.as_deref().and_then(util::texture_from_hex) {
         avatar.set_custom_image(Some(&texture));
     }
@@ -479,10 +558,134 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
             );
         });
     }
-    action_row.add_controller(gesture);
+    // Saved messages has nothing to pin, clear or delete there.
+    if !saved {
+        action_row.add_controller(gesture);
+    }
 
     // `AdwActionRow` *is* a `GtkListBoxRow`, so it goes into the list directly.
     // A row wrapped in another `GtkListBoxRow` would never be activated, because
     // `GtkListBox` only activates its own direct children.
     action_row.upcast()
+}
+
+/// One global search hit: chat name, snippet, time; a click opens the chat at that message.
+fn hit_row(main: &Rc<MainUi>, hit: &serde_json::Value) -> Option<gtk::Widget> {
+    let chat_id = hit["chat_id"].as_str()?;
+    let conversation = match hit["chat_kind"].as_str()? {
+        "saved" => Conversation::saved(),
+        "group" => {
+            let groups = main.app.groups.borrow();
+            let group = groups.iter().find(|group| group.group_id == chat_id)?;
+            Conversation::Group { group_id: group.group_id.clone(), name: group.name.clone() }
+        }
+        _ => {
+            let contacts = main.app.contacts.borrow();
+            let contact = contacts.iter().find(|c| c.active_device_fingerprint.as_deref() == Some(chat_id))?;
+            Conversation::Direct {
+                fingerprint: chat_id.to_string(),
+                contact_id: contact.contact_id.clone(),
+                identity_id: contact.identity_id.clone(),
+                name: contact.display_name.clone(),
+            }
+        }
+    };
+    let message_id = hit["message_id"].as_str()?.to_string();
+    let snippet = hit["snippet"].as_str().filter(|s| !s.is_empty()).or(hit["file_name"].as_str()).unwrap_or_default();
+    let at = hit["sent_at_ms"].as_u64().filter(|at| *at > 0).or(hit["timestamp"].as_u64()).unwrap_or(0);
+    let row = adw::ActionRow::builder()
+        .title(glib::markup_escape_text(&conversation.title()).as_str())
+        .subtitle(glib::markup_escape_text(&util::preview_text(snippet, 80)).as_str())
+        .activatable(true)
+        .build();
+    let stamp = gtk::Label::new(Some(&util::format_list_time(at)));
+    stamp.add_css_class("caption");
+    stamp.add_css_class("dim-label");
+    row.add_suffix(&stamp);
+    let main = main.clone();
+    row.connect_activated(move |_| main.open_at(conversation.clone(), message_id.clone()));
+    Some(row.upcast())
+}
+
+/// Splits a search into its free text and `key:value` filters
+/// (`from:`, `has:`, `in:`, `before:`, `after:`); unknown keys stay text.
+// ponytail: a filter value is one word (no quotes); add quoting when names with spaces need it.
+fn split_query(query: &str) -> (String, Vec<(String, String)>) {
+    let mut words = Vec::new();
+    let mut filters = Vec::new();
+    for word in query.split_whitespace() {
+        match word.split_once(':') {
+            Some((key, value)) if !value.is_empty() && ["from", "has", "in", "before", "after"].contains(&key.to_lowercase().as_str()) => {
+                filters.push((key.to_lowercase(), value.to_string()));
+            }
+            _ => words.push(word),
+        }
+    }
+    (words.join(" "), filters)
+}
+
+/// Midnight (local) starting `YYYY-MM-DD`, in ms; `days` moves it.
+fn day_start_ms(date: &str, days: f64) -> Option<u64> {
+    let mut parts = date.split('-').map(|p| p.parse::<i32>().ok());
+    let (Some(Some(y)), Some(Some(m)), Some(Some(d)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+    let day = glib::DateTime::from_local(y, m, d, 0, 0, 0.0).ok()?.add_days(days as i32).ok()?;
+    u64::try_from(day.to_unix()).ok().map(|s| s * 1000)
+}
+
+/// The core's filter object. `in:` takes a chat name ("saved" = Saved messages);
+/// `before:`/`after:` leave the given day out.
+fn filter_json(main: &Rc<MainUi>, filters: &[(String, String)]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for (key, value) in filters {
+        let lower = value.to_lowercase();
+        let entry = match key.as_str() {
+            "from" | "has" => serde_json::json!(if key == "has" { lower } else { value.clone() }),
+            "in" => {
+                let groups = main.app.groups.borrow();
+                let contacts = main.app.contacts.borrow();
+                let id = if lower == "saved" || t("Saved messages").to_lowercase().contains(&lower) {
+                    p2p_messenger::SAVED_CHAT.to_string()
+                } else if let Some(group) = groups.iter().find(|g| g.name.to_lowercase().contains(&lower)) {
+                    group.group_id.clone()
+                } else if let Some(contact) = contacts.iter().find(|c| c.display_name.to_lowercase().contains(&lower)) {
+                    contact.identity_id.clone()
+                } else {
+                    value.clone()
+                };
+                serde_json::json!(id)
+            }
+            "before" => match day_start_ms(value, 0.0) {
+                Some(ms) => serde_json::json!(ms.saturating_sub(1)),
+                None => continue,
+            },
+            _ => match day_start_ms(value, 1.0) {
+                Some(ms) => serde_json::json!(ms),
+                None => continue,
+            },
+        };
+        let key = match key.as_str() { "before" => "before_ms", "after" => "after_ms", other => other };
+        out.insert(key.to_string(), entry);
+    }
+    serde_json::Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_splits_into_text_and_filters() {
+        let (text, filters) = split_query("hello from:Bob  has:image world in:saved after:2026-12-01 note:x");
+        assert_eq!(text, "hello world note:x");
+        assert_eq!(filters, vec![
+            ("from".into(), "Bob".into()),
+            ("has".into(), "image".into()),
+            ("in".into(), "saved".into()),
+            ("after".into(), "2026-12-01".into()),
+        ]);
+        let start = day_start_ms("2026-12-01", 0.0).unwrap();
+        assert_eq!(day_start_ms("2026-12-01", 1.0).unwrap() - start, 86_400_000);
+        assert!(day_start_ms("2026-12", 0.0).is_none());
+        assert!(day_start_ms("2026-12-01-02", 0.0).is_none());
+    }
 }

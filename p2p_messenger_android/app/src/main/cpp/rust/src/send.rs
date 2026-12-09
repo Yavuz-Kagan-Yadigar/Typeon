@@ -88,6 +88,7 @@ impl P2PCore {
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
                 | MessageContent::InboundServers { .. }
+                | MessageContent::LanDirect { .. }
                 | MessageContent::ScheduledKey { .. }
                 | MessageContent::ScheduledCancel { .. }
         );
@@ -265,6 +266,7 @@ impl P2PCore {
                 | MessageContent::AccountDeleted { .. }
                 | MessageContent::WbDigest { .. }
                 | MessageContent::InboundServers { .. }
+                | MessageContent::LanDirect { .. }
                 | MessageContent::ScheduledKey { .. }
                 | MessageContent::ScheduledCancel { .. }
         ).then(|| content.clone());
@@ -292,6 +294,15 @@ impl P2PCore {
     /// `expire_secs`: a disappearing message (see `MessageContent::Text.expire_secs`). None = the chat's disappearing mode, if on;
     /// Some(0) = an ordinary message even with the mode on (a retry of one, or the bubble the UI drew without a timer).
     pub(crate) fn send_message(&mut self, peer_device_fingerprint: String, plaintext: String, reply_to_message_id: Option<String>, reply_to_preview: Option<String>, expire_secs: Option<u32>) -> Result<(String, String), String> {
+        // Saved messages: stored here and echoed to my linked devices only.
+        if peer_device_fingerprint == SAVED_CHAT {
+            let (id, sent_at_ms) = (uuid::Uuid::new_v4().to_string(), current_time_ms());
+            self.archive_message(SAVED_CHAT, "sent", plaintext.as_bytes(), Some(&id), Some(MessageSendStatus::Sent.as_str()), reply_to_message_id.as_deref(), reply_to_preview.as_deref(), sent_at_ms)?;
+            self.echo_1to1_to_siblings(SAVED_CHAT, SiblingEchoBody::Text {
+                message_id: id.clone(), text: plaintext, sent_at_ms, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id: None, expire_secs: None,
+            });
+            return Ok((id, MessageSendStatus::Sent.as_str().to_string()));
+        }
         let expire_secs = match expire_secs {
             Some(secs) => packet::disappear_secs(Some(secs)),
             None => self.disappear_mode(&peer_device_fingerprint, ""),
@@ -718,8 +729,12 @@ impl P2PCore {
         let edited_at_ms = current_time_ms();
         let content = MessageContent::Edit { target_message_id: target_message_id.clone(), new_text: new_text.clone(), group_id: None, edited_at_ms };
         // `?` first: an edit that could not even be queued must not show as
-        // done here and on the siblings while the peer keeps the old text.
-        let result = Ok(self.send_message_content(peer_device_fingerprint.clone(), &content, None)?);
+        // done here and on the siblings while the peer keeps the old text. Saved messages have no peer.
+        let result = if peer_device_fingerprint == SAVED_CHAT {
+            Ok((target_message_id.clone(), MessageSendStatus::Sent.as_str().to_string()))
+        } else {
+            Ok(self.send_message_content(peer_device_fingerprint.clone(), &content, None)?)
+        };
         self.fanout_extra_copies(&peer_device_fingerprint, &content);
         self.apply_edit_to_archive(None, &peer_device_fingerprint, &target_message_id, &new_text, edited_at_ms);
         self.echo_1to1_to_siblings(&peer_device_fingerprint, SiblingEchoBody::Edit {
@@ -771,8 +786,12 @@ impl P2PCore {
         }
         let content = MessageContent::Delete { target_message_id: target_message_id.clone(), group_id: None };
         // `?` first, like `edit_message`: nothing is deleted here unless the
-        // delete could at least be queued for the peer.
-        let result = Ok(self.send_message_content(peer_device_fingerprint.clone(), &content, None)?);
+        // delete could at least be queued for the peer. Saved messages have no peer.
+        let result = if peer_device_fingerprint == SAVED_CHAT {
+            Ok((target_message_id.clone(), "deleted".to_string()))
+        } else {
+            Ok(self.send_message_content(peer_device_fingerprint.clone(), &content, None)?)
+        };
         self.withdraw_unsent(&target_message_id);
         self.fanout_extra_copies(&peer_device_fingerprint, &content);
         self.purge_attachment_if_exists(&target_message_id);

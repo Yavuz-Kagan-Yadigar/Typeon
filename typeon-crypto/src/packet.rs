@@ -1040,6 +1040,10 @@ pub enum MessageContent {
     /// The sender cancelled a scheduled message: the key of `capsule_id` is dropped, so a capsule the server still
     /// releases never opens. Acked and retried.
     ScheduledCancel { capsule_id: String },
+    /// Per-contact "direct on same Wi-Fi": `on` is the sender's switch for this contact. `addrs` are the sender's
+    /// LAN listen addresses (`.../p2p/<PeerId>`), sent only when both sides are on, else empty. `version` rises with
+    /// each send; an older one is ignored. Acked and retried.
+    LanDirect { version: u64, on: bool, #[serde(deserialize_with = "bounded::seq_256")] addrs: Vec<String> },
         /// Multi-device (step 5 of linking, and sync): the approving (existing) device sends
         /// this over the 1:1 ratchet to the new device. `device_add` is the authorization
         /// document the approving device signed. The new device stores it and uses it as
@@ -1288,6 +1292,7 @@ impl std::fmt::Debug for SiblingEchoBody {
             SiblingEchoBody::Blocked { .. } => "Blocked",
             SiblingEchoBody::ContactDeviceRevoked { .. } => "ContactDeviceRevoked",
             SiblingEchoBody::DeviceLeaving => "DeviceLeaving",
+            SiblingEchoBody::RemoteWipe => "RemoteWipe",
         })
     }
 }
@@ -1313,6 +1318,7 @@ impl MessageContent {
             Self::InboundServers { .. } => "InboundServers",
             Self::ScheduledKey { .. } => "ScheduledKey",
             Self::ScheduledCancel { .. } => "ScheduledCancel",
+            Self::LanDirect { .. } => "LanDirect",
             Self::DeviceLinkGrant { .. } => "DeviceLinkGrant",
             Self::DeviceAddNotice { .. } => "DeviceAddNotice",
             Self::ReadStateSync { .. } => "ReadStateSync",
@@ -1667,6 +1673,9 @@ pub enum SiblingEchoBody {
     /// The sending linked device is logging out and erasing itself. The root
     /// revokes exactly that device (the authenticated sender); others ignore it.
     DeviceLeaving,
+    /// Panic wipe: the identity's primary device tells its linked devices to erase all their data.
+    /// Taken only from the primary device (the authenticated sender is the identity id), only by a secondary.
+    RemoteWipe,
 }
 
 /// Multi-device (history backfill from a sibling): while a device was offline it may have

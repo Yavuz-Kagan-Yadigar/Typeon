@@ -162,6 +162,15 @@ internal fun GroupChatActivity.scrollToLastSettled() {
 }
 
 internal fun GroupChatActivity.scrollToBottomNow() {
+    // After a search jump the newest rows are not loaded: load them instead.
+    if (newerGap) {
+        newerGap = false
+        localMessages.clear()
+        adapter.notifyDataSetChanged()
+        loadGroupHistoryIfAvailable()
+        hideScrollToBottomFab()
+        return
+    }
     scrollToLastSettled()
     hideScrollToBottomFab()
 }

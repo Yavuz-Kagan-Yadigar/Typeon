@@ -116,6 +116,13 @@ class GroupChatActivity : AppCompatActivity() {
     }
 
     internal lateinit var groupId: String
+    /** Search jump (ui/ChatJump.kt): rows newer than the loaded page are not on screen yet. */
+    internal var newerGap = false
+    internal var jumpPending = false
+    internal var loadingNewer = false
+    /** A restored draft is being put into the input: no typing notice or mention popup for it. */
+    internal var restoringDraft = false
+    internal lateinit var outbox: OutboxTab
     private lateinit var whiteboard: WhiteboardPanel
     internal val localMessages = mutableListOf<SimpleChatAdapter.Item>()
     internal lateinit var adapter: SimpleChatAdapter
@@ -311,6 +318,8 @@ class GroupChatActivity : AppCompatActivity() {
         try {
             val obj = JSONObject(json)
             val type = obj.optString("type")
+            // Queued or scheduled sends of this group changed state: the outbox tab follows (debounced).
+            if (type == "status" || type == "ack" || obj.optString("group_id") == groupId) runOnUiThread { outbox.refreshSoon() }
             when {
                 type == "stickers_changed" -> runOnUiThread { stickerPicker.reload() }
                 (type == "group_call_offer" && obj.optString("group_id") == groupId) || type == "call_state" ->
@@ -458,6 +467,9 @@ class GroupChatActivity : AppCompatActivity() {
                 if (groupLayoutManager.findFirstVisibleItemPosition() <= LOAD_OLDER_HISTORY_THRESHOLD) {
                     loadOlderGroupHistory()
                 }
+                if (newerGap && groupLayoutManager.findLastVisibleItemPosition() >= localMessages.size - LOAD_OLDER_HISTORY_THRESHOLD) {
+                    loadNewerGroupHistory()
+                }
                 updateScrollToBottomFabVisibility()
                 fetchHistoryButton.update()
             }
@@ -468,6 +480,7 @@ class GroupChatActivity : AppCompatActivity() {
             { groupId }, { localMessages.minOfOrNull { it.orderKey } ?: 0L })
         // Group messages also get Edit and Delete (plus Resend if sending failed). See ChatActivity.showEditDeleteDialog, same pattern.
         adapter.onItemLongPress = { item, bubble -> showGroupEditDeleteDialog(item, bubble) }
+        outbox = OutboxTab(this, adapter, { "" }, { groupId })
         adapter.onDisappearStarted = {
             val gid = groupId
             Thread { try { P2PLib.startDisappearCountdown("", gid) } catch (e: Throwable) { } }.start()
@@ -557,13 +570,15 @@ class GroupChatActivity : AppCompatActivity() {
             val text = input.text.toString()
             if (text.isBlank()) return@setOnClickListener
             input.text.clear()
-            sendNewMessage(text)
+            saveDraft(groupId, "")
+            sendNewMessage(text).invokeOnCompletion { outbox.refreshSoon() }
         }
         // Only sends on false->true/true->false transitions (see ChatActivity).
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
+                if (restoringDraft) return
                 updateMentionPopup(input)
                 typingHandler.removeCallbacks(stopTypingRunnable)
                 if (s.isNullOrBlank()) {
@@ -574,6 +589,13 @@ class GroupChatActivity : AppCompatActivity() {
                 }
             }
         })
+
+        // An image or file pasted (or sent by the keyboard) goes the same way as a picked file.
+        acceptPastedMedia(input) { uris ->
+            promptAttachmentCaption(uris = uris) { caption, picked ->
+                sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+            }
+        }
 
         // See ChatActivity: saving to Downloads below API 29 needs it, and a
         // user who only ever saved from a group was never asked.
@@ -604,14 +626,25 @@ class GroupChatActivity : AppCompatActivity() {
         txtToolbarTitle.text = groupName
         AvatarUtil.renderInto(imgToolbarAvatar, currentGroupAvatar, groupName)
 
+        val jumpTo = intent.getStringExtra(EXTRA_JUMP_TO)
+        intent.removeExtra(EXTRA_JUMP_TO)
         if (::groupId.isInitialized && groupId == newGroupId) {
             refreshGroupInfo()
+            jumpTo?.let { jumpToGroupMessage(it) }
             return true
         }
 
         // A picked send time belongs to the chat it was picked in.
         if (::groupId.isInitialized && adapter.armedAt != null) setArmedSchedule("", groupId, adapter, null)
+        val input = findViewById<EditText>(R.id.edtMessage)
+        if (::groupId.isInitialized) {
+            saveDraft(groupId, input.text.toString())
+            input.text.clear()
+        }
         groupId = newGroupId
+        newerGap = false
+        restoreDraft(input, newGroupId, { groupId == newGroupId }) { restoringDraft = it }
+        outbox.refreshSoon()
         whiteboard.bind("", groupId)
         // The group's disappearing mode: here, since the group is only known from this point.
         disappearSecs = 0
@@ -643,7 +676,7 @@ class GroupChatActivity : AppCompatActivity() {
         isTypingSent = false
         stopVoicePlayback()
         refreshGroupInfo()
-        loadGroupHistoryIfAvailable()
+        if (jumpTo != null) jumpToGroupMessage(jumpTo) else loadGroupHistoryIfAvailable()
         return true
     }
 
@@ -772,6 +805,7 @@ class GroupChatActivity : AppCompatActivity() {
         // the group that is already open on the screen.
         P2PService.activeConversationId = "group:$groupId"
         P2PService.addMessageListener(messageListener)
+        outbox.refreshSoon()
         refreshCallOffer()
         ownStatusPollHandler.post(ownStatusPollRunnable)
         // While paused (e.g. the file picker or MediaViewerActivity was on
@@ -794,6 +828,7 @@ class GroupChatActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         if (!::groupId.isInitialized) return  // group id is not initialised yet, nothing to load
+        saveDraft(groupId, findViewById<EditText>(R.id.edtMessage).text.toString())
         P2PService.removeMessageListener(messageListener)
         if (P2PService.activeConversationId == "group:$groupId") {
             P2PService.activeConversationId = null

@@ -21,6 +21,7 @@ mod wipe_coverage_tests {
         "fast_reconnect_until",  // timers
         "peer_conns",  // connection ids. Rebuilt together with the network.
         "conn_rank",                     // same, per connection id
+        "lan_listeners",                 // swarm listener ids, rebuilt with the network
         "unknown_inbound",               // same, per connection id
         "server_rpc_timeouts",           // connection health counter
         "advertised_onion",              // our own address; rebuilt with the network
@@ -437,6 +438,39 @@ mod review_oct2026_tests {
         assert!(primary.known_remote_devices[&sec_fp].is_active);
         primary.dispatch_received_content(None, sec_fp.clone(), root_id.clone(), "m1".into(), leaving(), 0).unwrap();
         assert!(!primary.known_remote_devices[&sec_fp].is_active);
+    }
+
+    /// A linked device wipes itself on `RemoteWipe` from the primary device only; never from another linked device.
+    #[test]
+    fn remote_wipe_is_taken_only_from_the_primary() {
+        let (mut primary, mut secondary, mut third) = (P2PCore::new(), P2PCore::new(), P2PCore::new());
+        let (root_id, _) = primary.generate_identity("P".into()).unwrap();
+        let (sec_fp, _) = secondary.generate_identity("S".into()).unwrap();
+        let (third_fp, _) = third.generate_identity("T".into()).unwrap();
+        secondary.identity.as_mut().unwrap().identity_id = root_id.clone();
+        secondary.own_device_add = Some(primary.sign_device_add(&sec_fp, &[], &[]).unwrap());
+        for (fp, rec) in [(root_id.clone(), primary.own_devices[&root_id].clone()), (third_fp.clone(), third.own_devices[&third_fp].clone())] {
+            let mut rec = rec;
+            rec.identity_id = root_id.clone();
+            rec.is_active = true;
+            secondary.known_remote_devices.insert(fp, rec);
+        }
+        let wipe = || MessageContent::SiblingEcho { conversation_identity_id: None, group_id: None, body: SiblingEchoBody::RemoteWipe };
+        // Another linked device of the same identity: ignored.
+        secondary.dispatch_received_content(None, third_fp.clone(), root_id.clone(), "m0".into(), wipe(), 0).unwrap();
+        assert_eq!(secondary.my_identity_id().as_deref(), Some(root_id.as_str()));
+        assert!(!secondary.attachment_events.iter().any(|e| e.contains("remote_wipe")));
+        // The primary: wiped, and the UI is told.
+        secondary.dispatch_received_content(None, root_id.clone(), root_id.clone(), "m1".into(), wipe(), 0).unwrap();
+        assert!(secondary.my_identity_id().is_none());
+        assert!(secondary.attachment_events.iter().any(|e| e.contains("remote_wipe")));
+        // The primary itself never takes one (it has no `own_device_add`).
+        let mut rec = third.own_devices[&third_fp].clone();
+        rec.identity_id = root_id.clone();
+        rec.is_active = true;
+        primary.known_remote_devices.insert(third_fp.clone(), rec);
+        primary.dispatch_received_content(None, third_fp.clone(), root_id.clone(), "m2".into(), wipe(), 0).unwrap();
+        assert!(primary.my_identity_id().is_some());
     }
 
     /// Only the root device may sign a device add or revoke. Any other active device must be rejected, including a revoke of the first device.
@@ -1861,8 +1895,9 @@ mod conn_path_rank_tests {
     fn onion_beats_clearnet_and_relay() {
         let r = |s: &str| conn_path_rank(&s.parse().unwrap());
         let peer = "12D3KooWKyUGW1BQhQRTn6gGcidXMotu34zMsfodWjAZD6ebL1Uv";
-        // Onion-only: the direct clearnet path is the lowest (0), and never ranks above onion.
-        assert_eq!(r(&format!("/ip4/192.168.1.103/tcp/42611/p2p/{peer}")), 0);
+        // A direct LAN path (LAN direct) ranks above onion; a public clearnet one is the lowest (0).
+        assert_eq!(r(&format!("/ip4/192.168.1.103/tcp/42611/p2p/{peer}")), 2);
+        assert_eq!(r(&format!("/ip4/8.8.8.8/tcp/42611/p2p/{peer}")), 0);
         assert_eq!(r(&format!("/dns/abc.onion/tcp/42611/p2p/{peer}")), 1);
         assert_eq!(r("/ip4/127.0.0.1/tcp/47420"), 1); // inbound over our onion service
         assert_eq!(r(&format!("/dns/abc.onion/tcp/42612/p2p/{peer}/p2p-circuit/p2p/{peer}")), 0);

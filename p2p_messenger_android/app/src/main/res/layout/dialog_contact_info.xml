@@ -33,4 +33,23 @@
         android:layout_marginTop="16dp"
         android:text="@string/action_files_media" />
 
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchLanDirect"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:textSize="15sp"
+        android:visibility="gone"
+        android:text="@string/lan_direct_title" />
+
+    <TextView
+        android:id="@+id/txtLanDirectDesc"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textSize="13sp"
+        android:alpha="0.7"
+        android:visibility="gone"
+        android:text="@string/lan_direct_desc" />
+
 </LinearLayout>

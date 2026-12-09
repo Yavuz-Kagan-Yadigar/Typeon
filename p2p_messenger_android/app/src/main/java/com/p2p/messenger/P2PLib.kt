@@ -47,6 +47,13 @@ object P2PLib {
      *  Tor status is monitored with `torStatus()`. Changing this setting requires restarting the network layer (a transport cannot be added to a live swarm). */
     external fun startNetwork(nodeMode: Boolean, torEnabled: Boolean): String
     external fun setNodeMode(enabled: Boolean)
+    /** LAN-only mode (Tor off, TCP + mDNS on the local network, no servers). Stored in the core DB; takes effect after an
+     *  app restart (`AppRestarter`). false = not stored (no database). `ownConnectionStatus()` has `"lan_only"` = running mode. */
+    external fun setLanOnlyMode(enabled: Boolean): Boolean
+    external fun isLanOnlyMode(): Boolean
+    /** Per-contact "Direct on same Wi-Fi": LAN TCP first, Tor fallback, only when both sides turn it on. "OK" or "Error: ...". */
+    external fun setContactLanDirect(identityId: String, enabled: Boolean): String
+    external fun isContactLanDirect(identityId: String): Boolean
     /** Tor bridges for the next `startNetwork` (the user's lines, empty = built-in). `ptDir` = nativeLibraryDir. "OK" or "Error: ...". */
     external fun setTorTransport(snowflake: String, obfs4: String, ptDir: String, alwaysBridge: Boolean): String
     /** "OK", or "Error: line N: ..." for the first bad line of `transport` ("obfs4" / "snowflake"). */
@@ -100,6 +107,10 @@ object P2PLib {
     /** Six-digit compare code of a link QR ("123 456"): the new device and the
      *  approving device both show it. Empty if [data] is not a link request. */
     external fun deviceLinkCode(data: ByteArray): String
+    /** The link request as text to type or paste (no camera): grouped Crockford base32 with a check. Empty until the address is ready. */
+    external fun deviceLinkRequestText(): String
+    /** A typed or pasted link code back to the request bytes for [peekDeviceLink] / [deviceLinkCode] / [approveDeviceLink]. Empty when mistyped. */
+    external fun decodeLinkText(text: String): ByteArray
     /** The devices of my identity (this device plus linked sibling devices). JSON array: [{"device_fingerprint","device_name","is_active","is_this_device"}]. */
     external fun listLinkedDevices(): String
     /** Whether THIS device was linked to an identity as a SECONDARY device (approved by another device). The secondary device's linking QR screen uses this
@@ -282,6 +293,23 @@ object P2PLib {
     /** `{"contacts":{identity_id:{"peer","message","attachment"}},"groups":{gid:{"message","attachment"}}}`;
      *  message / attachment may be null (message.timestamp, attachment.created_at). */
     external fun chatListPreviews(): String
+    /** Global search over 1:1, group and saved chats. `filtersJson`: {"from","has","in","after_ms","before_ms"}, each optional
+     *  (from: "me" | identity id | part of a contact name; has: file|image|video|voice|link; in: group id | identity id | peer fingerprint | "saved").
+     *  JSON array, newest first: [{"chat_kind":"direct"|"group"|"saved","chat_id","message_id","timestamp","sent_at_ms","sender_identity_id",
+     *  "snippet","attachment_kind":null|"image"|"video"|"voice"|"file","file_name"?}]. Not on the main thread. */
+    external fun searchMessages(query: String, filtersJson: String, limit: Int): String
+    /** The page around one message (text or file id): {"messages":[oldest first],"attachments":[newest first],"target_timestamp","newest_timestamp"|null}.
+     *  `chat`: group id, peer fingerprint or "saved". "{}" when the message is not in that chat. */
+    external fun historyAround(chat: String, messageId: String, n: Int): String
+    /** Per-chat draft in the encrypted DB (`chatId`: peer fingerprint, group id or "saved"); empty text clears. "OK" or "Error: ...". */
+    external fun setDraft(chatId: String, text: String): String
+    external fun getDraft(chatId: String): String
+    /** {chatId: {"text","updated_at"}} for the chat list. */
+    external fun listDrafts(): String
+    /** Everything queued in one chat (1:1 when `groupId` is empty): [{"kind":"scheduled","id","type":"text"|"file","text","deliver_at","editable"},
+     *  {"kind":"pending","ids":[..],"text","sent_at","last_attempt_at"}]. Edit scheduled: editMessage / editGroupMessage; cancel: [cancelScheduled];
+     *  pending: [cancelPendingMessage] for each id. */
+    external fun listOutbox(peerDeviceFingerprint: String, groupId: String): String
 
     // --- File, photo, video and audio attachments (up to 4 GB) ---
     /** `sourcePath` must already be a local file path (NOT a content:// URI: the caller first copies it to a local cache file with ContentResolver).
@@ -409,6 +437,9 @@ object P2PLib {
     external fun lastRecoveryTrimmed(): Int
     /** A linked device logging out asks the root device to revoke it; waits up to 3 s. No-op on the root. */
     external fun announceLeaving()
+    /** Panic wipe, before `LocalWipe.wipe`: the primary device tells its linked devices to wipe themselves, then asks every server to drop
+     *  my archive and mailboxes. Blocks up to about 3 s; not on the main thread. */
+    external fun panicPrepare()
 
     /** Counterpart of `exportRecovery`, with the SAME pattern as `createIdentity`: on success it returns identity_id and holds the secret bundle, which is then
      *  fetched with [getPendingSecretBundle], encrypted with the Keystore and written to disk (see IdentityManager.persistNewIdentity).

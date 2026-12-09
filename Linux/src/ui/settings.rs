@@ -233,6 +233,33 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
         });
     }
     connectivity.add(&node);
+
+    // LAN-only: stored in the core database, read off the GTK thread; the switch is wired once it shows the stored value.
+    let lan = adw::SwitchRow::builder()
+        .title(t("LAN only"))
+        .subtitle(t("LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it."))
+        .sensitive(false)
+        .build();
+    {
+        let (app, lan_weak) = (app.clone(), lan.downgrade());
+        app::run_in_background(core::is_lan_only_mode, move |on| {
+            let Some(lan) = lan_weak.upgrade() else { return };
+            lan.set_active(on);
+            lan.set_sensitive(true);
+            lan.connect_active_notify(move |row| {
+                let (app, on) = (app.clone(), row.is_active());
+                app::run_in_background(move || core::set_lan_only_mode(on), move |stored| {
+                    if stored {
+                        crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
+                        app.application.quit();
+                    } else {
+                        app.toast(t("Could not change the setting."));
+                    }
+                });
+            });
+        });
+    }
+    connectivity.add(&lan);
     page.add(&connectivity);
     if self_updating {
         page.add(&updates);

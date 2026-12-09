@@ -30,32 +30,7 @@ impl ChatView {
                 let adjustment = view.scroller.vadjustment();
                 let distance_from_bottom = adjustment.upper() - adjustment.page_size() - adjustment.value();
                 let at_bottom = distance_from_bottom < 80.0;
-                while let Some(child) = view.messages.first_child() {
-                    view.messages.remove(&child);
-                }
-                for (_, bubble) in view.bubbles.borrow_mut().drain() {
-                    stop_voice(&bubble);
-                }
-                view.seen_shown.borrow_mut().take();
-                view.order.borrow_mut().clear();
-                view.search_lower.borrow_mut().clear();
-                view.search_matches.borrow_mut().clear();
-                view.search_index.set(0);
-                view.search_count.set_label("");
-                view.exhausted_locally.set(false);
-                view.oldest_timestamp.set(page.oldest);
-                view.oldest_attachment_timestamp.set(page.oldest_attachment);
-
-                let mut entries = page.entries;
-                entries.sort_by_key(|entry| entry.order_key);
-                let seen = newest_seen(&entries);
-                for entry in entries {
-                    view.insert_entry(entry, false);
-                }
-                if let Some((id, viewers)) = seen {
-                    view.show_seen_by(&id, viewers);
-                }
-                view.refresh_day_separators();
+                view.show_page(page);
                 if at_bottom {
                     view.scroll_to_bottom();
                 } else {
@@ -65,6 +40,96 @@ impl ChatView {
                 }
             },
         );
+    }
+
+    /// Opens the chat at `message_id` (a global search hit): the page around it, scrolled there and flashed.
+    /// Scrolling up pages older rows as usual; reaching the bottom reloads the newest page (`trimmed_bottom`).
+    pub(super) fn jump_to(self: &Rc<Self>, message_id: String) {
+        let generation = self.load_gen.get() + 1;
+        self.load_gen.set(generation);
+        self.trimmed_bottom.set(false);
+        let conversation = self.conversation.clone();
+        let own_identity = self.app().own_identity_id.borrow().clone();
+        let view = self.clone();
+        crate::app::run_in_background(
+            {
+                let message_id = message_id.clone();
+                move || {
+                    let around = core::history_around(&conversation.chat_id(), &message_id, PAGE_SIZE / 2);
+                    let messages: Vec<core::ArchivedMessage> = serde_json::from_value(around["messages"].clone()).unwrap_or_default();
+                    let files: Vec<core::AttachmentSummary> = serde_json::from_value(around["attachments"].clone()).unwrap_or_default();
+                    if messages.is_empty() && files.is_empty() {
+                        return None;
+                    }
+                    let peer = match &conversation {
+                        Conversation::Direct { fingerprint, .. } => fingerprint.clone(),
+                        Conversation::Group { .. } => String::new(),
+                    };
+                    let mut entries: Vec<Entry> = messages.iter().enumerate().map(|(i, m)| message_entry(m, &own_identity, i)).collect();
+                    entries.extend(files.iter().map(|a| attachment_entry(a, &peer)));
+                    let page = Page {
+                        entries,
+                        oldest: messages.iter().map(|m| m.timestamp).min().unwrap_or(0),
+                        oldest_attachment: files.iter().map(|a| a.created_at).min().unwrap_or(0),
+                    };
+                    Some((page, !around["newest_timestamp"].is_null()))
+                }
+            },
+            move |found| {
+                if view.load_gen.get() != generation {
+                    return;
+                }
+                let Some((mut page, cut_below)) = found else {
+                    view.app().toast(t("This message is no longer on this device."));
+                    view.reload();
+                    return;
+                };
+                if page.oldest == 0 {
+                    page.oldest = page.oldest_attachment;
+                }
+                view.follow_bottom.set(false);
+                view.show_page(page);
+                view.trimmed_bottom.set(cut_below);
+                // After the new bubbles had a layout pass.
+                let view = Rc::downgrade(&view);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                    if let Some(view) = view.upgrade() {
+                        view.scroll_to_message(&message_id);
+                    }
+                });
+            },
+        );
+    }
+
+    /// Replaces the timeline with `page`.
+    fn show_page(self: &Rc<Self>, page: Page) {
+        let view = self;
+        while let Some(child) = view.messages.first_child() {
+            view.messages.remove(&child);
+        }
+        for (_, bubble) in view.bubbles.borrow_mut().drain() {
+            stop_voice(&bubble);
+        }
+        view.seen_shown.borrow_mut().take();
+        view.order.borrow_mut().clear();
+        view.search_lower.borrow_mut().clear();
+        view.search_matches.borrow_mut().clear();
+        view.search_index.set(0);
+        view.search_count.set_label("");
+        view.exhausted_locally.set(false);
+        view.oldest_timestamp.set(page.oldest);
+        view.oldest_attachment_timestamp.set(page.oldest_attachment);
+
+        let mut entries = page.entries;
+        entries.sort_by_key(|entry| entry.order_key);
+        let seen = newest_seen(&entries);
+        for entry in entries {
+            view.insert_entry(entry, false);
+        }
+        if let Some((id, viewers)) = seen {
+            view.show_seen_by(&id, viewers);
+        }
+        view.refresh_day_separators();
     }
 
     /// The "Fetch older history" button. The rows arrive later with a
@@ -100,6 +165,7 @@ impl ChatView {
             Some(entry) => self.insert_entry(entry, true),
             None => self.reload(),
         }
+        self.refresh_outbox();
     }
 
     /// Re-places the day separators from `order`: one above the first bubble
@@ -311,37 +377,8 @@ pub(super) fn fetch_page(
     };
 
     for message in archived {
-        let sender_identity = message.sender_identity_id.clone().unwrap_or_default();
-        let mine = message.direction == "sent"
-            || (!sender_identity.is_empty() && sender_identity == own_identity);
-        rows.push((message.timestamp, false, Entry {
-            id: message.message_id.clone().unwrap_or_else(|| {
-                // Pre-`message_id` rows exist in old archives; a synthetic
-                // key keeps them renderable, they just cannot be targeted
-                // by an edit or a receipt.
-                format!("legacy:{}:{}", message.timestamp, rows.len())
-            }),
-            mine,
-            sender_identity,
-            text: message.text.clone(),
-            order_key: if message.sent_at_ms > 0 {
-                message.sent_at_ms
-            } else {
-                message.timestamp
-            },
-            // Delivery of MY messages only; a row without the column counts as sent (see `format_meta`).
-            status: mine.then(|| message.status.clone().unwrap_or_else(|| "sent".to_string())),
-            reply_preview: message.reply_to_preview.clone(),
-            reply_sender: message.reply_to_sender_identity_id.clone(),
-            reply_id: message.reply_to_message_id.clone(),
-            deleted: message.is_deleted,
-            edited: message.is_edited,
-            attachment: None,
-            seen_by: if mine { core::parse_seen_by(message.seen_by.clone()) } else { Vec::new() },
-            reactions: message.reactions.clone(),
-            expire: message.expire_secs.zip(message.expire_at_ms),
-            relayed_by: message.relayed_by.clone(),
-        }));
+        let entry = message_entry(&message, own_identity, rows.len());
+        rows.push((message.timestamp, false, entry));
     }
 
     // Attachments live in their own table in the core, so they page on a
@@ -388,6 +425,41 @@ pub(super) fn fetch_page(
         entries,
         oldest,
         oldest_attachment,
+    }
+}
+
+/// One archived text message as a timeline entry; `index` keys a row without a message id.
+pub(super) fn message_entry(message: &core::ArchivedMessage, own_identity: &str, index: usize) -> Entry {
+    let sender_identity = message.sender_identity_id.clone().unwrap_or_default();
+    let mine = message.direction == "sent"
+        || (!sender_identity.is_empty() && sender_identity == own_identity);
+    Entry {
+        id: message.message_id.clone().unwrap_or_else(|| {
+            // Pre-`message_id` rows exist in old archives; a synthetic
+            // key keeps them renderable, they just cannot be targeted
+            // by an edit or a receipt.
+            format!("legacy:{}:{}", message.timestamp, index)
+        }),
+        mine,
+        sender_identity,
+        text: message.text.clone(),
+        order_key: if message.sent_at_ms > 0 {
+            message.sent_at_ms
+        } else {
+            message.timestamp
+        },
+        // Delivery of MY messages only; a row without the column counts as sent (see `format_meta`).
+        status: mine.then(|| message.status.clone().unwrap_or_else(|| "sent".to_string())),
+        reply_preview: message.reply_to_preview.clone(),
+        reply_sender: message.reply_to_sender_identity_id.clone(),
+        reply_id: message.reply_to_message_id.clone(),
+        deleted: message.is_deleted,
+        edited: message.is_edited,
+        attachment: None,
+        seen_by: if mine { core::parse_seen_by(message.seen_by.clone()) } else { Vec::new() },
+        reactions: message.reactions.clone(),
+        expire: message.expire_secs.zip(message.expire_at_ms),
+        relayed_by: message.relayed_by.clone(),
     }
 }
 

@@ -1,4 +1,6 @@
 {
+ "Direct on same Wi-Fi": "Напряму в одній Wi-Fi",
+ "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "Коли ви обоє в одній локальній мережі, повідомлення й дзвінки йдуть напряму, а не через Tor. Ваша локальна IP-адреса стає відома цьому контакту. Увімкнути це мають ви обоє.",
  "Updates": "Оновлення",
  "Checking…": "Перевірка…",
  "The last check did not finish": "Остання перевірка не завершилася",
@@ -249,6 +251,7 @@
  "Attend": "Приєднатися",
  "Join the call running in this group": "Приєднатися до дзвінка в цій групі",
  "Connected": "Підключено",
+ "Connected directly (Wi-Fi)": "Пряме підключення (Wi-Fi)",
  "Offline · messages will be delivered later": "Не в мережі · повідомлення буде доставлено пізніше",
  "Connecting…": "Підключення…",
  "{} member": "Учасників: {}",
@@ -665,5 +668,21 @@
  "Scheduled: {}": "Заплановано: {}",
  "Too late to cancel: the message is already due.": "Скасувати вже пізно: час повідомлення настав.",
  "Turn off scheduling": "Вимкнути відкладене надсилання",
- "Everything you send in this chat now goes out at {}.": "Усе, що ви зараз надішлете в цьому чаті, піде {}."
+ "Everything you send in this chat now goes out at {}.": "Усе, що ви зараз надішлете в цьому чаті, піде {}.",
+ "Saved messages": "Збережене",
+ "LAN only": "Лише локальна мережа",
+ "No messages found": "Повідомлень не знайдено",
+ "Messages": "Повідомлення",
+ "Notes and messages you keep for yourself": "Нотатки й повідомлення, які ви зберігаєте для себе",
+ "Draft: {}": "Чернетка: {}",
+ "Scheduled and unsent messages": "Заплановані й ненадіслані повідомлення",
+ "Could not cancel every copy: some were already sent.": "Не вдалося скасувати всі копії: деякі вже надіслано.",
+ "Saved to Saved messages": "Збережено в Збережене",
+ "This message is no longer on this device.": "Цього повідомлення більше немає на цьому пристрої.",
+ "Could not paste the picture: {}": "Не вдалося вставити зображення: {}",
+ "Copy link code": "Скопіювати код прив'язки",
+ "No camera? Enter this code on your phone instead:": "Немає камери? Введіть цей код на телефоні:",
+ "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "Режим локальної мережі показує вашу IP-адресу всім у локальній мережі й зв'язується лише з контактами в тій самій мережі. Сервери й Tor вимкнено. Після зміни Typeon перезапуститься.",
+ "Could not change the setting.": "Не вдалося змінити налаштування.",
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Шукає в назвах чатів і в повідомленнях. Фільтри: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
 }

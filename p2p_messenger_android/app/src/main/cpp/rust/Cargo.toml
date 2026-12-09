@@ -102,7 +102,7 @@ uuid = { version = "1.6", features = ["v4", "serde"] }
 # needed the interval to grow once a connection is stable, and the stock ping does
 # not support that. The "ping" feature is removed because nothing uses it.
 # "request-response" and "cbor" stay, since `file_chunks` already used them.
-libp2p = { version = "0.53", features = ["tcp", "noise", "yamux", "kad", "identify", "tokio", "macros", "dns", "request-response", "cbor", "relay"] }
+libp2p = { version = "0.53", features = ["tcp", "noise", "yamux", "kad", "identify", "tokio", "macros", "dns", "request-response", "cbor", "relay", "mdns"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # Call media: one long-lived stream per peer instead of a request/response
 # substream (and multistream round trip) per 60 ms audio packet. See call.rs.
@@ -148,6 +148,8 @@ tracing = { version = "0.1", features = ["log"] }
 lazy_static = "1.4"
 # CLOCK_BOOTTIME for `mono_ms` (timers keep counting through suspend).
 libc = "0.2"
+# Local LAN IPs for the per-contact LAN direct listener (already in the tree through if-watch).
+if-addrs = "0.15"
 
 [profile.release]
 # opt-level "s" optimizes for size. Speed was traded for size. Crypto, Tor and

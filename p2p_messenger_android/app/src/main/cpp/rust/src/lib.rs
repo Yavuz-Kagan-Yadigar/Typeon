@@ -169,6 +169,7 @@ mod storage;
 mod file_transfer;
 mod poll;
 mod recovery;
+mod chat_tools;
 mod jni_exports;
 use core_lock::*;
 use media_unlocked::*;
@@ -182,6 +183,7 @@ use tuning::*;
 use db::*;
 use recovery::*;
 use archive::{first_expiry, view_once_terms};
+pub use chat_tools::{SAVED_CHAT, device_link_text, decode_device_link_text};
 pub use jni_exports::*;
 
 /// Every source file of the core. The tests scan them.
@@ -195,6 +197,7 @@ const CORE_SRC: &str = concat!(
     include_str!("core_tests.rs"),
     include_str!("network/mod.rs"),
     include_str!("network/connections.rs"),
+    include_str!("network/lan.rs"),
     include_str!("network/power.rs"),
     include_str!("network/publish.rs"),
     include_str!("types.rs"),
@@ -215,6 +218,7 @@ const CORE_SRC: &str = concat!(
     include_str!("file_transfer.rs"),
     include_str!("poll.rs"),
     include_str!("recovery.rs"),
+    include_str!("chat_tools.rs"),
     include_str!("jni_exports/mod.rs"),
     include_str!("jni_exports/account.rs"),
     include_str!("jni_exports/contacts.rs"),
@@ -671,6 +675,11 @@ struct P2PCore {
     /// Path quality of each open connection (`conn_path_rank`). Used to keep the better one when a
     /// second connection to the same peer comes up.
     conn_rank: HashMap<libp2p::swarm::ConnectionId, u8>,
+    /// Per-contact LAN direct (`network/lan.rs`): which peers and LAN addresses the TCP transport may use.
+    /// Shared with the transport; rebuilt by `lan_direct_refresh`.
+    lan_gate: Arc<network::lan::LanGate>,
+    /// The LAN TCP listeners of LAN direct, one per local LAN IP. Empty while no contact has the switch on.
+    lan_listeners: HashMap<std::net::IpAddr, libp2p::core::transport::ListenerId>,
     /// Inbound connections (peer, established ms) not yet known to belong to a known peer. See
     /// `sweep_unknown_inbound`.
     unknown_inbound: HashMap<libp2p::swarm::ConnectionId, (PeerId, u64)>,

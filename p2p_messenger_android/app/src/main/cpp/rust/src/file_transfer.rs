@@ -159,6 +159,10 @@ impl P2PCore {
             self.schedule_file(&file_id, None, &peer_device_fingerprint, content, at)?;
             return Ok((file_id, "scheduled".to_string()));
         }
+        if peer_device_fingerprint == SAVED_CHAT {
+            self.echo_1to1_to_siblings(SAVED_CHAT, SiblingEchoBody::File { offer: Box::new(content) });
+            return Ok((file_id, MessageSendStatus::Sent.as_str().to_string()));
+        }
         // Under the file id, as a 1:1 text goes under its bubble id: status events, the Ack and "retry now" then name the bubble.
         let (_, status) = self.send_message_content_inner(peer_device_fingerprint.clone(), &content, None, Some(file_id.clone()), None, None)?;
         // Same as `send_message`: the contact's other devices plus my own siblings.

@@ -61,6 +61,12 @@ fn main() -> glib::ExitCode {
         }
     }));
 
+    // Started by `restart` below: let the old process drop the single-instance name first.
+    if std::env::var_os(RESTART_ENV).is_some() {
+        std::env::remove_var(RESTART_ENV);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+
     let mut builder = adw::Application::builder().application_id(APP_ID);
     // Typeon is single-instance by default: launching it again raises the
     // window you already have. `TYPEON_ALLOW_MULTIPLE=1` opts out, which is
@@ -84,10 +90,39 @@ fn main() -> glib::ExitCode {
         if args.iter().any(|a| a == win::BACKGROUND_ARG) {
             START_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        return application.run_with_args(&args[..1]);
+        let code = application.run_with_args(&args[..1]);
+        restart();
+        return code;
     }
     #[cfg(not(windows))]
-    application.run()
+    {
+        let code = application.run();
+        restart();
+        code
+    }
+}
+
+const RESTART_ENV: &str = "TYPEON_RESTARTED";
+/// Set by a setting that needs a fresh process (LAN only); the app then quits and `main` starts it again.
+pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts Typeon again with the same arguments once this run has ended (see `RESTART`). In a Flatpak the new instance
+/// is started from the host, since everything inside the sandbox dies with this process.
+fn restart() {
+    if !RESTART.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let spawned = match std::env::var("FLATPAK_ID") {
+        Ok(id) => std::process::Command::new("flatpak-spawn")
+            .args(["--host", &format!("--env={RESTART_ENV}=1"), "flatpak", "run", &id])
+            .args(&args)
+            .spawn(),
+        Err(_) => std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).env(RESTART_ENV, "1").spawn()),
+    };
+    if let Err(e) = spawned {
+        log::warn!("restart failed: {e}");
+    }
 }
 
 /// Decrypted attachment copies do not outlive the session. The directory

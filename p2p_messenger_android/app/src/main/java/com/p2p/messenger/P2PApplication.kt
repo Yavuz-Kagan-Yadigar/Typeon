@@ -111,6 +111,11 @@ class P2PApplication : Application() {
             override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
                 // The Recents card showed the last chat without the app password.
                 if (android.os.Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(false)
+                // The panic clock's screens (ui/ClockWidget.kt) are not the app: none of its theme. The Z slider is secure.
+                if (activity is com.p2p.messenger.ui.OutsideApp) {
+                    if (activity is com.p2p.messenger.ui.PanicActivity || android.os.Build.VERSION.SDK_INT < 33) setSecure(activity, true)
+                    return
+                }
                 // No recents opt-out before API 33: every screen gets FLAG_SECURE there.
                 // Link QR, QR scan, camera and lock screens always do.
                 if (activity is com.p2p.messenger.ui.LinkDeviceActivity ||
@@ -196,7 +201,7 @@ class P2PApplication : Application() {
              */
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 // MainActivity opens the core itself, off the main thread.
-                if (activity is MainActivity || identityKnown) return
+                if (activity is MainActivity || identityKnown || activity is com.p2p.messenger.ui.OutsideApp) return
                 // A screen restored after a process kill with the vault closed would run on an empty core. MainActivity waits
                 // for the password and opens the core; the user starts from there.
                 if (!com.p2p.messenger.util.Vault.isOpen() && activity !is com.p2p.messenger.ui.AppLockActivity) {
@@ -222,6 +227,8 @@ class P2PApplication : Application() {
             }
 
             override fun onActivityStarted(activity: Activity) {
+                // The panic clock: no lock prompt, no service start, not counted as the app coming to the front.
+                if (activity is com.p2p.messenger.ui.OutsideApp) return
                 com.p2p.messenger.util.FontOverride.forceOnWindow(activity)
                 // The app password. The lock screen is checked at EVERY Activity start, not only in MainActivity. Opening
                 // ChatActivity straight from a notification must not skip the lock. See `AppLock` and `AppLockActivity`.
@@ -255,6 +262,7 @@ class P2PApplication : Application() {
             }
 
             override fun onActivityResumed(activity: Activity) {
+                if (activity is com.p2p.messenger.ui.OutsideApp) return
                 AppLock.excursionResumed()
                 // `AppLock.guard` may hide the content under the prompt. It is shown again here, on resume, once unlocked.
                 // A screen that was never stopped under the prompt gets only this call.
@@ -267,9 +275,12 @@ class P2PApplication : Application() {
                     AppLock.guard(activity)
                 }
             }
-            override fun onActivityPaused(activity: Activity) = AppLock.excursionPaused()
+            override fun onActivityPaused(activity: Activity) {
+                if (activity !is com.p2p.messenger.ui.OutsideApp) AppLock.excursionPaused()
+            }
 
             override fun onActivityStopped(activity: Activity) {
+                if (activity is com.p2p.messenger.ui.OutsideApp) return
                 startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
                 recreatingAt = if (startedActivityCount == 0 && activity.isChangingConfigurations) android.os.SystemClock.elapsedRealtime() else 0L
                 // The app went fully to the background (the count does not drop to 0 between screens, see

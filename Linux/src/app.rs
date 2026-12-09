@@ -313,7 +313,8 @@ impl App {
             // key, remove the data directory, tell the user, then quit. The
             // poll thread would otherwise run against a deleted database, so
             // quitting is the only safe finish; a fresh launch lands on onboarding.
-            "self_revoked" => {
+            // `remote_wipe`: the phone's panic wipe. Same erase, at once and without the dialog.
+            "self_revoked" | "remote_wipe" => {
                 // Stop the poll thread before erasing the files it works on
                 // (it would otherwise keep polling a deleted database until
                 // the process exits).
@@ -354,7 +355,7 @@ impl App {
                         },
                     );
                 };
-                if let Some(window) = self.window() {
+                if let Some(window) = self.window().filter(|_| event.kind != "remote_wipe") {
                     let dialog = adw::MessageDialog::new(
                         Some(&window),
                         Some(t("This device was unlinked")),

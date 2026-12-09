@@ -302,6 +302,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_announceLeaving<'local>(_en
     crate::api::announce_leaving();
 }
 
+/// Panic wipe, before `LocalWipe` (see `api::panic_prepare`): linked devices are told to wipe themselves, servers to drop my
+/// archive and mailboxes. Blocks up to about 3 s; not on the main thread.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_panicPrepare<'local>(_env: JNIEnv<'local>, _class: JClass<'local>) {
+    crate::api::panic_prepare();
+}
+
 /// Counterpart of `exportRecovery`. See the `import_recovery` docs. Same pattern as `createIdentity`: on success it returns `identity_id` and puts the
 /// generated secret bundle in `pending_secret_bundle`. The Kotlin side (see `IdentityManager.persistNewIdentity`) must fetch it at once with
 /// `getPendingSecretBundle`, encrypt it with the Keystore, and write it to disk, just as for a new identity.

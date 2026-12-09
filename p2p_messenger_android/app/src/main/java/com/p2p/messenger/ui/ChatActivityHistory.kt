@@ -322,6 +322,7 @@ internal fun ChatActivity.prependOlderMessages(items: List<SimpleChatAdapter.Ite
 
 // the core lock is not taken on the main thread.
 internal fun ChatActivity.syncReadStateAsync() {
+    if (isSaved) return
     val peer = peerDeviceFingerprint
     val now = System.currentTimeMillis()
     val ctx = applicationContext
@@ -351,7 +352,8 @@ internal fun ChatActivity.syncMissedMessages() {
     val knownIds = localMessages.mapTo(HashSet()) { it.messageId }
     lifecycleScope.launch {
         val missed = withContext(Dispatchers.IO) { readNewestPage(targetPeer, knownIds) }
-        if (peerDeviceFingerprint != targetPeer) return@launch
+        // A search jump shows an older page: the newest rows come by scrolling down (ui/ChatJump.kt).
+        if (peerDeviceFingerprint != targetPeer || newerGap || jumpPending) return@launch
         val (missedItems, seenMessageIds) = missed
         // A full newest page that starts after everything on screen leaves a hole that scroll-up paging never reads: drop the old rows, paging refills them.
         if (missedItems.size >= CHAT_PAGE_SIZE && localMessages.isNotEmpty() &&

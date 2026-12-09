@@ -680,6 +680,10 @@ avatar {{ border-radius: 9999px; }}
 /* Whiteboard: the button towards unread strokes fades to the accent colour and back. */
 .wb-blink {{ animation: wb-blink 1600ms ease-in-out 5; }}
 @keyframes wb-blink {{ 0%, 100% {{ color: @m3_on_surface; }} 50% {{ color: @m3_primary; }} }}
+/* Outbox: a small tab standing on the composer (rounded on top only). */
+.outbox-tab {{ border-radius: 12px 12px 0 0; min-height: 20px; padding: 0 16px; background-color: @m3_surface_container; }}
+/* Files dragged over a chat. */
+.chat-drop:drop(active) {{ box-shadow: inset 0 0 0 3px @m3_primary; background-color: alpha(@m3_primary, 0.08); }}
 "#
     )
 }

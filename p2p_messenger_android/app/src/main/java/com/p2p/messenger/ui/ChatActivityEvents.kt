@@ -359,6 +359,7 @@ internal fun ChatActivity.markSeen(messageId: String) {
 
 /** A single packet is sent when the status CHANGES, not on every keystroke (see `isTypingSent`). */
 internal fun ChatActivity.sendTypingState(isTyping: Boolean) {
+    if (isSaved) return
     if (isTypingSent == isTyping) return
     isTypingSent = isTyping
     // See `markSeen`.

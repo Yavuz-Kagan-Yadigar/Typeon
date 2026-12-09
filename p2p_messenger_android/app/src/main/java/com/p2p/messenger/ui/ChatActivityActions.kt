@@ -105,6 +105,35 @@ internal fun ChatActivity.showContactInfoDialog() {
             .putExtra(StorageActivity.EXTRA_CHAT_ID, peerDeviceFingerprint)
             .putExtra(StorageActivity.EXTRA_CHAT_NAME, name))
     }
+    // "Direct on same Wi-Fi" (per contact, core `set_contact_lan_direct`). Shown once the contact's identity is known.
+    val lanSwitch = view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.switchLanDirect)
+    val lanDesc = view.findViewById<View>(R.id.txtLanDirectDesc)
+    val fp = peerDeviceFingerprint
+    lifecycleScope.launch(Dispatchers.IO) {
+        val identityId = try {
+            val contacts = JSONArray(P2PLib.listContacts())
+            (0 until contacts.length()).map { contacts.getJSONObject(it) }
+                .firstOrNull { !it.isNull("active_device_fingerprint") && it.optString("active_device_fingerprint") == fp }
+                ?.optString("identity_id").orEmpty()
+        } catch (e: Exception) { "" }
+        if (identityId.isEmpty() || isSaved) return@launch
+        val on = try { P2PLib.isContactLanDirect(identityId) } catch (e: Exception) { false }
+        withContext(Dispatchers.Main) {
+            lanSwitch.isChecked = on
+            lanSwitch.visibility = View.VISIBLE
+            lanDesc.visibility = View.VISIBLE
+            lanSwitch.setOnCheckedChangeListener { button, checked ->
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val result = try { P2PLib.setContactLanDirect(identityId, checked) } catch (e: Exception) { "Error: ${e.message}" }
+                    if (result.startsWith("Error:")) withContext(Dispatchers.Main) {
+                        button.setOnCheckedChangeListener(null)
+                        button.isChecked = !checked
+                        dialog.dismiss()
+                    }
+                }
+            }
+        }
+    }
     dialog.show()
 }
 
@@ -121,9 +150,10 @@ internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bub
     // (the other side would reject an edit anyway; see Rust `message_owned_by_sender`).
     if (item.isMine) {
         if (item.status == SimpleChatAdapter.Status.ERROR) add(R.drawable.ic_tor_reconnect, R.string.action_retry_message) { retryFailedMessage(item) }
-        if (!item.isDeleted) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item) { retryFailedMessage(item) } }
+        if (!item.isDeleted && !isSaved) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item) { retryFailedMessage(item) } }
     }
-    add(R.drawable.ic_menu_react, R.string.action_react) { showReactionPicker(item, bubble) }
+    // Saved messages have no reactions.
+    if (!isSaved) add(R.drawable.ic_menu_react, R.string.action_react) { showReactionPicker(item, bubble) }
     if (item.isMine) {
         add(R.drawable.ic_menu_edit, R.string.action_edit_message) { showEditMessageDialog(item) }
         add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteMessage(item) }
@@ -131,6 +161,7 @@ internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bub
     // A disappearing message: nothing that copies it out.
     if (!locked) add(R.drawable.ic_menu_copy, R.string.lbl_copy) { copyMessageText(item) }
     if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
+    if (!locked && !isSaved && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
     com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
 }
