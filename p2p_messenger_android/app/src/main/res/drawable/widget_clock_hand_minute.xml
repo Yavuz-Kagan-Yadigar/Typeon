@@ -5,5 +5,5 @@
     android:height="600dp"
     android:viewportWidth="100"
     android:viewportHeight="100">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M50,50L50,23" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M50,50L50,20" />
 </vector>
