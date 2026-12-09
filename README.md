@@ -38,7 +38,8 @@ extra devices.
   back. The server cannot read it and does not learn who sent it.
 - **Themes.** Material You colors from your system, or your own background,
   text and accent colors, a wallpaper with blur and dimming, custom fonts and
-  text size.
+  text size. Accessibility: a high-contrast mode (bold text, black background,
+  outlines in your accent color) and a switch that turns off all animations.
 - **Eight languages**: English, Turkish, Spanish, Russian, Ukrainian, Hindi,
   Arabic and Simplified Chinese.
 

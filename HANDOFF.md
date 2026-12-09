@@ -36,7 +36,7 @@ Four products:
 
 Features: 1:1 messages, groups, edit, delete, reactions (double-tap quick bar), read state, seen-by and delivery info, files/media, view-once photos and videos, stickers (with local folders and favorites), disappearing messages, scheduled messages and the per-chat outbox, message search with jump to message, saved messages, drafts, paste/drop of files, voice and video calls (1:1 and group), whiteboard, multi-device (link by QR or text code), password-bound vault (Android) with optional biometric unlock, panic clock widget, recovery file, signed self-update, Tor bridges (Snowflake, obfs4), LAN-only mode and per-contact "Direct on same Wi-Fi", 8 UI languages.
 
-Current version: **9.1.0** (client versionCode 75, server app versionCode 66, Linux/Windows 9.1.0, server protocol 12). Later commits on `main` are not yet released.
+Current version: **9.2.0** (client versionCode 76, server app versionCode 67, Linux/Windows 9.2.0, server protocol 12). Later commits on `main` are not yet released.
 
 ---
 
@@ -254,4 +254,4 @@ Device serials and which phone is the owner's daily one: `HANDOFF.local.md` (loc
 - If `SECURITY.md` or `Description.md` conflicts with the code, the code is right.
 - Every function name in this file exists in the code, but read the function before changing its behaviour.
 - Update signing (`tools/sign-update.sh`, offline Ed25519 key): the owner runs it. Give the owner the command with `!` (e.g. `! cd <repo> && echo y | tools/sign-update.sh vX`), then refresh `dist/SHA256SUMS`. Never put the private key in the repo.
-- Last checked against code: 2026-12-09, HEAD `00f3ad0`, released version 9.1.0 (tag `v9.1.0`; later commits are on `main` only). Ask the owner before assuming that unreleased commits were built or device-tested.
+- Last checked against code: 2026-12-10, HEAD `3c071ac`, released version 9.2.0 (tag `v9.2.0`; later commits are on `main` only). Ask the owner before assuming that unreleased commits were built or device-tested.
