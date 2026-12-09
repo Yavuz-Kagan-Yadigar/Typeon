@@ -14,7 +14,8 @@ These are deliberate trade-offs, each explained further down:
 - **Your libp2p PeerId is persistent.** Contacts see the same PeerId every
   time. Servers never see it: each server gets its own PeerId of this device,
   and its own ids for everything, so two servers cannot link the device. The
-  network is onion-only, so nobody learns your IP address from it.
+  network is onion-only, so nobody learns your IP address from it, unless the
+  user turns on one of the LAN options (section 5).
 - **A store-and-forward server sees which enrolled device reads which
   mailbox, and when mail arrives.** Deposits and attachment downloads are
   anonymous, so for text and files it does not see who writes to whom, but
@@ -48,7 +49,8 @@ These are deliberate trade-offs, each explained further down:
 - Chat messages carry **no signature**: the receiver knows who sent a message,
   but cannot prove it to anyone else (deniability).
 - There is **no central server**. Devices reach each other only over Tor onion
-  services and exchange envelopes directly, peer-to-peer. An optional
+  services (or, opt-in, over the local network) and exchange envelopes
+  directly, peer-to-peer. An optional
   store-and-forward server, run by a user, holds mail for offline devices.
 - Trust in a contact is established once, on first contact ("Trust On First
   Use" / TOFU), normally by scanning their QR code in person, and then
@@ -106,6 +108,12 @@ trusted at pairing time.
   16 unused codes live (5-minute reuse step). It makes a contact of the first
   identity that uses it only; anyone who sees an unused code in that time can be
   that identity. The app tells the user so.
+- **A refused code is reported.** A device that no longer honours a code
+  (expired, replaced or already used) answers the reader's pairing packet with
+  an unsigned `CodeRefused`, only over the direct connection and at most once a
+  minute per peer. The reader acts on it only when it comes from the PeerId
+  named in that code and the contact is still unproved; it then removes the
+  half-made contact and tells the user. Nobody else can remove a contact with it.
 - A pairing packet (`IdentityExchange`) is signed **for the recipient device**
   and carries a timestamp, so a captured pairing packet replays to no other
   device and only inside the receiver's freshness window.
@@ -148,7 +156,10 @@ QR code:
 - The QR carries **16 random bytes** (`DeviceLinkRequest.nonce`). The grant
   must repeat them. They are shown on the screen and travel nowhere else, so
   only the device that scanned the code can produce them. Both screens also
-  show a nine-digit compare code (PBKDF2 over fingerprint and nonce).
+  show a nine-digit compare code (PBKDF2 over fingerprint and nonce). Without
+  a camera, the same request can be typed or pasted as a text code (base32
+  with a 4-byte checksum); it carries the same nonce, so it is as secret as the
+  QR code.
 - The new device accepts a grant only while it is **showing the code**. The
   window closes when a grant is adopted or the QR screen is left, and the
   nonce is deleted with it.
@@ -278,7 +289,22 @@ someone they trust operates (section 6).
   listener and no TCP dial: `.onion` dials go through arti, and inbound onion
   streams reach the swarm in-process (`tor::OnionListen`). No IP address of
   the device is advertised or dialled. Tor is mandatory: with Tor off the
-  network does not start. mDNS, UPnP and DCUtR are not in the build.
+  network does not start, unless LAN-only mode is on. UPnP and DCUtR are not in
+  the build.
+- **LAN options (opt-in).** Both use only private and link-local addresses,
+  never a public IP.
+  - *LAN-only mode* turns Tor off (after a restart): the device listens on
+    TCP, announces itself by mDNS and dials only known devices on the local
+    network. Anyone on that network sees the device's IP address, PeerId and
+    that it runs Typeon. Servers are not reachable in this mode, so offline
+    delivery waits.
+  - *Direct on same Wi-Fi* is a per-contact switch with Tor still on. LAN
+    addresses are exchanged, inside the encrypted session, only when **both**
+    sides turned it on for each other. The TCP transport then dials only those
+    addresses and keeps only that contact's PeerIds; the listener runs only
+    while some contact has the switch on. No mDNS. That contact (and the local
+    network) learns the device's LAN address. Tor, relays and servers remain
+    the fallback.
 - **Delivery.** Encrypted envelopes go point to point over
   `/p2pmessenger/envelope/1.0.0` to the peer's connected PeerId; if that fails,
   to the server; if neither works, into a retry queue. There is no gossipsub
@@ -534,9 +560,16 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
   server app sets `FLAG_SECURE` in release builds because the join code is a
   bearer token.
 - **Rate limits.** Per-peer request budgets, a global Enroll/Rebind verify
-  budget, per-box deposit windows, a global anonymous-request bucket charged
-  only once a deposit secret or blob id checks out, and per-connection and
-  global chunk budgets.
+  budget, per-box deposit windows, a per-owner window over all of an
+  enrollment's boxes (10 000 deposits an hour), a global anonymous-request
+  bucket charged only for a deposit that passed every other check (or a blob id
+  that checks out), and per-connection and global chunk budgets.
+- **Scheduled messages.** The server holds a scheduled item until its due time
+  (at most 30 days ahead, 32 per box). It learns that due time, as it learns
+  any deposit time. The content is sealed with a key the recipient got over the
+  ratchet, not with the ratchet itself. A recipient device that lists no server
+  gets no server copy: the sender's own device keeps the content and sends it
+  when due.
 - **Accepted server items:**
   - SQLite runs inline on the server's event loop: a slow disk delays all peers.
   - Node mode relays circuits for strangers: by design, and opt-in.
@@ -604,9 +637,23 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
 - **Notifications** say only "new message" — neither sender nor text — unless
   the user turns message text on. A disappearing or view-once message never
   shows its content.
-- **Clipboard.** `SensitiveClip` clears a copied text after 60 s, but only
-  while the process runs: a killed process leaves it on the clipboard, and other
-  apps can read the clipboard before the timer fires.
+- **Clipboard.** `SensitiveClip` marks a copy sensitive and clears it after
+  60 s if it is still ours; while the app is in the background (where Android
+  hides the clipboard) it retries for up to about 2 hours. A killed process
+  leaves it on the clipboard, and other apps can read the clipboard before the
+  timer fires.
+- **Drafts** are kept per chat in the encrypted database on this device only;
+  they are never synced.
+- **Biometric unlock** (optional, strong biometrics only) unlocks the app lock
+  only while the vault is already open in the running process. After a reboot
+  or process kill the password is always needed.
+- **Panic wipe.** The optional home-screen clock widget is a working clock; three
+  quick taps and a Z-shaped slide wipe the app: the primary device first tells
+  its linked devices to wipe themselves (`RemoteWipe`, taken only from the
+  primary) and removes its servers (archive purge, mailboxes unregistered),
+  for at most about 3 s, then deletes the recovery files it wrote and all
+  local data. It is best effort: an unreachable server or an offline linked
+  device acts later or not at all.
 - **Display over other apps.** The client asks for `SYSTEM_ALERT_WINDOW` only
   to start the password screen when the vault is locked.
 - **Metadata on sent media.** The core strips EXIF/GPS from JPEG, PNG, JPEG XL

@@ -21,10 +21,18 @@ extra devices.
 - **Voice and video calls**, one to one or in a group.
 - **Groups** with their own encryption, and a shared whiteboard.
 - **Disappearing messages** per chat, and **view once** photos and videos.
+- **Scheduled messages.** Pick a time and the message is delivered then, even
+  if your phone is off by that time (with a store-and-forward server). An outbox
+  per chat lists what is scheduled or still on its way, to edit or cancel.
+- **Search** across all chats, with filters for sender, chat, date and
+  attachments, and a jump to the message.
+- **Saved messages** for notes to yourself, **drafts** kept per chat, and
+  pasting images and files from the clipboard (drag and drop on desktop).
 - **Delivery info** for each message: who has it, who has read it, and a resend
   button for anyone it has not reached.
-- **Several devices.** Link a tablet or a desktop to your phone with a QR code.
-  History, contacts and groups stay in sync.
+- **Several devices.** Link a tablet or a desktop to your phone with a QR code,
+  or with a text code when there is no camera. History, contacts and groups
+  stay in sync.
 - **Offline delivery.** When someone is offline, an optional store-and-forward
   server (which you can run yourself) holds the sealed message until they come
   back. The server cannot read it and does not learn who sent it.
@@ -48,11 +56,17 @@ extra devices.
 - **Network.** All traffic goes through Tor onion services, so the people you
   talk to and the servers you use never see your IP address. If Tor is blocked
   where you are, the app falls back to Snowflake or obfs4 bridges on its own.
+  Optionally, chats can run over your local network: a LAN-only mode without
+  Tor, or a per-contact "Direct on same Wi-Fi" switch that both sides must turn
+  on.
 - **Metadata.** Messages are padded to hide their length. The relay server sees
   sealed envelopes addressed to random mailbox ids, not names or contacts.
 - **On the phone.** The database is encrypted with SQLCipher, and the key is
   sealed by a password you choose plus the Android Keystore. There is an app
-  lock, and screenshots are blocked on the lock, QR and pairing screens.
+  lock (fingerprint unlock optional once the password has opened the app), and
+  screenshots are blocked on the lock, QR and pairing screens.
+- **Panic wipe.** An optional home-screen clock widget: three quick taps and a
+  Z-shaped slide erase Typeon from the phone and its linked devices.
 - **Identity.** Each contact is verified once by QR code. After that, a changed
   key cannot slip in unnoticed.
 
@@ -70,7 +84,7 @@ The full threat model, including what Typeon does not protect against, is in
 Download the latest release from the
 [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/releases):
 
-- `typeon-client-<version>.apk` for Android 9 or newer
+- `typeon-client-<version>.apk` for Android 10 or newer
 - `typeon-linux-<version>.flatpak` for Linux
 - `typeon-windows-<version>.zip`, a portable build for 64-bit Windows
 - `typeon-server-<version>.apk` and `typeon-server-linux` for the optional server

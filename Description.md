@@ -142,7 +142,13 @@ valid at the same time (`MAX_UNUSED_PAIRING_NONCES`; a code produced again withi
 can pair with it until it expires; the user must be told this clearly. A contact
 deleted on this device comes back only through a code issued after the deletion.
 A reader whose code is never answered loses the half-made contact after one window
-and is told the pairing failed.
+and is told the pairing failed; until then it keeps redialing the code's device.
+A device that receives an `IdentityExchange` for a code it no longer honours
+(expired, replaced, or used by another identity) answers with
+`NetworkEnvelope::CodeRefused { device_fingerprint }` (unsigned, direct connection
+only, at most once a minute per peer). The reader takes it only from the PeerId
+named in that code, while the contact is still unproved, and then removes the
+half-made contact at once and tells the user to ask for a new code.
 
 ### 1.5 Adding a device (new Device, to an existing Identity)
 
@@ -158,6 +164,9 @@ When a user wants to add a second device (e.g. a laptop):
      rendezvous_node,                     // no relay or server addresses; no public keys: they arrive in IdentityExchange
    }
    Both screens also show a nine-digit compare code (PBKDF2 over fingerprint + nonce).
+   The same request is also shown as a text code for typing or pasting when the
+   primary has no camera: Crockford base32 of the request CBOR plus a 4-byte
+   SHA-256 check, in dash-joined groups of 5.
 3. The primary (root) device READS this QR (so approval is given by the
    existing device, not the reverse direction. This makes an attacker's
    "add a fake device" request meaningless, because approval always comes from
@@ -182,6 +191,10 @@ When a user wants to add a second device (e.g. a laptop):
   deleting the account. A linked device that logs out sends `DeviceLeaving` and the
   root revokes it. So an unreachable or compromised secondary cannot cut off the
   others, and desktops are link-only. Losing the primary device is a recovery-file case (1.8).
+- **Panic wipe:** the primary device can send `SiblingEcho { body: RemoteWipe }` to its
+  active linked devices (acked and retried like other sibling echoes). A linked device
+  takes it only from the identity's primary device and erases all its local data; the
+  primary itself ignores it.
 - Revocation is propagated to all other Active devices and known contacts/groups
   through a signed `DeviceRevoke` packet.
 - A revoked device is treated as unable to produce valid signatures or
@@ -289,8 +302,17 @@ Ahmet  seen  14:32
 ```
 // In code: a separate `ReadStateSync` message (not a SyncPayload field) — a persistent
 // "read" watermark; sent store-and-forward to sibling devices and to the other side.
-ReadStateSync { ... }
+ReadStateSync {
+  conversation_identity_id: Option<identity>,   // 1:1 chat, or
+  group_id: Option<group_id>,                   // group chat
+  read_at_ms: u64,
+  read_floors: [(sender_identity, sent_at_ms)], // ≤ 256; per sender, the newest
+                                                // message read, on the SENDER's clock
+}
 ```
+A sibling maps each floor to its own copy of that sender's messages (by `sent_at_ms`)
+and marks the chat read up to the newest local receive time it covers, so neither
+device's clock has to be right.
 When a device is the first to read a message, the `Seen` packet goes to the other
 side, and at the same time the "this message was read" information is added to its
 own `SyncPayload` delta. The only thing other devices (such as a laptop) learn during
@@ -497,8 +519,18 @@ There is no signed DHT record (`put_record`).
 Kademlia always runs in `Mode::Client`: it only bootstraps/queries, never enters
 anyone's routing table, and publishes no records. Address discovery runs through the
 QR's `rendezvous_node`, `device_addrs`/`device_onion_addrs`, `AddressAnnounce`,
-relays and (if present) the server; the network is onion-only (no TCP listener or TCP dial; inbound
-onion streams reach the swarm in-process). A signed DHT record of this form is not implemented:
+relays and (if present) the server; the network is onion-only (inbound onion streams reach the
+swarm in-process), with two opt-in exceptions limited to private and link-local addresses:
+
+- **LAN-only mode**: Tor off, TCP on the local network, peers found by mDNS; only known
+  devices are dialed. Servers (onion-only) are not used.
+- **Direct on same Wi-Fi** (per contact, Tor stays on): each side sends the ratchet message
+  `LanDirect { version, on, addrs }` (acked, retried; an older `version` is ignored).
+  `addrs` (LAN listen addresses ending in the sender's `/p2p/<PeerId>`, at most 8 kept) are
+  filled only when both switches are on. The TCP transport then dials only those addresses
+  and keeps only those PeerIds after Noise; the onion path stays the fallback.
+
+A signed DHT record of this form is not implemented:
 
 ```
 DHT_Entry { key: device_fingerprint, value: { multiaddrs, last_updated, signature } }
@@ -525,14 +557,14 @@ For this there is a separate **server** option (see `typeon-server/` at the repo
 root). The one-sentence difference from a relay: the server writes the envelope to DISK.
 
 ```
-Deposit { mailbox_id, deposit_secret, cancel_hash, sealed }  -> server stores the envelope (anonymous)
+Deposit { mailbox_id, deposit_secret, cancel_hash, sealed, not_before_ms }  -> server stores the envelope (anonymous)
 Fetch   { cursors }              -> recipient fetches everything after its cursor on return
 Ack     { mailbox_id, seq }      -> processed, can be deleted
 Cancel  { mailbox_id, seq, cancel_secret }  -> sender withdraws an undelivered copy (anonymous)
 BlobGet { file_id, chunk_index }  -> recipient fetches one attachment chunk (anonymous)
 ```
 
-- Server protocol 11. Every value a server sees is its own:
+- Server protocol 12. Every value a server sees is its own:
   `scoped(secret, scope, label)` = HKDF-SHA256(salt `typeon-server-scope`, ikm secret,
   info label ‖ 0 ‖ scope), where scope is the server's PeerId bytes. Box secrets,
   first-contact boxes, envelope seals (the AAD names the scope), deposit secrets,
@@ -563,7 +595,15 @@ BlobGet { file_id, chunk_index }  -> recipient fetches one attachment chunk (ano
   idle. The box's deposit secret (derived from the box secret both ends hold) is the
   authorisation; the reader registered its hash with the box. A wrong secret and an
   unknown box get the same `UnknownMailbox`. Mail is charged to the reader's quota;
-  each box has its own item, byte and deposit-rate caps. The server so sees who reads
+  each box has its own item, byte and deposit-rate caps, and all boxes of one reader
+  together take at most 10 000 deposits an hour.
+- **Scheduled messages.** A `Deposit` with `not_before_ms` (more than 60 s ahead, at
+  most 30 days, at most 32 per box) is held outside the mailbox until that time. It
+  carries `NetworkEnvelope::Capsule { capsule_id, message_id, body }`: the content
+  sealed with a random per-target key that the sender sends now over the ratchet
+  (`ScheduledKey`; `ScheduledCancel` drops it). The ratchet cannot carry it, because
+  its keys rotate every few minutes. A target device that lists no inbound server gets
+  no capsule; the sender keeps the content and sends it normally when due. The server so sees who reads
   which box, not who writes to it (timing leaks remain, see `SECURITY.md`).
 - Attachment chunks come the same way: `BlobGet` on the anonymous connection, the blob
   id (a hash of the uploader's secret scoped to that server, known only to recipients)
@@ -810,5 +850,11 @@ The wire details are in `TECHNICAL_HANDOFF.md`; the threat model is in `SECURITY
 **Group calls.** A running group call is offered again to absent members (every 30 s for 5 minutes, then every 2 minutes) so they can join later ("Attend"). `CallAction::Ended` tells every member the call is over; `CallAction::Joined` tells the user's other devices to stop ringing.
 
 **Self-update.** Every app checks the project's GitHub `releases.atom` over Tor about every 20 hours and installs an update only when `SHA256SUMS` carries the owner's offline Ed25519 signature (`SHA256SUMS.sig`).
+
+**Scheduled messages and outbox.** A message can be scheduled up to 30 days ahead (section 4.4). Until it is due it is shown only in the chat's outbox, where it can be edited or cancelled until 10 s before its time; the outbox also lists sends that are not yet confirmed.
+
+**Local tools.** Message search (with `from:`, `has:`, `in:`, `before:`, `after:` filters), per-chat drafts and a "Saved messages" chat work on the local database only. Saved messages are copied to the user's own linked devices; drafts stay on the device.
+
+**Panic wipe (Android).** A home-screen clock widget opens the clock app on one tap; three quick taps and a Z-shaped slide wipe the app (linked devices get `RemoteWipe`, servers are removed, then all local data and the recovery files it wrote are deleted).
 
 **Desktop clients.** Linux (GTK4) and Windows builds are secondary devices only: they link to a phone by QR, never create an account, and never hold device authority.

@@ -40,8 +40,10 @@ ostree --repo=repo log app/com.p2p.messenger.Typeon/x86_64/master | head -4
 ### Tor bridges (obfs4, Snowflake)
 
 Settings → Network → Tor connection needs the PT client `lyrebird` (it does both obfs4 and snowflake). Run
-`tools/fetch-pt-binaries.sh` once (fill `TB_VERSION` and the sha256 pins first, see its header): it puts
-it in `pt-bin/linux-x86_64/` (gitignored), and the manifest installs it next to `/app/bin/typeon`.
+`tools/fetch-pt-binaries.sh` once: it downloads the tor-expert-bundle named by `TB_VERSION` from
+`archive.torproject.org` (which keeps every version), checks its sha256 pin (see the script's header to
+move to a new version), puts `lyrebird` in `pt-bin/linux-x86_64/` (gitignored), and the manifest installs
+it next to `/app/bin/typeon`. Release CI fails a Flatpak without it.
 Without it the build still succeeds and those modes show "not available in this build".
 
 ### Why Flatpak (not AppImage or RPM)
