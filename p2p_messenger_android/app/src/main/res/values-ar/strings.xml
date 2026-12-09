@@ -675,6 +675,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">فشل الاقتران مع %1$s: لم يصل أي رد. اطلب منه رمزًا جديدًا.</string>
     <string name="msg_pairing_no_answer_hidden">فشل اقتران: لم يرد الطرف الآخر أبدًا. اطلب منه رمزًا جديدًا.</string>
+    <string name="msg_pairing_code_refused">هذا الرمز لم يعد صالحًا. اطلب رمزًا جديدًا.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">خيارات أخرى</string>
     <string name="compose_file">ملف</string>

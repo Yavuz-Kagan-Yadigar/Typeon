@@ -17,6 +17,7 @@
   "Unverified device": "Непроверенное устройство",
   "{} is writing from a device you have not verified ({}).": "{} пишет с непроверенного устройства ({}).",
   "Pairing failed: your contact list is full.": "Сопряжение не удалось: список контактов заполнен.",
+ "This code is no longer valid. Ask for a new code.": "Этот код больше не действителен. Попросите новый код.",
   "The server did not send all of the history. Try again later.": "Сервер отправил не всю историю. Попробуйте позже.",
   "{} deleted their account": "{} удалил свой аккаунт",
   "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: не удалось установить защищённый сеанс — возможно, у собеседника несовместимая версия.",

@@ -640,6 +640,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">%1$s के साथ जोड़ना विफल रहा: उन्होंने कभी जवाब नहीं दिया। उनसे नया कोड माँगें।</string>
     <string name="msg_pairing_no_answer_hidden">जोड़ना विफल रहा: दूसरी ओर से कभी जवाब नहीं आया। उनसे नया कोड माँगें।</string>
+    <string name="msg_pairing_code_refused">यह कोड अब मान्य नहीं है। नया कोड माँगें।</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">और विकल्प</string>
     <string name="compose_file">फ़ाइल</string>

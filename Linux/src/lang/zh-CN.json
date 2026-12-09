@@ -17,6 +17,7 @@
   "Unverified device": "未验证的设备",
   "{} is writing from a device you have not verified ({}).": "{} 正在通过一台你未验证的设备发送消息（{}）。",
   "Pairing failed: your contact list is full.": "配对失败：联系人列表已满。",
+ "This code is no longer valid. Ask for a new code.": "此代码已失效。请索要新的代码。",
   "The server did not send all of the history. Try again later.": "服务器未发送全部历史记录。请稍后再试。",
   "{} deleted their account": "{} 已删除其账户",
   "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}：无法建立安全会话，对方可能使用了不兼容的版本。",

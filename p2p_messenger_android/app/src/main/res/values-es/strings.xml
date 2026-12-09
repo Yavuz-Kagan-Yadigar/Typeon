@@ -709,6 +709,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">No se pudo emparejar con %1$s: nunca respondió. Pídele un código nuevo.</string>
     <string name="msg_pairing_no_answer_hidden">Un emparejamiento falló: la otra parte nunca respondió. Pídele un código nuevo.</string>
+    <string name="msg_pairing_code_refused">Este código ya no es válido. Pide un código nuevo.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">Más opciones</string>
     <string name="compose_file">Archivo</string>

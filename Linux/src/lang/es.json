@@ -16,6 +16,7 @@
  "Unverified device": "Dispositivo no verificado",
  "{} is writing from a device you have not verified ({}).": "{} escribe desde un dispositivo que no has verificado ({}).",
  "Pairing failed: your contact list is full.": "Error al emparejar: tu lista de contactos está llena.",
+ "This code is no longer valid. Ask for a new code.": "Este código ya no es válido. Pide un código nuevo.",
  "The server did not send all of the history. Try again later.": "El servidor no envió todo el historial. Inténtalo más tarde.",
  "{} deleted their account": "{} eliminó su cuenta",
  "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: no se pudo establecer la sesión segura. Es posible que el otro lado use una versión incompatible.",

@@ -127,7 +127,7 @@ impl P2PCore {
         let critical = self.call_signal_sending || match envelope {
             NetworkEnvelope::Handshake(_) | NetworkEnvelope::IdentityExchange(_) => true,
             NetworkEnvelope::Message(m) => m.header.rotation_kyber_ciphertext.is_some(),
-            NetworkEnvelope::Capsule(_) => false,
+            NetworkEnvelope::Capsule(_) | NetworkEnvelope::CodeRefused { .. } => false,
         };
         let unconfirmed_past_first_retry = match envelope {
             NetworkEnvelope::Message(m) => self.awaiting_confirmation.get(&m.header.message_id)

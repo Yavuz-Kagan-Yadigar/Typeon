@@ -2282,6 +2282,41 @@ mod fable_review_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `CodeRefused` removes a contact typed from a code only when it comes from the PeerId in that code, while the
+    /// contact is unproved and its pairing window open; anyone else's is ignored.
+    #[test]
+    fn code_refused_is_taken_only_from_the_codes_device() {
+        let dir = std::env::temp_dir().join(format!("typeon-coderefused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = P2PCore::new();
+        core.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        let (id, fp) = ("a".repeat(64), "b".repeat(64));
+        let maya = PeerId::random();
+        let addr = format!("/dns/x.onion/tcp/1/p2p/{maya}");
+        core.pair_with_code(id.clone(), fp.clone(), "Maya", &addr, &[7u8; 16]).unwrap();
+        let refused = |core: &P2PCore| core.attachment_events.iter().any(|e| e.contains("code_refused"));
+        // A third party, or no direct connection: nothing.
+        core.on_code_refused(Some(PeerId::random()), &fp);
+        core.on_code_refused(None, &fp);
+        assert!(core.identity_to_contact.contains_key(&id) && !refused(&core));
+        // The code's device: the half-made contact goes, and the UI is told.
+        core.on_code_refused(Some(maya), &fp);
+        assert!(!core.identity_to_contact.contains_key(&id));
+        assert!(refused(&core));
+        // A proved contact (its device record exists) is never removed by it.
+        core.attachment_events.clear();
+        core.pair_with_code(id.clone(), fp.clone(), "Maya", &addr, &[8u8; 16]).unwrap();
+        core.known_remote_devices.insert(fp.clone(), DeviceRecord {
+            device_fingerprint: fp.clone(), identity_id: id.clone(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        });
+        core.on_code_refused(Some(maya), &fp);
+        assert!(core.identity_to_contact.contains_key(&id) && !refused(&core));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// stored sessions that all fail to open (wrong key) keep
     /// the send gate shut; the right key opens it.
     #[test]

@@ -716,6 +716,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">Не вдалося з\'єднатися з %1$s: відповіді так і не надійшло. Попросіть новий код.</string>
     <string name="msg_pairing_no_answer_hidden">Сполучення не вдалося: інша сторона так і не відповіла. Попросіть новий код.</string>
+    <string name="msg_pairing_code_refused">Цей код більше не дійсний. Попросіть новий код.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">Інші дії</string>
     <string name="compose_file">Файл</string>

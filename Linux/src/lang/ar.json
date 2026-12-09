@@ -17,6 +17,7 @@
   "Unverified device": "جهاز غير موثّق",
   "{} is writing from a device you have not verified ({}).": "{} يكتب من جهاز لم تتحقق منه ({}).",
   "Pairing failed: your contact list is full.": "فشل الاقتران: قائمة جهات الاتصال ممتلئة.",
+ "This code is no longer valid. Ask for a new code.": "هذا الرمز لم يعد صالحًا. اطلب رمزًا جديدًا.",
   "The server did not send all of the history. Try again later.": "لم يرسل الخادم السجل كاملًا. حاول لاحقًا.",
   "{} deleted their account": "حذف {} حسابه",
   "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: تعذّر إنشاء جلسة آمنة — ربما يستخدم الطرف الآخر إصدارًا غير متوافق.",

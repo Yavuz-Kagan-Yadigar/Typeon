@@ -17,6 +17,7 @@
  "Unverified device": "Неперевірений пристрій",
  "{} is writing from a device you have not verified ({}).": "{} пише з пристрою, який ви не перевірили ({}).",
  "Pairing failed: your contact list is full.": "Не вдалося створити сполучення: список контактів заповнено.",
+ "This code is no longer valid. Ask for a new code.": "Цей код більше не дійсний. Попросіть новий код.",
  "The server did not send all of the history. Try again later.": "Сервер надіслав не всю історію. Спробуйте пізніше.",
  "{} deleted their account": "{} видалив свій обліковий запис",
  "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: не вдалося створити захищений сеанс — можливо, співрозмовник має несумісну версію.",

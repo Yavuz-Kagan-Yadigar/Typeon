@@ -17,6 +17,7 @@
  "Unverified device": "असत्यापित डिवाइस",
  "{} is writing from a device you have not verified ({}).": "{} एक ऐसे डिवाइस से लिख रहा है जिसे आपने सत्यापित नहीं किया है ({})।",
  "Pairing failed: your contact list is full.": "जोड़ी नहीं बन सकी: आपकी संपर्क सूची भर चुकी है।",
+ "This code is no longer valid. Ask for a new code.": "यह कोड अब मान्य नहीं है। नया कोड माँगें।",
  "The server did not send all of the history. Try again later.": "सर्वर ने पूरा इतिहास नहीं भेजा। बाद में फिर कोशिश करें।",
  "{} deleted their account": "{} ने अपना खाता हटा दिया",
  "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: सुरक्षित सत्र सेट नहीं हो सका — हो सकता है दूसरी तरफ़ असंगत संस्करण हो।",

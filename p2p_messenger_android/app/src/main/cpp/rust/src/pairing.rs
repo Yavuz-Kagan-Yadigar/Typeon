@@ -1098,8 +1098,14 @@ impl P2PCore {
             // A self-identity that is signed = a new sibling device. It does not enter the contact decision tree (TOFU would add us to ourselves as a contact).
             if my_id.as_deref() != Some(exchange.identity_id.as_str()) {
                 let pairing_proved_at = self.pairing_proof_issued_at(exchange);
+                let had_contact = self.identity_to_contact.contains_key(&exchange.identity_id);
                 let outcome = self.evaluate_sender_device(&exchange.identity_id, &fp, signed, &exchange.device_name, pairing_proved_at);
                 if outcome == DeviceCheckOutcome::UnverifiedNewDeviceAlert {
+                    // It read a code of ours that is no longer valid (expired, replaced, used by someone else): say so,
+                    // or it waits out the whole pairing window.
+                    if !had_contact && !exchange.pairing_proof.is_empty() && pairing_proved_at.is_none() {
+                        self.send_code_refused(source);
+                    }
                     return Ok(());
                 }
                 // Stored only for an accepted device, so a stranger with a

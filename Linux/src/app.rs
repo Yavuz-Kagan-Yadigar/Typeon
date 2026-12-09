@@ -469,8 +469,15 @@ impl App {
                 );
             }
             "pairing_failed" => {
-                if event.string("reason") == "contact_limit" {
-                    self.toast(t("Pairing failed: your contact list is full."));
+                match event.string("reason").as_str() {
+                    "contact_limit" => self.toast(t("Pairing failed: your contact list is full.")),
+                    // The code's device refused the code (expired, replaced or used): the half-made contact is gone.
+                    "code_refused" => {
+                        let body = t("This code is no longer valid. Ask for a new code.");
+                        self.toast(body);
+                        self.notify_always("pairing-code-refused", "Typeon", body);
+                    }
+                    _ => {}
                 }
             }
             "history_restore_incomplete" => {

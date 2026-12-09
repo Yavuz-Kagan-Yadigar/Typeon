@@ -1733,6 +1733,10 @@ pub enum NetworkEnvelope {
     Handshake(HandshakeInit),
     Message(MessagePacket),
     Capsule(Capsule),
+    /// The answer to an `IdentityExchange` whose pairing code the receiver no longer honours (expired, replaced, or
+    /// used by another identity). `device_fingerprint`: the refusing device, the one the code named. Unsigned: the
+    /// adder takes it only over a direct connection from the PeerId in that code, while the contact is unproved.
+    CodeRefused { device_fingerprint: String },
 }
 
 /// A scheduled message, held by the recipient device's server until due (`ServerRequest::Deposit.not_before_ms`).

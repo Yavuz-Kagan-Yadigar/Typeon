@@ -646,6 +646,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">Не удалось связаться с %1$s: ответа так и не пришло. Попросите новый код.</string>
     <string name="msg_pairing_no_answer_hidden">Сопряжение не удалось: другая сторона так и не ответила. Попросите новый код.</string>
+    <string name="msg_pairing_code_refused">Этот код больше не действителен. Попросите новый код.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">Другие действия</string>
     <string name="compose_file">Файл</string>

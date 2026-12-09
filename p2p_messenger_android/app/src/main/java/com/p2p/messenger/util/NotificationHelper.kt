@@ -127,14 +127,15 @@ object NotificationHelper {
         )
     }
 
-    /** A code this device read was never answered: the half-made contact is gone. */
-    fun showPairingFailedNotification(context: Context, displayName: String) {
+    /** A code this device read was never answered, or its device refused it (`codeRefused`): the half-made contact is gone. */
+    fun showPairingFailedNotification(context: Context, displayName: String, codeRefused: Boolean = false) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val intent = Intent(context, com.p2p.messenger.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         show(context, ("pairing-failed:$displayName").hashCode(), context.getString(R.string.app_name),
-            if (NotificationPrefs.showMessageText(context) && displayName.isNotBlank()) context.getString(R.string.msg_pairing_no_answer, displayName)
+            if (codeRefused) context.getString(R.string.msg_pairing_code_refused)
+            else if (NotificationPrefs.showMessageText(context) && displayName.isNotBlank()) context.getString(R.string.msg_pairing_no_answer, displayName)
             else context.getString(R.string.msg_pairing_no_answer_hidden), intent)
     }
 

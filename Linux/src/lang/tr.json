@@ -16,6 +16,7 @@
  "Unverified device": "Doğrulanmamış cihaz",
  "{} is writing from a device you have not verified ({}).": "{} doğrulamadığınız bir cihazdan yazıyor ({}).",
  "Pairing failed: your contact list is full.": "Eşleşme başarısız: kişi listeniz dolu.",
+ "This code is no longer valid. Ask for a new code.": "Bu kod artık geçerli değil. Yeni bir kod isteyin.",
  "The server did not send all of the history. Try again later.": "Sunucu geçmişin tamamını göndermedi. Daha sonra yeniden deneyin.",
  "{} deleted their account": "{} hesabını sildi",
  "{}: secure session could not be set up — the other side may be on an incompatible version.": "{}: güvenli oturum kurulamadı — karşı taraf uyumsuz bir sürümde olabilir.",

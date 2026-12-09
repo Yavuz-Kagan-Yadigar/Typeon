@@ -716,6 +716,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">Pairing with %1$s failed: they never answered. Ask them for a new code.</string>
     <string name="msg_pairing_no_answer_hidden">A pairing failed: the other side never answered. Ask them for a new code.</string>
+    <string name="msg_pairing_code_refused">This code is no longer valid. Ask for a new code.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">More options</string>
     <string name="compose_file">File</string>

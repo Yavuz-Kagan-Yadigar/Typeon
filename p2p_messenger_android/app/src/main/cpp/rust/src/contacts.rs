@@ -458,23 +458,76 @@ impl P2PCore {
             self.meta_del(&k);
             let identity_id = k.trim_start_matches("cunp:").to_string();
             if self.known_remote_devices.values().any(|d| d.identity_id == identity_id) { continue; }
-            let Some(cid) = self.identity_to_contact.get(&identity_id).cloned() else { continue };
-            info!("Contact from a code never proved its device, removed: {}", crate::log_id(&identity_id));
-            let name = self.contacts.get(&cid).map(|c| c.display_name.clone()).unwrap_or_default();
-            match self.delete_contact_local(&cid, 0) {
-                Ok(()) => {
-                    // The user typed or scanned a code and waited: say it failed.
-                    self.attachment_events.push(serde_json::json!({
-                        "type": "pairing_failed", "reason": "no_answer", "display_name": name
-                    }).to_string());
-                    // Not a removal by the user: the person's own pairing must still work.
-                    if let Some(conn) = &self.db {
-                        let _ = conn.execute("DELETE FROM removed_contacts WHERE identity_id = ?1", params![identity_id]);
-                    }
-                    self.attachment_events.push(serde_json::json!({"type": "device_change", "identity_id": identity_id}).to_string());
+            self.drop_unproved_contact(&identity_id, "no_answer");
+        }
+    }
+
+    /// Removes a contact made from a code whose device never proved it, and tells the UI why
+    /// (`pairing_failed`: "no_answer" after the window, "code_refused" when the code's device refused the code).
+    pub(crate) fn drop_unproved_contact(&mut self, identity_id: &str, reason: &str) {
+        let Some(cid) = self.identity_to_contact.get(identity_id).cloned() else { return };
+        info!("Contact from a code never proved its device, removed ({}): {}", reason, crate::log_id(&identity_id));
+        let name = self.contacts.get(&cid).map(|c| c.display_name.clone()).unwrap_or_default();
+        match self.delete_contact_local(&cid, 0) {
+            Ok(()) => {
+                // The user typed or scanned a code and waited: say it failed.
+                self.attachment_events.push(serde_json::json!({
+                    "type": "pairing_failed", "reason": reason, "display_name": name
+                }).to_string());
+                // Not a removal by the user: the person's own pairing must still work.
+                if let Some(conn) = &self.db {
+                    let _ = conn.execute("DELETE FROM removed_contacts WHERE identity_id = ?1", params![identity_id]);
                 }
-                Err(e) => warn!("Could not remove unproved contact: {}", e),
+                self.attachment_events.push(serde_json::json!({"type": "device_change", "identity_id": identity_id}).to_string());
             }
+            Err(e) => warn!("Could not remove unproved contact: {}", e),
+        }
+    }
+
+    /// The device a code of ours named refused that code (`NetworkEnvelope::CodeRefused`). Taken only over a direct
+    /// connection from the PeerId in that code's address, for a contact from a code still in its pairing window
+    /// (`cunp:`) whose device never sent its IdentityExchange: nobody else can remove a contact with it.
+    pub(crate) fn on_code_refused(&mut self, source: Option<PeerId>, fp: &str) {
+        let Some(pid) = source else { return };
+        if self.known_remote_devices.contains_key(fp) {
+            return;
+        }
+        let code_peer = [self.device_last_addr.get(fp), self.device_onion_addr.get(fp)].into_iter().flatten()
+            .filter_map(|a| a.parse::<Multiaddr>().ok().and_then(|m| extract_peer_id(&m)))
+            .any(|p| p == pid);
+        if !code_peer {
+            warn!("CodeRefused not from the code's device, ignored");
+            return;
+        }
+        let Some(identity_id) = self.contacts.values()
+            .find(|c| c.find_device(fp).is_some_and(|d| d.status == contact::KnownDeviceStatus::Active))
+            .map(|c| c.trusted_identity_id.clone()) else { return };
+        let key = format!("cunp:{}", identity_id);
+        if self.meta_u64(&key) <= current_time_ms() {
+            return;
+        }
+        self.meta_del(&key);
+        self.drop_unproved_contact(&identity_id, "code_refused");
+    }
+
+    /// Tells the device on `source` that the code it read is not honoured here (see `on_code_refused`). Direct only,
+    /// at most once a minute per peer: a refused stranger cannot use this device to send traffic elsewhere.
+    pub(crate) fn send_code_refused(&mut self, source: Option<PeerId>) {
+        let Some(pid) = source.filter(|p| !self.is_server_peer(p)) else { return };
+        if !self.swarm.as_ref().is_some_and(|s| s.is_connected(&pid)) {
+            return;
+        }
+        let Ok(own_fp) = self.get_active_own_device_fingerprint() else { return };
+        let now = current_time_ms();
+        let key = format!("refused:{}", pid);
+        if self.last_identity_exchange_reply.get(&key).is_some_and(|t| now.saturating_sub(*t) < 60_000) {
+            return;
+        }
+        self.last_identity_exchange_reply.retain(|_, t| now.saturating_sub(*t) < 10 * 60_000);
+        self.last_identity_exchange_reply.insert(key, now);
+        let Ok(bytes) = ciborium_bytes(&NetworkEnvelope::CodeRefused { device_fingerprint: own_fp }) else { return };
+        if let Some(swarm) = &mut self.swarm {
+            swarm.behaviour_mut().envelopes.send_request(&pid, EnvelopeRequest { bytes });
         }
     }
 

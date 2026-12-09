@@ -858,5 +858,6 @@ pub(crate) fn envelope_kind(envelope: &NetworkEnvelope) -> String {
         NetworkEnvelope::IdentityExchange(_) => "IdentityExchange".to_string(),
         NetworkEnvelope::Message(m) => format!("Message/{}", m.header.message_id.chars().take(8).collect::<String>()),
         NetworkEnvelope::Capsule(c) => format!("Capsule/{}", c.message_id.chars().take(8).collect::<String>()),
+        NetworkEnvelope::CodeRefused { .. } => "CodeRefused".to_string(),
     }
 }

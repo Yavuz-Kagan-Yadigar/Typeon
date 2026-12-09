@@ -600,6 +600,8 @@ class P2PService : Service() {
                     }
                     // Hours after the code was typed: a notification, the app is likely not in front.
                     "no_answer" -> NotificationHelper.showPairingFailedNotification(applicationContext, obj.optString("display_name"))
+                    // The code's device said the code is no longer valid (expired, replaced or used).
+                    "code_refused" -> NotificationHelper.showPairingFailedNotification(applicationContext, obj.optString("display_name"), codeRefused = true)
                 }
             }
             "core_panic" -> Log.e(TAG, "Core caught a panic (see logcat 'PANIC caught')")

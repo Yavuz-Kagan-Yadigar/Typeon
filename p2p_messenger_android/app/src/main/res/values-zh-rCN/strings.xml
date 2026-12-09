@@ -661,6 +661,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">与 %1$s 配对失败：对方一直没有回应。请向对方索要新的代码。</string>
     <string name="msg_pairing_no_answer_hidden">配对失败：对方一直没有回应。请向对方索要新的代码。</string>
+    <string name="msg_pairing_code_refused">此代码已失效。请索要新的代码。</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">更多选项</string>
     <string name="compose_file">文件</string>

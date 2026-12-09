@@ -681,6 +681,7 @@
     </string-array>
     <string name="msg_pairing_no_answer">%1$s ile eşleşme başarısız: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
     <string name="msg_pairing_no_answer_hidden">Bir eşleşme başarısız oldu: karşı taraf hiç yanıt vermedi. Ondan yeni bir kod isteyin.</string>
+    <string name="msg_pairing_code_refused">Bu kod artık geçerli değil. Yeni bir kod isteyin.</string>
     <!-- Compose menu and scheduled messages -->
     <string name="content_desc_compose_menu">Diğer seçenekler</string>
     <string name="compose_file">Dosya</string>
