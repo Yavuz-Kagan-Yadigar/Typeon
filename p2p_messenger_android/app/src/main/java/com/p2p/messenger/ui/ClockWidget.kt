@@ -90,7 +90,7 @@ class ClockWidget : AppWidgetProvider() {
             })
             // Light: white plate, dark text. Dark: black plate, white text. The opaque filter colour paints the plate;
             // setImageAlpha alone sets its opacity.
-            var fg = if (dark) Color.WHITE else 0xFF202124.toInt()
+            val fg = if (dark) Color.WHITE else 0xFF202124.toInt()
             var plate = if (dark) Color.BLACK else 0xFFF5F5F5.toInt()
             if (style == STYLE_ANALOG && Build.VERSION.SDK_INT >= 31) {
                 // Android 12+: Material You colours of the wallpaper (read now, so they follow a new wallpaper at the
@@ -100,7 +100,6 @@ class ClockWidget : AppWidgetProvider() {
                 fun c(light: Int, night: Int) = context.getColor(if (dark) night else light)
                 plate = c(android.R.color.system_accent1_100, android.R.color.system_neutral2_800)
                 val hour = c(android.R.color.system_accent1_700, android.R.color.system_accent1_100)
-                fg = c(android.R.color.system_accent1_500, android.R.color.system_accent1_300)
                 fun icon(res: Int) = Icon.createWithResource(context, res)
                 rv.setIcon(R.id.clock_analog, "setDial", icon(R.drawable.widget_clock_nodial))
                 rv.setIcon(R.id.clock_analog, "setHourHand", icon(R.drawable.widget_clock_hand_hour))
@@ -108,15 +107,17 @@ class ClockWidget : AppWidgetProvider() {
                 // Seconds redraw the widget every second: off unless chosen.
                 rv.setIcon(R.id.clock_analog, "setSecondHand", if (prefs.getBoolean("seconds_$id", false)) icon(R.drawable.widget_clock_hand_second) else null)
                 rv.setColorStateList(R.id.clock_analog, "setHourHandTintList", ColorStateList.valueOf(hour))
-                rv.setColorStateList(R.id.clock_analog, "setMinuteHandTintList", ColorStateList.valueOf(fg))
+                rv.setColorStateList(R.id.clock_analog, "setMinuteHandTintList", ColorStateList.valueOf(c(android.R.color.system_accent1_500, android.R.color.system_accent1_300)))
                 rv.setColorStateList(R.id.clock_analog, "setSecondHandTintList", ColorStateList.valueOf(hour))
             }
             rv.setInt(R.id.clock_bg, "setColorFilter", plate)
             rv.setInt(R.id.clock_bg, "setImageAlpha", alpha)
-            rv.setTextColor(R.id.clock_date, fg)
-            if (style != STYLE_ANALOG) rv.setTextColor(R.id.clock_time, fg)
-            if (style == STYLE_STACKED) rv.setTextColor(R.id.clock_minutes, fg)
-            fitText(context, rv, style, id)
+            if (style != STYLE_ANALOG) {
+                rv.setTextColor(R.id.clock_time, fg)
+                rv.setTextColor(R.id.clock_date, fg)
+                if (style == STYLE_STACKED) rv.setTextColor(R.id.clock_minutes, fg)
+                fitText(context, rv, style, id)
+            }
             val tap = Intent(context, PanicActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
             )
@@ -136,14 +137,7 @@ class ClockWidget : AppWidgetProvider() {
             val h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).toFloat()
             if (w <= 0f || h <= 0f) return
             val dip = TypedValue.COMPLEX_UNIT_DIP
-            val fit = FIT[style]
-            if (fit == null) {
-                // Analog: the date sits below the centre of the plate, sized to the plate.
-                val plate = minOf(w, h)
-                rv.setTextViewTextSize(R.id.clock_date, dip, plate * 0.08f)
-                rv.setViewPadding(R.id.clock_date, 0, (plate * 0.42f * context.resources.displayMetrics.density).toInt(), 0, 0)
-                return
-            }
+            val fit = FIT[style] ?: return
             val time = minOf((w - 16f) / fit[0], (h - 16f) / fit[1]).coerceAtLeast(8f)
             rv.setTextViewTextSize(R.id.clock_time, dip, time)
             if (style == STYLE_STACKED) rv.setTextViewTextSize(R.id.clock_minutes, dip, time)
@@ -309,7 +303,7 @@ class PanicActivity : Activity(), OutsideApp {
 /**
  * The thumb must be dragged along a Z: top left, top right, bottom left, bottom right. The finger is projected onto the
  * thumb's segment only; the next (or previous) segment opens only while the finger is near the corner they share, so a
- * corner cannot be cut from afar. Straying from the line just pauses the thumb. The line turns red near the end. Letting go before the end springs it back to the start; reaching the end calls
+ * corner cannot be cut from afar. Straying from the line just pauses the thumb. The line turns redder as it goes. Letting go before the end springs it back to the start; reaching the end calls
  * [onDone].
  */
 class ZSliderView(context: Context, private val onDone: () -> Unit) : View(context) {
@@ -324,14 +318,14 @@ class ZSliderView(context: Context, private val onDone: () -> Unit) : View(conte
     private var spring: ValueAnimator? = null
     private val path = Path()
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 18 * dp; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        style = Paint.Style.STROKE; strokeWidth = 40 * dp; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         color = 0x55FFFFFF
     }
     private val passed = Paint(track).apply { color = 0xDDFFFFFF.toInt() }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val m = 28 * dp
+        val m = 40 * dp
         xs[0] = m; ys[0] = m
         xs[1] = w - m; ys[1] = m
         xs[2] = m; ys[2] = h - m
@@ -393,13 +387,13 @@ class ZSliderView(context: Context, private val onDone: () -> Unit) : View(conte
                 break
             }
         }
-        // White until 60 % of the way, then towards red at the end.
-        val red = androidx.core.graphics.ColorUtils.blendARGB(Color.WHITE, 0xFFE53935.toInt(), ((progress - 0.6f) / 0.4f).coerceIn(0f, 1f))
+        // From white at the start to red at the end.
+        val red = androidx.core.graphics.ColorUtils.blendARGB(Color.WHITE, 0xFFE53935.toInt(), progress.coerceIn(0f, 1f))
         passed.color = red
         thumb.color = red
         canvas.drawPath(path, passed)
         val (tx, ty) = at(progress)
-        canvas.drawCircle(tx, ty, 24 * dp, thumb)
+        canvas.drawCircle(tx, ty, 34 * dp, thumb)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
