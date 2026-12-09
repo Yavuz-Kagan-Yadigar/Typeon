@@ -164,7 +164,8 @@ internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bub
     if (!locked && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
     if (!locked && !isSaved && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
-    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
+    adapter.setMenuMessage(item.messageId)
+    com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries) { adapter.setMenuMessage(null) }
 }
 
 /**

@@ -363,6 +363,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     fun isMineAt(position: Int): Boolean = items.getOrNull(position)?.isMine ?: false
 
+    /** The message whose long-press menu is open; drawn as selected (see MergedBubbleDecoration). */
+    private var menuMessageId: String? = null
+
+    fun setMenuMessage(messageId: String?) {
+        val previous = menuMessageId
+        menuMessageId = messageId
+        for (id in listOfNotNull(previous, messageId)) indexOfMessageId(id).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+    }
+
+    /** Selected (selection mode) or the message of the open menu: its bubble gets the selected fill. */
+    fun isSelectedAt(position: Int): Boolean =
+        items.getOrNull(position)?.let { it.messageId in selectedIds || it.messageId == menuMessageId } ?: false
+
     fun isStickerAt(position: Int): Boolean = isSticker(items.getOrNull(position))
 
     /** My scheduled message not due yet: listed only in the outbox, its row stays empty until the due time. */
@@ -606,9 +619,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     fun indexOfMessageId(messageId: String): Int = items.indexOfFirst { it.messageId == messageId }
 
-    private fun selectionTint(v: View) = android.graphics.drawable.ColorDrawable(
-        androidx.core.graphics.ColorUtils.setAlphaComponent(MaterialColors.getColor(v, androidx.appcompat.R.attr.colorPrimary), 0x40)
-    )
 
     /**
      * Applies freshly loaded history to rows that are ALREADY on screen. The live listener is
@@ -935,7 +945,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             showWhenDue(item.messageId, due)
             return
         }
-        holder.itemView.foreground = if (item.messageId in selectedIds) selectionTint(holder.itemView) else null
         val groupedWithPrevious = isGroupedWithPrevious(position)
         val groupedWithNext = isGroupedWithNext(position)
         // Physical sides: own messages are on the right in right-to-left languages too.

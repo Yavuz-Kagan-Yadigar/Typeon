@@ -230,7 +230,15 @@ class ChatsFragment : Fragment() {
             add(R.drawable.ic_menu_delete, R.string.action_delete_contact) { confirmDeleteContactStep1(message) }
         }
         // A card at the row, like a message's long-press menu.
-        com.p2p.messenger.util.MessageMenu.show(row, false, entries)
+        // The row shows as selected while the menu is open: its pill in the selected fill.
+        val oldBackground = row.background
+        val surface = com.google.android.material.color.MaterialColors.getColor(row, com.google.android.material.R.attr.colorSurface)
+        row.background = com.p2p.messenger.ui.ChatAdapter.pill(row, com.p2p.messenger.util.MessageMenu.selectedColor(row, surface))
+        com.p2p.messenger.ui.ChatAdapter.keepRowPadding(row)
+        com.p2p.messenger.util.MessageMenu.show(row, false, entries) {
+            row.background = oldBackground
+            com.p2p.messenger.ui.ChatAdapter.keepRowPadding(row)
+        }
     }
 
     /** The founder deletes the group for ALL members (a signed `GroupChange::Delete` goes to everyone). This cannot

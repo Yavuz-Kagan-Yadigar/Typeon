@@ -86,6 +86,10 @@ class ChatAdapter(
         }
     }
 
+    /** Called on long press of a contact row. The clear-history and delete-contact menu is shown by ChatsFragment and ContactsFragment. */
+    /** Long press on a row: the row is the anchor of the menu card (util.MessageMenu). */
+    var onContactLongClick: ((ChatMessage, View) -> Unit)? = null
+
     companion object {
         private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<ChatMessage>() {
             override fun areItemsTheSame(old: ChatMessage, new: ChatMessage) =
@@ -94,11 +98,25 @@ class ChatAdapter(
             override fun areContentsTheSame(old: ChatMessage, new: ChatMessage) =
                 old == new
         }
-    }
 
-    /** Called on long press of a contact row. The clear-history and delete-contact menu is shown by ChatsFragment and ContactsFragment. */
-    /** Long press on a row: the row is the anchor of the menu card (util.MessageMenu). */
-    var onContactLongClick: ((ChatMessage, View) -> Unit)? = null
+        /** The row pill (unread, selected): inset from the row edges, nearly the whole row. */
+        fun pill(row: View, color: Int): android.graphics.drawable.Drawable {
+            val density = row.resources.displayMetrics.density
+            return android.graphics.drawable.InsetDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 40 * density
+                    setColor(color)
+                },
+                (6 * density).toInt(), (2 * density).toInt(), (6 * density).toInt(), (2 * density).toInt(),
+            )
+        }
+
+        /** An InsetDrawable background replaces the row padding with its insets; the content keeps the row's own 16dp. */
+        fun keepRowPadding(row: View) {
+            val p = (16 * row.resources.displayMetrics.density).toInt()
+            row.setPadding(p, p, p, p)
+        }
+    }
 
     inner class ChatViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val txtName: TextView = itemView.findViewById(R.id.txtContactName)
@@ -141,23 +159,15 @@ class ChatAdapter(
             // Unread rows sit on a pill of 20%-alpha accent, inset from the row edges; cleared once ReadStatePrefs marks it read.
             // The pill fills nearly the whole row and the content keeps the row's own 16dp padding inside it (an
             // InsetDrawable would otherwise replace that padding with its insets and squeeze the content to the edge).
-            val rowPadding = (16 * itemView.resources.displayMetrics.density).toInt()
             itemView.background = if (message.hasUnread) {
                 val accent = com.google.android.material.color.MaterialColors.getColor(
                     itemView, com.google.android.material.R.attr.colorPrimary
                 )
-                val density = itemView.resources.displayMetrics.density
-                android.graphics.drawable.InsetDrawable(
-                    android.graphics.drawable.GradientDrawable().apply {
-                        cornerRadius = 40 * density
-                        setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(accent, (255 * 0.20f).toInt()))
-                    },
-                    (6 * density).toInt(), (2 * density).toInt(), (6 * density).toInt(), (2 * density).toInt(),
-                )
+                pill(itemView, androidx.core.graphics.ColorUtils.setAlphaComponent(accent, (255 * 0.20f).toInt()))
             } else {
                 null
             }
-            itemView.setPadding(rowPadding, rowPadding, rowPadding, rowPadding)
+            keepRowPadding(itemView)
 
             itemView.setOnClickListener {
                 onItemClick(message)

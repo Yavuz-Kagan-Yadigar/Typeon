@@ -87,7 +87,8 @@ object ComposeMenu {
         list.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
         val y = (at[1] - list.measuredHeight - dp(8)).coerceAtLeast(dp(8))
-        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, at[0], y)
+        val room = MessageMenu.shadowRoom(anchor)
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, at[0] - room, y - room)
         MessageMenu.reveal(list, 0f, list.measuredHeight.toFloat()) // from its bottom-left, next to "+"
     }
 }

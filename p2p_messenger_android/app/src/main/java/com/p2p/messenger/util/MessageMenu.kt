@@ -15,27 +15,31 @@ import com.p2p.messenger.R
 
 /**
  * The long-press menu of a message: a card next to the bubble (below it when there is room, else above), not a dialog in the middle of the
- * screen. Each row is an icon and a label. Opens to the right of the finger (left when there is no room), like a desktop context menu.
+ * screen. Each row is an icon and a label. It lines up with the message's edge (right for own messages).
  */
 object MessageMenu {
 
-    /** Last finger-down point on screen, fed by every activity's window (P2PApplication). */
-    @JvmStatic var touchX = -1f
-    @JvmStatic var touchY = -1f
-
-    /** Every app popup menu's card: theme surface, rounded, thin accent border. */
+    /** Every app popup menu's card: the Material 3 menu container colour, rounded, no border (the shadow sets it apart). */
     fun cardBackground(view: View): GradientDrawable {
         val density = view.resources.displayMetrics.density
         return GradientDrawable().apply {
             cornerRadius = 12 * density
-            setColor(MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurface))
-            setStroke((1.5f * density).toInt().coerceAtLeast(1), MaterialColors.getColor(view, androidx.appcompat.R.attr.colorPrimary))
+            setColor(MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainer,
+                MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurface)))
         }
     }
 
+    /** Room around the card inside the popup window, so its shadow is not cut off. Callers shift their position by it. */
+    fun shadowRoom(view: View) = (12 * view.resources.displayMetrics.density).toInt()
+
+    /** Fill of a selected bubble or chat pill: its normal colour [base] toned toward the accent. */
+    fun selectedColor(v: View, base: Int): Int =
+        androidx.core.graphics.ColorUtils.blendARGB(base, MaterialColors.getColor(v, androidx.appcompat.R.attr.colorPrimary), 0.3f)
+
     class Entry(val icon: Int, val label: String, val action: () -> Unit)
 
-    fun show(anchor: View, alignEnd: Boolean, entries: List<Entry>) {
+    /** [onClose] runs when the menu goes away (callers clear the selected look there). */
+    fun show(anchor: View, alignEnd: Boolean, entries: List<Entry>, onClose: (() -> Unit)? = null) {
         val context = anchor.context
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
@@ -81,23 +85,33 @@ object MessageMenu {
         val maxH = root.height - minTop - gap
         list.measure(View.MeasureSpec.makeMeasureSpec(dp(220), View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
         val h = minOf(list.measuredHeight, maxH)
-        popup.height = h
+        val room = shadowRoom(anchor)
+        popup.height = h + 2 * room
         val w = dp(220)
-        val rootAt = IntArray(2).also { root.getLocationOnScreen(it) }
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
-        // No finger seen yet (keyboard, accessibility): the anchor's middle.
-        val tx = if (touchX < 0) at[0] + anchor.width / 2 else touchX.toInt() - rootAt[0]
-        val ty = if (touchY < 0) at[1] + anchor.height / 2 else touchY.toInt() - rootAt[1]
-        val right = tx + gap + w <= root.width - gap
-        val x = (if (right) tx + gap else tx - gap - w).coerceIn(gap, maxOf(gap, root.width - w - gap))
-        val y = ty.coerceIn(minTop, maxOf(minTop, root.height - h - gap))
-        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
-        // Grows from the corner next to the finger.
-        reveal(scroll, if (right) 0f else w.toFloat(), if (ty - y > h / 2) h.toFloat() else 0f)
+        // Lined up with the message: same edge as the bubble (right for own messages), below it when there is room, else above.
+        val x = (if (alignEnd) at[0] + anchor.width - w else at[0]).coerceIn(gap, maxOf(gap, root.width - w - gap))
+        val below = at[1] + anchor.height + gap + h <= root.height - gap
+        val y = (if (below) at[1] + anchor.height + gap else at[1] - gap - h).coerceIn(minTop, maxOf(minTop, root.height - h - gap))
+        val pivotX = if (alignEnd) w.toFloat() else 0f
+        val pivotY = if (below) 0f else h.toFloat()
+        if (onClose != null) popup.setOnDismissListener { onClose() }
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x - room, y - room)
+        reveal(scroll, pivotX, pivotY)
     }
 
-    /** A menu popup: the card is drawn by [content] itself (so it scales with it), and closing fades it out first. */
-    fun animatedPopup(content: View, w: Int, h: Int): PopupWindow = object : PopupWindow(content, w, h, true) {
+    /** A menu popup: the card is drawn by [content] itself (so it and its shadow scale with it), and closing fades it out first.
+     *  The window is [shadowRoom] larger on every side than [w] x [h] so the shadow fits. */
+    fun animatedPopup(content: View, w: Int, h: Int): PopupWindow = animatedPopup(content, w, h, shadowRoom(content))
+
+    private fun animatedPopup(content: View, w: Int, h: Int, room: Int): PopupWindow = object : PopupWindow(
+        android.widget.FrameLayout(content.context).apply {
+            setPadding(room, room, room, room)
+            clipToPadding = false
+            addView(content)
+        },
+        if (w > 0) w + 2 * room else w, if (h > 0) h + 2 * room else h, true,
+    ) {
         private var closing = false
         override fun dismiss() {
             if (closing) return
@@ -109,8 +123,10 @@ object MessageMenu {
     }.apply {
         content.background = cardBackground(content)
         content.clipToOutline = true
+        content.elevation = 6 * content.resources.displayMetrics.density
         setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         animationStyle = 0
+        isClippingEnabled = false // the shadow room may sit past the screen edge
     }
 
     /** Open animation of a menu shown by [animatedPopup]: scale and fade in from ([pivotX], [pivotY]), a slight overshoot. */

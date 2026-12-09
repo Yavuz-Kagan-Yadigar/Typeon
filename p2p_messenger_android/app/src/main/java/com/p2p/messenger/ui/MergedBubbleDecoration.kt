@@ -60,12 +60,24 @@ class MergedBubbleDecoration(
     private var rights = FloatArray(16)
     private var memberCount = 0
 
+    // Swipe-to-reply separation: 0 = the swiped bubble still sits flush in its group (square joints), 1 = fully apart (round corners).
+    // The corners at the cut grow from square to round over the first SEPARATE_DP of the swipe, on the swiped bubble and on its
+    // neighbours, so the bubble peels out of the merged shape instead of jumping apart.
+    // Aligned side (the straight edge) and variable side separately: a corner that sticks out past the neighbour across the cut was
+    // never joined, so it stays round.
+    private var topAligned = 1f
+    private var topVariable = 1f
+    private var bottomAligned = 1f
+    private var bottomVariable = 1f
+
     private companion object {
         /** Outer (convex) corner radius, the same as for single bubbles. */
         const val OUTER_RADIUS_DP = 18f
         /** Concave fillet at the steps. It must be smaller than the outer radius: when equal, the step looks melted and the outline
          *  is unreadable. */
         const val INNER_RADIUS_DP = 12f
+        /** Swipe distance over which a bubble's joints round off as it leaves its group. */
+        const val SEPARATE_DP = 28f
     }
 
     override fun onDraw(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -86,6 +98,15 @@ class MergedBubbleDecoration(
         // skip its background too. So the code tracks whether a position was drawn yet, not whether it is a group start. Every visible
         // bubble that is not drawn yet gets a path.
         var drawnThroughPosition = RecyclerView.NO_POSITION
+        val separate = SEPARATE_DP * density
+        fun sepOf(view: View, position: Int) =
+            if (adapter.isSelectedAt(position)) 1f else minOf(1f, kotlin.math.abs(view.translationX) / separate)
+        fun widthAt(childIndex: Int) = parent.getChildAt(childIndex)?.let { bubbleOf(it)?.width?.toFloat() } ?: 0f
+        // A corner stays round when its bubble is wider than the neighbour across the cut (it was a loose end).
+        fun joint(own: Float, other: Float, sep: Float) = if (own > other + 0.5f) 1f else sep
+        // Top factors for the next group: set when a swiped bubble was just drawn above it.
+        var carryAligned = 1f
+        var carryVariable = 1f
         while (index < childCount) {
             val child = parent.getChildAt(index)
             val position = parent.getChildAdapterPosition(child)
@@ -98,10 +119,14 @@ class MergedBubbleDecoration(
             }
             // A sticker has no bubble.
             if (adapter.isStickerAt(position) || adapter.isHiddenAt(position)) {
+                carryAligned = 1f; carryVariable = 1f
                 index++
                 continue
             }
             memberCount = 0
+            var cutSep = 1f
+            var cutWidth = 0f
+            var headMoved = false
             var cursor = index
             var cursorPosition = position
             while (cursor < childCount) {
@@ -109,9 +134,12 @@ class MergedBubbleDecoration(
                 if (parent.getChildAdapterPosition(member) != cursorPosition) break
                 if (!collectBubble(member)) break
                 // A row that is swiped (translationX != 0) is drawn on its own. Otherwise the merged shape would move or distort the whole group.
-                val moved = member.translationX != 0f
+                // A selected bubble is drawn on its own too, in the selected fill.
+                val moved = member.translationX != 0f || adapter.isSelectedAt(cursorPosition)
                 if (moved && memberCount >= 2) {
                     memberCount--
+                    cutSep = sepOf(member, cursorPosition)
+                    cutWidth = widths[memberCount]
                     break
                 }
                 // The group continues only while the bubbles really touch. Every vertical gap between them (a quote box, a sender line) would
@@ -122,11 +150,38 @@ class MergedBubbleDecoration(
                 }
                 cursor++
                 cursorPosition++
-                if (moved) break
+                if (moved) { headMoved = true; break }
                 if (!adapter.isGroupedWithNextPublic(cursorPosition - 1)) break
             }
+            if (headMoved) {
+                val sep = sepOf(child, position)
+                val own = widths[0]
+                if (position > 0 && adapter.isGroupedWithNextPublic(position - 1)) {
+                    topAligned = sep; topVariable = joint(own, widthAt(index - 1), sep)
+                } else {
+                    topAligned = 1f; topVariable = 1f
+                }
+                if (adapter.isGroupedWithNextPublic(position)) {
+                    val below = widthAt(index + 1)
+                    bottomAligned = sep; bottomVariable = joint(own, below, sep)
+                    carryAligned = sep; carryVariable = joint(below, own, sep)
+                } else {
+                    bottomAligned = 1f; bottomVariable = 1f
+                    carryAligned = 1f; carryVariable = 1f
+                }
+            } else {
+                topAligned = carryAligned; topVariable = carryVariable
+                bottomAligned = cutSep
+                bottomVariable = if (cutSep < 1f) joint(widths[maxOf(0, memberCount - 1)], cutWidth, cutSep) else 1f
+                carryAligned = 1f; carryVariable = 1f
+            }
             val isMine = adapter.isMineAt(position)
-            paint.shader = if (isMine) mineShader else theirsShader
+            if (memberCount == 1 && adapter.isSelectedAt(position)) {
+                paint.shader = null
+                paint.color = com.p2p.messenger.util.MessageMenu.selectedColor(parent, if (isMine) mineColor else theirsColor)
+            } else {
+                paint.shader = if (isMine) mineShader else theirsShader
+            }
             if (memberCount >= 2) {
                 buildUnionPath(isMine, outer, inner)
                 canvas.drawPath(path, paint)
@@ -228,9 +283,14 @@ class MergedBubbleDecoration(
         scratch.set(left, top, right, bottom)
         // reused array, no allocation per frame.
         val radii = singleRadii
-        radii[0] = r; radii[1] = r; radii[2] = r; radii[3] = r
-        radii[4] = if (isMine) tail else r; radii[5] = radii[4]
-        radii[6] = if (isMine) r else tail; radii[7] = radii[6]
+        // Mine: aligned side is the right. Theirs: the left.
+        val tl = r * (if (isMine) topVariable else topAligned)
+        val tr = r * (if (isMine) topAligned else topVariable)
+        val br = r * (if (isMine) bottomAligned else bottomVariable)
+        val bl = r * (if (isMine) bottomVariable else bottomAligned)
+        radii[0] = tl; radii[1] = tl; radii[2] = tr; radii[3] = tr
+        radii[4] = if (isMine) minOf(tail, br) else br; radii[5] = radii[4]
+        radii[6] = if (isMine) bl else minOf(tail, bl); radii[7] = radii[6]
         path.addRoundRect(scratch, radii, Path.Direction.CW)
     }
 
@@ -268,15 +328,20 @@ class MergedBubbleDecoration(
             widths[i] = if (isMine) flushRight - lefts[i] else rights[i] - flushLeft
         }
         val outerR = minOf(outer, minHeight / 2f, minWidth / 2f)
-        path.moveTo(outerR, top)
-        path.lineTo(widths[0] - outerR, top)
-        corner(widths[0] - outerR, top + outerR, outerR, -90f, 90f)  // top outer corner
+        // Corners at a swipe cut (see topAligned); never exactly 0, an empty arc rectangle draws nothing.
+        val topAlR = maxOf(0.01f, outerR * topAligned)
+        val topVarR = maxOf(0.01f, outerR * topVariable)
+        val bottomAlR = maxOf(0.01f, outerR * bottomAligned)
+        val bottomVarR = maxOf(0.01f, outerR * bottomVariable)
+        path.moveTo(topAlR, top)
+        path.lineTo(widths[0] - topVarR, top)
+        corner(widths[0] - topVarR, top + topVarR, topVarR, -90f, 90f)  // top outer corner
 
         for (i in 0 until memberCount) {
             val current = widths[i]
             if (i == memberCount - 1) {
-                path.lineTo(current, bottom - outerR)
-                corner(current - outerR, bottom - outerR, outerR, 0f, 90f)  // bottom outer corner
+                path.lineTo(current, bottom - bottomVarR)
+                corner(current - bottomVarR, bottom - bottomVarR, bottomVarR, 0f, 90f)  // bottom outer corner
                 break
             }
             val junction = bottoms[i]
@@ -305,10 +370,10 @@ class MergedBubbleDecoration(
             }
         }
 
-        path.lineTo(outerR, bottom)
-        corner(outerR, bottom - outerR, outerR, 90f, 90f)  // bottom aligned corner
-        path.lineTo(0f, top + outerR)
-        corner(outerR, top + outerR, outerR, 180f, 90f)  // top aligned corner
+        path.lineTo(bottomAlR, bottom)
+        corner(bottomAlR, bottom - bottomAlR, bottomAlR, 90f, 90f)  // bottom aligned corner
+        path.lineTo(0f, top + topAlR)
+        corner(topAlR, top + topAlR, topAlR, 180f, 90f)  // top aligned corner
         path.close()
 
         // From u space to screen coordinates.

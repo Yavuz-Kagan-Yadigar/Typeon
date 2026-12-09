@@ -221,7 +221,10 @@ internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, 
     if (ready && !isSaved && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }
     if (item.isMine) add(R.drawable.ic_menu_delete, R.string.action_delete_message) { confirmDeleteMessage(item) }
     if (!locked) add(R.drawable.ic_menu_select, R.string.action_select) { selection.start(item) }
-    if (entries.isNotEmpty()) com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries)
+    if (entries.isNotEmpty()) {
+        adapter.setMenuMessage(item.messageId)
+        com.p2p.messenger.util.MessageMenu.show(bubble, item.isMine, entries) { adapter.setMenuMessage(null) }
+    }
 }
 
 internal fun ChatActivity.openAttachmentWithChooser(attachment: SimpleChatAdapter.AttachmentInfo) {
