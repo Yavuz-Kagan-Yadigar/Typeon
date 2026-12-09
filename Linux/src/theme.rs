@@ -422,6 +422,9 @@ button.circular {{
     padding: 0;
 }}
 button.pill {{ min-height: 46px; padding-left: 26px; padding-right: 26px; }}
+/* Send button showing both the schedule clock and the disappearing icon: a pill (ui/chat/disappear.rs). */
+button.circular.send-pair {{ padding: 0 10px; }}
+button.send-pair image {{ color: @m3_on_primary; }}
 /* The chat header's Attend pill: header-button size, or it widens the bar and squeezes the title. */
 headerbar button.pill {{ min-height: 0; padding: 2px 12px; }}
 button.suggested-action, button.destructive-action, button.opaque {{ box-shadow: none; }}

@@ -103,12 +103,14 @@ impl ChatView {
         let button = &self.send_button;
         let label = disappear_stops().iter().find(|(s, _)| *s == self.disappear_mode.get()).map(|(_, l)| *l);
         let at = self.schedule_armed.get();
+        button.remove_css_class("send-pair");
         match (&label, at > 0) {
             (Some(_), true) => {
                 let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 pair.append(&gtk::Image::from_icon_name("appointment-new-symbolic"));
                 pair.append(&gtk::Image::from_icon_name(burn_icon(button)));
                 button.set_child(Some(&pair));
+                button.add_css_class("send-pair");
             }
             (Some(_), false) => button.set_icon_name(burn_icon(button)),
             (None, true) => button.set_icon_name("appointment-new-symbolic"),

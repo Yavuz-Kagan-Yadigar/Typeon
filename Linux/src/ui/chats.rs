@@ -637,7 +637,8 @@ fn suggest(main: &Rc<MainUi>, entry: &gtk::SearchEntry, hints: &gtk::Box, scroll
         .into_iter().filter_map(|o| o.split_whitespace().next().map(String::from))
         .filter(|o| o.to_lowercase().contains(&typed) && o.to_lowercase() != typed).collect()
     };
-    options.dedup();
+    let mut seen = std::collections::HashSet::new();
+    options.retain(|o| seen.insert(o.to_lowercase()));
     options.truncate(20);
     for option in &options {
         let button = gtk::Button::with_label(option);
