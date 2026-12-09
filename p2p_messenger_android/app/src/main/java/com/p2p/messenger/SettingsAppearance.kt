@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.p2p.messenger.util.max
 import com.p2p.messenger.util.onSteps
 import com.p2p.messenger.util.progress
@@ -140,7 +141,7 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
         } else {
             fontChoices.indexOf(currentChoice).coerceAtLeast(0) + 1
         }
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.lbl_font_family)
             .setSingleChoiceItems(dialogLabels, currentIndex) { dialog, position ->
                 when {
@@ -191,7 +192,7 @@ internal fun SettingsFragment.setupLanguageControl(view: View) {
     val picker = com.p2p.messenger.util.LanguagePicker
     view.findViewById<TextView>(R.id.language_value).text = picker.labels[picker.currentIndex(requireContext())]
     view.findViewById<Button>(R.id.btn_pick_language).setOnClickListener {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.lbl_language)
             .setSingleChoiceItems(picker.labels, picker.currentIndex(requireContext())) { dialog, position ->
                 picker.apply(requireContext(), position)

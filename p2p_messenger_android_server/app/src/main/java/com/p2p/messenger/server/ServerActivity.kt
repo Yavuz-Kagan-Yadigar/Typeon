@@ -1,5 +1,6 @@
 package com.p2p.messenger.server
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -141,7 +142,7 @@ class ServerActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_language).apply {
             text = getString(R.string.lbl_language) + ": " + LanguagePicker.labels[LanguagePicker.currentIndex(this@ServerActivity)]
             setOnClickListener {
-                AlertDialog.Builder(this@ServerActivity)
+                MaterialAlertDialogBuilder(this@ServerActivity)
                     .setTitle(R.string.lbl_language)
                     .setSingleChoiceItems(LanguagePicker.labels, LanguagePicker.currentIndex(this@ServerActivity)) { dialog, position ->
                         dialog.dismiss()
@@ -411,7 +412,7 @@ class ServerActivity : AppCompatActivity() {
     }
 
     private fun confirmRevoke(enrollmentId: String) {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dlg_revoke_title)
             .setMessage(R.string.dlg_revoke_body)
             .setPositiveButton(R.string.action_revoke) { _, _ -> deviceAction { ServerLib.revokeDevice(enrollmentId) } }
@@ -424,7 +425,7 @@ class ServerActivity : AppCompatActivity() {
      * confirmation texts differ only in wording.
      */
     private fun confirmBlock(enrollmentId: String) {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dlg_block_title)
             .setMessage(R.string.dlg_block_body)
             .setPositiveButton(R.string.action_block) { _, _ -> deviceAction { ServerLib.blockDevice(enrollmentId) } }
@@ -463,7 +464,7 @@ class ServerActivity : AppCompatActivity() {
      * confirmation is asked. Unlike the old "make a new invite" button, there is no way back here.
      */
     private fun confirmRotateJoinCode() {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.action_new_invite)
             .setMessage(R.string.confirm_rotate_join_code)
             .setPositiveButton(R.string.action_new_invite) { _, _ -> showJoinCode(rotate = true) }
@@ -560,7 +561,7 @@ class ServerActivity : AppCompatActivity() {
             "$name$mark\n${free / (1024 * 1024)} MB " + getString(R.string.lbl_free_suffix)
         }.toTypedArray()
 
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.dlg_storage_title)
             .setItems(labels) { _, which ->
                 val target = java.io.File(vols[which], "blobs")
@@ -589,7 +590,7 @@ class ServerActivity : AppCompatActivity() {
             return
         }
         val app = applicationContext
-        val progress = AlertDialog.Builder(this)
+        val progress = MaterialAlertDialogBuilder(this)
             .setMessage(R.string.dlg_storage_moving)
             .setCancelable(false)
             .show()

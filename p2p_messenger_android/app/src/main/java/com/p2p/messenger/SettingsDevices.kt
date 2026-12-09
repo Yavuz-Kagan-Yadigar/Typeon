@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -91,7 +92,7 @@ internal fun SettingsFragment.showLinkedDevicesDialog() {
                 revokedFps.add(if (!isThis && !isActive) o.optString("device_fingerprint") else null)
             }
 
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.linked_devices_section_title)
                 .setItems(labels.toTypedArray()) { _, which ->
                     val fp = fingerprints.getOrNull(which)
@@ -149,7 +150,7 @@ internal fun SettingsFragment.withAppPassword(action: () -> Unit) {
         setPadding(pad, pad / 2, pad, 0)
         addView(field)
     }
-    AlertDialog.Builder(context)
+    MaterialAlertDialogBuilder(context)
         .setTitle(R.string.title_app_lock_unlock)
         .setView(container)
         .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -173,7 +174,7 @@ internal fun SettingsFragment.withAppPassword(action: () -> Unit) {
 /** A revoked device only clutters the list; the core keeps its record
  *  and the revoke (it is told again if it ever writes), so no password. */
 internal fun SettingsFragment.confirmForgetRevokedDevice(fingerprint: String) {
-    AlertDialog.Builder(requireContext())
+    MaterialAlertDialogBuilder(requireContext())
         .setMessage(R.string.linked_devices_confirm_forget)
         .setPositiveButton(R.string.action_remove_from_list) { _, _ ->
             val ctx = requireContext().applicationContext
@@ -193,7 +194,7 @@ internal fun SettingsFragment.confirmForgetRevokedDevice(fingerprint: String) {
 }
 
 internal fun SettingsFragment.confirmRevokeLinkedDevice(fingerprint: String) {
-    AlertDialog.Builder(requireContext())
+    MaterialAlertDialogBuilder(requireContext())
         .setMessage(R.string.linked_devices_confirm_revoke)
         .setPositiveButton(R.string.action_revoke_device) { _, _ ->
             // Signs and fans the revocation out to every contact and

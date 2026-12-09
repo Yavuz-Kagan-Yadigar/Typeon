@@ -2,7 +2,8 @@ package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
 import android.Manifest
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -140,6 +141,11 @@ class GroupChatActivity : AppCompatActivity() {
      * (see the `layoutToolbarSubtitleRow` hiding note).
      */
     private lateinit var dotOwnStatus: View
+    /** "N online" under the group name (see `ownStatusPollRunnable`, `P2PLib.groupOnlineMembers`). */
+    private lateinit var layoutToolbarSubtitleRow: View
+    private lateinit var txtToolbarSubtitle: TextView
+    /** Members with a live connection, own identity included; refreshed by `ownStatusPollRunnable`. */
+    internal var onlineMemberIds: Set<String> = emptySet()
     private lateinit var ownStatusDot: PulsingStatusDot
     /** Same note as ChatActivity `btnSend`: the cloud logo is a masked circular `ImageButton`. */
     internal lateinit var btnSend: ImageButton
@@ -270,6 +276,13 @@ class GroupChatActivity : AppCompatActivity() {
             // ConnectionStatus.current makes a JNI call: keep it off the main thread.
             lifecycleScope.launch {
                 val status = withContext(Dispatchers.IO) { ConnectionStatus.current(this@GroupChatActivity) }
+                val gid = groupId
+                onlineMemberIds = withContext(Dispatchers.IO) {
+                    try { JSONArray(P2PLib.groupOnlineMembers(gid)).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } } catch (e: Exception) { emptySet() }
+                }
+                val online = getString(R.string.lbl_online_count, onlineMemberIds.size)
+                if (txtToolbarSubtitle.text?.toString() != online) txtToolbarSubtitle.text = online
+                layoutToolbarSubtitleRow.visibility = View.VISIBLE
                 if (txtOwnConnectionStatus.text?.toString() != status.text) txtOwnConnectionStatus.text = status.text
                 val colorRes = when (status.level) {
                     ConnectionStatus.Level.CONNECTED -> R.color.online
@@ -544,9 +557,11 @@ class GroupChatActivity : AppCompatActivity() {
         txtOwnConnectionStatus = toolbarTitleView.findViewById(R.id.txtOwnConnectionStatus)
         dotOwnStatus = toolbarTitleView.findViewById(R.id.dotOwnStatus)
         ownStatusDot = PulsingStatusDot(dotOwnStatus)
-        // See actionbar_chat_title.xml: there is no single other side or handshake state, so the whole text and status dot ROW is hidden.
-        // Hiding only the text would leave an orphan, unlabelled dot.
-        toolbarTitleView.findViewById<View>(R.id.layoutToolbarSubtitleRow).visibility = View.GONE
+        // The subtitle row shows "N online" (filled by `ownStatusPollRunnable`); no single peer, so no peer dot.
+        layoutToolbarSubtitleRow = toolbarTitleView.findViewById(R.id.layoutToolbarSubtitleRow)
+        layoutToolbarSubtitleRow.visibility = View.GONE
+        txtToolbarSubtitle = toolbarTitleView.findViewById(R.id.txtToolbarSubtitle)
+        toolbarTitleView.findViewById<View>(R.id.dotPeerStatus).visibility = View.GONE
         // Tapping the top bar opens the group info (member list, plus profile photo change for the founder only).
         toolbarTitleView.setOnClickListener { showGroupInfoDialog() }
         // Tapping the avatar itself opens fullscreen with pinch-to-zoom, overriding the general click on the row. See AvatarUtil.openFullscreen.

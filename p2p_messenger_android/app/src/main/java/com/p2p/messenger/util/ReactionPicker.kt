@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
@@ -175,7 +176,7 @@ object ReactionPicker {
             }
         })
 
-        val dialog = AlertDialog.Builder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setView(container)
             .setNegativeButton(android.R.string.cancel, null)
             .create()

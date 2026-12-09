@@ -1,7 +1,8 @@
 package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager

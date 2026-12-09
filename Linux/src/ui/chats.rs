@@ -84,6 +84,13 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
         .orientation(gtk::Orientation::Vertical)
         .build();
     container.append(&search);
+    let hints = gtk::Box::builder().spacing(6).margin_start(12).margin_end(12).margin_bottom(6).build();
+    let hints_scroll = gtk::ScrolledWindow::builder()
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&hints)
+        .visible(false)
+        .build();
+    container.append(&hints_scroll);
     container.append(&stack);
 
     let query = Rc::new(RefCell::new(String::new()));
@@ -178,6 +185,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
         let search_gen = Rc::new(std::cell::Cell::new(0u64));
         search.connect_search_changed(move |entry| {
             let text = entry.text().to_string();
+            suggest(&main, entry, &hints, &hints_scroll);
             let (free, filters) = split_query(&text);
             // Chat names match the free text only, not the `from:`/`in:` filters.
             *query.borrow_mut() = free.clone();
@@ -605,6 +613,43 @@ fn hit_row(main: &Rc<MainUi>, hit: &serde_json::Value) -> Option<gtk::Widget> {
     let main = main.clone();
     row.connect_activated(move |_| main.open_at(conversation.clone(), message_id.clone()));
     Some(row.upcast())
+}
+
+/// Buttons completing the filter being typed: a key, or a value for `from:`, `in:`, `has:`. A click puts it in the search.
+fn suggest(main: &Rc<MainUi>, entry: &gtk::SearchEntry, hints: &gtk::Box, scroll: &gtk::ScrolledWindow) {
+    while let Some(child) = hints.first_child() {
+        hints.remove(&child);
+    }
+    let text = entry.text().to_string();
+    let tail = text.rsplit(char::is_whitespace).next().unwrap_or_default().to_string();
+    let (key, typed) = tail.split_once(':').map(|(k, v)| (k.to_lowercase(), v.to_lowercase())).unwrap_or_default();
+    let contacts = || main.app.contacts.borrow().iter().map(|c| c.display_name.clone()).collect::<Vec<_>>();
+    let mut options: Vec<String> = if !tail.contains(':') {
+        ["from:", "has:", "in:", "before:", "after:"].iter().filter(|k| k.starts_with(&tail.to_lowercase())).map(|k| k.to_string()).collect()
+    } else {
+        match key.as_str() {
+            "has" => ["file", "image", "video", "voice", "link"].map(String::from).to_vec(),
+            "from" => [vec!["me".to_string()], contacts()].concat(),
+            "in" => [vec!["saved".to_string()], main.app.groups.borrow().iter().map(|g| g.name.clone()).collect(), contacts()].concat(),
+            _ => Vec::new(),
+        }
+        // A value is one word (split_query): a name with spaces goes in by its first word, matched as a part of the name.
+        .into_iter().filter_map(|o| o.split_whitespace().next().map(String::from))
+        .filter(|o| o.to_lowercase().contains(&typed) && o.to_lowercase() != typed).collect()
+    };
+    options.dedup();
+    options.truncate(20);
+    for option in &options {
+        let button = gtk::Button::with_label(option);
+        button.add_css_class("pill");
+        let (entry, head, done) = (entry.clone(), text[..text.len() - tail.len()].to_string(), if key.is_empty() { option.clone() } else { format!("{key}:{option} ") });
+        button.connect_clicked(move |_| {
+            entry.set_text(&format!("{head}{done}"));
+            entry.set_position(-1);
+        });
+        hints.append(&button);
+    }
+    scroll.set_visible(!options.is_empty() && !text.is_empty());
 }
 
 /// Splits a search into its free text and `key:value` filters

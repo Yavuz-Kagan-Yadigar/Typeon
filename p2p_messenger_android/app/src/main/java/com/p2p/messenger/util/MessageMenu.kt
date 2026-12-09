@@ -5,7 +5,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -16,9 +15,23 @@ import com.p2p.messenger.R
 
 /**
  * The long-press menu of a message: a card next to the bubble (below it when there is room, else above), not a dialog in the middle of the
- * screen. Each row is an icon and a label. The rest of the screen is dimmed while it is open.
+ * screen. Each row is an icon and a label. Opens to the right of the finger (left when there is no room), like a desktop context menu.
  */
 object MessageMenu {
+
+    /** Last finger-down point on screen, fed by every activity's window (P2PApplication). */
+    @JvmStatic var touchX = -1f
+    @JvmStatic var touchY = -1f
+
+    /** Every app popup menu's card: theme surface, rounded, thin accent border. */
+    fun cardBackground(view: View): GradientDrawable {
+        val density = view.resources.displayMetrics.density
+        return GradientDrawable().apply {
+            cornerRadius = 12 * density
+            setColor(MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurface))
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), MaterialColors.getColor(view, androidx.appcompat.R.attr.colorPrimary))
+        }
+    }
 
     class Entry(val icon: Int, val label: String, val action: () -> Unit)
 
@@ -36,14 +49,7 @@ object MessageMenu {
             setPadding(0, dp(6), 0, dp(6))
         }
         val scroll = ScrollView(context).apply { addView(list) }
-        val popup = PopupWindow(scroll, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(GradientDrawable().apply {
-                cornerRadius = 20 * density
-                setColor(MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorSurfaceContainerHigh))
-            })
-            elevation = 8 * density
-            animationStyle = R.style.QuickReactAnim
-        }
+        val popup = animatedPopup(scroll, dp(220), ViewGroup.LayoutParams.WRAP_CONTENT)
         for (entry in entries) {
             list.addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -77,24 +83,44 @@ object MessageMenu {
         val h = minOf(list.measuredHeight, maxH)
         popup.height = h
         val w = dp(220)
+        val rootAt = IntArray(2).also { root.getLocationOnScreen(it) }
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
-        val x = (if (alignEnd) at[0] + anchor.width - w else at[0]).coerceIn(gap, maxOf(gap, root.width - w - gap))
-        val below = at[1] + anchor.height + gap
-        val above = at[1] - h - gap
-        val y = when {
-            below + h <= root.height - gap -> below
-            above >= minTop -> above
-            else -> (root.height - h - gap)
-        }.coerceAtLeast(minTop)
+        // No finger seen yet (keyboard, accessibility): the anchor's middle.
+        val tx = if (touchX < 0) at[0] + anchor.width / 2 else touchX.toInt() - rootAt[0]
+        val ty = if (touchY < 0) at[1] + anchor.height / 2 else touchY.toInt() - rootAt[1]
+        val right = tx + gap + w <= root.width - gap
+        val x = (if (right) tx + gap else tx - gap - w).coerceIn(gap, maxOf(gap, root.width - w - gap))
+        val y = ty.coerceIn(minTop, maxOf(minTop, root.height - h - gap))
         popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
-        dimBehind(popup)
+        // Grows from the corner next to the finger.
+        reveal(scroll, if (right) 0f else w.toFloat(), if (ty - y > h / 2) h.toFloat() else 0f)
     }
 
-    private fun dimBehind(popup: PopupWindow) {
-        val container = popup.contentView.rootView
-        val params = container.layoutParams as? WindowManager.LayoutParams ?: return
-        params.flags = params.flags or WindowManager.LayoutParams.FLAG_DIM_BEHIND
-        params.dimAmount = 0.3f
-        container.context.getSystemService(WindowManager::class.java)?.updateViewLayout(container, params)
+    /** A menu popup: the card is drawn by [content] itself (so it scales with it), and closing fades it out first. */
+    fun animatedPopup(content: View, w: Int, h: Int): PopupWindow = object : PopupWindow(content, w, h, true) {
+        private var closing = false
+        override fun dismiss() {
+            if (closing) return
+            if (!content.isAttachedToWindow) { super.dismiss(); return }
+            closing = true
+            content.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(120)
+                .setInterpolator(android.view.animation.AccelerateInterpolator()).withEndAction { super.dismiss() }.start()
+        }
+    }.apply {
+        content.background = cardBackground(content)
+        content.clipToOutline = true
+        setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        animationStyle = 0
+    }
+
+    /** Open animation of a menu shown by [animatedPopup]: scale and fade in from ([pivotX], [pivotY]), a slight overshoot. */
+    fun reveal(content: View, pivotX: Float, pivotY: Float) {
+        content.pivotX = pivotX
+        content.pivotY = pivotY
+        content.alpha = 0f
+        content.scaleX = 0.6f
+        content.scaleY = 0.6f
+        content.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
     }
 }

@@ -1,5 +1,6 @@
 package com.p2p.messenger.ui
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.p2p.messenger.util.ltr
 import android.Manifest
 import android.content.Intent
@@ -207,7 +208,7 @@ class QrScanActivity : AppCompatActivity() {
                         rearmLater()
                         return@runOnUiThread
                     }
-                    androidx.appcompat.app.AlertDialog.Builder(this)
+                    MaterialAlertDialogBuilder(this)
                         .setTitle(R.string.title_confirm_contact)
                         .setMessage(getString(R.string.msg_confirm_contact_named, obj.optString("name"), ltr(obj.optString("safety_code"))))
                         .setPositiveButton(android.R.string.ok) { _, _ -> runScanned(text, cborBytes) }
@@ -237,7 +238,7 @@ class QrScanActivity : AppCompatActivity() {
         }
         runOnUiThread {
             if (isFinishing) return@runOnUiThread
-            androidx.appcompat.app.AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setMessage(question)
                 .setPositiveButton(android.R.string.ok) { _, _ -> runScanned(text, cborBytes) }
                 .setNegativeButton(android.R.string.cancel) { _, _ -> rearmLater() }
@@ -280,7 +281,7 @@ class QrScanActivity : AppCompatActivity() {
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             hint = getString(R.string.link_code_hint)
         }
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.link_enter_code)
             .setView(field)
             .setPositiveButton(android.R.string.ok) { _, _ ->

@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -101,7 +102,7 @@ object OutgoingMedia {
     suspend fun askSendUnscrubbed(activity: android.app.Activity): Boolean =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-                val d = androidx.appcompat.app.AlertDialog.Builder(activity)
+                val d = MaterialAlertDialogBuilder(activity)
                     .setMessage(com.p2p.messenger.R.string.msg_media_scrub_failed)
                     .setPositiveButton(com.p2p.messenger.R.string.action_send_anyway) { _, _ -> if (cont.isActive) cont.resume(true) {} }
                     .setNegativeButton(android.R.string.cancel) { _, _ -> if (cont.isActive) cont.resume(false) {} }

@@ -1,6 +1,7 @@
 package com.p2p.messenger.ui
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.ColorFilter
@@ -43,7 +44,7 @@ internal fun AppCompatActivity.showComposeMenu(disappearSecs: Int, scheduled: Bo
     val items = listOfNotNull(
         ComposeMenu.Item(R.drawable.ic_attach, getString(R.string.compose_file)) { findViewById<View>(R.id.btnAttach).performClick() },
         ComposeMenu.Item(R.drawable.ic_camera, getString(R.string.compose_camera)) { findViewById<View>(R.id.btnCamera).performClick() },
-        if (chatTools) ComposeMenu.Item(R.drawable.ic_chat_timer, getString(if (disappearSecs > 0) R.string.compose_disappear_off else R.string.disappear_title), onDisappear) else null,
+        if (chatTools) ComposeMenu.Item(R.drawable.ic_send_timer, getString(if (disappearSecs > 0) R.string.compose_disappear_off else R.string.disappear_title), onDisappear) else null,
         if (chatTools) ComposeMenu.Item(R.drawable.ic_schedule, getString(if (scheduled) R.string.schedule_off else R.string.schedule_title), onSchedule) else null,
     )
     ComposeMenu.show(findViewById(R.id.layoutMessageInput), items)
@@ -84,6 +85,7 @@ internal fun AppCompatActivity.setArmedSchedule(peerFp: String, groupId: String,
 /** While a time is set, the "+" button is a clock and the empty input says when things go out. */
 private fun AppCompatActivity.showArmedSchedule(adapter: SimpleChatAdapter, at: Long?) {
     adapter.armedAt = at
+    Disappear.showMode(findViewById(R.id.btnSend), scheduled = at != null)
     val plus = findViewById<ImageButton>(R.id.btnPlus)
     plus.setImageResource(if (at != null) R.drawable.ic_schedule else R.drawable.ic_add)
     plus.imageTintList = if (at != null) ColorStateList.valueOf(MaterialColors.getColor(plus, androidx.appcompat.R.attr.colorPrimary)) else null
@@ -110,9 +112,8 @@ internal fun AppCompatActivity.showScheduledMenu(adapter: SimpleChatAdapter, ite
 
 /**
  * The outbox tab: a small bulge standing on the input bar (the whiteboard tab's outline, upside down) with a clock,
- * shown while this chat has scheduled or not yet delivered messages (`listOutbox`). A tap slides up a panel listing
- * them; tap or long-press on one opens the message card menu: a scheduled one can be edited or cancelled, an
- * undelivered one cancelled. 1:1 when `groupId()` is empty.
+ * shown while this chat has scheduled messages (`listOutbox`). A tap slides up a panel listing them; tap or
+ * long-press on one opens the message card menu: edit (text) or cancel. 1:1 when `groupId()` is empty.
  */
 internal class OutboxTab(
     private val activity: AppCompatActivity,
@@ -170,8 +171,7 @@ internal class OutboxTab(
     private fun label(e: JSONObject): String {
         val text = com.p2p.messenger.util.Quote.plain(com.p2p.messenger.util.Forward.strip(e.optString("text"))).trim()
             .ifEmpty { activity.getString(R.string.lbl_last_file) }
-        return if (e.optString("kind") == "scheduled") activity.getString(R.string.outbox_row_scheduled, formatAbsoluteTime(e.optLong("deliver_at")), text)
-        else activity.getString(R.string.outbox_row_pending, text)
+        return activity.getString(R.string.outbox_row_scheduled, formatAbsoluteTime(e.optLong("deliver_at")), text)
     }
 
     /** The list slides up as a bottom sheet (drag down, tap outside or back closes it), topped by the same bulge. */
@@ -241,10 +241,9 @@ internal class OutboxTab(
     }
 
     private fun showActions(e: JSONObject, row: View) {
-        val scheduled = e.optString("kind") == "scheduled"
         val actions = mutableListOf<MessageMenu.Entry>()
-        if (scheduled && e.optBoolean("editable")) actions += MessageMenu.Entry(R.drawable.ic_menu_edit, activity.getString(R.string.action_edit_message)) { edit(e) }
-        actions += MessageMenu.Entry(R.drawable.ic_menu_delete, activity.getString(if (scheduled) R.string.outbox_cancel_scheduled else R.string.outbox_cancel_pending)) { cancel(e, scheduled) }
+        if (e.optBoolean("editable")) actions += MessageMenu.Entry(R.drawable.ic_menu_edit, activity.getString(R.string.action_edit_message)) { edit(e) }
+        actions += MessageMenu.Entry(R.drawable.ic_menu_delete, activity.getString(R.string.outbox_cancel_scheduled)) { cancel(e) }
         MessageMenu.show(row, true, actions)
     }
 
@@ -254,7 +253,7 @@ internal class OutboxTab(
         val input = EditText(activity)
         com.p2p.messenger.util.Quote.attach(input)
         input.setText(com.p2p.messenger.util.Forward.strip(old))
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.action_edit_message)
             .setView(input)
             .setPositiveButton(R.string.action_edit_message) { _, _ ->
@@ -276,19 +275,11 @@ internal class OutboxTab(
             .show()
     }
 
-    private fun cancel(e: JSONObject, scheduled: Boolean) {
-        val ids = if (scheduled) listOf(e.optString("id")) else e.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+    private fun cancel(e: JSONObject) {
+        val id = e.optString("id")
         activity.lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) {
-                ids.filter { id -> try { if (scheduled) P2PLib.cancelScheduled(id) else P2PLib.cancelPendingMessage(id) } catch (t: Throwable) { false } }
-            }
-            if (scheduled) {
-                if (done.isEmpty()) Toast.makeText(activity, R.string.schedule_cancel_failed, Toast.LENGTH_SHORT).show()
-                done.forEach { adapter.removeMessage(it) }
-            } else {
-                // A cancelled send stays in the chat as failed (Retry is in its menu).
-                done.forEach { adapter.applyStatus(it, SimpleChatAdapter.Status.ERROR) }
-            }
+            val done = withContext(Dispatchers.IO) { try { P2PLib.cancelScheduled(id) } catch (t: Throwable) { false } }
+            if (done) adapter.removeMessage(id) else Toast.makeText(activity, R.string.schedule_cancel_failed, Toast.LENGTH_SHORT).show()
             refreshSoon()
         }
     }

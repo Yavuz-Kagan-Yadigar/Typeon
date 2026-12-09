@@ -1,6 +1,7 @@
 package com.p2p.messenger
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -235,7 +236,7 @@ class ChatsFragment : Fragment() {
     /** The founder deletes the group for ALL members (a signed `GroupChange::Delete` goes to everyone). This cannot
      *  be undone, so it asks for confirmation (see Rust `delete_group`). */
     private fun confirmDeleteGroup(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_delete_group)
             .setPositiveButton(R.string.action_delete_group) { _, _ ->
                 offMain({
@@ -257,7 +258,7 @@ class ChatsFragment : Fragment() {
     /** A member who is NOT the founder leaves the group by their own choice (see Rust `leave_group`). This cannot be
      *  undone (rejoining needs a new invitation), so it asks for confirmation. */
     private fun confirmLeaveGroup(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_leave_group)
             .setPositiveButton(R.string.action_leave_group) { _, _ ->
                 offMain({
@@ -281,7 +282,7 @@ class ChatsFragment : Fragment() {
      *  (history is kept), and less destructive than deleting the contact (no re-pairing needed, only that device is blocked). */
     private fun confirmRevokeDevice(message: ChatAdapter.ChatMessage) {
         if (message.contactId.isEmpty()) return
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_revoke_device)
             .setPositiveButton(R.string.action_revoke_device) { _, _ ->
                 offMain({
@@ -301,7 +302,7 @@ class ChatsFragment : Fragment() {
     }
 
     private fun confirmClearChatHistory(message: ChatAdapter.ChatMessage, chatId: String = message.realContactId) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_clear_chat_history)
             .setPositiveButton(R.string.action_clear_chat_history) { _, _ ->
                 offMain({
@@ -323,7 +324,7 @@ class ChatsFragment : Fragment() {
     /** First confirmation. See the file header: because this action is HARD (the pairing and everything else is
      *  deleted), a second confirmation is asked. */
     private fun confirmDeleteContactStep1(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_delete_contact_step1)
             .setPositiveButton(R.string.action_delete_contact) { _, _ -> confirmDeleteContactStep2(message) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -331,7 +332,7 @@ class ChatsFragment : Fragment() {
     }
 
     private fun confirmDeleteContactStep2(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_delete_contact_step2)
             .setPositiveButton(R.string.action_delete_contact) { _, _ ->
                 offMain({
@@ -355,7 +356,7 @@ class ChatsFragment : Fragment() {
     private fun showCreateGroupDialog() {
         val input = EditText(requireContext())
         input.hint = getString(R.string.lbl_new_group_name_hint)
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.action_create_group)
             .setView(input)
             .setPositiveButton(R.string.action_create_group) { _, _ ->
@@ -395,7 +396,7 @@ class ChatsFragment : Fragment() {
                 val identityIds = (0 until array.length()).map { array.getJSONObject(it).optString("identity_id") }
                 val checked = BooleanArray(names.size)
 
-                AlertDialog.Builder(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle(R.string.lbl_add_member_to_group)
                     .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
                     .setPositiveButton(R.string.lbl_add_member_to_group) { _, _ ->

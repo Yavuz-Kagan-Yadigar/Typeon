@@ -1,6 +1,7 @@
 package com.p2p.messenger.util
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -103,7 +104,7 @@ fun AppCompatActivity.promptAttachmentCaption(
             else -> PickedAttachment(i, hiRes[i], uris.getOrNull(i), jpeg, viewOnce = once)
         }
     }
-    val dialog = AlertDialog.Builder(this)
+    val dialog = MaterialAlertDialogBuilder(this)
         .setTitle(titleFor(count))
         .setView(container)
         .setPositiveButton(R.string.btn_send) { _, _ -> sent = true; onConfirm(input.text.toString(), kept.map { picked(it) }) }

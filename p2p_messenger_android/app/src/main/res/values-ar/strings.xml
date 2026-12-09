@@ -568,6 +568,9 @@
     <string name="msg_confirm_contact">هل تريد إضافة جهة الاتصال من رمز QR هذا؟</string>
     <string name="msg_loading">جارٍ التحميل…</string>
     <string name="action_resend_group">إعادة إرسال المجموعة إلى الجميع</string>
+    <string name="action_rename_group">إعادة تسمية المجموعة</string>
+    <string name="lbl_online_count">%1$d متصل</string>
+    <string name="lbl_role_founder">المؤسس</string>
     <string name="msg_group_resent">تمت إعادة إرسال المجموعة إلى الجميع</string>
     <string name="err_core_locked">التطبيق مقفل. افتح القفل وحاول مرة أخرى.</string>
     <string name="err_core_not_founder">مؤسس المجموعة فقط يمكنه القيام بذلك.</string>
@@ -699,9 +702,7 @@
     <string name="msg_search_target_missing">لم تعد هذه الرسالة في المحادثة</string>
     <string name="outbox_title">بانتظار الإرسال</string>
     <string name="outbox_row_scheduled">مجدولة في %1$s: %2$s</string>
-    <string name="outbox_row_pending">لم تُسلَّم بعد: %1$s</string>
     <string name="outbox_cancel_scheduled">إلغاء الرسالة المجدولة</string>
-    <string name="outbox_cancel_pending">إيقاف الإرسال</string>
     <string name="link_enter_code">إدخال الرمز بدلًا من ذلك</string>
     <string name="link_code_hint">الصق أو اكتب الرمز الظاهر على الجهاز الجديد</string>
     <string name="link_code_invalid">هذا الرمز غير صالح. تحقق من الأخطاء الإملائية.</string>

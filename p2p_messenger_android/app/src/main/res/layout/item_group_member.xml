@@ -1,38 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One row of the 'Manage members' list in the group info dialog. See
-     GroupChatActivity.showGroupInfoDialog. -->
+<!-- One member row of the group info sheet (see GroupChatActivity.showGroupInfoDialog):
+     avatar with online dot, name, role tag, and (founder only) remove. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="horizontal"
+    android:background="?attr/selectableItemBackground"
     android:gravity="center_vertical"
+    android:minHeight="56dp"
+    android:orientation="horizontal"
+    android:paddingStart="16dp"
     android:paddingTop="6dp"
+    android:paddingEnd="8dp"
     android:paddingBottom="6dp">
 
-    <ImageView
-        android:id="@+id/imgMemberAvatar"
+    <FrameLayout
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:layout_marginEnd="12dp"
-        android:contentDescription="@null" />
+        android:layout_marginEnd="12dp">
+
+        <ImageView
+            android:id="@+id/imgMemberAvatar"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@null" />
+
+        <!-- Online / offline; colour set at run time (@color/online, @color/offline). -->
+        <View
+            android:id="@+id/dotMemberOnline"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_gravity="bottom|end"
+            android:background="@drawable/status_dot" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/txtMemberName"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
+        android:ellipsize="end"
         android:maxLines="1"
-        android:ellipsize="end" />
+        android:textAppearance="?attr/textAppearanceBodyLarge"
+        android:textColor="?attr/colorOnSurface" />
 
-        <!-- Only the founder sees this, and not on their own row. See the Kotlin side's confirmed
-         removal dialog. -->
-    <Button
-        android:id="@+id/btnRemoveMember"
-        style="?attr/materialButtonOutlinedStyle"
+    <TextView
+        android:id="@+id/txtMemberRole"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
-        android:text="@string/action_remove_member"
+        android:background="@drawable/role_tag_background"
+        android:paddingStart="10dp"
+        android:paddingTop="2dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="2dp"
+        android:text="@string/lbl_role_founder"
+        android:textAppearance="?attr/textAppearanceLabelMedium"
+        android:textColor="?attr/colorOnSecondaryContainer"
+        android:visibility="gone" />
+
+    <!-- Founder only, not on the founder's own row. -->
+    <ImageButton
+        android:id="@+id/btnRemoveMember"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="4dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/action_remove_member"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_close"
         android:visibility="gone" />
 
 </LinearLayout>

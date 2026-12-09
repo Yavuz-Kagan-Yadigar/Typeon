@@ -1283,6 +1283,14 @@ impl P2PCore {
         };
         self.swarm.as_ref().map(|s| s.is_connected(peer_id)).unwrap_or(false)
     }
+
+    /// Members of a group with a live connection to any of their devices (see `is_peer_connected`). Our own identity counts as online.
+    pub(crate) fn group_online_members(&self, group_id: &str) -> Vec<String> {
+        let Some(g) = self.groups.get(group_id) else { return Vec::new() };
+        let own = self.identity.as_ref().map(|i| i.identity_id.as_str()).unwrap_or("");
+        g.member_identity_ids().into_iter().filter(|id| id == own || self.known_remote_devices.values()
+            .any(|d| d.identity_id == *id && self.is_peer_connected(&d.device_fingerprint))).collect()
+    }
 }
 
 impl P2PCore {

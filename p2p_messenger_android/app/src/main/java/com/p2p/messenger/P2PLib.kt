@@ -308,9 +308,8 @@ object P2PLib {
     external fun getDraft(chatId: String): String
     /** {chatId: {"text","updated_at"}} for the chat list. */
     external fun listDrafts(): String
-    /** Everything queued in one chat (1:1 when `groupId` is empty): [{"kind":"scheduled","id","type":"text"|"file","text","deliver_at","editable"},
-     *  {"kind":"pending","ids":[..],"text","sent_at","last_attempt_at"}]. Edit scheduled: editMessage / editGroupMessage; cancel: [cancelScheduled];
-     *  pending: [cancelPendingMessage] for each id. */
+    /** Scheduled messages queued in one chat (1:1 when `groupId` is empty): [{"kind":"scheduled","id","type":"text"|"file","text","deliver_at","editable"}].
+     *  Edit: editMessage / editGroupMessage; cancel: [cancelScheduled]. */
     external fun listOutbox(peerDeviceFingerprint: String, groupId: String): String
 
     // --- File, photo, video and audio attachments (up to 4 GB) ---
@@ -432,6 +431,10 @@ object P2PLib {
     /** Group profile photo. It succeeds ONLY for the founder (see Rust set_group_avatar). `avatarJpeg` null removes it. In both cases a GroupUpdate
      *  is sent to ALL members. */
     external fun setGroupProfilePicture(groupId: String, avatarJpeg: ByteArray?): String
+    /** Founder only: renames the group (signed GroupUpdate to all members). "OK" or "Error: ...". */
+    external fun renameGroup(groupId: String, name: String): String
+    /** JSON array of the identity ids of this group's members with a live connection (own identity included). */
+    external fun groupOnlineMembers(groupId: String): String
 
     // --- Section 1.8: recovery file ---
     external fun exportRecovery(passphrase: String): ByteArray

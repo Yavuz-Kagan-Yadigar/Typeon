@@ -186,3 +186,32 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_sendGroupMessage<'local>(mu
     };
     safe_new_jstring(&mut env, out)
 }
+
+/// Founder only: renames the group. See `P2PCore::rename_group`. "OK" or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_renameGroup<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>, name: JString<'local>) -> jstring {
+    let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
+    let name_str: String = jstr(&mut env, &name).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.rename_group(&gid, &name_str)
+    });
+    let out = match result {
+        Ok(Ok(())) => "OK".to_string(),
+        Ok(Err(e)) => { error!("rename_group failed: {}", e); format!("Error: {}", e) }
+        Err(e) => { error!("rename_group panicked: {}", e); format!("Error: {}", e) }
+    };
+    safe_new_jstring(&mut env, out)
+}
+
+/// JSON array of the online members' identity ids. See `P2PCore::group_online_members`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_groupOnlineMembers<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, group_id: JString<'local>) -> jstring {
+    let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let core = core_lock_read();
+        serde_json::to_string(&core.group_online_members(&gid)).unwrap_or_else(|_| "[]".to_string())
+    });
+    safe_new_jstring(&mut env, result.unwrap_or_else(|_| "[]".to_string()))
+}

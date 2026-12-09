@@ -1,12 +1,12 @@
-//! Outbox: a small clock tab on top of the composer while this chat has scheduled or unsent messages.
-//! It opens their list; scheduled texts can be edited, everything can be cancelled.
+//! Outbox: a small clock tab on top of the composer while this chat has scheduled messages.
+//! It opens their list; texts can be edited, everything can be cancelled.
 
 use super::*;
 
 pub(super) fn outbox_tab(view: &Rc<ChatView>) -> gtk::Revealer {
     let button = gtk::Button::builder()
         .icon_name("document-open-recent-symbolic")
-        .tooltip_text(t("Scheduled and unsent messages"))
+        .tooltip_text(t("Scheduled messages"))
         .build();
     button.add_css_class("outbox-tab");
     {
@@ -65,13 +65,8 @@ impl ChatView {
         });
 
         for item in items {
-            let scheduled = item["kind"] == "scheduled";
             let text = item["text"].as_str().unwrap_or_default().to_string();
-            let title = if scheduled {
-                tf!("Scheduled: {}", util::format_bubble_time(item["deliver_at"].as_u64().unwrap_or(0)))
-            } else {
-                t("Not delivered yet").to_string()
-            };
+            let title = tf!("Scheduled: {}", util::format_bubble_time(item["deliver_at"].as_u64().unwrap_or(0)));
             let heading = gtk::Label::builder().label(title).xalign(0.0).build();
             heading.add_css_class("caption");
             heading.add_css_class("dim-label");
@@ -88,7 +83,7 @@ impl ChatView {
             row.append(&column);
 
             let id = item["id"].as_str().unwrap_or_default().to_string();
-            if scheduled && item["editable"].as_bool().unwrap_or(false) && item["type"] == "text" {
+            if item["editable"].as_bool().unwrap_or(false) && item["type"] == "text" {
                 let edit = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text(t("Edit")).valign(gtk::Align::Center).build();
                 edit.add_css_class("flat");
                 let (view, popover, id, text) = (Rc::downgrade(self), popover.downgrade(), id.clone(), text.clone());
@@ -104,35 +99,22 @@ impl ChatView {
             }
             let cancel = gtk::Button::builder().icon_name("edit-delete-symbolic").tooltip_text(t("Cancel")).valign(gtk::Align::Center).build();
             cancel.add_css_class("flat");
-            let ids: Vec<String> = item["ids"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(String::from)).collect()).unwrap_or_default();
             let (view, popover) = (Rc::downgrade(self), popover.downgrade());
             cancel.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
                 }
                 let Some(view) = view.upgrade() else { return };
-                let (id, ids) = (id.clone(), ids.clone());
-                if scheduled {
-                    let core_id = id.clone();
-                    app::run_in_background(move || core::cancel_scheduled(&core_id), move |ok| {
-                        if ok {
-                            view.slide_out(&id);
-                            view.main.refresh_chats();
-                        } else {
-                            view.app().toast(t("Too late to cancel: the message is already due."));
-                        }
-                        view.refresh_outbox();
-                    });
-                } else {
-                    // One queued copy per target device.
-                    app::run_in_background(move || ids.iter().all(|id| core::cancel_pending_message(id)), move |ok| {
-                        if !ok {
-                            view.app().toast(t("Could not cancel every copy: some were already sent."));
-                        }
-                        view.reload();
-                        view.refresh_outbox();
-                    });
-                }
+                let (id, core_id) = (id.clone(), id.clone());
+                app::run_in_background(move || core::cancel_scheduled(&core_id), move |ok| {
+                    if ok {
+                        view.slide_out(&id);
+                        view.main.refresh_chats();
+                    } else {
+                        view.app().toast(t("Too late to cancel: the message is already due."));
+                    }
+                    view.refresh_outbox();
+                });
             });
             row.append(&cancel);
             list.append(&row);

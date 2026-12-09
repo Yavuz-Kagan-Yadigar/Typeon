@@ -2,7 +2,8 @@ package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
 import android.Manifest
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -93,7 +94,7 @@ import com.p2p.messenger.ui.GroupChatActivity.ContactLookup
 /** #86: the finger is gone (touch cancelled / app was in the background): keep recording, ask send or discard. */
 internal fun GroupChatActivity.promptRecordingDecision() {
     if (mediaRecorder == null || recordingDialog?.isShowing == true) return
-    recordingDialog = AlertDialog.Builder(this)
+    recordingDialog = MaterialAlertDialogBuilder(this)
         .setMessage(R.string.msg_recording_in_background)
         .setCancelable(false)
         .setPositiveButton(R.string.btn_send) { _, _ -> finishVoiceRecording(send = true) }

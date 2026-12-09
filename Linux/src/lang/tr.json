@@ -675,8 +675,7 @@
  "Messages": "Mesajlar",
  "Notes and messages you keep for yourself": "Kendiniz için sakladığınız notlar ve mesajlar",
  "Draft: {}": "Taslak: {}",
- "Scheduled and unsent messages": "Zamanlanmış ve gönderilmemiş mesajlar",
- "Could not cancel every copy: some were already sent.": "Her kopya iptal edilemedi: bazıları zaten gönderildi.",
+ "Scheduled messages": "Zamanlanmış mesajlar",
  "Saved to Saved messages": "Kayıtlı mesajlara kaydedildi",
  "This message is no longer on this device.": "Bu mesaj artık bu cihazda yok.",
  "Could not paste the picture: {}": "Resim yapıştırılamadı: {}",
@@ -684,5 +683,13 @@
  "No camera? Enter this code on your phone instead:": "Kamera yok mu? Bunun yerine bu kodu telefonunuza girin:",
  "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "Yerel ağ modu IP adresinizi yerel ağdaki herkese gösterir ve yalnızca aynı ağdaki kişilere ulaşır. Sunucular ve Tor kapalıdır. Değiştirdiğinizde Typeon yeniden başlar.",
  "Could not change the setting.": "Ayar değiştirilemedi.",
- "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Sohbet adlarında ve mesajlarda arar. Filtreler: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Sohbet adlarında ve mesajlarda arar. Filtreler: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD",
+ "{} member · {} online": "{} üye · {} çevrimiçi",
+ "{} members · {} online": "{} üye · {} çevrimiçi",
+ "{} online": "{} çevrimiçi",
+ "Online": "Çevrimiçi",
+ "Offline": "Çevrimdışı",
+ "Founder": "Kurucu",
+ "Rename group": "Grubu yeniden adlandır",
+ "Could not rename the group: {}": "Grup yeniden adlandırılamadı: {}"
 }

@@ -1,5 +1,6 @@
 package com.p2p.messenger.server
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.app.Activity
 import android.content.Context
 import android.os.SystemClock
@@ -131,7 +132,7 @@ object ServerLock {
     /** Modal, non-cancelable unlock prompt; [onOk] runs after a correct PIN. */
     fun showUnlock(a: Activity, onOk: () -> Unit): AlertDialog {
         val input = field(a, R.string.pin_hint)
-        val dlg = AlertDialog.Builder(a)
+        val dlg = MaterialAlertDialogBuilder(a)
             .setTitle(R.string.pin_unlock_title)
             .setView(input)
             .setCancelable(false)
@@ -177,7 +178,7 @@ object ServerLock {
             if (has) addView(cur)
             addView(new)
         }
-        val builder = AlertDialog.Builder(a)
+        val builder = MaterialAlertDialogBuilder(a)
             .setTitle(R.string.pin_settings_title)
             .setMessage(if (has) R.string.pin_change_msg else R.string.pin_set_msg)
             .setView(box)

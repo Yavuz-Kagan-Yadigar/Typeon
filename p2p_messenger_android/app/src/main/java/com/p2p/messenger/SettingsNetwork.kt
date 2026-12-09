@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.p2p.messenger.util.ltr
 import android.content.Intent
 import android.net.Uri
@@ -135,7 +136,7 @@ internal fun SettingsFragment.showPasteServerCodeDialog() {
         setSingleLine(false)
         maxLines = 4
     }
-    AlertDialog.Builder(requireContext())
+    MaterialAlertDialogBuilder(requireContext())
         .setTitle(R.string.dlg_add_server_title)
         .setView(input)
         .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -146,7 +147,7 @@ internal fun SettingsFragment.showPasteServerCodeDialog() {
             lifecycleScope.launch {
                 val historyServer = withContext(Dispatchers.IO) { P2PLib.nextServerStoresHistory(code) }
                 if (!isAdded) return@launch
-                AlertDialog.Builder(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle(R.string.dlg_add_server_title)
                     .setMessage(
                         getString(R.string.msg_join_link_confirm, ltr(code)) +
@@ -312,7 +313,7 @@ internal fun SettingsFragment.buildServerRow(obj: org.json.JSONObject): View {
         setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorError))
         setOnClickListener {
             // Rejoining needs the operator's join code again: ask first.
-            AlertDialog.Builder(ctx)
+            MaterialAlertDialogBuilder(ctx)
                 .setMessage(getString(R.string.confirm_remove_server, if (obj.optString("name").isEmpty()) ltr(name) else name))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.action_remove_server) { _, _ ->
@@ -399,7 +400,7 @@ internal fun SettingsFragment.setupLanMode(view: View) {
                 applyLanMode(button, false)
                 return@setOnCheckedChangeListener
             }
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.lan_only_title)
                 .setMessage(R.string.lan_only_warning)
                 .setPositiveButton(R.string.lan_only_enable) { _, _ -> applyLanMode(button, true) }

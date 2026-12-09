@@ -36,6 +36,7 @@ pub fn menu_popover() -> (gtk::Popover, gtk::Box) {
     // rounded `popover > contents` card (see theme.rs) does not reach — it
     // read as a stray rectangle wedged between the menu button and the card.
     popover.set_has_arrow(false);
+    popover.add_css_class("context-menu");
     (popover, items)
 }
 

@@ -1,5 +1,6 @@
 package com.p2p.messenger.ui
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.Menu
 import android.view.MenuItem
 import android.widget.Toast
@@ -90,7 +91,7 @@ class MessageSelection(
     }
 
     private fun confirmDelete(items: List<SimpleChatAdapter.Item>) {
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setMessage(activity.resources.getQuantityString(R.plurals.confirm_delete_messages, items.size, items.size))
             .setPositiveButton(R.string.action_delete_message) { _, _ ->
                 mode?.finish()

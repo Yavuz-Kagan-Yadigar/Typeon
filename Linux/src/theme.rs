@@ -542,6 +542,13 @@ popover > contents {{
 }}
 popover.background > contents, popover.menu > contents {{ box-shadow: none; }}
 .m3-menu {{ min-width: 220px; }}
+/* Context menus: a compact desktop card, thin accent border. */
+popover.context-menu > contents {{
+    border-radius: 12px;
+    border: 1.5px solid @m3_primary;
+    padding: 4px;
+    background-color: @m3_surface;
+}}
 .m3-menu button {{
     border-radius: 9999px;
     min-height: 46px;

@@ -1,7 +1,6 @@
 package com.p2p.messenger.util
 
 import android.content.res.ColorStateList
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -58,14 +57,7 @@ object ComposeMenu {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(8), 0, dp(8))
         }
-        val popup = PopupWindow(list, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(GradientDrawable().apply {
-                cornerRadius = 20 * density
-                setColor(MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorSurfaceContainerHigh))
-            })
-            elevation = 8 * density
-            animationStyle = R.style.QuickReactAnim
-        }
+        val popup = MessageMenu.animatedPopup(list, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         val ripple = android.util.TypedValue().also { context.theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true) }.resourceId
         for (item in items) {
             list.addView(LinearLayout(context).apply {
@@ -96,5 +88,6 @@ object ComposeMenu {
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
         val y = (at[1] - list.measuredHeight - dp(8)).coerceAtLeast(dp(8))
         popup.showAtLocation(anchor, Gravity.NO_GRAVITY, at[0], y)
+        MessageMenu.reveal(list, 0f, list.measuredHeight.toFloat()) // from its bottom-left, next to "+"
     }
 }

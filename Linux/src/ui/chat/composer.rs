@@ -209,7 +209,7 @@ impl ChatView {
         let schedule_label = if self.schedule_armed.get() > 0 { t("Turn off scheduling") } else { t("Schedule message") };
         let mut items: Vec<(&str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>)> = vec![
             ("mail-attachment-symbolic", t("File"), Box::new(|view, _| view.pick_attachment())),
-            ("alarm-symbolic", disappear_label, Box::new(|view, anchor| view.toggle_disappear(anchor))),
+            (super::disappear::burn_icon(anchor), disappear_label, Box::new(|view, anchor| view.toggle_disappear(anchor))),
             ("appointment-new-symbolic", schedule_label, Box::new(|view, anchor| view.toggle_schedule(anchor))),
         ];
         // Saved messages never leave my devices: nothing to time.
@@ -328,6 +328,7 @@ impl ChatView {
             plus.set_icon_name("list-add-symbolic");
             plus.set_tooltip_text(Some(t("More options")));
         }
+        self.show_send_mode();
     }
 
     pub(super) fn send(self: &Rc<Self>) {
@@ -1218,6 +1219,7 @@ impl ChatView {
         let (menu, items) = crate::ui::widgets::menu_popover();
         menu.set_parent(button);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        menu.set_position(gtk::PositionType::Right); // right of the pointer; GTK flips it without room
         menu.connect_closed(|menu| menu.unparent());
         let app = self.app().clone();
         // The cell leaves the grid: deleted, or taken out of the shown folder.

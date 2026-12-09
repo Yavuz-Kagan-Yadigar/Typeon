@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.view.Gravity
 import android.widget.ArrayAdapter
@@ -59,7 +60,7 @@ object LanguagePicker {
             addView(ImageView(activity).apply { setImageResource(R.drawable.ic_globe) })
             addView(spinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         }
-        return AlertDialog.Builder(activity)
+        return MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.lbl_language)
             .setView(row)
             .setCancelable(false)

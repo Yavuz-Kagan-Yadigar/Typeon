@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -70,7 +71,7 @@ import com.p2p.messenger.SettingsFragment.Companion.closestStepIndex
  * `showDeviceNameDialog()` again.
  */
 internal fun SettingsFragment.confirmLogout() {
-    AlertDialog.Builder(requireContext())
+    MaterialAlertDialogBuilder(requireContext())
         .setTitle(R.string.logout_confirm_title)
         .setMessage(R.string.logout_confirm_message)
         .setPositiveButton(R.string.action_logout_confirm) { _, _ -> performLogout() }
@@ -99,7 +100,7 @@ internal fun SettingsFragment.confirmDeleteAccount() {
                 Toast.makeText(requireContext(), R.string.msg_primary_device_only_delete, Toast.LENGTH_LONG).show()
                 return@withContext
             }
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.delete_account_confirm_title)
                 .setMessage(R.string.delete_account_confirm_message)
                 .setPositiveButton(R.string.action_delete_account) { _, _ -> performDeleteAccount() }
@@ -111,7 +112,7 @@ internal fun SettingsFragment.confirmDeleteAccount() {
 
 internal fun SettingsFragment.performDeleteAccount() {
     val ctx = requireContext().applicationContext
-    val progress = AlertDialog.Builder(requireContext())
+    val progress = MaterialAlertDialogBuilder(requireContext())
         .setMessage(R.string.msg_deleting_account)
         .setCancelable(false)
         .show()
@@ -148,7 +149,7 @@ internal fun SettingsFragment.waitAndWipeAccount(ctx: android.content.Context, p
                 Thread { finishAccountWipe(ctx, progress, true) }.start()
                 return@post
             }
-            AlertDialog.Builder(act)
+            MaterialAlertDialogBuilder(act)
                 .setMessage(getString(R.string.delete_account_pending_message, pending))
                 .setCancelable(false)
                 .setPositiveButton(R.string.delete_account_keep_waiting) { _, _ ->
@@ -217,7 +218,7 @@ internal fun SettingsFragment.showExportRecoveryDialog() {
     layout.addView(passwordInput)
     layout.addView(confirmInput)
 
-    AlertDialog.Builder(context)
+    MaterialAlertDialogBuilder(context)
         .setTitle(R.string.action_export_recovery)
         .setMessage(R.string.lbl_recovery_export_desc)
         .setView(layout)
@@ -319,7 +320,7 @@ internal fun SettingsFragment.showChangeDisplayNameDialog() {
                 // Rust also trims the name (`MAX_DISPLAY_NAME_CHARS`). This limit only stops the user typing a name that would be cut silently.
                 filters = arrayOf(android.text.InputFilter.LengthFilter(48))
             }
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.dlg_change_display_name_title)
                 .setMessage(R.string.lbl_display_name_desc)
                 .setView(input)

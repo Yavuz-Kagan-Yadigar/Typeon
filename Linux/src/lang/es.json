@@ -675,8 +675,7 @@
  "Messages": "Mensajes",
  "Notes and messages you keep for yourself": "Notas y mensajes que guardas para ti",
  "Draft: {}": "Borrador: {}",
- "Scheduled and unsent messages": "Mensajes programados y sin enviar",
- "Could not cancel every copy: some were already sent.": "No se pudieron cancelar todas las copias: algunas ya se enviaron.",
+ "Scheduled messages": "Mensajes programados",
  "Saved to Saved messages": "Guardado en Mensajes guardados",
  "This message is no longer on this device.": "Este mensaje ya no está en este dispositivo.",
  "Could not paste the picture: {}": "No se pudo pegar la imagen: {}",
@@ -684,5 +683,13 @@
  "No camera? Enter this code on your phone instead:": "¿Sin cámara? Introduce este código en tu teléfono:",
  "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "El modo de red local muestra tu dirección IP a todos en la red local y solo llega a contactos de la misma red. Los servidores y Tor quedan desactivados. Typeon se reinicia al cambiarlo.",
  "Could not change the setting.": "No se pudo cambiar el ajuste.",
- "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Busca en nombres de chats y en mensajes. Filtros: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
+ "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Busca en nombres de chats y en mensajes. Filtros: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD",
+ "{} member · {} online": "{} miembro · {} en línea",
+ "{} members · {} online": "{} miembros · {} en línea",
+ "{} online": "{} en línea",
+ "Online": "En línea",
+ "Offline": "Sin conexión",
+ "Founder": "Fundador",
+ "Rename group": "Cambiar nombre del grupo",
+ "Could not rename the group: {}": "No se pudo cambiar el nombre del grupo: {}"
 }

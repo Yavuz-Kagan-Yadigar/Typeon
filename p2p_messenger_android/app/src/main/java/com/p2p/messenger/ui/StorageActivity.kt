@@ -1,5 +1,6 @@
 package com.p2p.messenger.ui
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.text.format.Formatter
@@ -243,7 +244,7 @@ class StorageActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteSelected() {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.storage_delete_confirm_title)
             .setMessage(R.string.storage_delete_confirm_message)
             .setPositiveButton(R.string.action_delete_selected) { _, _ -> deleteSelected() }
@@ -497,7 +498,7 @@ class PrunePanel(root: View, private val scope: CoroutineScope, private val onDo
         val before = beforeMs()
         if (before == 0L) return
         val day = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(before))
-        val dialog = AlertDialog.Builder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(R.string.storage_prune_confirm_title)
             .setMessage(context.getString(R.string.storage_prune_confirm_message, day))
             .setPositiveButton(R.string.storage_prune_button) { _, _ ->

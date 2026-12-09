@@ -1,7 +1,8 @@
 package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -93,7 +94,7 @@ internal fun ChatActivity.showContactInfoDialog() {
     val name = txtToolbarTitle.text.toString()
     view.findViewById<TextView>(R.id.txtContactName).text = name
     AvatarUtil.renderInto(view.findViewById(R.id.imgContactAvatarLarge), peerAvatar(), name)
-    val dialog = AlertDialog.Builder(this)
+    val dialog = MaterialAlertDialogBuilder(this)
         .setTitle(name)
         .setView(view)
         .setNegativeButton(android.R.string.ok, null)
@@ -201,7 +202,7 @@ internal fun AppCompatActivity.showSeenByDialog(messageId: String) {
         }
         withContext(Dispatchers.Main) {
             if (rows.isEmpty() || isFinishing) return@withContext
-            AlertDialog.Builder(this@showSeenByDialog)
+            MaterialAlertDialogBuilder(this@showSeenByDialog)
                 .setTitle(R.string.title_seen_by)
                 .setItems(rows.toTypedArray(), null)
                 .setNegativeButton(android.R.string.ok, null)
@@ -250,7 +251,7 @@ internal fun ChatActivity.showReactionsDialog(item: SimpleChatAdapter.Item) {
         }
         withContext(Dispatchers.Main) {
             if (rows.isEmpty()) return@withContext
-            AlertDialog.Builder(this@showReactionsDialog)
+            MaterialAlertDialogBuilder(this@showReactionsDialog)
                 .setTitle(R.string.title_reactions)
                 .setItems(rows.toTypedArray()) { _, which ->
                     // Tapping my own row removes my reaction (empty emoji).
@@ -443,7 +444,7 @@ internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
     com.p2p.messenger.util.Quote.attach(input)
     input.setText(com.p2p.messenger.util.Forward.strip(item.text))
     input.hint = getString(R.string.lbl_edit_message_hint)
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setTitle(R.string.action_edit_message)
         .setView(input)
         .setPositiveButton(R.string.action_edit_message) { _, _ ->
@@ -467,7 +468,7 @@ internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
 }
 
 internal fun ChatActivity.confirmDeleteMessage(item: SimpleChatAdapter.Item) {
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setMessage(R.string.confirm_delete_message)
         .setPositiveButton(R.string.action_delete_message) { _, _ ->
             val peer = peerDeviceFingerprint

@@ -675,8 +675,7 @@
   "Messages": "Сообщения",
   "Notes and messages you keep for yourself": "Заметки и сообщения, которые вы храните для себя",
   "Draft: {}": "Черновик: {}",
-  "Scheduled and unsent messages": "Запланированные и неотправленные сообщения",
-  "Could not cancel every copy: some were already sent.": "Не удалось отменить все копии: некоторые уже отправлены.",
+ "Scheduled messages": "Запланированные сообщения",
   "Saved to Saved messages": "Сохранено в Избранное",
   "This message is no longer on this device.": "Этого сообщения больше нет на этом устройстве.",
   "Could not paste the picture: {}": "Не удалось вставить изображение: {}",
@@ -684,5 +683,13 @@
   "No camera? Enter this code on your phone instead:": "Нет камеры? Введите этот код на телефоне:",
   "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "Режим локальной сети показывает ваш IP-адрес всем в локальной сети и связывается только с контактами в той же сети. Серверы и Tor отключены. При изменении Typeon перезапустится.",
   "Could not change the setting.": "Не удалось изменить настройку.",
-  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Ищет по названиям чатов и сообщениям. Фильтры: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
+  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "Ищет по названиям чатов и сообщениям. Фильтры: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD",
+ "{} member · {} online": "Участников: {} · в сети: {}",
+ "{} members · {} online": "Участников: {} · в сети: {}",
+ "{} online": "В сети: {}",
+ "Online": "В сети",
+ "Offline": "Не в сети",
+ "Founder": "Основатель",
+ "Rename group": "Переименовать группу",
+ "Could not rename the group: {}": "Не удалось переименовать группу: {}"
 }

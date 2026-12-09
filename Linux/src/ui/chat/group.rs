@@ -5,7 +5,19 @@ use super::*;
 // --- group management ---
 
 pub(super) fn group_members(view: &Rc<ChatView>) {
-    let Conversation::Group { group_id, name } = &view.conversation else {
+    let Conversation::Group { group_id, .. } = &view.conversation else {
+        return;
+    };
+    // Online state takes the core lock: read it off the GTK thread first.
+    let (gid, view) = (group_id.clone(), view.clone());
+    app::run_in_background(
+        move || core::group_online_members(&gid).into_iter().collect::<HashSet<String>>(),
+        move |online| show_group_members(&view, online),
+    );
+}
+
+fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
+    let Conversation::Group { group_id, .. } = &view.conversation else {
         return;
     };
     let Some(window) = view.app().window() else { return };
@@ -18,22 +30,45 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
         .find(|group| group.group_id == *group_id)
         .cloned();
     let Some(summary) = group_summary else { return };
+    let name = summary.name.clone();
 
-    let list = adw::PreferencesGroup::builder().title(t("Members")).build();
-    for identity in &summary.member_identity_ids {
+    let online_count = summary.member_identity_ids.iter().filter(|id| online.contains(*id)).count();
+    let list = adw::PreferencesGroup::builder()
+        .title(t("Members"))
+        .description(tf!("{} online", online_count).as_str())
+        .build();
+    // Founder first, then online members.
+    let mut members = summary.member_identity_ids.clone();
+    members.sort_by_key(|id| (*id != summary.founder_identity_id, !online.contains(id)));
+    for identity in &members {
+        let display_name = view.app().identity_name(identity);
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&view.app().identity_name(identity)).as_str())
+            .title(glib::markup_escape_text(&display_name).as_str())
             .subtitle(util::short_fingerprint(identity).as_str())
             .build();
+        let avatar = adw::Avatar::new(32, Some(&display_name), true);
         if let Some(texture) = view
             .app()
             .identity_avatar(identity)
             .as_deref()
             .and_then(util::texture_from_hex)
         {
-            let avatar = adw::Avatar::new(32, None, true);
             avatar.set_custom_image(Some(&texture));
-            row.add_prefix(&avatar);
+        }
+        row.add_prefix(&avatar);
+        let is_online = online.contains(identity);
+        let dot = gtk::Label::builder()
+            .label("●")
+            .valign(gtk::Align::Center)
+            .tooltip_text(if is_online { t("Online") } else { t("Offline") })
+            .build();
+        dot.add_css_class(if is_online { "success" } else { "dim-label" });
+        row.add_prefix(&dot);
+        if *identity == summary.founder_identity_id {
+            let tag = gtk::Label::builder().label(t("Founder")).valign(gtk::Align::Center).build();
+            tag.add_css_class("caption-heading");
+            tag.add_css_class("accent");
+            row.add_suffix(&tag);
         }
         // Only the founder can remove people, and never themselves.
         if summary.is_founder && *identity != summary.founder_identity_id {
@@ -74,7 +109,40 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
     // fix for a member whose group update never arrived. The core rejects it
     // for anyone but the founder, so the button only exists for the founder.
     let mut resend_row = None;
+    let mut rename_row = None;
     if summary.is_founder {
+        let rename = adw::ActionRow::builder()
+            .title(t("Rename group"))
+            .subtitle(glib::markup_escape_text(&name).as_str())
+            .build();
+        let rename_button = gtk::Button::builder()
+            .label(t("Rename"))
+            .valign(gtk::Align::Center)
+            .build();
+        {
+            let (view, group_id, row) = (view.clone(), group_id.clone(), rename.downgrade());
+            let current = name.clone();
+            rename_button.connect_clicked(move |_| {
+                let (app, view, group_id, row) = (view.app().clone(), view.clone(), group_id.clone(), row.clone());
+                dialogs::prompt(&app, t("Rename group"), "", t("Group name"), &current, t("Rename"), move |new_name| {
+                    let (view, group_id, row, shown) = (view.clone(), group_id.clone(), row.clone(), new_name.clone());
+                    app::run_in_background(
+                        move || core::rename_group(&group_id, &new_name),
+                        move |result| match result {
+                            Ok(()) => {
+                                if let Some(row) = row.upgrade() {
+                                    row.set_subtitle(glib::markup_escape_text(&shown).as_str());
+                                }
+                                view.app().refresh_caches();
+                            }
+                            Err(error) => view.app().toast(&tf!("Could not rename the group: {}", error)),
+                        },
+                    );
+                });
+            });
+        }
+        rename.add_suffix(&rename_button);
+        rename_row = Some(rename);
         let resend = adw::ActionRow::builder()
             .title(t("Resend group to everyone"))
             .subtitle(t("Sends the current group state to every member again."))
@@ -83,6 +151,7 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
             .label(t("Resend"))
             .valign(gtk::Align::Center)
             .build();
+        resend_button.add_css_class("pill");
         {
             let view = view.clone();
             let group_id = group_id.clone();
@@ -107,6 +176,9 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
     page.add(&list);
     if let Some(resend) = resend_row {
         let actions = adw::PreferencesGroup::builder().title(t("Group")).build();
+        if let Some(rename) = rename_row {
+            actions.add(&rename);
+        }
         actions.add(&resend);
         page.add(&actions);
     }

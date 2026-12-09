@@ -1561,7 +1561,7 @@ private class ConfirmUrlSpan(url: String) : android.text.style.URLSpan(url) {
         } catch (e: Exception) {
             ""
         }
-        android.app.AlertDialog.Builder(widget.context)
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(widget.context)
             .setTitle(host.ifEmpty { url })
             .setMessage(widget.context.getString(R.string.msg_open_link_warning, url))
             .setPositiveButton(R.string.action_open) { _, _ -> open(widget) }

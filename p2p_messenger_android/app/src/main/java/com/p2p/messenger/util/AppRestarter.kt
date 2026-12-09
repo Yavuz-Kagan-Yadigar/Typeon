@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import androidx.appcompat.app.AlertDialog
@@ -32,7 +33,7 @@ object AppRestarter {
      * This is destructive (it kills the whole process), so the user is asked to confirm first. The top-bar menu item in SettingsFragment uses this.
      */
     fun confirmAndRestart(context: Context) {
-        AlertDialog.Builder(context)
+        MaterialAlertDialogBuilder(context)
             .setTitle(R.string.title_tor_reconnect)
             .setMessage(R.string.msg_tor_reconnect)
             .setPositiveButton(R.string.action_reconnect) { _, _ -> restart(context) }

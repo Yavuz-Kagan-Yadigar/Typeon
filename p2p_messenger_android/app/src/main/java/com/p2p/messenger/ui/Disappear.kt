@@ -1,6 +1,7 @@
 package com.p2p.messenger.ui
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -43,9 +44,27 @@ object Disappear {
         return secs to (obj.optLong("expire_at_ms", 0L).takeIf { it > 0 } ?: (System.currentTimeMillis() + secs * 1000L))
     }
 
-    /** The Send button shows whether the chat's messages disappear. */
-    fun showMode(button: android.widget.ImageView, secs: Int) {
-        button.setImageResource(if (secs > 0) R.drawable.ic_send_timer else R.drawable.ic_send_cloud)
+    /**
+     * The Send button shows the chat's disappearing mode (burning letter) and armed schedule (clock); with both it widens
+     * into a pill with the two icons. Each call changes one of the two; the other is kept on the button (view tags,
+     * keyed by the ids of the button and of the "+" button).
+     */
+    fun showMode(button: android.widget.ImageView, secs: Int = button.getTag(R.id.btnSend) as? Int ?: 0, scheduled: Boolean = button.getTag(R.id.btnPlus) == true) {
+        button.setTag(R.id.btnSend, secs)
+        button.setTag(R.id.btnPlus, scheduled)
+        val ctx = button.context
+        val dp = ctx.resources.displayMetrics.density
+        val both = secs > 0 && scheduled
+        if (both) {
+            val half = (28 * dp).toInt()
+            button.setImageDrawable(android.graphics.drawable.LayerDrawable(arrayOf(
+                ctx.getDrawable(R.drawable.ic_schedule)!!.mutate(), ctx.getDrawable(R.drawable.ic_send_timer)!!.mutate(),
+            )).apply { setLayerInset(0, 0, 0, half, 0); setLayerInset(1, half, 0, 0, 0) })
+        } else {
+            button.setImageResource(if (secs > 0) R.drawable.ic_send_timer else if (scheduled) R.drawable.ic_schedule else R.drawable.ic_send_cloud)
+        }
+        val w = ((if (both) 76 else 44) * dp).toInt()
+        if (button.layoutParams.width != w) button.layoutParams = button.layoutParams.apply { width = w }
     }
 
     /** The chat top bar's clock: turns the mode off at once when it is on, else opens the picker. [onPick] gets the new mode (0 = off). */
@@ -87,7 +106,7 @@ object Disappear {
             addView(slider)
             addView(hint)
         }
-        val dialog = AlertDialog.Builder(ctx)
+        val dialog = MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.disappear_title)
             .setView(content)
             .setPositiveButton(R.string.disappear_turn_on) { _, _ ->

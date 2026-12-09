@@ -675,8 +675,7 @@
   "Messages": "消息",
   "Notes and messages you keep for yourself": "留给自己的笔记和消息",
   "Draft: {}": "草稿：{}",
-  "Scheduled and unsent messages": "定时和未发送的消息",
-  "Could not cancel every copy: some were already sent.": "无法取消全部副本：部分已发送。",
+ "Scheduled messages": "定时消息",
   "Saved to Saved messages": "已保存到收藏的消息",
   "This message is no longer on this device.": "此消息已不在本设备上。",
   "Could not paste the picture: {}": "无法粘贴图片：{}",
@@ -684,5 +683,13 @@
   "No camera? Enter this code on your phone instead:": "没有摄像头？请改为在手机上输入此代码：",
   "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "局域网模式会向本地网络上的所有人显示你的 IP 地址，并且只能联系同一网络中的联系人。服务器和 Tor 将关闭。更改后 Typeon 会重新启动。",
   "Could not change the setting.": "无法更改此设置。",
-  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "搜索聊天名称和消息。筛选： from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
+  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "搜索聊天名称和消息。筛选： from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD",
+ "{} member · {} online": "{} 位成员 · {} 人在线",
+ "{} members · {} online": "{} 位成员 · {} 人在线",
+ "{} online": "{} 人在线",
+ "Online": "在线",
+ "Offline": "离线",
+ "Founder": "群主",
+ "Rename group": "重命名群组",
+ "Could not rename the group: {}": "无法重命名群组：{}"
 }

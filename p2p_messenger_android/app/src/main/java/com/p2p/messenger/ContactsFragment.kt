@@ -1,7 +1,8 @@
 package com.p2p.messenger
 
 import com.p2p.messenger.util.ltr
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -300,7 +301,7 @@ class ContactsFragment : Fragment() {
         if (message.addedViaGroup) {
             items += getString(R.string.action_trust_contact) to { confirmTrustContact(message) }
         }
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(message.displayName)
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
             .show()
@@ -313,7 +314,7 @@ class ContactsFragment : Fragment() {
             try { P2PLib.contactSafetyCode(message.identityId) } catch (e: Exception) { "" }
         }) { code ->
             if (code.isNotEmpty()) {
-                AlertDialog.Builder(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle(message.displayName)
                     .setMessage(getString(R.string.lbl_safety_code, ltr(code)))
                     .setPositiveButton(android.R.string.ok, null)
@@ -329,7 +330,7 @@ class ContactsFragment : Fragment() {
     private fun confirmBlockIdentity(message: ChatAdapter.ChatMessage) {
         val identityId = message.identityId
         if (identityId.isEmpty()) return
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.confirm_block_title)
             .setMessage(getString(R.string.confirm_block_body, message.displayName))
             .setPositiveButton(R.string.action_block) { _, _ ->
@@ -390,7 +391,7 @@ class ContactsFragment : Fragment() {
                 } else {
                     getString(R.string.confirm_trust_body, message.displayName)
                 }
-                AlertDialog.Builder(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle(R.string.confirm_trust_title)
                     .setMessage(body)
                     .setPositiveButton(R.string.action_trust_contact) { _, _ ->
@@ -414,7 +415,7 @@ class ContactsFragment : Fragment() {
     /** See the same note on `ChatsFragment.confirmRevokeDevice`. */
     private fun confirmRevokeDevice(message: ChatAdapter.ChatMessage) {
         if (message.contactId.isEmpty()) return
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_revoke_device)
             .setPositiveButton(R.string.action_revoke_device) { _, _ ->
                 offMain({
@@ -434,7 +435,7 @@ class ContactsFragment : Fragment() {
     }
 
     private fun confirmClearChatHistory(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_clear_chat_history)
             .setPositiveButton(R.string.action_clear_chat_history) { _, _ ->
                 offMain({
@@ -454,7 +455,7 @@ class ContactsFragment : Fragment() {
     }
 
     private fun confirmDeleteContactStep1(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_delete_contact_step1)
             .setPositiveButton(R.string.action_delete_contact) { _, _ -> confirmDeleteContactStep2(message) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -462,7 +463,7 @@ class ContactsFragment : Fragment() {
     }
 
     private fun confirmDeleteContactStep2(message: ChatAdapter.ChatMessage) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.confirm_delete_contact_step2)
             .setPositiveButton(R.string.action_delete_contact) { _, _ ->
                 offMain({
@@ -611,7 +612,7 @@ class ContactsFragment : Fragment() {
         val input = EditText(requireContext())
         input.hint = getString(R.string.hint_manual_add_format)
 
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.title_add_manually)
             .setView(input)
             .setPositiveButton(R.string.action_add) { _, _ ->

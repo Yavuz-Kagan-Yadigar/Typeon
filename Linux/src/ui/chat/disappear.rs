@@ -75,23 +75,49 @@ pub(super) fn load_disappear_mode(view: &Rc<ChatView>) {
         move |secs| {
             if let Some(view) = weak.upgrade() {
                 view.disappear_mode.set(secs);
-                show_mode(&view.send_button, secs);
+                view.show_send_mode();
             }
         },
     );
 }
 
 
-/// The Send button tells whether the chat's messages disappear.
-fn show_mode(button: &gtk::Button, secs: u32) {
-    match disappear_stops().iter().find(|(s, _)| *s == secs) {
-        Some((_, label)) => {
-            button.set_icon_name("alarm-symbolic");
-            button.set_tooltip_text(Some(&tf!("Send · disappears {} after it is read", label)));
+/// The burning-letter icon (disappearing mode), written once into a cache folder the icon theme searches:
+/// GTK recolours it like the stock symbolic icons, in the Flatpak and on Windows alike.
+pub(super) fn burn_icon(button: &impl IsA<gtk::Widget>) -> &'static str {
+    const NAME: &str = "typeon-mail-burn-symbolic";
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if !DONE.with(|d| d.replace(true)) {
+        let dir = glib::user_cache_dir().join("typeon").join("icons");
+        let _ = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join(format!("{NAME}.svg")), include_str!("../../../data/typeon-mail-burn-symbolic.svg")));
+        gtk::IconTheme::for_display(&button.display()).add_search_path(&dir);
+    }
+    NAME
+}
+
+impl ChatView {
+    /// The Send button shows the disappearing mode (burning letter) and an armed schedule (clock); with both it is a
+    /// pill holding the two icons.
+    pub(super) fn show_send_mode(&self) {
+        let button = &self.send_button;
+        let label = disappear_stops().iter().find(|(s, _)| *s == self.disappear_mode.get()).map(|(_, l)| *l);
+        let at = self.schedule_armed.get();
+        match (&label, at > 0) {
+            (Some(_), true) => {
+                let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                pair.append(&gtk::Image::from_icon_name("appointment-new-symbolic"));
+                pair.append(&gtk::Image::from_icon_name(burn_icon(button)));
+                button.set_child(Some(&pair));
+            }
+            (Some(_), false) => button.set_icon_name(burn_icon(button)),
+            (None, true) => button.set_icon_name("appointment-new-symbolic"),
+            (None, false) => button.set_icon_name("document-send-symbolic"),
         }
-        None => {
-            button.set_icon_name("document-send-symbolic");
-            button.set_tooltip_text(Some(t("Send")));
+        match (label, at > 0) {
+            (Some(label), _) => button.set_tooltip_text(Some(&tf!("Send · disappears {} after it is read", label))),
+            (None, true) => button.set_tooltip_text(Some(&tf!("Scheduled: {}", util::format_bubble_time(at)))),
+            (None, false) => button.set_tooltip_text(Some(t("Send"))),
         }
     }
 }
@@ -118,7 +144,7 @@ impl ChatView {
     /// Sets the chat's mode (0 = off). Turned on with text typed: that goes out now, disappearing.
     fn set_disappear_mode(self: &Rc<Self>, secs: u32) {
         self.disappear_mode.set(secs);
-        show_mode(&self.send_button, secs);
+        self.show_send_mode();
         let (peer, group) = self.chat_keys();
         bg_serial(move || core::set_disappear_mode(&peer, &group, secs));
         if secs > 0 && self.composer.buffer().char_count() > 0 {

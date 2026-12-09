@@ -541,6 +541,9 @@
     <string name="msg_confirm_contact">क्या इस QR कोड से संपर्क जोड़ना है?</string>
     <string name="msg_loading">लोड हो रहा है…</string>
     <string name="action_resend_group">सभी को ग्रुप फिर से भेजें</string>
+    <string name="action_rename_group">ग्रुप का नाम बदलें</string>
+    <string name="lbl_online_count">%1$d ऑनलाइन</string>
+    <string name="lbl_role_founder">संस्थापक</string>
     <string name="msg_group_resent">ग्रुप सभी को फिर से भेजा गया</string>
     <string name="err_core_locked">ऐप लॉक है। इसे अनलॉक करके फिर कोशिश करें।</string>
     <string name="err_core_not_founder">यह केवल ग्रुप के संस्थापक कर सकते हैं।</string>
@@ -664,9 +667,7 @@
     <string name="msg_search_target_missing">यह संदेश अब चैट में नहीं है</string>
     <string name="outbox_title">भेजे जाने की प्रतीक्षा में</string>
     <string name="outbox_row_scheduled">%1$s के लिए शेड्यूल: %2$s</string>
-    <string name="outbox_row_pending">अभी डिलीवर नहीं हुआ: %1$s</string>
     <string name="outbox_cancel_scheduled">शेड्यूल किया संदेश रद्द करें</string>
-    <string name="outbox_cancel_pending">भेजना रोकें</string>
     <string name="link_enter_code">इसके बजाय कोड डालें</string>
     <string name="link_code_hint">नए डिवाइस पर दिख रहा कोड चिपकाएँ या टाइप करें</string>
     <string name="link_code_invalid">यह कोड मान्य नहीं है। टाइपिंग की गलती जाँचें।</string>

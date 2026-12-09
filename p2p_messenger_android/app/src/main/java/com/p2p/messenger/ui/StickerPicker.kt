@@ -1,5 +1,6 @@
 package com.p2p.messenger.ui
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -245,7 +246,7 @@ class StickerPicker(
         val chosen = selected.toList()
         val list = folders.toList()
         val names = list.map { it.name } + activity.getString(R.string.action_sticker_folder_create)
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.action_sticker_add_to_folder)
             .setItems(names.toTypedArray()) { _, which ->
                 val folder = list.getOrNull(which)
@@ -287,7 +288,7 @@ class StickerPicker(
     /** Deletes the open folder only: its stickers stay. */
     private fun confirmDeleteOpenFolder() {
         val folder = openFolder ?: return
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setMessage(activity.getString(R.string.msg_confirm_delete_sticker_folder, folder.name))
             .setPositiveButton(R.string.action_sticker_folder_delete) { _, _ ->
                 coreCall({ P2PLib.deleteStickerFolder(folder.id) }) {
@@ -307,7 +308,7 @@ class StickerPicker(
             isSingleLine = true
             filters = arrayOf(android.text.InputFilter.LengthFilter(64))
         }
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setTitle(title)
             .setView(input)
             .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -414,7 +415,7 @@ class StickerPicker(
 
     private fun confirmDeleteSelected() {
         val doomed = selected.toList()
-        AlertDialog.Builder(activity)
+        MaterialAlertDialogBuilder(activity)
             .setMessage(R.string.msg_confirm_delete_sticker)
             .setPositiveButton(R.string.action_delete_selected) { _, _ ->
                 scope.launch(Dispatchers.IO) {
@@ -441,7 +442,7 @@ class StickerPicker(
             addView(label)
             addView(bar)
         }
-        val progress = AlertDialog.Builder(activity).setView(box).setCancelable(false).show()
+        val progress = MaterialAlertDialogBuilder(activity).setView(box).setCancelable(false).show()
         progressDialog = progress
         scope.launch(Dispatchers.IO) {
             val uris = try { list() } catch (e: Exception) { emptyList() }

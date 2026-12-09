@@ -604,6 +604,9 @@
     <string name="msg_confirm_contact">¿Añadir el contacto de este código QR?</string>
     <string name="msg_loading">Cargando…</string>
     <string name="action_resend_group">Reenviar el grupo a todos</string>
+    <string name="action_rename_group">Cambiar nombre del grupo</string>
+    <string name="lbl_online_count">%1$d en línea</string>
+    <string name="lbl_role_founder">Fundador</string>
     <string name="msg_group_resent">Grupo enviado de nuevo a todos</string>
     <string name="err_core_locked">La app está bloqueada. Desbloquéala e inténtalo de nuevo.</string>
     <string name="err_core_not_founder">Solo el fundador del grupo puede hacer esto.</string>
@@ -733,9 +736,7 @@
     <string name="msg_search_target_missing">Este mensaje ya no está en el chat</string>
     <string name="outbox_title">Pendientes de envío</string>
     <string name="outbox_row_scheduled">Programado para %1$s: %2$s</string>
-    <string name="outbox_row_pending">Aún no entregado: %1$s</string>
     <string name="outbox_cancel_scheduled">Cancelar mensaje programado</string>
-    <string name="outbox_cancel_pending">Dejar de enviar</string>
     <string name="link_enter_code">Introducir código</string>
     <string name="link_code_hint">Pega o escribe el código que muestra el nuevo dispositivo</string>
     <string name="link_code_invalid">El código no es válido. Revisa si hay errores.</string>

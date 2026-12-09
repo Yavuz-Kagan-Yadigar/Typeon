@@ -314,10 +314,9 @@ impl P2PCore {
         serde_json::Value::Object(out)
     }
 
-    /// Everything still queued in one chat (`group_id` empty = the 1:1 chat with `peer_fp`):
-    /// `[{"kind":"scheduled","id","type":"text"|"file","text","deliver_at","editable"}, {"kind":"pending","ids":[..],"text","sent_at","last_attempt_at"}]`.
-    /// Scheduled: edit with `editMessage`/`editGroupMessage`, cancel with `cancelScheduled(id)`. Pending: cancel each of `ids`
-    /// with `cancelPendingMessage` (one per target device).
+    /// Scheduled messages still queued in one chat (`group_id` empty = the 1:1 chat with `peer_fp`):
+    /// `[{"kind":"scheduled","id","type":"text"|"file","text","deliver_at","editable"}]`.
+    /// Edit with `editMessage`/`editGroupMessage`, cancel with `cancelScheduled(id)`.
     pub(crate) fn list_outbox(&self, peer_fp: &str, group_id: &str) -> serde_json::Value {
         let mut out = Vec::new();
         if let Some(conn) = self.db.as_ref() {
@@ -342,31 +341,6 @@ impl P2PCore {
                     "editable": kind == "text" && self.scheduled_pending(&id),
                 }));
             }
-        }
-        // Unconfirmed sends, one row per message (its copies to several devices grouped).
-        let identity = self.identity_id_for_device(peer_fp);
-        let mut pending: Vec<(String, u64, u64, Vec<String>)> = Vec::new();
-        for p in self.list_pending_messages() {
-            let mine = match (&p.group_id, group_id.is_empty()) {
-                (Some(g), false) => g == group_id,
-                (None, true) => p.peer_device_fingerprint == peer_fp
-                    || (identity.is_some() && self.identity_id_for_device(&p.peer_device_fingerprint) == identity),
-                _ => false,
-            };
-            if !mine {
-                continue;
-            }
-            match pending.iter_mut().find(|e| e.0 == p.text && e.1 == p.original_sent_at) {
-                Some(e) => {
-                    e.2 = e.2.max(p.last_attempt_at);
-                    e.3.push(p.message_id);
-                }
-                None => pending.push((p.text, p.original_sent_at, p.last_attempt_at, vec![p.message_id])),
-            }
-        }
-        pending.sort_by_key(|e| e.1);
-        for (text, sent, last, ids) in pending {
-            out.push(serde_json::json!({ "kind": "pending", "ids": ids, "text": text, "sent_at": sent, "last_attempt_at": last }));
         }
         serde_json::Value::Array(out)
     }

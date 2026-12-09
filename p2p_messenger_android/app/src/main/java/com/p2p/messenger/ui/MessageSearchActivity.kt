@@ -35,6 +35,10 @@ class MessageSearchActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_QUERY = "query"
         private const val LIMIT = 200
+        private val KEYS = listOf("from:", "has:", "in:", "before:", "after:")
+        private val HAS = listOf("file", "image", "video", "voice", "link")
+        /** The token being typed at the end of the query (a quoted value may hold spaces). */
+        private val LAST = Regex("""(\w+:"[^"]*|\S*)$""")
         private val FILTER = Regex("""\b(from|has|in|before|after):("([^"]*)"|\S+)""", RegexOption.IGNORE_CASE)
 
         /** Splits [query] into the free text and its `key:value` filters (keys lower case). */
@@ -58,13 +62,16 @@ class MessageSearchActivity : AppCompatActivity() {
     private lateinit var results: ArrayAdapter<Hit>
     private lateinit var empty: TextView
     private val debounce = Handler(Looper.getMainLooper())
+    private var names: Names? = null
+    private lateinit var search: SearchView
+    private lateinit var chips: com.google.android.material.chip.ChipGroup
     private var running: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         supportActionBar?.title = getString(R.string.title_search_messages)
         val pad = (12 * resources.displayMetrics.density).toInt()
-        val search = SearchView(this).apply {
+        search = SearchView(this).apply {
             isIconified = false
             setIconifiedByDefault(false)
             queryHint = getString(R.string.hint_search_messages)
@@ -74,6 +81,7 @@ class MessageSearchActivity : AppCompatActivity() {
             textSize = 12f
             setPadding(pad, 0, pad, pad / 2)
         }
+        chips = com.google.android.material.chip.ChipGroup(this).apply { isSingleLine = true; setPadding(pad, 0, pad, 0) }
         empty = TextView(this).apply { setPadding(pad, pad, pad, pad); visibility = View.GONE; setText(R.string.lbl_search_no_matches) }
         results = object : ArrayAdapter<Hit>(this, android.R.layout.simple_list_item_2, android.R.id.text1) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -91,6 +99,10 @@ class MessageSearchActivity : AppCompatActivity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(search)
+            addView(android.widget.HorizontalScrollView(this@MessageSearchActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(chips)
+            })
             addView(help)
             addView(empty)
             addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -99,16 +111,44 @@ class MessageSearchActivity : AppCompatActivity() {
             override fun onQueryTextSubmit(q: String?): Boolean { run(q.orEmpty()); return true }
             override fun onQueryTextChange(q: String?): Boolean {
                 debounce.removeCallbacksAndMessages(null)
+                suggest(q.orEmpty())
                 debounce.postDelayed({ run(q.orEmpty()) }, 350)
                 return true
             }
         })
+        lifecycleScope.launch {
+            names = withContext(Dispatchers.IO) { loadNames() }
+            suggest(search.query.toString())
+        }
         intent.getStringExtra(EXTRA_QUERY)?.takeIf { it.isNotBlank() }?.let { search.setQuery(it, true) }
     }
 
     override fun onDestroy() {
         debounce.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    /** Chips completing the filter being typed: a key, or a value for `from:`, `in:`, `has:`. A tap puts it in the query. */
+    private fun suggest(query: String) {
+        val tail = LAST.find(query)?.value.orEmpty()
+        val key = tail.substringBefore(':', "").lowercase()
+        val typed = tail.substringAfter(':').trimStart('"')
+        val n = names
+        val options = when {
+            ':' !in tail -> KEYS.filter { it.startsWith(tail, true) }
+            key == "has" -> HAS
+            key == "from" -> listOf("me") + n?.contacts?.map { it.first }.orEmpty()
+            key == "in" -> listOf(getString(R.string.saved_messages)) + n?.groups?.map { it.first }.orEmpty() + n?.contacts?.map { it.first }.orEmpty()
+            else -> emptyList()
+        }.filter { it.isNotBlank() && it.contains(typed, true) && !it.equals(typed, true) }.distinct().take(20)
+        chips.removeAllViews()
+        for (o in options) chips.addView(com.google.android.material.chip.Chip(this).apply {
+            text = o
+            setOnClickListener {
+                val done = if (':' !in tail) o else "$key:" + (if (' ' in o) "\"$o\" " else "$o ")
+                search.setQuery(query.dropLast(tail.length) + done, false)
+            }
+        })
     }
 
     private fun loadNames(): Names {

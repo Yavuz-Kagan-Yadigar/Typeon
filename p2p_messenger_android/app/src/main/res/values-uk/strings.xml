@@ -611,6 +611,9 @@
     <string name="msg_confirm_contact">Додати контакт із цього QR-коду?</string>
     <string name="msg_loading">Завантаження…</string>
     <string name="action_resend_group">Надіслати групу всім знову</string>
+    <string name="action_rename_group">Перейменувати групу</string>
+    <string name="lbl_online_count">%1$d у мережі</string>
+    <string name="lbl_role_founder">Засновник</string>
     <string name="msg_group_resent">Групу знову надіслано всім</string>
     <string name="err_core_locked">Застосунок заблоковано. Розблокуйте його і спробуйте знову.</string>
     <string name="err_core_not_founder">Це може зробити лише засновник групи.</string>
@@ -740,9 +743,7 @@
     <string name="msg_search_target_missing">Цього повідомлення вже немає в чаті</string>
     <string name="outbox_title">Очікують надсилання</string>
     <string name="outbox_row_scheduled">Заплановано на %1$s: %2$s</string>
-    <string name="outbox_row_pending">Ще не доставлено: %1$s</string>
     <string name="outbox_cancel_scheduled">Скасувати заплановане</string>
-    <string name="outbox_cancel_pending">Зупинити надсилання</string>
     <string name="link_enter_code">Ввести код</string>
     <string name="link_code_hint">Вставте або введіть код з нового пристрою</string>
     <string name="link_code_invalid">Код недійсний. Перевірте, чи немає помилок.</string>

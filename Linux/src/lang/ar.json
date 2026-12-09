@@ -675,8 +675,7 @@
   "Messages": "الرسائل",
   "Notes and messages you keep for yourself": "ملاحظات ورسائل تحتفظ بها لنفسك",
   "Draft: {}": "مسودة: {}",
-  "Scheduled and unsent messages": "الرسائل المجدولة وغير المرسلة",
-  "Could not cancel every copy: some were already sent.": "تعذّر إلغاء كل النسخ: بعضها أُرسل بالفعل.",
+ "Scheduled messages": "الرسائل المجدولة",
   "Saved to Saved messages": "حُفظت في الرسائل المحفوظة",
   "This message is no longer on this device.": "لم تعد هذه الرسالة على هذا الجهاز.",
   "Could not paste the picture: {}": "تعذّر لصق الصورة: {}",
@@ -684,5 +683,13 @@
   "No camera? Enter this code on your phone instead:": "لا توجد كاميرا؟ أدخل هذا الرمز في هاتفك بدلًا من ذلك:",
   "LAN mode shows your IP address to everyone on the local network and only reaches contacts on the same network. Servers and Tor are off. Typeon restarts when you change it.": "يُظهر وضع الشبكة المحلية عنوان IP الخاص بك لكل من على الشبكة المحلية ولا يصل إلا إلى جهات الاتصال على الشبكة نفسها. الخوادم وTor متوقفة. يُعاد تشغيل Typeon عند تغييره.",
   "Could not change the setting.": "تعذّر تغيير الإعداد.",
-  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "يبحث في أسماء المحادثات والرسائل. عوامل التصفية: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD"
+  "Searches chat names and messages. Filters: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD": "يبحث في أسماء المحادثات والرسائل. عوامل التصفية: from:name has:file|image|video|voice|link in:chat before:YYYY-MM-DD after:YYYY-MM-DD",
+ "{} member · {} online": "{} عضو · {} متصل",
+ "{} members · {} online": "{} عضوًا · {} متصل",
+ "{} online": "{} متصل",
+ "Online": "متصل",
+ "Offline": "غير متصل",
+ "Founder": "المؤسس",
+ "Rename group": "إعادة تسمية المجموعة",
+ "Could not rename the group: {}": "تعذّرت إعادة تسمية المجموعة: {}"
 }

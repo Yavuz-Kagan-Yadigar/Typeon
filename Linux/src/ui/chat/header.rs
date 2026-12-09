@@ -206,18 +206,33 @@ impl ChatView {
                 );
             }
             Conversation::Group { group_id, .. } => {
-                let count = self
+                let (count, name) = self
                     .app()
                     .groups
                     .borrow()
                     .iter()
                     .find(|group| group.group_id == *group_id)
-                    .map(|group| group.member_identity_ids.len())
-                    .unwrap_or(0);
-                if !self.account_deleted.get() {
-                    self.subtitle
-                        .set_label(&if count == 1 { tf!("{} member", count) } else { tf!("{} members", count) });
+                    .map(|group| (group.member_identity_ids.len(), Some(group.name.clone())))
+                    .unwrap_or((0, None));
+                // A rename (ours or the founder's `group_updated`) reaches the cached list; the title label sits right before the subtitle.
+                if let (Some(name), Some(title)) = (name, self.subtitle.prev_sibling().and_downcast::<gtk::Label>()) {
+                    if title.label() != name.as_str() {
+                        title.set_label(&name);
+                    }
                 }
+                let (gid, view) = (group_id.clone(), self.clone());
+                crate::app::run_in_background(
+                    move || core::group_online_members(&gid).len(),
+                    move |online| {
+                        if !view.account_deleted.get() {
+                            view.subtitle.set_label(&if count == 1 {
+                                tf!("{} member · {} online", count, online)
+                            } else {
+                                tf!("{} members · {} online", count, online)
+                            });
+                        }
+                    },
+                );
             }
         }
     }

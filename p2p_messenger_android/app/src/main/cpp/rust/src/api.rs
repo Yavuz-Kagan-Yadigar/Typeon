@@ -1099,6 +1099,23 @@ pub fn set_group_profile_picture(group_id: &str, avatar_jpeg: Option<Vec<u8>>) -
     }))
 }
 
+pub fn rename_group(group_id: &str, name: &str) -> String {
+    let gid = group_id.to_string();
+    let name = name.to_string();
+    ok_result(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().rename_group(&gid, &name)
+    }))
+}
+
+/// JSON array of the identity ids of `group_id`'s members that are online (see `P2PCore::group_online_members`).
+pub fn group_online_members(group_id: &str) -> String {
+    let gid = group_id.to_string();
+    json_list(catch_panic(move || {
+        serde_json::to_string(&crate::core_lock_read().group_online_members(&gid)).unwrap_or_else(|_| "[]".to_string())
+    }))
+}
+
 /// See Kotlin `editGroupMessage`. Sent to ALL reachable members.
 /// `target_group_message_local_id` is the id returned by `send_group_message`.
 pub fn edit_group_message(

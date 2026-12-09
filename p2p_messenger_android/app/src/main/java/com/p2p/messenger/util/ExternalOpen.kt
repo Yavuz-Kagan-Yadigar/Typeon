@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import androidx.appcompat.app.AlertDialog
 import com.p2p.messenger.R
@@ -15,7 +16,7 @@ fun confirmExternalOpen(context: Context, mime: String?, go: () -> Unit) {
         go()
         return
     }
-    AlertDialog.Builder(context)
+    MaterialAlertDialogBuilder(context)
         .setTitle(R.string.external_open_title)
         .setMessage(R.string.external_open_message)
         .setPositiveButton(R.string.external_open_continue) { _, _ -> go() }

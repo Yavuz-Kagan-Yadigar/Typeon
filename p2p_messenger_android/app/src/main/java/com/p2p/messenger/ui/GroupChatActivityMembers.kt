@@ -2,7 +2,8 @@ package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
 import android.Manifest
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -117,6 +118,8 @@ internal fun GroupChatActivity.refreshGroupInfo() {
             currentGroupAvatar = avatarHex?.let { hexToBytes(it) }
             val members = obj.optJSONArray("member_identity_ids")
             memberIdentityIds = (0 until (members?.length() ?: 0)).map { members!!.getString(it) }
+            // A rename by the founder (`group_updated`) shows here too.
+            obj.optString("name").takeIf { it.isNotBlank() }?.let { if (txtToolbarTitle.text.toString() != it) txtToolbarTitle.text = it }
             adapter.mentionNames = mentionCandidates().map { it.second }
             adapter.notifyDataSetChanged()
             AvatarUtil.renderInto(imgToolbarAvatar, currentGroupAvatar, txtToolbarTitle.text.toString())
@@ -129,53 +132,52 @@ internal fun GroupChatActivity.refreshGroupInfo() {
 }
 
 /**
- * Tapping the top bar opens the member list and, for the founder only, the profile photo change and remove options, plus adding members.
- * The member and photo actions live here, not in the Groups tab.
+ * Tapping the top bar opens the group info sheet: photo, name, member list with online dots and role tags. The founder also gets
+ * rename, photo change/remove, add/remove members, resend to everyone, and (long press on a member) ownership transfer.
  */
 internal fun GroupChatActivity.showGroupInfoDialog() {
     val view = layoutInflater.inflate(R.layout.dialog_group_info, null)
     val imgAvatar = view.findViewById<ImageView>(R.id.imgGroupAvatarLarge)
-    val rowAvatarActions = view.findViewById<View>(R.id.rowAvatarActions)
-    val btnChange = view.findViewById<Button>(R.id.btnChangeGroupPicture)
-    val btnRemove = view.findViewById<Button>(R.id.btnRemoveGroupPicture)
+    val txtName = view.findViewById<TextView>(R.id.txtGroupInfoName)
     val txtMemberCount = view.findViewById<TextView>(R.id.txtGroupMemberCount)
+    val txtMembersHeader = view.findViewById<TextView>(R.id.txtMembersHeader)
     val btnAddMember = view.findViewById<Button>(R.id.btnAddMemberToGroup)
     val layoutMembersList = view.findViewById<LinearLayout>(R.id.layoutMembersList)
+    val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
 
     AvatarUtil.renderInto(imgAvatar, currentGroupAvatar, txtToolbarTitle.text.toString())
     imgAvatar.setOnClickListener { AvatarUtil.openFullscreen(this, currentGroupAvatar) }
-    rowAvatarActions.visibility = if (isFounder) View.VISIBLE else View.GONE
-    // For the founder, 'Manage members' also covers removing members, not just showing the count.
-    txtMemberCount.text = if (isFounder) {
-        getString(R.string.lbl_manage_members)
-    } else {
-        resources.getQuantityString(R.plurals.lbl_member_count, memberIdentityIds.size, memberIdentityIds.size)
+    txtName.text = txtToolbarTitle.text
+    val founderOnly = if (isFounder) View.VISIBLE else View.GONE
+    view.findViewById<View>(R.id.rowAvatarActions).visibility = founderOnly
+    view.findViewById<View>(R.id.btnRenameGroup).apply {
+        visibility = founderOnly
+        setOnClickListener { promptRenameGroup { txtName.text = it } }
     }
-    // 'Add member' sits above the list.
-    btnAddMember.visibility = if (isFounder) View.VISIBLE else View.GONE
+    btnAddMember.visibility = founderOnly
+    txtMembersHeader.text = getString(if (isFounder) R.string.lbl_manage_members else R.string.lbl_members)
 
-    val dialog = AlertDialog.Builder(this)
-        .setTitle(txtToolbarTitle.text)
-        .setView(view)
-        .setNegativeButton(android.R.string.ok, null)
-        .create()
-
-    // Each member's name, plus (founder only, not on their own row) a confirmed remove button. A local function redraws the list
-    // after a removal, without closing and reopening the dialog.
+    // A local function redraws the list after a removal, without closing and reopening the sheet.
     fun populateMembers() {
+        val count = resources.getQuantityString(R.plurals.lbl_member_count, memberIdentityIds.size, memberIdentityIds.size)
+        txtMemberCount.text = "$count · ${getString(R.string.lbl_online_count, memberIdentityIds.count { it in onlineMemberIds })}"
         layoutMembersList.removeAllViews()
-        for (identityId in memberIdentityIds) {
+        // Founder first, then online, then by name.
+        val rows = memberIdentityIds.map { id ->
+            val contact = resolveContactByIdentity(id)
+            Triple(id, contact, if (id == ownIdentityId) getString(R.string.lbl_you) else contact?.displayName ?: (id.take(16) + "…"))
+        }.sortedWith(compareBy({ it.first != founderIdentityId }, { it.first !in onlineMemberIds }, { it.third.lowercase() }))
+        for ((identityId, contact, displayName) in rows) {
             val row = layoutInflater.inflate(R.layout.item_group_member, layoutMembersList, false)
-            val rowAvatar = row.findViewById<ImageView>(R.id.imgMemberAvatar)
-            val rowName = row.findViewById<TextView>(R.id.txtMemberName)
-            val rowRemoveButton = row.findViewById<Button>(R.id.btnRemoveMember)
-            val contact = resolveContactByIdentity(identityId)
-            val displayName = when {
-                identityId == ownIdentityId -> getString(R.string.lbl_you)
-                else -> contact?.displayName ?: (identityId.take(16) + "…")
+            row.findViewById<TextView>(R.id.txtMemberName).text = displayName
+            AvatarUtil.renderInto(row.findViewById(R.id.imgMemberAvatar), contact?.avatarHex?.let { hexToBytes(it) }, displayName)
+            val online = identityId in onlineMemberIds
+            row.findViewById<View>(R.id.dotMemberOnline).apply {
+                backgroundTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this@showGroupInfoDialog, if (online) R.color.online else R.color.offline))
+                contentDescription = getString(if (online) R.string.lbl_status_online else R.string.lbl_status_offline)
             }
-            rowName.text = if (identityId == founderIdentityId) getString(R.string.lbl_founder_badge, displayName) else displayName
-            AvatarUtil.renderInto(rowAvatar, contact?.avatarHex?.let { hexToBytes(it) }, displayName)
+            row.findViewById<View>(R.id.txtMemberRole).visibility = if (identityId == founderIdentityId) View.VISIBLE else View.GONE
+            val rowRemoveButton = row.findViewById<View>(R.id.btnRemoveMember)
             if (isFounder && identityId != founderIdentityId) {
                 rowRemoveButton.visibility = View.VISIBLE
                 rowRemoveButton.setOnClickListener {
@@ -184,24 +186,20 @@ internal fun GroupChatActivity.showGroupInfoDialog() {
                 // If the founder loses all devices, the group is locked for good: nobody can add or remove members, or change its name or photo.
                 // A long press on a member hands over the founder role, which avoids that.
                 row.setOnLongClickListener {
-                    confirmTransferFounder(identityId, displayName) {
-                        dialog.dismiss()
-                    }
+                    confirmTransferFounder(identityId, displayName) { dialog.dismiss() }
                     true
                 }
-            } else {
-                rowRemoveButton.visibility = View.GONE
             }
             layoutMembersList.addView(row)
         }
     }
     populateMembers()
 
-    btnChange.setOnClickListener {
+    view.findViewById<Button>(R.id.btnChangeGroupPicture).setOnClickListener {
         AppLock.beginTrustedExcursion()
         pickGroupAvatarLauncher.launch(arrayOf("image/*"))
     }
-    btnRemove.setOnClickListener {
+    view.findViewById<Button>(R.id.btnRemoveGroupPicture).setOnClickListener {
         setGroupAvatar(null)
         dialog.dismiss()
     }
@@ -216,32 +214,66 @@ internal fun GroupChatActivity.showGroupInfoDialog() {
             .putExtra(StorageActivity.EXTRA_CHAT_ID, groupId)
             .putExtra(StorageActivity.EXTRA_CHAT_NAME, txtToolbarTitle.text.toString()))
     }
-    if (isFounder) {
-        // Founder-only: re-send the signed group state to every member device.
-        val parent = btnAddMember.parent as ViewGroup
-        parent.addView(Button(this).apply {
-            setText(R.string.action_resend_group)
-            setOnClickListener {
-                val gid = groupId
-                lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        try { P2PLib.resendGroupToAll(gid) } catch (e: Throwable) { "Error: ${e.message}" }
-                    }
-                    Toast.makeText(this@showGroupInfoDialog,
-                        if (result.startsWith("Error:")) R.string.error_network else R.string.msg_group_resent,
-                        Toast.LENGTH_SHORT).show()
+    // Founder-only: re-send the signed group state to every member device.
+    view.findViewById<Button>(R.id.btnResendGroup).apply {
+        visibility = founderOnly
+        setOnClickListener {
+            val gid = groupId
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    try { P2PLib.resendGroupToAll(gid) } catch (e: Throwable) { "Error: ${e.message}" }
+                }
+                Toast.makeText(this@showGroupInfoDialog,
+                    if (result.startsWith("Error:")) R.string.error_network else R.string.msg_group_resent,
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    dialog.setContentView(view)
+    dialog.behavior.skipCollapsed = true
+    dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+    dialog.show()
+}
+
+/** Founder only: asks for a new group name and sends it (Rust `rename_group`, a signed `GroupChange::Rename` to every member). */
+internal fun GroupChatActivity.promptRenameGroup(onRenamed: (String) -> Unit) {
+    val input = EditText(this).apply {
+        setText(txtToolbarTitle.text)
+        setSelection(text.length)
+        setHint(R.string.lbl_new_group_name_hint)
+        isSingleLine = true
+        filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+    }
+    val pad = (20 * resources.displayMetrics.density).toInt()
+    val box = android.widget.FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(input) }
+    com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+        .setTitle(R.string.action_rename_group)
+        .setView(box)
+        .setPositiveButton(R.string.action_rename_group) { _, _ ->
+            val name = input.text.toString().trim()
+            if (name.isEmpty() || name == txtToolbarTitle.text.toString()) return@setPositiveButton
+            val gid = groupId
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    try { P2PLib.renameGroup(gid, name) } catch (e: Throwable) { "Error: ${e.message}" }
+                }
+                if (result.startsWith("Error:")) {
+                    Toast.makeText(this@promptRenameGroup, coreErrorText(this@promptRenameGroup, result), Toast.LENGTH_LONG).show()
+                } else if (gid == groupId) {
+                    txtToolbarTitle.text = name
+                    onRenamed(name)
                 }
             }
-        }, parent.indexOfChild(btnAddMember) + 1)
-    }
-    dialog.show()
+        }
+        .setNegativeButton(android.R.string.cancel, null)
+        .show()
 }
 
 /**
  * Hands the group's admin role to another member. After the handover, THIS device can no longer manage the group.
  */
 internal fun GroupChatActivity.confirmTransferFounder(identityId: String, displayName: String, onDone: () -> Unit) {
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setTitle(R.string.action_transfer_founder)
         .setMessage(getString(R.string.confirm_transfer_founder, displayName))
         .setPositiveButton(R.string.action_transfer_founder) { _, _ ->
@@ -270,7 +302,7 @@ internal fun GroupChatActivity.confirmTransferFounder(identityId: String, displa
  * `onRemoved` is the callback the caller passes (while the dialog is open), so the member list can be redrawn after a successful removal.
  */
 internal fun GroupChatActivity.confirmRemoveMember(identityId: String, displayName: String, onRemoved: () -> Unit) {
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setMessage(getString(R.string.confirm_remove_member, displayName))
         .setPositiveButton(R.string.action_remove_member) { _, _ ->
             val gid = groupId
@@ -365,7 +397,7 @@ internal fun GroupChatActivity.showAddMembersDialog(contactsJson: String) {
     val identityIds = candidates.map { it.optString("identity_id") }
     val checked = BooleanArray(names.size)
 
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setTitle(R.string.lbl_add_member_to_group)
         .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
         .setPositiveButton(R.string.lbl_add_member_to_group) { _, _ ->

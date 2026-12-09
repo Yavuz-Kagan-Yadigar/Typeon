@@ -1,12 +1,19 @@
 package com.p2p.messenger.util
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.Context
 import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.fragment.app.FragmentActivity
+import com.google.android.material.datepicker.CalendarConstraints
+import com.google.android.material.datepicker.CompositeDateValidator
+import com.google.android.material.datepicker.DateValidatorPointBackward
+import com.google.android.material.datepicker.DateValidatorPointForward
+import com.google.android.material.datepicker.MaterialDatePicker
+import com.google.android.material.timepicker.MaterialTimePicker
+import com.google.android.material.timepicker.TimeFormat
 import com.p2p.messenger.R
 import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Scheduled messages (core scheduled.rs): the text waits at the recipient's server and arrives at the picked time, even
@@ -17,23 +24,44 @@ object ScheduleMessage {
     private const val MAX_AHEAD_MS = 30L * 24 * 3600 * 1000
 
     fun pick(context: Context, onPicked: (Long) -> Unit) {
+        val fm = (context as? FragmentActivity)?.supportFragmentManager ?: return
         val now = Calendar.getInstance()
         val start = (now.clone() as Calendar).apply { add(Calendar.HOUR_OF_DAY, 1) }
-        val dates = DatePickerDialog(context, { _, y, m, d ->
-            TimePickerDialog(context, { _, h, min ->
-                val at = Calendar.getInstance().apply { set(y, m, d, h, min, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+        // MaterialDatePicker works in UTC midnights: convert the local date to that and back.
+        val utc = TimeZone.getTimeZone("UTC")
+        fun utcDay(c: Calendar) = Calendar.getInstance(utc).apply { clear(); set(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)) }.timeInMillis
+        val last = (now.clone() as Calendar).apply { timeInMillis += MAX_AHEAD_MS }
+        val constraints = CalendarConstraints.Builder()
+            .setStart(utcDay(now)).setEnd(utcDay(last))
+            .setValidator(CompositeDateValidator.allOf(listOf(DateValidatorPointForward.from(utcDay(now)), DateValidatorPointBackward.before(utcDay(last) + 1))))
+            .build()
+        val dates = MaterialDatePicker.Builder.datePicker()
+            .setTitleText(R.string.schedule_title)
+            .setSelection(utcDay(start))
+            .setCalendarConstraints(constraints)
+            .build()
+        dates.addOnPositiveButtonClickListener { sel ->
+            val day = Calendar.getInstance(utc).apply { timeInMillis = sel }
+            val times = MaterialTimePicker.Builder()
+                .setTimeFormat(if (DateFormat.is24HourFormat(context)) TimeFormat.CLOCK_24H else TimeFormat.CLOCK_12H)
+                .setHour(start.get(Calendar.HOUR_OF_DAY)).setMinute(start.get(Calendar.MINUTE))
+                .setTitleText(R.string.schedule_title)
+                .build()
+            times.addOnPositiveButtonClickListener {
+                val at = Calendar.getInstance().apply {
+                    set(day.get(Calendar.YEAR), day.get(Calendar.MONTH), day.get(Calendar.DAY_OF_MONTH), times.hour, times.minute, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
                 val ahead = at - System.currentTimeMillis()
                 when {
                     ahead < MIN_AHEAD_MS -> Toast.makeText(context, R.string.schedule_too_soon, Toast.LENGTH_SHORT).show()
                     ahead > MAX_AHEAD_MS -> Toast.makeText(context, R.string.schedule_too_far, Toast.LENGTH_SHORT).show()
                     else -> onPicked(at)
                 }
-            }, start.get(Calendar.HOUR_OF_DAY), start.get(Calendar.MINUTE), DateFormat.is24HourFormat(context)).show()
-        }, start.get(Calendar.YEAR), start.get(Calendar.MONTH), start.get(Calendar.DAY_OF_MONTH))
-        dates.datePicker.minDate = now.timeInMillis - 1000
-        dates.datePicker.maxDate = now.timeInMillis + MAX_AHEAD_MS
-        dates.setTitle(R.string.schedule_title)
-        dates.show()
+            }
+            times.show(fm, "schedule_time")
+        }
+        dates.show(fm, "schedule_date")
     }
 
 

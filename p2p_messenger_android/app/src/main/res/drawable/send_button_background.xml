@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Send button: a solid circular accent button inside the pill. Its icon is the ic_send_cloud
-     mask (see that file). -->
+<!-- Send button: a solid accent circle inside the pill, a wider pill while it shows two icons (ui/Disappear.kt showMode).
+     Its icon is the ic_send_cloud mask (see that file). -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
     android:color="?attr/colorOnPrimary">
     <item>
-        <shape android:shape="oval">
+        <shape android:shape="rectangle">
+            <corners android:radius="22dp" />
             <solid android:color="?attr/colorPrimary" />
         </shape>
     </item>

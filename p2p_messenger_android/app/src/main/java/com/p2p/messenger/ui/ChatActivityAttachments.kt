@@ -1,7 +1,8 @@
 package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -106,7 +107,7 @@ internal fun ChatActivity.flushPendingShare() {
     if (!handshakeReady || peerAccountDeleted) return
     pendingForward?.let { f ->
         pendingForward = null
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setMessage(getString(R.string.confirm_forward, txtToolbarTitle.text))
             .setPositiveButton(R.string.btn_send) { _, _ ->
                 lifecycleScope.launch {

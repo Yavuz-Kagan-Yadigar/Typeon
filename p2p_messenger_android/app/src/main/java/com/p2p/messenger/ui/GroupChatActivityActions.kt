@@ -2,7 +2,8 @@ package com.p2p.messenger.ui
 
 import com.p2p.messenger.util.safeSaveFileName
 import android.Manifest
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -194,7 +195,7 @@ internal fun GroupChatActivity.showReactionsDialog(item: SimpleChatAdapter.Item)
         }
         withContext(Dispatchers.Main) {
             if (rows.isEmpty()) return@withContext
-            AlertDialog.Builder(this@showReactionsDialog)
+            MaterialAlertDialogBuilder(this@showReactionsDialog)
                 .setTitle(R.string.title_reactions)
                 .setItems(rows.toTypedArray()) { _, which ->
                     // Removing my own reaction clears it (empty emoji).
@@ -347,7 +348,7 @@ internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapte
     com.p2p.messenger.util.Quote.attach(input)
     input.setText(com.p2p.messenger.util.Forward.strip(item.text))
     input.hint = getString(R.string.lbl_edit_message_hint)
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setTitle(R.string.action_edit_message)
         .setView(input)
         .setPositiveButton(R.string.action_edit_message) { _, _ ->
@@ -371,7 +372,7 @@ internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapte
 }
 
 internal fun GroupChatActivity.confirmDeleteGroupMessage(item: SimpleChatAdapter.Item) {
-    AlertDialog.Builder(this)
+    MaterialAlertDialogBuilder(this)
         .setMessage(R.string.confirm_delete_message)
         .setPositiveButton(R.string.action_delete_message) { _, _ ->
             val gid = groupId

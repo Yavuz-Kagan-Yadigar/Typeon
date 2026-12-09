@@ -104,6 +104,7 @@ pub fn chat_context_menu(
     popover.set_has_arrow(false);
     popover.set_parent(anchor.as_ref());
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.set_position(gtk::PositionType::Right); // right of the pointer; GTK flips it without room
     // A popover parented to a row must be unparented when it closes, or GTK
     // warns and the row keeps it alive forever.
     popover.connect_closed(|popover| popover.unparent());

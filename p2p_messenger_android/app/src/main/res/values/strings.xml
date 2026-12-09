@@ -615,6 +615,9 @@
     <string name="msg_confirm_contact">Add the contact from this QR code?</string>
     <string name="msg_loading">Loading…</string>
     <string name="action_resend_group">Resend group to everyone</string>
+    <string name="action_rename_group">Rename group</string>
+    <string name="lbl_online_count">%1$d online</string>
+    <string name="lbl_role_founder">Founder</string>
     <string name="msg_group_resent">Group sent to everyone again</string>
     <string name="err_core_locked">The app is locked. Unlock it and try again.</string>
     <string name="err_core_not_founder">Only the group founder can do this.</string>
@@ -740,9 +743,7 @@
     <string name="msg_search_target_missing">This message is no longer in the chat</string>
     <string name="outbox_title">Waiting to send</string>
     <string name="outbox_row_scheduled">Scheduled for %1$s: %2$s</string>
-    <string name="outbox_row_pending">Not delivered yet: %1$s</string>
     <string name="outbox_cancel_scheduled">Cancel scheduled message</string>
-    <string name="outbox_cancel_pending">Stop sending</string>
     <string name="link_enter_code">Enter code instead</string>
     <string name="link_code_hint">Paste or type the code shown on the new device</string>
     <string name="link_code_invalid">This code is not valid. Check it for typos.</string>

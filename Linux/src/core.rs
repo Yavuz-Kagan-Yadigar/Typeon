@@ -583,6 +583,16 @@ pub fn set_group_profile_picture(group_id: &str, jpeg: Option<Vec<u8>>) -> Resul
     parse_unit(api::set_group_profile_picture(group_id, jpeg))
 }
 
+/// Founder only; the core rejects it for anyone else.
+pub fn rename_group(group_id: &str, name: &str) -> Result<(), String> {
+    parse_unit(api::rename_group(group_id, name))
+}
+
+/// Identity ids of the members with a live connection (own identity included).
+pub fn group_online_members(group_id: &str) -> Vec<String> {
+    parse_list(api::group_online_members(group_id))
+}
+
 /// Returns the `group_message_local_id` that ties every per-member fan-out
 /// copy back to a single bubble.
 pub fn send_group_message(

@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -110,7 +111,7 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
         container.addView(AppLock.strengthMeter(context, newField))
         container.addView(confirmField)
 
-        val dialog = AlertDialog.Builder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(R.string.action_change_app_password)
             .setView(container)
             .setPositiveButton(R.string.action_app_lock_save, null)

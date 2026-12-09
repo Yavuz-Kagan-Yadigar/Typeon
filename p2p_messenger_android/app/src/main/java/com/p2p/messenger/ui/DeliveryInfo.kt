@@ -1,6 +1,7 @@
 package com.p2p.messenger.ui
 
-import android.app.AlertDialog
+import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -103,7 +104,7 @@ internal fun AppCompatActivity.showDeliveryInfo(groupId: String, peerFingerprint
                 })
             }
         }
-        val builder = AlertDialog.Builder(this@showDeliveryInfo)
+        val builder = MaterialAlertDialogBuilder(this@showDeliveryInfo)
             .setTitle(R.string.action_delivery_info)
             .setView(ScrollView(this@showDeliveryInfo).apply { addView(list) })
             .setNegativeButton(android.R.string.ok, null)

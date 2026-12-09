@@ -118,7 +118,7 @@ impl P2PCore {
         }
         let own_keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
         let sign = |vouched: &[GroupMemberDevice]| sign_group_update(
-            &group.group_id, new_version, change, &group.name, &members_after, vouched,
+            &group.group_id, new_version, change, &projected.name, &members_after, vouched,
             &self.vouch_proofs(vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
         );
         let mut update = sign(&vouched)?;
@@ -376,6 +376,33 @@ impl P2PCore {
         // See `send_group_update_to_member`: if the target device cannot be resolved yet, it is not silently lost. `group_sync_sweep` retries it.
         let targets = group.other_members(&own_identity_id);
         for member_identity_id in targets {
+            self.send_group_update_to_member(group_id, &member_identity_id, &update);
+        }
+        self.send_group_update_to_siblings(&update);
+        Ok(())
+    }
+
+    /// Founder only: renames the group with a signed `GroupChange::Rename`, fanned out like `set_group_avatar`.
+    pub(crate) fn rename_group(&mut self, group_id: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 256 {
+            return Err("Invalid group name".to_string());
+        }
+        let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
+        let group = self.groups.get(group_id).cloned_group()?;
+        if group.founder_identity_id != own_identity_id {
+            return Err("Only the founder can rename the group".to_string());
+        }
+        let new_version = group.version.checked_add(1).ok_or("Group version exhausted")?;
+        let change = GroupChange::Rename(name.to_string());
+        let update = self.sign_group_change(&group, &change)?;
+        if let Some(g) = self.groups.get_mut(group_id) {
+            apply_change(g, &change, new_version, current_time_ms());
+        }
+        if let Some(g) = self.groups.get(group_id) {
+            self.persist_group(g);
+        }
+        for member_identity_id in group.other_members(&own_identity_id) {
             self.send_group_update_to_member(group_id, &member_identity_id, &update);
         }
         self.send_group_update_to_siblings(&update);

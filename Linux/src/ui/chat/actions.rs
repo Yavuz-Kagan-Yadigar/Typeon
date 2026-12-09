@@ -7,6 +7,7 @@ impl ChatView {
         let (popover, items) = crate::ui::widgets::menu_popover();
         popover.set_parent(anchor);
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.set_position(gtk::PositionType::Right); // right of the pointer; GTK flips it without room
         popover.connect_closed(|popover| popover.unparent());
 
         let mut actions: Vec<(&str, String, bool, Box<dyn Fn()>)> = Vec::new();

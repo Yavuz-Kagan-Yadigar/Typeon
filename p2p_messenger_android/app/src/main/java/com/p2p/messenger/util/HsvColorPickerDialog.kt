@@ -1,5 +1,6 @@
 package com.p2p.messenger.util
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -234,7 +235,7 @@ object HsvColorPickerDialog {
         root.addView(svPicker)
         root.addView(huePicker)
 
-        AlertDialog.Builder(context)
+        MaterialAlertDialogBuilder(context)
             .setTitle(titleRes)
             .setView(root)
             .setPositiveButton(android.R.string.ok) { _, _ -> onPicked(currentColor()) }

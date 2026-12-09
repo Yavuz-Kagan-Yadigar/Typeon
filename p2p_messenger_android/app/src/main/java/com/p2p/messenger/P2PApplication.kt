@@ -200,6 +200,18 @@ class P2PApplication : Application() {
              * database (empty history, sends fail, no service start) until the user went back to MainActivity.
              */
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                // Context menus open at the finger (util/MessageMenu): record every finger-down point.
+                val cb = activity.window.callback
+                activity.window.callback = java.lang.reflect.Proxy.newProxyInstance(
+                    android.view.Window.Callback::class.java.classLoader, arrayOf(android.view.Window.Callback::class.java)
+                ) { _, m, args ->
+                    val ev = args?.getOrNull(0)
+                    if (m.name == "dispatchTouchEvent" && ev is android.view.MotionEvent && ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                        com.p2p.messenger.util.MessageMenu.touchX = ev.rawX
+                        com.p2p.messenger.util.MessageMenu.touchY = ev.rawY
+                    }
+                    try { m.invoke(cb, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.cause ?: e }
+                } as android.view.Window.Callback
                 // MainActivity opens the core itself, off the main thread.
                 if (activity is MainActivity || identityKnown || activity is com.p2p.messenger.ui.OutsideApp) return
                 // A screen restored after a process kill with the vault closed would run on an empty core. MainActivity waits

@@ -561,6 +561,9 @@
     <string name="msg_confirm_contact">通过此二维码添加联系人？</string>
     <string name="msg_loading">加载中…</string>
     <string name="action_resend_group">向所有人重新发送群组</string>
+    <string name="action_rename_group">重命名群组</string>
+    <string name="lbl_online_count">%1$d 人在线</string>
+    <string name="lbl_role_founder">群主</string>
     <string name="msg_group_resent">群组已重新发送给所有人</string>
     <string name="err_core_locked">应用已锁定。请解锁后重试。</string>
     <string name="err_core_not_founder">只有群主可以执行此操作。</string>
@@ -685,9 +688,7 @@
     <string name="msg_search_target_missing">这条消息已不在聊天中</string>
     <string name="outbox_title">等待发送</string>
     <string name="outbox_row_scheduled">定时于 %1$s：%2$s</string>
-    <string name="outbox_row_pending">尚未送达：%1$s</string>
     <string name="outbox_cancel_scheduled">取消定时消息</string>
-    <string name="outbox_cancel_pending">停止发送</string>
     <string name="link_enter_code">改为输入代码</string>
     <string name="link_code_hint">粘贴或输入新设备上显示的代码</string>
     <string name="link_code_invalid">代码无效，请检查是否有输入错误。</string>

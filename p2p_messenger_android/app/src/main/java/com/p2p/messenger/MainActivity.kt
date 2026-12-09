@@ -1,5 +1,6 @@
 package com.p2p.messenger
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.p2p.messenger.util.ltr
 import android.Manifest
 import android.content.Context
@@ -149,7 +150,7 @@ class MainActivity : AppCompatActivity() {
                 // (for example after a device reset). The core's import_recovery accepts exactly this
                 // state (public keys loaded, no secret keys), so the same recovery-file flow as the
                 // first-start dialog is offered.
-                AlertDialog.Builder(this)
+                MaterialAlertDialogBuilder(this)
                     .setMessage(R.string.msg_identity_read_failed)
                     .setPositiveButton(R.string.action_restore_from_recovery) { _, _ ->
                         AppLock.beginTrustedExcursion()
@@ -258,7 +259,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, R.string.msg_join_link_needs_identity, Toast.LENGTH_LONG).show()
                 return@launch
             }
-            AlertDialog.Builder(this@MainActivity)
+            MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle(R.string.dlg_add_server_title)
                 .setMessage(addServerQuestion(code, historyServer))
                 .setPositiveButton(android.R.string.ok) { _, _ -> addServerFromLink(code) }
@@ -299,7 +300,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDeviceNameDialog() {
         val input = EditText(this)
         input.hint = getString(R.string.hint_username)
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.title_welcome)
             .setMessage(R.string.msg_enter_username)
             .setView(input)
@@ -332,7 +333,7 @@ class MainActivity : AppCompatActivity() {
             hint = getString(R.string.lbl_recovery_password)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.action_restore_from_recovery)
             .setMessage(R.string.lbl_recovery_import_desc)
             .setView(input)
@@ -502,7 +503,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 28 && am?.isBackgroundRestricted == true &&
             System.currentTimeMillis() - prefs0.getLong("bg_restricted_prompt_ms", 0L) > 24L * 60 * 60 * 1000) {
             prefs0.edit().putLong("bg_restricted_prompt_ms", System.currentTimeMillis()).apply()
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.title_reliable_delivery)
                 .setMessage(R.string.msg_background_restricted)
                 .setPositiveButton(R.string.action_open_settings) { _, _ ->
@@ -524,7 +525,7 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 34 && nm?.canUseFullScreenIntent() == false &&
             System.currentTimeMillis() - prefs0.getLong("fsi_prompt_ms", 0L) > 24L * 60 * 60 * 1000) {
             prefs0.edit().putLong("fsi_prompt_ms", System.currentTimeMillis()).apply()
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.call_channel_name)
                 .setMessage(R.string.msg_full_screen_intent)
                 .setPositiveButton(R.string.action_open_settings) { _, _ ->
@@ -544,7 +545,7 @@ class MainActivity : AppCompatActivity() {
         if (!android.provider.Settings.canDrawOverlays(this) &&
             System.currentTimeMillis() - prefs0.getLong("overlay_prompt_ms", 0L) > 24L * 60 * 60 * 1000) {
             prefs0.edit().putLong("overlay_prompt_ms", System.currentTimeMillis()).apply()
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.title_overlay_permission)
                 .setMessage(R.string.msg_overlay_permission)
                 .setPositiveButton(R.string.action_open_settings) { _, _ ->
@@ -567,7 +568,7 @@ class MainActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         if (now - lastAsked < 24L * 60 * 60 * 1000) return
         prefs.edit().putLong("battery_prompt_last_ms", now).apply()
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(R.string.title_reliable_delivery)
             .setMessage(R.string.msg_battery_optimization)
             .setPositiveButton(R.string.action_open_settings) { _, _ ->
@@ -684,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         val newCode = alert.optString("new_device_short_code", "")
         shownAlertFingerprints.add(fingerprint)
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.title_security_warning_dialog)
             .setMessage(getString(R.string.msg_new_device_warning, contactName, ltr(newCode)))
             .setPositiveButton(R.string.action_verified_accept) { _, _ ->
