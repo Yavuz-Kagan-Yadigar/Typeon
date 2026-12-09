@@ -34,6 +34,27 @@ fn find_folded(hay: &[char], needle: &[char]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Inline quote markers (`\u{2062}\u{2064} id \u{2063} preview \u{2064}\u{2062}`, util/Quote.kt) as "> preview",
+/// so a snippet window never shows a cut marker or the quoted message id.
+fn plain_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("\u{2062}\u{2064}") {
+        let body = &rest[i + 6..];
+        match (body.find('\u{2063}'), body.find("\u{2064}\u{2062}")) {
+            (Some(sep), Some(end)) if sep < end => {
+                out.push_str(&rest[..i]);
+                out.push_str("> ");
+                out.push_str(&body[sep + 3..end]);
+                rest = &body[end + 6..];
+            }
+            _ => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// About 80 chars of `text` around char index `at`.
 fn snippet(text: &str, at: usize, len: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -169,6 +190,7 @@ impl P2PCore {
                         continue;
                     }
                     let Some(text) = open_with(&key, &blob, &nonce).and_then(|p| String::from_utf8(p).ok()) else { continue };
+                    let text = plain_quotes(&text);
                     if has == Some("link") && !has_link(&text) {
                         continue;
                     }
@@ -405,6 +427,7 @@ mod tests {
         let hit = &core.search_messages("world", "{}", 5)[0];
         assert_eq!(hit["chat_kind"], "direct");
         assert_eq!(hit["snippet"], "Hello World from X");
+        assert_eq!(plain_quotes("a\u{2062}\u{2064}id-1\u{2063}old text\u{2064}\u{2062}\nnew"), "a> old text\nnew");
         assert_eq!(core.search_messages("note", "{}", 5)[0]["chat_kind"], "saved");
         let _ = std::fs::remove_dir_all(&dir);
     }

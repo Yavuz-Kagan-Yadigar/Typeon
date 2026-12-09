@@ -343,6 +343,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val prev = items[position - 1]
         val cur = items[position]
         if (prev.isDeleted || cur.isDeleted) return false
+        if (scheduledAt(prev) != null || scheduledAt(cur) != null) return false
         // A frameless sticker never joins a group with its neighbours.
         if (isSticker(cur) || isSticker(prev)) return false
         // A message with a quote box does not join the group with the one before it. The quote box
@@ -364,6 +365,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     fun isStickerAt(position: Int): Boolean = isSticker(items.getOrNull(position))
 
+    /** My scheduled message not due yet: listed only in the outbox, its row stays empty until the due time. */
+    fun isHiddenAt(position: Int): Boolean = items.getOrNull(position)?.let { scheduledAt(it) } != null
+
+    private val dueHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** At [at], shows the row of [messageId] and lets its neighbours regroup with it. */
+    private fun showWhenDue(messageId: String, at: Long) {
+        dueHandler.postDelayed({
+            val i = indexOfMessageId(messageId)
+            if (i >= 0) notifyItemRangeChanged((i - 1).coerceAtLeast(0), if (i > 0) 3 else 2)
+        }, (at - System.currentTimeMillis()).coerceAtLeast(0) + 500)
+    }
+
     /** Drawn as a sticker: no frame. Until it is downloaded it is a normal attachment bubble. */
     private fun isSticker(item: Item?): Boolean =
         item?.attachment?.let { it.isSticker && it.status == AttachmentStatus.COMPLETE && !item.isDeleted } == true
@@ -373,6 +387,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val cur = items[position]
         val next = items[position + 1]
         if (cur.isDeleted || next.isDeleted) return false
+        if (scheduledAt(cur) != null || scheduledAt(next) != null) return false
         if (isSticker(cur) || isSticker(next)) return false
         // Same rule as `isGroupedWithPrevious`: a bubble followed by a reply ends its group.
         // Otherwise it would never show its timestamp.
@@ -913,6 +928,13 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     override fun onBindViewHolder(holder: BubbleViewHolder, position: Int) {
         val item = items[position]
+        val due = scheduledAt(item)
+        holder.itemView.visibility = if (due != null) View.GONE else View.VISIBLE
+        holder.itemView.layoutParams = holder.itemView.layoutParams.apply { height = if (due != null) 0 else ViewGroup.LayoutParams.WRAP_CONTENT }
+        if (due != null) {
+            showWhenDue(item.messageId, due)
+            return
+        }
         holder.itemView.foreground = if (item.messageId in selectedIds) selectionTint(holder.itemView) else null
         val groupedWithPrevious = isGroupedWithPrevious(position)
         val groupedWithNext = isGroupedWithNext(position)
@@ -1184,11 +1206,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             // text messages react to long press. Both my own and received messages react. The
             // caller (ChatActivity / GroupChatActivity) shows only "Copy" for received messages and the
             // full menu for my own.
-            if (!item.isDeleted && item.attachment == null) {
-                longPress(item) { onItemLongPress?.invoke(it, holder.bubble) }
-                true
-            } else {
-                false
+            val att = item.attachment
+            when {
+                item.isDeleted -> false
+                att == null -> { longPress(item) { onItemLongPress?.invoke(it, holder.bubble) }; true }
+                // Caption text and the rest of an attachment bubble open the same menu as the file row.
+                else -> { longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }; true }
             }
         }
         holder.itemView.setOnLongClickListener(longPressListener)
@@ -1358,12 +1381,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.btnAttachmentDownload.setOnClickListener(clickListener)
         holder.layoutAttachment.setOnClickListener(clickListener)
         holder.layoutAttachment.setOnLongClickListener {
-            if (attachment.status == AttachmentStatus.COMPLETE) {
-                longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
-                true
-            } else {
-                false
-            }
+            // Before the download the menu holds only what needs no file.
+            longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
+            true
         }
     }
 

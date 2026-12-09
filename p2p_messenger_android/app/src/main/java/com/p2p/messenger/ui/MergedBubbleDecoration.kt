@@ -97,7 +97,7 @@ class MergedBubbleDecoration(
                 continue
             }
             // A sticker has no bubble.
-            if (adapter.isStickerAt(position)) {
+            if (adapter.isStickerAt(position) || adapter.isHiddenAt(position)) {
                 index++
                 continue
             }

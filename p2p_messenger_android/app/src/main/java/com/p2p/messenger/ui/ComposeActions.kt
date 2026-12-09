@@ -130,10 +130,13 @@ internal class OutboxTab(
     init {
         tab.background = Bulge(
             MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceVariant, 0),
-            androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule)
+            androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule),
+            // The input bar's own outline (message_bar_pill.xml), continued around the bulge.
+            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOutline, 0),
+            activity.resources.displayMetrics.density
         )
-        // Half a dp above the bar: lower, it cut into the bar's outline.
-        tab.translationY = -0.5f * activity.resources.displayMetrics.density
+        // The base sits on the middle of the bar's 1 dp outline; the strip under it (Bulge `foot`) hides that outline.
+        tab.translationY = 1.5f * activity.resources.displayMetrics.density
         tab.setOnClickListener { showList() }
         activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { sheet?.dismiss() }
@@ -192,7 +195,7 @@ internal class OutboxTab(
                 val r = 20 * dp
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            setPadding(0, (4 * dp).toInt(), 0, (12 * dp).toInt())
+            setPadding(0, (4 * dp).toInt(), 0, (32 * dp).toInt())
         }
         panel.addView(TextView(activity).apply {
             setText(R.string.outbox_title)
@@ -290,19 +293,29 @@ internal class OutboxTab(
         }
     }
 
-    /** The whiteboard pull tab's outline (WhiteboardPanel.TabDrawable) turned upside down, with a clock in it. */
-    private class Bulge(fill: Int, private val icon: Drawable?) : Drawable() {
+    /** The whiteboard pull tab's outline (WhiteboardPanel.TabDrawable) turned upside down, with a clock in it.
+     *  [outline] 0: no outline (the sheet's bulge). */
+    private class Bulge(fill: Int, private val icon: Drawable?, outline: Int = 0, dp: Float = 1f) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill; style = Paint.Style.FILL }
+        private val stroke = if (outline == 0) null else Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = outline; style = Paint.Style.STROKE; strokeWidth = dp
+        }
         private val path = Path()
+        /** Outlined bulge: a strip of fill under the base that covers the bar's own outline there. */
+        private val foot = if (outline == 0) 0f else dp
 
         override fun draw(canvas: Canvas) {
             val w = bounds.width().toFloat()
-            val h = bounds.height().toFloat()
+            // Room for half the stroke at the top, so it is not clipped.
+            val h = bounds.height().toFloat() - (stroke?.strokeWidth ?: 0f) / 2 - foot
             val shoulder = h * 0.7f
             val corner = h * 0.35f
             canvas.save()
             canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-            canvas.scale(1f, -1f, 0f, h / 2)
+            canvas.scale(1f, -1f, 0f, bounds.height() / 2f)
+            // Up to the bar's top edge, past the base: two anti-aliased edges meeting at the base let the bar's outline show through.
+            if (foot > 0f) canvas.drawRect(0f, 0f, w, foot * 1.5f, paint)
+            canvas.translate(0f, foot)
             path.rewind()
             path.moveTo(0f, 0f)
             path.quadTo(shoulder, 0f, shoulder, h * 0.5f)
@@ -314,6 +327,19 @@ internal class OutboxTab(
             path.quadTo(w - shoulder, 0f, w, 0f)
             path.close()
             canvas.drawPath(path, paint)
+            // The outline on an open path: the base edge joins the bar and gets none.
+            stroke?.let {
+                path.rewind()
+                path.moveTo(0f, 0f)
+                path.quadTo(shoulder, 0f, shoulder, h * 0.5f)
+                path.lineTo(shoulder, h - corner)
+                path.quadTo(shoulder, h, shoulder + corner, h)
+                path.lineTo(w - shoulder - corner, h)
+                path.quadTo(w - shoulder, h, w - shoulder, h - corner)
+                path.lineTo(w - shoulder, h * 0.5f)
+                path.quadTo(w - shoulder, 0f, w, 0f)
+                canvas.drawPath(path, it)
+            }
             canvas.restore()
             icon?.let {
                 val size = (h * 0.62f).toInt()

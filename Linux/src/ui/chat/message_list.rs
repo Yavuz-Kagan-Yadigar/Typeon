@@ -27,6 +27,17 @@ impl ChatView {
         if scroll {
             self.main.refresh_chats();
         }
+        // My scheduled message not due yet is listed only in the outbox; its bubble comes in at the due time.
+        let now = util::now_ms();
+        if entry.mine && entry.status.as_deref() == Some("scheduled") && entry.order_key > now && !self.bubbles.borrow().contains_key(&entry.id) {
+            let view = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(entry.order_key - now + 500), move || {
+                if let Some(view) = view.upgrade() {
+                    view.insert_entry(entry, false);
+                }
+            });
+            return;
+        }
         if let Some(existing) = self.bubbles.borrow().get(&entry.id) {
             // Already on screen — a duplicate can legitimately arrive when a
             // reload races an event. Refresh in place instead of doubling it.
