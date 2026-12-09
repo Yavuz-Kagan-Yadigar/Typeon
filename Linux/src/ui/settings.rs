@@ -862,6 +862,30 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     scheme_group.add(&theme);
     page.add(&scheme_group);
 
+    // --- accessibility ---
+    let accessibility = adw::PreferencesGroup::builder().title(t("Accessibility")).build();
+    for (title, get, set) in [
+        (
+            t("Disable animations"),
+            (|p: &crate::prefs::Prefs| p.disable_animations) as fn(&crate::prefs::Prefs) -> bool,
+            (|p: &mut crate::prefs::Prefs, v| p.disable_animations = v) as fn(&mut crate::prefs::Prefs, bool),
+        ),
+        (t("High contrast"), |p| p.high_contrast, |p, v| p.high_contrast = v),
+    ] {
+        let row = adw::SwitchRow::builder().title(title).active(get(&app.prefs.borrow())).build();
+        let app = app.clone();
+        row.connect_active_notify(move |row| {
+            {
+                let mut prefs = app.prefs.borrow_mut();
+                set(&mut prefs, row.is_active());
+                prefs.save();
+            }
+            apply_theme(&app);
+        });
+        accessibility.add(&row);
+    }
+    page.add(&accessibility);
+
     // --- colours ---
     let colours = adw::PreferencesGroup::builder()
         .title(t("Colours"))
@@ -1811,6 +1835,15 @@ pub fn apply_theme(app: &Rc<App>) {
     // it is in place.
     let ui_scale = app.prefs.borrow().ui_scale;
     apply_ui_scale(ui_scale);
+    // Accessibility → Disable animations. GTK, libadwaita and CSS animations all follow this setting;
+    // off gives the desktop's own value back.
+    if let Some(settings) = gtk::Settings::default() {
+        if app.prefs.borrow().disable_animations {
+            settings.set_gtk_enable_animations(false);
+        } else {
+            settings.reset_property("gtk-enable-animations");
+        }
+    }
 
     // Discover custom fonts, register the active one with the system font
     // database, and extract its CSS family name.

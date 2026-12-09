@@ -65,4 +65,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="hc_fg">#000000</color>
+    <!-- Dark high contrast foreground; replaced at run time by the accent (ThemePrefs.applyHighContrast). No night variant on purpose. -->
+    <color name="hc_accent">#FFFFFF</color>
+    <color name="hc_bg">#FFFFFF</color>
 </resources>

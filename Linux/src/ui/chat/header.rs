@@ -115,7 +115,7 @@ fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::But
     let pulse: Rc<dyn Fn(&gtk::Button)> = {
         let pulsing = pulsing.clone();
         Rc::new(move |pill: &gtk::Button| {
-            if pulsing.get() || !pill.is_mapped() {
+            if pulsing.get() || !pill.is_mapped() || !crate::theme::animations_enabled() {
                 return;
             }
             pulsing.set(true);

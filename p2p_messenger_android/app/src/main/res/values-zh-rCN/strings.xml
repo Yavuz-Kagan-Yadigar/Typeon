@@ -509,6 +509,9 @@
     <string name="whiteboard_pen_size">画笔粗细</string>
     <string name="msg_primary_device_only">只有主设备可以添加设备。</string>
     <string name="lbl_material_you">Material You（系统颜色）</string>
+    <string name="lbl_accessibility">无障碍</string>
+    <string name="lbl_disable_animations">关闭动画</string>
+    <string name="lbl_high_contrast">高对比度</string>
     <string name="lbl_text_color">文字颜色</string>
     <string name="title_pick_text_color">选择文字颜色</string>
     <string name="call_pip">画中画</string>

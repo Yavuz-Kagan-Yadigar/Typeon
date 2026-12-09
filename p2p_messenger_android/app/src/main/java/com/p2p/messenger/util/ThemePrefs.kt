@@ -151,6 +151,84 @@ object ThemePrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_MATERIAL_YOU, on).apply()
     }
 
+    private const val KEY_NO_ANIMATIONS = "no_animations"
+    private const val KEY_HIGH_CONTRAST = "high_contrast"
+
+    fun isAnimationsDisabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_NO_ANIMATIONS, false)
+
+    fun setAnimationsDisabled(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_NO_ANIMATIONS, on).apply()
+        applyAnimations(context)
+    }
+
+    /**
+     * Sets the process-wide animator duration scale: 0 when animations are disabled, else the system value.
+     * Every ValueAnimator / ViewPropertyAnimator / RecyclerView item animation / Material motion then ends at once.
+     * The system writes its own scale when the first window session opens and when the developer option changes,
+     * so this runs again on every resume. Window transitions: [applyNoWindowAnimations]. Hand-timed effects
+     * (SlowPulse, TyphoonParticleView, StatusDot, ReactionPicker) check `ValueAnimator.areAnimatorsEnabled()`.
+     */
+    fun applyAnimations(context: Context) {
+        val scale = if (isAnimationsDisabled(context)) 0f else android.provider.Settings.Global.getFloat(
+            context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        )
+        try {
+            android.animation.ValueAnimator::class.java
+                .getDeclaredMethod("setDurationScale", Float::class.javaPrimitiveType)
+                .invoke(null, scale)
+        } catch (e: Exception) {
+            Log.w(TAG, "animator scale not set", e)
+        }
+    }
+
+    /** Window side of [applyAnimations]: no activity, dialog or bottom-sheet open/close animation
+     *  (`ThemeOverlay.P2PMessenger.NoAnimations`). Runs before the activity is created. */
+    fun applyNoWindowAnimations(activity: Activity) {
+        if (!isAnimationsDisabled(activity)) return
+        activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_NoAnimations, true)
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
+    }
+
+    /** Outline width in px for hand-drawn bubbles and pills: 0, or `hcStrokeWidth` under high contrast. [context] must be themed. */
+    fun hcStrokePx(context: Context): Float {
+        val tv = android.util.TypedValue()
+        return if (context.theme.resolveAttribute(R.attr.hcStrokeWidth, tv, true)) tv.getDimension(context.resources.displayMetrics) else 0f
+    }
+
+    fun isHighContrast(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_HIGH_CONTRAST, false)
+
+    fun setHighContrast(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_HIGH_CONTRAST, on).apply()
+    }
+
+    /** Pure black/white text, outlines and backgrounds (`ThemeOverlay.P2PMessenger.HighContrast`). Runs after
+     *  [applyAccentColor], so it wins over the dynamic palette and the custom text colour. */
+    fun applyHighContrast(activity: Activity) {
+        if (!isHighContrast(activity)) return
+        val night = (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (!night) {
+            activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast, true)
+            return
+        }
+        // Dark: white becomes the accent's hue at HSV 75 % saturation, 100 % value. The accent is read before the overlay
+        // replaces colorPrimary. A grey accent has no hue: white stays. Below API 30 the override is not available: white.
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(MaterialColors.getColor(activity, com.google.android.material.R.attr.colorPrimary, android.graphics.Color.WHITE), hsv)
+        if (hsv[1] > 0.05f) {
+            com.google.android.material.color.ColorResourcesOverride.getInstance()?.applyIfPossible(
+                activity, mapOf(R.color.hc_accent to android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], 0.75f, 1f)))
+            )
+        }
+        activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast, true)
+        activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast_Dark, true)
+    }
+
     fun getTextColor(context: Context): Int? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (isMaterialYou(context)) return null
@@ -171,7 +249,7 @@ object ThemePrefs {
      * is ever measurably slow.
      */
     fun applyTextColorLegacy(activity: Activity) {
-        if (DynamicColors.isDynamicColorAvailable()) return
+        if (DynamicColors.isDynamicColorAvailable() || isHighContrast(activity)) return
         val color = getTextColor(activity) ?: return
         val decor = activity.window.decorView
         fun attr(a: Int) = MaterialColors.getColor(activity, a, 0) and 0xFFFFFF
@@ -432,6 +510,13 @@ object ThemePrefs {
      */
     fun applyChatBackground(activity: Activity) {
         val wallpaperView = activity.findViewById<ImageView>(R.id.imgChatWallpaper) ?: return
+        // High contrast: no wallpaper, no custom colour, the plain background (black in dark mode).
+        if (isHighContrast(activity)) {
+            wallpaperView.visibility = View.GONE
+            activity.findViewById<View>(R.id.rootChatLayout)?.setBackgroundColor(
+                MaterialColors.getColor(activity, android.R.attr.colorBackground, android.graphics.Color.BLACK))
+            return
+        }
         // The processed file (if any) is the only thing loaded here. The size and mtime key below means a new
         // file invalidates the memory cache.
         val wallpaperFile = chatWallpaperProcessedFile(activity).takeIf { it.exists() && chatWallpaperFile(activity).exists() }

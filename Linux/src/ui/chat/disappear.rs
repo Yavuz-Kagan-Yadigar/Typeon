@@ -249,7 +249,8 @@ impl ChatView {
     fn disappear_step(self: &Rc<Self>, last_step: &Cell<i32>, last_second: &Cell<u64>) -> bool {
         let now = util::now_ms();
         let t = (glib::monotonic_time() / 1000 % 1600) as f64 / 1600.0;
-        let pulse = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * t).cos();
+        // Animations off: the edge ring stays at full strength.
+        let pulse = if crate::theme::animations_enabled() { 0.5 - 0.5 * (2.0 * std::f64::consts::PI * t).cos() } else { 1.0 };
         let step = (pulse * (DISAPPEAR_PULSE_STEPS - 1) as f64).round() as i32;
         let old_step = last_step.replace(step);
         let new_second = last_second.replace(now / 1000) != now / 1000;
@@ -319,7 +320,8 @@ impl ChatView {
         let root = bubble.root.clone();
         root.add_css_class(if bubble.mine { "msg-gone-mine" } else { "msg-gone" });
         let view = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(320), move || {
+        let delay = if crate::theme::animations_enabled() { 320 } else { 0 };
+        glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
             let Some(view) = view.upgrade() else { return };
             if root.parent().is_some() {
                 view.messages.remove(&root);

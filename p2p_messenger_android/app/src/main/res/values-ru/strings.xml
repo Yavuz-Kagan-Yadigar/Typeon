@@ -491,6 +491,9 @@
     <string name="whiteboard_pen_size">Размер пера</string>
     <string name="msg_primary_device_only">Добавлять устройства может только основное устройство.</string>
     <string name="lbl_material_you">Material You (системные цвета)</string>
+    <string name="lbl_accessibility">Специальные возможности</string>
+    <string name="lbl_disable_animations">Отключить анимацию</string>
+    <string name="lbl_high_contrast">Высокая контрастность</string>
     <string name="lbl_text_color">Цвет текста</string>
     <string name="title_pick_text_color">Выберите цвет текста</string>
     <string name="call_pip">PiP</string>

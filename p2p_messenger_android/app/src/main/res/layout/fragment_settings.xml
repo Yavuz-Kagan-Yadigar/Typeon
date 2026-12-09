@@ -355,6 +355,33 @@
                     android:stepSize="1"
                     app:labelBehavior="gone" />
                 </LinearLayout>
+
+                <View style="@style/Settings.Divider" />
+                <TextView style="@style/Settings.Subheader" android:text="@string/lbl_accessibility" />
+
+                <LinearLayout style="@style/Settings.Row">
+                    <TextView
+                        style="@style/Settings.Title"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="@string/lbl_disable_animations" />
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/disable_animations_switch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout style="@style/Settings.Row">
+                    <TextView
+                        style="@style/Settings.Title"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:text="@string/lbl_high_contrast" />
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/high_contrast_switch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

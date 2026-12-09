@@ -33,6 +33,9 @@ class MergedBubbleDecoration(
 ) : RecyclerView.ItemDecoration() {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** High contrast outline (ThemePrefs.hcStrokePx); -1 until the first frame resolves it. 0: none. */
+    private var outlinePx = -1f
+    private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val path = Path()
     private val scratch = RectF()
     private val matrix = android.graphics.Matrix()
@@ -90,6 +93,11 @@ class MergedBubbleDecoration(
         val mineColor = MaterialColors.getColor(parent, com.google.android.material.R.attr.colorPrimaryContainer)
         val theirsColor = MaterialColors.getColor(parent, com.google.android.material.R.attr.colorSurfaceVariant)
         ensureShaders(parent.height, mineColor, theirsColor)
+        if (outlinePx < 0f) {
+            outlinePx = com.p2p.messenger.util.ThemePrefs.hcStrokePx(parent.context)
+            outlinePaint.strokeWidth = outlinePx
+        }
+        outlinePaint.color = MaterialColors.getColor(parent, com.google.android.material.R.attr.colorOutline)
 
         var index = 0
         // The skip must not depend on `adapter.isGroupStart(position)`. The inner loop cuts a group when it sees a vertical gap
@@ -179,18 +187,24 @@ class MergedBubbleDecoration(
             if (memberCount == 1 && adapter.isSelectedAt(position)) {
                 paint.shader = null
                 paint.color = com.p2p.messenger.util.MessageMenu.selectedColor(parent, if (isMine) mineColor else theirsColor)
+            } else if (outlinePx > 0f) {
+                // High contrast: flat colour, no light-to-dark gradient.
+                paint.shader = null
+                paint.color = if (isMine) mineColor else theirsColor
             } else {
                 paint.shader = if (isMine) mineShader else theirsShader
             }
             if (memberCount >= 2) {
                 buildUnionPath(isMine, outer, inner)
                 canvas.drawPath(path, paint)
+                if (outlinePx > 0f) canvas.drawPath(path, outlinePaint)
             } else if (memberCount == 1) {
                 // SINGLE bubbles are drawn here too. A drawable only knows its own
                 // bounds, so it cannot take its slice of a gradient stretched over the whole list. Drawing all of them in one place means
                 // grouped and single bubbles share the SAME gradient.
                 buildSinglePath(isMine, outer)
                 canvas.drawPath(path, paint)
+                if (outlinePx > 0f) canvas.drawPath(path, outlinePaint)
             }
             paint.shader = null
             if (memberCount >= 1) {

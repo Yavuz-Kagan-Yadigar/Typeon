@@ -78,6 +78,10 @@ pub struct Prefs {
     pub active_custom_font_id: Option<String>,
     /// Message notifications say "New message" instead of the sender's text.
     pub hide_notification_content: bool,
+    /// Settings → Appearance → Accessibility: no animations (`gtk-enable-animations` off).
+    pub disable_animations: bool,
+    /// Settings → Appearance → Accessibility: pure black/white palette.
+    pub high_contrast: bool,
 
     #[serde(skip)]
     path: PathBuf,
@@ -114,6 +118,8 @@ impl Default for Prefs {
             custom_fonts: HashMap::new(),
             active_custom_font_id: None,
             hide_notification_content: true,
+            disable_animations: false,
+            high_contrast: false,
             path: PathBuf::new(),
             dirty: false,
         }

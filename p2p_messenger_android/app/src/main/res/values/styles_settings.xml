@@ -7,6 +7,8 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginBottom">12dp</item>
         <item name="cardCornerRadius">18dp</item>
+        <item name="strokeWidth">?attr/hcStrokeWidth</item>
+        <item name="strokeColor">?attr/colorOutline</item>
     </style>
 
     <style name="Settings.Header" parent="">

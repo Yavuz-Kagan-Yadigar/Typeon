@@ -351,6 +351,21 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
             requireActivity().recreate()
         }
     }
+    view.findViewById<SwitchMaterial>(R.id.disable_animations_switch).apply {
+        isChecked = ThemePrefs.isAnimationsDisabled(requireContext())
+        setOnCheckedChangeListener { _, on ->
+            ThemePrefs.setAnimationsDisabled(requireContext(), on)
+            // Window transitions come from the theme: they change only on a new activity.
+            requireActivity().recreate()
+        }
+    }
+    view.findViewById<SwitchMaterial>(R.id.high_contrast_switch).apply {
+        isChecked = ThemePrefs.isHighContrast(requireContext())
+        setOnCheckedChangeListener { _, on ->
+            ThemePrefs.setHighContrast(requireContext(), on)
+            requireActivity().recreate()
+        }
+    }
     view.findViewById<Button>(R.id.btn_pick_chat_wallpaper).setOnClickListener {
         AppLock.beginTrustedExcursion()
         pickWallpaperLauncher.launch(arrayOf("image/*"))

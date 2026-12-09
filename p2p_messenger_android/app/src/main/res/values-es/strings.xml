@@ -551,6 +551,9 @@
     <string name="whiteboard_pen_size">Grosor del lápiz</string>
     <string name="msg_primary_device_only">Solo el dispositivo principal puede añadir un dispositivo.</string>
     <string name="lbl_material_you">Material You (colores del sistema)</string>
+    <string name="lbl_accessibility">Accesibilidad</string>
+    <string name="lbl_disable_animations">Desactivar animaciones</string>
+    <string name="lbl_high_contrast">Alto contraste</string>
     <string name="lbl_text_color">Color del texto</string>
     <string name="title_pick_text_color">Elige un color de texto</string>
     <string name="call_pip">PiP</string>

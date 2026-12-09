@@ -559,6 +559,9 @@
     <string name="whiteboard_pen_size">Товщина олівця</string>
     <string name="msg_primary_device_only">Лише основний пристрій може додавати пристрої.</string>
     <string name="lbl_material_you">Material You (системні кольори)</string>
+    <string name="lbl_accessibility">Спеціальні можливості</string>
+    <string name="lbl_disable_animations">Вимкнути анімацію</string>
+    <string name="lbl_high_contrast">Висока контрастність</string>
     <string name="lbl_text_color">Колір тексту</string>
     <string name="title_pick_text_color">Виберіть колір тексту</string>
     <string name="call_pip">PiP</string>

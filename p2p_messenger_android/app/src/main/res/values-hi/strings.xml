@@ -489,6 +489,9 @@
     <string name="whiteboard_pen_size">पेन का आकार</string>
     <string name="msg_primary_device_only">केवल मुख्य डिवाइस ही डिवाइस जोड़ सकता है।</string>
     <string name="lbl_material_you">Material You (सिस्टम रंग)</string>
+    <string name="lbl_accessibility">सुलभता</string>
+    <string name="lbl_disable_animations">एनिमेशन बंद करें</string>
+    <string name="lbl_high_contrast">उच्च कंट्रास्ट</string>
     <string name="lbl_text_color">टेक्स्ट का रंग</string>
     <string name="title_pick_text_color">टेक्स्ट का रंग चुनें</string>
     <string name="call_pip">PiP</string>

@@ -93,7 +93,8 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     private val chromeColor = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceContainer, Color.DKGRAY)
     private val onChromeColor = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOnSurface, Color.BLACK)
     private val accentColor = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorPrimary, onChromeColor)
-    private val tab = TabDrawable(chromeColor, onChromeColor, com.p2p.messenger.util.fullSaturation(accentColor))
+    private val tab = TabDrawable(chromeColor, onChromeColor, com.p2p.messenger.util.fullSaturation(accentColor),
+        com.p2p.messenger.util.ThemePrefs.hcStrokePx(activity))
     /** Unread strokes: the chevron fades to the accent colour and back. */
     private val pulse = com.p2p.messenger.util.SlowPulse { tab.pulse = it }
     /** Page arrows: the one pointing at a page with unread strokes fades the same way. */
@@ -598,7 +599,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         private val fillColor: Int,
         private val chevronColor: Int,
         private val unreadColor: Int,
-    ) : Drawable() {
+        /** High contrast outline width in px; 0: none. Drawn on the sides and bottom, not on the edge it hangs from. */
+        private val outlinePx: Float = 0f,
+) : Drawable() {
         var open = false
             set(value) { field = value; invalidateSelf() }
         /** 0 = chevron colour, 1 = [unreadColor]. */
@@ -621,10 +624,16 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
             path.quadTo(w - shoulder, h, w - shoulder, h - corner)
             path.lineTo(w - shoulder, h * 0.5f)
             path.quadTo(w - shoulder, 0f, w, 0f)
-            path.close()
+            // Left open: a fill closes it itself, the outline skips the top edge.
             paint.style = Paint.Style.FILL
             paint.color = fillColor
             canvas.drawPath(path, paint)
+            if (outlinePx > 0f) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = outlinePx
+                paint.color = chevronColor
+                canvas.drawPath(path, paint)
+            }
 
             val cx = w / 2
             val cy = h * 0.48f

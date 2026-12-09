@@ -126,6 +126,10 @@ class P2PApplication : Application() {
                 ) setSecure(activity, true)
                 // The accent colour chosen in Settings. See the ThemePrefs.applyAccentColor docs.
                 ThemePrefs.applyAccentColor(activity)
+                // Accessibility → High contrast. After the accent colour, so it wins.
+                ThemePrefs.applyHighContrast(activity)
+                // Accessibility → Disable animations: activity and dialog window transitions.
+                ThemePrefs.applyNoWindowAnimations(activity)
                 // The text and interface size sliders in Settings. See the ThemePrefs docs.
                 applyScalePreferences(activity)
                 // The system font combo box in Settings. See ThemePrefs.FontChoice and the `appFontFamily` note in themes.xml.
@@ -263,6 +267,8 @@ class P2PApplication : Application() {
 
             override fun onActivityResumed(activity: Activity) {
                 if (activity is com.p2p.messenger.ui.OutsideApp) return
+                // Accessibility → Disable animations. Posted: the first window session resets the scale after resume.
+                activity.window.decorView.post { ThemePrefs.applyAnimations(activity.applicationContext) }
                 AppLock.excursionResumed()
                 // `AppLock.guard` may hide the content under the prompt. It is shown again here, on resume, once unlocked.
                 // A screen that was never stopped under the prompt gets only this call.

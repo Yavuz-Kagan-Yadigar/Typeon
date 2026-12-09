@@ -144,25 +144,46 @@ pub struct Appearance {
     /// CSS `font-family` for the active custom font (from `fontdb`); `None`
     /// means a built-in/system font is active.
     pub custom_font_family: Option<String>,
+    /// Accessibility → High contrast: black/white surfaces and text, full-strength outlines and dim labels.
+    pub high_contrast: bool,
 }
 
 impl Appearance {
     pub fn from_prefs(prefs: &Prefs, dark: bool, base_font_pt: f64, custom_font_family: Option<String>) -> Self {
+        let hc = prefs.high_contrast;
+        let seed = prefs.accent_color.clone().unwrap_or_else(|| DEFAULT_SEED.to_string());
+        let (hc_bg, hc_fg) = if dark { ("#000000".to_string(), high_contrast_accent(&seed)) } else { ("#ffffff".to_string(), "#000000".to_string()) };
         Self {
             dark,
             seed: prefs
                 .accent_color
                 .clone()
                 .unwrap_or_else(|| DEFAULT_SEED.to_string()),
-            background: prefs.background_color.clone(),
-            foreground: prefs.foreground_color.clone(),
+            background: if hc { Some(hc_bg) } else { prefs.background_color.clone() },
+            foreground: if hc { Some(hc_fg) } else { prefs.foreground_color.clone() },
             text_scale: prefs.text_scale,
             base_font_pt,
             font_family: prefs.font_family.clone(),
             wallpaper: prefs.chat_wallpaper.clone(),
             custom_font_family,
+            high_contrast: hc,
         }
     }
+}
+
+/// Dark high contrast draws in the accent's hue at HSV 75 % saturation, 100 % value (HSL 100 % / 62.5 %) instead of white.
+/// A grey accent has no hue: white.
+fn high_contrast_accent(seed: &str) -> String {
+    match hex_to_rgb(seed).map(|(r, g, b)| rgb_to_hsl(r, g, b)) {
+        Some((hue, saturation, _)) if saturation > 0.05 => hsl_to_hex(hue, 1.0, 0.625),
+        _ => "#ffffff".to_string(),
+    }
+}
+
+/// False when animations are off (Settings → Accessibility, or the desktop's own setting): hand-timed effects
+/// (pulses, delayed removals) check it, GTK and libadwaita animations follow `gtk-enable-animations` themselves.
+pub fn animations_enabled() -> bool {
+    gtk::Settings::default().map_or(true, |s| s.is_gtk_enable_animations())
 }
 
 /// The colours currently in effect for the three user-editable roles, with the
@@ -237,6 +258,23 @@ pub fn stylesheet(appearance: &Appearance) -> String {
             ),
         };
 
+    // High contrast: two colours only. Outlines, accents and filled containers take the text colour, every surface
+    // the background (as on Android, ThemeOverlay.P2PMessenger.HighContrast).
+    let hc = appearance.high_contrast;
+    let pick = |hc_value: &String, normal: String| if hc { hc_value.clone() } else { normal };
+    let outline_variant = pick(&on_surface, outline_variant);
+    let primary = pick(&on_surface, primary);
+    let on_primary = pick(&surface, on_primary);
+    let primary_container = pick(&on_surface, primary_container);
+    let on_primary_container = pick(&surface, on_primary_container);
+    let secondary_container = pick(&on_surface, secondary_container);
+    let on_secondary_container = pick(&surface, on_secondary_container);
+    let tertiary = pick(&on_surface, tertiary);
+    let surface_lowest = pick(&surface, surface_lowest);
+    let surface_low = pick(&surface, surface_low);
+    let surface_container = pick(&surface, surface_container);
+    let surface_high = pick(&surface, surface_high);
+
     let font_pt = (appearance.base_font_pt * appearance.text_scale).clamp(6.0, 32.0);
 
     // Build the CSS font-family stack: custom font first (loaded at runtime),
@@ -259,7 +297,7 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     // GTK resolves url() against the stylesheet's own location, which for a
     // string-loaded provider is nowhere — so the path has to be absolute and
     // fully qualified.
-    let wallpaper = match &appearance.wallpaper {
+    let wallpaper = match appearance.wallpaper.as_ref().filter(|_| !appearance.high_contrast) {
         Some(path) => {
             // A real file URI: `file://C:\...` is not one, and `#` or `%` in
             // a raw path would break it on any platform.
@@ -300,7 +338,9 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     for (role, base) in [("mine", "@m3_primary_container"), ("theirs", "@m3_surface_high")] {
         for n in 0..24 {
             let t = n as f64 / 23.0;
-            let colour = if t < 0.65 {
+            let colour = if appearance.high_contrast {
+                base.to_string()
+            } else if t < 0.65 {
                 format!("mix({base}, white, {:.3})", 0.28 * (1.0 - t / 0.65))
             } else {
                 format!("mix({base}, black, {:.3})", 0.45 * (t - 0.65) / 0.35)
@@ -315,6 +355,16 @@ pub fn stylesheet(appearance: &Appearance) -> String {
         let alpha = 0.25 + 0.75 * n as f64 / (steps - 1) as f64;
         fillet_css.push_str(&format!(".bubble.disappear.dpulse-{n} {{ box-shadow: inset 0 0 0 2px alpha(@m3_primary, {alpha:.2}); }}\n"));
     }
+    let high_contrast_css = if appearance.high_contrast {
+        "/* Accessibility: high contrast. */
+.dim-label, .subtitle, .caption, .bubble-mine .dim-label { opacity: 1; }
+* { font-weight: bold; }
+.chat-messages { background-color: @m3_surface; }
+.bubble-theirs, .date-pill, .outbox-tab, .call-pill, .pill { border: 2px solid @m3_on_surface; }
+".to_string()
+    } else {
+        String::new()
+    };
     format!(
         r#"
 /* ===================== Material 3 colour roles ===================== */
@@ -693,6 +743,6 @@ avatar {{ border-radius: 9999px; }}
 .outbox-tab {{ border-radius: 12px 12px 0 0; min-height: 20px; padding: 0 16px; background-color: @m3_surface_container; }}
 /* Files dragged over a chat. */
 .chat-drop:drop(active) {{ box-shadow: inset 0 0 0 3px @m3_primary; background-color: alpha(@m3_primary, 0.08); }}
-"#
+{high_contrast_css}"#
     )
 }

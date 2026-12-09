@@ -70,7 +70,7 @@ object ReactionPicker {
                 setColor(MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorSurfaceContainerHigh))
             })
             elevation = 8 * density
-            animationStyle = R.style.QuickReactAnim
+            animationStyle = if (android.animation.ValueAnimator.areAnimatorsEnabled()) R.style.QuickReactAnim else 0
         }
         val ripple = TypedValue().also {
             context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, it, true)

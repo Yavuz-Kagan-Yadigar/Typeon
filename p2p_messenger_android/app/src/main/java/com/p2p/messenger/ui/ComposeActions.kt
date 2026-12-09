@@ -192,6 +192,8 @@ internal class OutboxTab(
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(fill)
+                val hc = com.p2p.messenger.util.ThemePrefs.hcStrokePx(activity)
+                if (hc > 0f) setStroke(hc.toInt(), MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOutline, 0))
                 val r = 20 * dp
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }

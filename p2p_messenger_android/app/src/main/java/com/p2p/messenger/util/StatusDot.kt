@@ -28,7 +28,7 @@ class PulsingStatusDot(private val dot: View) {
         pulseAnimator = null
         dot.alpha = 1f
         dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(dot.context, colorRes))
-        if (pulsing) {
+        if (pulsing && ValueAnimator.areAnimatorsEnabled()) {
             pulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f).apply {
                 duration = 700
                 repeatCount = ValueAnimator.INFINITE

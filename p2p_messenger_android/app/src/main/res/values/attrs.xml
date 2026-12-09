@@ -5,4 +5,10 @@
          themes.xml), changes the whole type scale (body, title, label) at once. There is no
          need for 13 or more separate TextAppearance overrides for each font. -->
     <attr name="appFontFamily" format="string" />
+    <!-- Outline width used only by the high contrast overlay (themes.xml). -->
+    <attr name="hcStrokeWidth" format="dimension" />
+    <!-- Outline of the pill drawables: 1dp, 2dp under high contrast. -->
+    <attr name="pillStrokeWidth" format="dimension" />
+    <!-- New-group button icon: white, the background colour under high contrast. -->
+    <attr name="hcFabIconTint" format="color" />
 </resources>

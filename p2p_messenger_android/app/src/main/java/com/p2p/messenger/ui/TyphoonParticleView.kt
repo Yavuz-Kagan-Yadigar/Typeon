@@ -91,6 +91,7 @@ class TyphoonParticleView @JvmOverloads constructor(
      * position of a bubble.
      */
     fun burst(color: Int) {
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return
         tint = color
         val random = Random(SystemClock.uptimeMillis())
         particles = List(PARTICLE_COUNT) {

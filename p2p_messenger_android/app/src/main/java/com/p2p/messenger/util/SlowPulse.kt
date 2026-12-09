@@ -27,7 +27,8 @@ class SlowPulse(private val onFrame: (Float) -> Unit) {
             if (field == value) return
             field = value
             ui.removeCallbacks(step)
-            if (value) ui.post(step) else onFrame(0f)
+            // Settings → Accessibility → Disable animations (or the system's "remove animations"): stay at rest.
+            if (value && android.animation.ValueAnimator.areAnimatorsEnabled()) ui.post(step) else onFrame(0f)
         }
 
     private companion object {

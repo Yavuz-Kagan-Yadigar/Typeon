@@ -40,6 +40,10 @@
              own TextAppearance.P2PMessenger.* equivalents instead, which read fontFamily from
              here. -->
         <item name="appFontFamily">sans-serif</item>
+        <!-- Outline width for cards and bubbles: 0 here, 2dp under ThemeOverlay.P2PMessenger.HighContrast. -->
+        <item name="hcStrokeWidth">0dp</item>
+        <item name="pillStrokeWidth">1dp</item>
+        <item name="hcFabIconTint">@android:color/white</item>
                 <!-- Bug fix (after leaving and re-entering the app, or rotating the screen, the text
              type went back to default): the font choice used to rely only on FontOverride
              changing the Typeface.DEFAULT and sDefaults statics through reflection. That was
@@ -184,6 +188,94 @@
          real Roboto would come from the system font map. -->
     <style name="ThemeOverlay.P2PMessenger.Font.Custom" parent="">
         <item name="appFontFamily">p2p-imported-font</item>
+    </style>
+    <!-- Settings → Appearance → Accessibility → High contrast (ThemePrefs.applyHighContrast).
+         hc_fg / hc_bg are black/white in light mode and white/black in night mode. -->
+    <style name="ThemeOverlay.P2PMessenger.HighContrast" parent="">
+        <item name="colorSurface">@color/hc_bg</item>
+        <item name="android:colorBackground">@color/hc_bg</item>
+        <item name="colorSurfaceVariant">@color/hc_bg</item>
+        <item name="colorSurfaceContainerLowest">@color/hc_bg</item>
+        <item name="colorSurfaceContainerLow">@color/hc_bg</item>
+        <item name="colorSurfaceContainer">@color/hc_bg</item>
+        <item name="colorSurfaceContainerHigh">@color/hc_bg</item>
+        <item name="colorSurfaceContainerHighest">@color/hc_bg</item>
+        <item name="colorSurfaceBright">@color/hc_bg</item>
+        <item name="colorSurfaceDim">@color/hc_bg</item>
+        <item name="colorOnSurface">@color/hc_fg</item>
+        <item name="colorOnSurfaceVariant">@color/hc_fg</item>
+        <item name="colorOnBackground">@color/hc_fg</item>
+        <item name="colorOutline">@color/hc_fg</item>
+        <item name="colorOutlineVariant">@color/hc_fg</item>
+        <item name="android:textColorPrimary">@color/hc_fg</item>
+        <item name="android:textColorSecondary">@color/hc_fg</item>
+        <item name="android:textColorTertiary">@color/hc_fg</item>
+        <item name="android:textColorPrimaryDisableOnly">@color/hc_fg</item>
+        <item name="colorPrimary">@color/hc_fg</item>
+        <item name="colorOnPrimary">@color/hc_bg</item>
+        <item name="colorSecondary">@color/hc_fg</item>
+        <item name="colorOnSecondary">@color/hc_bg</item>
+        <item name="colorTertiary">@color/hc_fg</item>
+        <item name="colorOnTertiary">@color/hc_bg</item>
+        <item name="colorPrimaryContainer">@color/hc_fg</item>
+        <item name="colorOnPrimaryContainer">@color/hc_bg</item>
+        <item name="colorSecondaryContainer">@color/hc_fg</item>
+        <item name="colorOnSecondaryContainer">@color/hc_bg</item>
+        <item name="colorTertiaryContainer">@color/hc_fg</item>
+        <item name="colorOnTertiaryContainer">@color/hc_bg</item>
+        <item name="hcStrokeWidth">2dp</item>
+        <item name="pillStrokeWidth">2dp</item>
+        <!-- Bold text: the theme default for every TextView that sets no style itself. A font without a bold face is
+             drawn fake-bold by TextView. -->
+        <item name="android:textStyle">bold</item>
+        <item name="hcFabIconTint">@color/hc_bg</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="materialCardViewStyle">@style/Widget.P2PMessenger.Card.HighContrast</item>
+    </style>
+    <!-- Dark high contrast: the light colour is the accent at HSV 75 % saturation, 100 % value (ThemePrefs.applyHighContrast
+         replaces hc_accent at run time; white where that is not possible). -->
+    <style name="ThemeOverlay.P2PMessenger.HighContrast.Dark">
+        <item name="colorOnSurface">@color/hc_accent</item>
+        <item name="colorOnSurfaceVariant">@color/hc_accent</item>
+        <item name="colorOnBackground">@color/hc_accent</item>
+        <item name="colorOutline">@color/hc_accent</item>
+        <item name="colorOutlineVariant">@color/hc_accent</item>
+        <item name="android:textColorPrimary">@color/hc_accent</item>
+        <item name="android:textColorSecondary">@color/hc_accent</item>
+        <item name="android:textColorTertiary">@color/hc_accent</item>
+        <item name="android:textColorPrimaryDisableOnly">@color/hc_accent</item>
+        <item name="colorPrimary">@color/hc_accent</item>
+        <item name="colorSecondary">@color/hc_accent</item>
+        <item name="colorTertiary">@color/hc_accent</item>
+        <item name="colorPrimaryContainer">@color/hc_accent</item>
+        <item name="colorSecondaryContainer">@color/hc_accent</item>
+        <item name="colorTertiaryContainer">@color/hc_accent</item>
+        <item name="materialCardViewStyle">@style/Widget.P2PMessenger.Card.HighContrast.Dark</item>
+    </style>
+    <!-- High contrast: every surface is the background, so cards and their-side bubbles get an outline instead. -->
+    <style name="Widget.P2PMessenger.Card.HighContrast" parent="Widget.Material3.CardView.Outlined">
+        <item name="strokeColor">@color/hc_fg</item>
+        <item name="strokeWidth">2dp</item>
+    </style>
+    <style name="Widget.P2PMessenger.Card.HighContrast.Dark">
+        <item name="strokeColor">@color/hc_accent</item>
+    </style>
+    <!-- Settings → Appearance → Accessibility → Disable animations (ThemePrefs.applyNoWindowAnimations):
+         no window animation for the activity, its dialogs and its bottom sheets. -->
+    <style name="ThemeOverlay.P2PMessenger.NoAnimations" parent="">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.P2PMessenger.NoAnimations.MaterialAlertDialog</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.P2PMessenger.NoAnimations.Dialog.Alert</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.P2PMessenger.NoAnimations.BottomSheetDialog</item>
+    </style>
+    <style name="ThemeOverlay.P2PMessenger.NoAnimations.MaterialAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <style name="ThemeOverlay.P2PMessenger.NoAnimations.Dialog.Alert" parent="ThemeOverlay.Material3.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <style name="ThemeOverlay.P2PMessenger.NoAnimations.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
     <style name="QuickReactAnim">
         <item name="android:windowEnterAnimation">@anim/quick_react_in</item>

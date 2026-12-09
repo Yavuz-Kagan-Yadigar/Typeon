@@ -26,4 +26,6 @@
     <color name="md_on_error">#601410</color>
     <color name="md_error_container">#8C1D18</color>
     <color name="md_on_error_container">#F9DEDC</color>
+    <color name="hc_fg">#FFFFFF</color>
+    <color name="hc_bg">#000000</color>
 </resources>
