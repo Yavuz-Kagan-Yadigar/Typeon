@@ -535,14 +535,18 @@ impl P2PCore {
         // DEFINITIVE criterion: have we NOT been able to decrypt ANYTHING from the other side in this session (see `never_heard` in ratchet.rs: it resets on
         // a rotation receive, so the previous chain is counted too)? If so, the other side may never have processed our handshake. If the other side has
         // answered even once (recv > 0), this never fires again. A healthy session is never reset.
-        let never_heard = match self.ratchets.get(peer_device_fingerprint) {
-            Some(s) => s.never_heard(),
+        let now = current_time_ms();
+        // The session must itself be older than the wait: a message stuck since an earlier session says nothing about
+        // one installed moments ago. A peer's init adopted now is `never_heard` until its first packet decrypts, and the
+        // redo replaced it in the same second, so the packets the peer sent on it (a DeviceLinkGrant) never decrypted.
+        // A device showing its link QR never redoes: the primary rejects its pre-link init (see the collision rule).
+        let (never_heard, session_age) = match self.ratchets.get(peer_device_fingerprint) {
+            Some(s) => (s.never_heard(), now.saturating_sub(s.last_rotation)),
             None => return,
         };
-        if !never_heard {
+        if !never_heard || session_age < MAX_UNCONFIRMED_AGE_MS || self.link_request_open_until > now {
             return;
         }
-        let now = current_time_ms();
         // Every redo makes a session that is again `never_heard`, so against an
         // The wait grows
         // with the age of the oldest stuck message (half of it, at most 6 h).

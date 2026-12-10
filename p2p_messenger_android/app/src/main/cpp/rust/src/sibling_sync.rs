@@ -1009,6 +1009,23 @@ impl P2PCore {
     /// `(entries, covered_to, cut)`. A cut answer ends at a time over all chats: the per-chat limit of
     /// `build_sibling_history_response` kept only the newest rows of a busy chat, and the watermark then passed the
     /// rest for good.
+    /// The identity a 1:1 chat key travels under in sibling history: the contact's, or my own for Saved messages.
+    /// None for a key of my own other devices and for an unknown device.
+    fn chat_identity_of(&self, chat_key: &str) -> Option<String> {
+        let own = self.my_identity_id();
+        if chat_key == SAVED_CHAT { return own; }
+        self.known_remote_devices.get(chat_key).map(|d| d.identity_id.clone()).filter(|id| own.as_ref() != Some(id))
+    }
+
+    /// The local chat keys of an identity: all its devices, or `SAVED_CHAT` for my own identity.
+    fn chat_keys_of(&self, identity_id: &str) -> Vec<String> {
+        if self.my_identity_id().as_deref() == Some(identity_id) { return vec![SAVED_CHAT.to_string()]; }
+        self.known_remote_devices.values()
+            .filter(|d| d.identity_id == identity_id)
+            .map(|d| d.device_fingerprint.clone())
+            .collect()
+    }
+
     pub(crate) fn build_sibling_backfill(&self, since: i64) -> (Vec<SiblingHistoryEntry>, i64, bool) {
         let now = current_time_ms().min(i64::MAX as u64) as i64;
         let Some(conn) = &self.db else { return (Vec::new(), since, false) };
@@ -1029,14 +1046,12 @@ impl P2PCore {
              UNION SELECT peer_device_fingerprint FROM files WHERE group_id IS NULL AND peer_device_fingerprint IS NOT NULL AND status = 'complete' AND created_at >= ?1 AND created_at < ?2",
         ).and_then(|mut st| st.query_map(params![since, hi], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<String>>>())
             .unwrap_or_default();
-        let own_id = self.my_identity_id();
         let rows_max = cap as u32 + 1;
         let mut unlimited = usize::MAX;
         let mut all: Vec<(i64, SiblingHistoryEntry)> = Vec::new();
         let mut files_done: std::collections::HashSet<String> = std::collections::HashSet::new();
         for peer_fp in peers {
-            let Some(identity_id) = self.known_remote_devices.get(&peer_fp).map(|d| d.identity_id.clone()) else { continue };
-            if own_id.as_ref() == Some(&identity_id) { continue; }
+            let Some(identity_id) = self.chat_identity_of(&peer_fp) else { continue };
             for m in self.load_message_history_q(&peer_fp, rows_max, Some(hi), Some(since - 1), false, false) {
                 let Some(mid) = m.message_id.clone().filter(|id| !id.is_empty()) else { continue };
                 let reactions = self.reaction_rows(&mid);
@@ -1060,10 +1075,7 @@ impl P2PCore {
             }
             // Attachments once per contact (they live under any of its devices).
             if files_done.insert(identity_id.clone()) {
-                let fps: Vec<String> = self.known_remote_devices.values()
-                    .filter(|d| d.identity_id == identity_id)
-                    .map(|d| d.device_fingerprint.clone())
-                    .collect();
+                let fps: Vec<String> = self.chat_keys_of(&identity_id);
                 for e in self.sibling_file_entries(&fps, None, Some(&identity_id), since, hi, rows_max, &mut unlimited) {
                     all.push((e.sent_at_ms.min(i64::MAX as u64) as i64, e));
                 }
@@ -1184,7 +1196,6 @@ impl P2PCore {
         let mut entries = Vec::new();
         // The row-count cap alone did not guarantee the 1 MiB envelope limit (long message texts). See `HISTORY_SYNC_MAX_TEXT_BYTES`.
         let mut text_budget: usize = HISTORY_SYNC_MAX_TEXT_BYTES;
-        let own_id = self.my_identity_id();
         // Unscoped (the automatic backfill): the entry cap is shared. With `limit` rows from each chat, the first ten 1:1 chats filled it,
         // so the other chats and all groups were never sent in any backfill.
         // ponytail: with more conversations than the cap, the last ones still get nothing. Rotate the start if that ever matters.
@@ -1205,10 +1216,7 @@ impl P2PCore {
             // 1:1 chats. If narrowed to ONE contact, use all known devices of that contact (wherever the archive stores them).
             // Otherwise use every peer's rows in the archive.
             let peers: Vec<String> = if let Some(scope_id) = scope_identity_id {
-                self.known_remote_devices.values()
-                    .filter(|d| d.identity_id == scope_id)
-                    .map(|d| d.device_fingerprint.clone())
-                    .collect()
+                self.chat_keys_of(scope_id)
             } else if let Some(conn) = &self.db {
                 let mut stmt = match conn.prepare("SELECT DISTINCT peer_device_fingerprint FROM messages WHERE group_id IS NULL") {
                     Ok(s) => s,
@@ -1225,17 +1233,10 @@ impl P2PCore {
             let (lo, hi) = file_bounds;
             let mut files_done: std::collections::HashSet<String> = std::collections::HashSet::new();
             for peer_fp in peers {
-                let identity_id = match self.known_remote_devices.get(&peer_fp) {
-                    Some(d) => d.identity_id.clone(),
-                    None => continue,
-                };
-                if own_id.as_ref() == Some(&identity_id) { continue; }
+                let Some(identity_id) = self.chat_identity_of(&peer_fp) else { continue };
                 // Attachments, once per contact; for the backfill after the rows.
                 if !unscoped && files_done.insert(identity_id.clone()) {
-                    let fps: Vec<String> = self.known_remote_devices.values()
-                        .filter(|d| d.identity_id == identity_id)
-                        .map(|d| d.device_fingerprint.clone())
-                        .collect();
+                    let fps: Vec<String> = self.chat_keys_of(&identity_id);
                     for e in self.sibling_file_entries(&fps, None, Some(&identity_id), lo, hi, limit, &mut text_budget) {
                         entries.push(e);
                         if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, true); }
@@ -1283,10 +1284,7 @@ impl P2PCore {
                 // Once per contact (they live under any of its devices).
                 // A scoped press keeps them first: it ends at its first budget skip, and pages back from the oldest row it got.
                 if unscoped && files_done.insert(identity_id.clone()) {
-                    let fps: Vec<String> = self.known_remote_devices.values()
-                        .filter(|d| d.identity_id == identity_id)
-                        .map(|d| d.device_fingerprint.clone())
-                        .collect();
+                    let fps: Vec<String> = self.chat_keys_of(&identity_id);
                     for e in self.sibling_file_entries(&fps, None, Some(&identity_id), lo, hi, limit, &mut text_budget) {
                         entries.push(e);
                         if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, true); }
@@ -1655,7 +1653,11 @@ impl P2PCore {
                 // Same floor as the peer's history answer: a sibling still holds
                 // the chat the user cleared (a contact kept as a group member).
                 if !user_fetch && e.sent_at_ms < self.history_floor(&id) { continue; }
-                let Some(ck) = self.canonical_device_for_identity(&id) else { continue };
+                // My own identity: Saved messages (see `echo_1to1_to_siblings`).
+                let ck = if id == own_id { SAVED_CHAT.to_string() } else {
+                    let Some(ck) = self.canonical_device_for_identity(&id) else { continue };
+                    ck
+                };
                 if file_present(self) || (file.is_none() && self.message_exists_in_chat(&e.message_id, None, &ck)) {
                     (true, false)
                 } else if let Some(f) = file {
