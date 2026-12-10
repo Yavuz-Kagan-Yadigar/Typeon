@@ -613,7 +613,7 @@ object ThemePrefs {
         val contrast = if (android.os.Build.VERSION.SDK_INT >= 34)
             (activity.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.contrast ?: 0f else 0f
         val scheme = com.google.android.material.color.utilities.SchemeContent(
-            com.google.android.material.color.utilities.Hct.fromInt(seed), !MaterialColors.isLightTheme(activity), contrast.toDouble())
+            com.google.android.material.color.utilities.Hct.fromInt(seed), isNight(activity), contrast.toDouble())
         val colours = com.google.android.material.color.MaterialColorUtilitiesHelper.createColorResourcesIdsToColorValues(scheme).toMutableMap()
         if (text != null) {
             // The chosen text colour goes to the theme's on-surface text roles.
