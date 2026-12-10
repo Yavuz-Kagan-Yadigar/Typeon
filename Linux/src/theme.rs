@@ -265,12 +265,8 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     let outline_variant = pick(&on_surface, outline_variant);
     let primary = pick(&on_surface, primary);
     let on_primary = pick(&surface, on_primary);
-    // Dark high contrast: own bubbles are black with accent text, like incoming ones. Light keeps the filled style.
-    let (primary_container, on_primary_container) = if hc && appearance.dark {
-        (surface.clone(), on_surface.clone())
-    } else {
-        (pick(&on_surface, primary_container), pick(&surface, on_primary_container))
-    };
+    let primary_container = pick(&on_surface, primary_container);
+    let on_primary_container = pick(&surface, on_primary_container);
     let secondary_container = pick(&on_surface, secondary_container);
     let on_secondary_container = pick(&surface, on_secondary_container);
     let tertiary = pick(&on_surface, tertiary);
@@ -366,6 +362,8 @@ pub fn stylesheet(appearance: &Appearance) -> String {
 .chat-messages { background-color: @m3_surface; }
 /* Inset shadow, not border: a border adds 2px to the box and pushes it out of line with the seam fillets. */
 .bubble { box-shadow: inset 0 0 0 2px @m3_on_surface; }
+/* Message text is a plain label, so it takes its colour from this rule, not from the bubble. */
+.bubble-mine label { color: @m3_on_primary_container; }
 .date-pill, .outbox-tab, .call-pill, .pill { border: 2px solid @m3_on_surface; }
 ".to_string()
     } else {
