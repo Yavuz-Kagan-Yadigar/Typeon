@@ -2,6 +2,7 @@
 name = "typeon-crypto"
 version = "0.2.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 # The audited crypto core of TypeOn lives here: identity, double ratchet, packet
 # framing, and the server store-and-forward seal. The SAME code is compiled for

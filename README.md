@@ -125,7 +125,8 @@ device on the same version.
 
 ## License
 
-The Android client, the Linux client and the server are GPL-3.0-or-later,
-because they link jpegxl-rs (GPL-3.0-or-later) or are declared GPL. The rest of
-the code, for example `typeon-crypto`, is under the Apache-2.0 [LICENSE](LICENSE)
-in this directory.
+Typeon is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (GPL-3.0-or-later). See [LICENSE](LICENSE). Vendored third-party code
+under `vendor/` and `Linux/patched/` keeps its own license.
