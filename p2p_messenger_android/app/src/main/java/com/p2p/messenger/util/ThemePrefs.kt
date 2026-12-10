@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.view.View
 import android.widget.ImageView
 import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.DynamicColorsOptions
 import com.google.android.material.color.MaterialColors
 import com.p2p.messenger.R
 import com.google.android.material.R.color as MR
@@ -205,26 +206,29 @@ object ThemePrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_HIGH_CONTRAST, on).apply()
     }
 
-    private fun isNight(activity: Activity) =
-        (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-
-    /** Dark high contrast draws in [source]'s hue at HSV 75 % saturation, 100 % value instead of white. Null when
-     *  high contrast is off, in light mode, or [source] is grey (no hue): `hc_accent` stays white then. */
-    private fun hcAccent(activity: Activity, source: Int): Int? {
-        if (!isHighContrast(activity) || !isNight(activity)) return null
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(source, hsv)
-        return if (hsv[1] > 0.05f) android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], 0.75f, 1f)) else null
-    }
-
     /** Pure black/white text, outlines and backgrounds (`ThemeOverlay.P2PMessenger.HighContrast`). Runs after
-     *  [applyAccentColor], so it wins over the dynamic palette and the custom text colour. [applyAccentColor] has
-     *  already set `hc_accent` for dark mode. */
+     *  [applyAccentColor], so it wins over the dynamic palette and the custom text colour. */
     fun applyHighContrast(activity: Activity) {
         if (!isHighContrast(activity)) return
+        val night = (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (!night) {
+            activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast, true)
+            return
+        }
+        // Dark: white becomes the accent's hue at HSV 75 % saturation, 100 % value. Material You off: the picked accent
+        // colour (the palette's dark primary of a light seed can be pure white). Otherwise colorPrimary, read before the
+        // overlay replaces it. A grey accent has no hue: white stays. Below API 30 the override is not available: white.
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(getAccentColor(activity)
+            ?: MaterialColors.getColor(activity, com.google.android.material.R.attr.colorPrimary, android.graphics.Color.WHITE), hsv)
+        if (hsv[1] > 0.05f) {
+            com.google.android.material.color.ColorResourcesOverride.getInstance()?.applyIfPossible(
+                activity, mapOf(R.color.hc_accent to android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], 0.75f, 1f)))
+            )
+        }
         activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast, true)
-        if (isNight(activity)) activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast_Dark, true)
+        activity.theme.applyStyle(R.style.ThemeOverlay_P2PMessenger_HighContrast_Dark, true)
     }
 
     fun getTextColor(context: Context): Int? {
@@ -592,36 +596,27 @@ object ThemePrefs {
      */
     @android.annotation.SuppressLint("RestrictedApi")
     fun applyAccentColor(activity: Activity) {
-        val override = com.google.android.material.color.ColorResourcesOverride.getInstance()
-        fun primary() = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorPrimary, android.graphics.Color.WHITE)
         if (isMaterialYou(activity)) {
             DynamicColors.applyToActivityIfAvailable(activity)
-            hcAccent(activity, primary())?.let { override?.applyIfPossible(activity, mapOf(R.color.hc_accent to it)) }
             return
         }
         // The background colour is only the chat background (see applyChatBackground). It is not in the palette.
         val accent = getAccentColor(activity)
         val text = getTextColor(activity)
-        val seed = accent ?: text
-        if (seed == null || !DynamicColors.isDynamicColorAvailable()) {
-            hcAccent(activity, primary())?.let { override?.applyIfPossible(activity, mapOf(R.color.hc_accent to it)) }
-            return
-        }
-        // Content-based palette from the seed, as DynamicColorsOptions.setContentBasedSource builds it, plus the text
-        // colour and the high contrast colour, in ONE resource override: a second override on top of the palette's
-        // is not seen (dark high contrast stayed white).
-        val contrast = if (android.os.Build.VERSION.SDK_INT >= 34)
-            (activity.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)?.contrast ?: 0f else 0f
-        val scheme = com.google.android.material.color.utilities.SchemeContent(
-            com.google.android.material.color.utilities.Hct.fromInt(seed), isNight(activity), contrast.toDouble())
-        val colours = com.google.android.material.color.MaterialColorUtilitiesHelper.createColorResourcesIdsToColorValues(scheme).toMutableMap()
+        val seed = accent ?: text ?: return
+        if (!DynamicColors.isDynamicColorAvailable()) return
+        DynamicColors.applyToActivityIfAvailable(activity, DynamicColorsOptions.Builder().setContentBasedSource(seed).build())
         if (text != null) {
-            // The chosen text colour goes to the theme's on-surface text roles.
-            colours[MR.material_personalized_color_on_surface] = text
-            colours[MR.material_personalized_color_on_background] = text
-            colours[MR.material_personalized_color_on_surface_variant] = text
+            // Moves the chosen text colour to the theme's on-surface text roles. It changes the value of the
+            // dynamic theme's colour resources at run time.
+            com.google.android.material.color.ColorResourcesOverride.getInstance()?.applyIfPossible(
+                activity,
+                mapOf(
+                    MR.material_personalized_color_on_surface to text,
+                    MR.material_personalized_color_on_background to text,
+                    MR.material_personalized_color_on_surface_variant to text,
+                )
+            )
         }
-        colours[MR.material_personalized_color_primary]?.let { p -> hcAccent(activity, p)?.let { colours[R.color.hc_accent] = it } }
-        override?.applyIfPossible(activity, colours)
     }
 }
