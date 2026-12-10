@@ -136,6 +136,30 @@ internal fun SettingsFragment.withAppPassword(action: () -> Unit) {
         action()
         return
     }
+    // Fingerprint or face, when turned on for the app lock; "Use password" falls back to the dialog below.
+    if (AppLock.biometricEnabled(context) && AppLock.biometricAvailable(context) && com.p2p.messenger.util.Vault.isOpen()) {
+        val activity = requireActivity()
+        val builder = android.hardware.biometrics.BiometricPrompt.Builder(activity)
+            .setTitle(getString(R.string.title_app_lock_unlock))
+            .setNegativeButton(getString(R.string.biometric_use_password), activity.mainExecutor) { _, _ ->
+                if (isAdded) askAppPassword(action)
+            }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            builder.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }
+        builder.build().authenticate(android.os.CancellationSignal(), activity.mainExecutor,
+            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                    if (isAdded) action()
+                }
+            })
+        return
+    }
+    askAppPassword(action)
+}
+
+private fun SettingsFragment.askAppPassword(action: () -> Unit) {
+    val context = requireContext()
     val wait = AppLock.retryWaitSeconds(context)
     if (wait > 0) {
         Toast.makeText(context, getString(R.string.error_app_lock_wait, wait), Toast.LENGTH_LONG).show()
