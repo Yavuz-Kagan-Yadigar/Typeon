@@ -202,7 +202,29 @@ pub(crate) fn sidebar_toggle_button(main: &Rc<MainUi>) -> gtk::Button {
     button
 }
 
+/// Linux, once the main UI exists: closing the main window hides it and the
+/// process stays up in the background, so messages keep arriving (no tray; a
+/// relaunch presents the window again, Quit is in the main menu). Chat
+/// whiteboards are hidden, not destroyed, so they would keep the process alive
+/// with nothing visible. Before this (onboarding) closing the window quits.
+#[cfg(not(windows))]
+fn keep_alive_on_close(app: &Rc<App>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(window) = app.window.borrow().clone() else { return };
+        window.set_hide_on_close(true);
+        std::mem::forget(app.application.hold());
+        let app = app.clone();
+        window.connect_close_request(move |_| {
+            app.prefs.borrow_mut().flush();
+            glib::Propagation::Proceed
+        });
+    });
+}
+
 pub fn build_main(app: &Rc<App>, host: &adw::ToastOverlay) {
+    #[cfg(not(windows))]
+    keep_alive_on_close(app);
     let split = adw::NavigationSplitView::builder()
         .min_sidebar_width(300.0)
         .max_sidebar_width(420.0)
@@ -712,8 +734,8 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
             Box::new(|main: &Rc<MainUi>| settings::present(&main.app)),
         ),
     ];
-    // Windows: closing the window only hides it to the tray.
-    #[cfg(windows)]
+    // Closing the window only hides it (Windows: to the tray; Linux: in the
+    // background), so Quit lives here.
     entries.push((
         "application-exit-symbolic",
         t("Quit"),

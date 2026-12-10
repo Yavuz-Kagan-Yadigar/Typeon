@@ -208,9 +208,14 @@ static START_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 fn activate(application: &adw::Application) {
     // A second `activate` (someone launching Typeon again) should raise the
-    // existing window, not build a whole second stack on top of the same
-    // database.
-    if let Some(existing) = application.active_window() {
+    // existing main window, not build a whole second stack on top of the same
+    // database. Only the main window is an `adw::ApplicationWindow`: chat
+    // whiteboards are plain `gtk::Window`s, and `active_window` may be one.
+    if let Some(existing) = application
+        .windows()
+        .into_iter()
+        .find(|w| w.is::<adw::ApplicationWindow>())
+    {
         existing.present();
         return;
     }
@@ -311,6 +316,7 @@ fn activate(application: &adw::Application) {
 
     *app.window.borrow_mut() = Some(window.clone());
     *app.toasts.borrow_mut() = Some(toasts.clone());
+
 
     // Android flushes the delivery-retry queue whenever the app comes to the
     // foreground (`P2PApplication`). The desktop equivalent is the window
