@@ -3774,7 +3774,7 @@ dependencies = [
 
 [[package]]
 name = "p2p_messenger_core"
-version = "9.2.0"
+version = "9.2.1"
 dependencies = [
  "android_logger",
  "argon2",
