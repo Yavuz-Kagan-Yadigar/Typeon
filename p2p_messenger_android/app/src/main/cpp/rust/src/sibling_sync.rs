@@ -922,7 +922,8 @@ impl P2PCore {
             if !self.groups.contains_key(chat_key) { return; }
             None
         } else {
-            match self.identity_id_for_device(chat_key) {
+            // Saved messages too: `chat_identity_of` maps them to my own identity.
+            match self.chat_identity_of(chat_key) {
                 Some(id) => Some(id),
                 None => return,
             }
@@ -1004,11 +1005,6 @@ impl P2PCore {
         }
     }
 
-    /// The automatic backfill after a watermark (`since`, this device's archive clock): every row and attachment
-    /// archived in `[since, covered_to)`, oldest first, within the entry and byte caps. Returns
-    /// `(entries, covered_to, cut)`. A cut answer ends at a time over all chats: the per-chat limit of
-    /// `build_sibling_history_response` kept only the newest rows of a busy chat, and the watermark then passed the
-    /// rest for good.
     /// The identity a 1:1 chat key travels under in sibling history: the contact's, or my own for Saved messages.
     /// None for a key of my own other devices and for an unknown device.
     fn chat_identity_of(&self, chat_key: &str) -> Option<String> {
@@ -1026,6 +1022,11 @@ impl P2PCore {
             .collect()
     }
 
+    /// The automatic backfill after a watermark (`since`, this device's archive clock): every row and attachment
+    /// archived in `[since, covered_to)`, oldest first, within the entry and byte caps. Returns
+    /// `(entries, covered_to, cut)`. A cut answer ends at a time over all chats: the per-chat limit of
+    /// `build_sibling_history_response` kept only the newest rows of a busy chat, and the watermark then passed the
+    /// rest for good.
     pub(crate) fn build_sibling_backfill(&self, since: i64) -> (Vec<SiblingHistoryEntry>, i64, bool) {
         let now = current_time_ms().min(i64::MAX as u64) as i64;
         let Some(conn) = &self.db else { return (Vec::new(), since, false) };
