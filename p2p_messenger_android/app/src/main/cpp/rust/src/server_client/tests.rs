@@ -241,7 +241,7 @@ fn a_lazy_deposit_is_held_only_within_its_bound() {
 /// Two ends of one session: the box each derives for a server is the same, and another server gets another box.
 fn session_pair() -> (P2PCore, P2PCore) {
     use crate::ratchet::{mlkem_generate, DeviceRatchetState};
-    let x_secret = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rngs::OsRng);
+    let x_secret = x25519_dalek::StaticSecret::random();
     let (kyber_secret, kyber_ek) = mlkem_generate();
     let (init, kyber_ct, init_kyber_pub) = DeviceRatchetState::initiate(
         x25519_dalek::PublicKey::from(&x_secret).as_bytes(), &ml_kem::KeyExport::to_bytes(&kyber_ek), 1,

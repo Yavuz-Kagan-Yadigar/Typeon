@@ -83,8 +83,8 @@
 //! ```
 //! use std::sync::{Arc, Mutex};
 //! use std::time::Duration;
-//! use futures::task::SpawnExt as _;
-//! use tor_rtcompat::{BlockOn as _, SleepProvider as _};
+//! use tor_rtcompat::SpawnExt as _;
+//! use tor_rtcompat::{ToplevelBlockOn as _, SleepProvider as _};
 //!
 //! # use tor_hsservice::timeout_track_for_doctests_unstable_no_semver_guarantees as timeout_track;
 //! # #[cfg(all)] // works like #[cfg(FALSE)].  Instead, we have this workaround ^.
@@ -147,10 +147,10 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::time::{Duration, Instant, SystemTime};
+use web_time_compat::{Duration, Instant, SystemTime};
 
-use derive_deftly::{define_derive_deftly, Deftly};
-use futures::{future, select_biased, FutureExt as _};
+use derive_deftly::{Deftly, define_derive_deftly};
+use futures::{FutureExt as _, future, select_biased};
 use itertools::chain;
 
 use tor_rtcompat::{SleepProvider, SleepProviderExt as _};
@@ -622,20 +622,20 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
-
-    #![allow(clippy::needless_pass_by_value)] // TODO hoist into standard lint block
 
     use super::*;
     use futures::poll;
     use oneshot_fused_workaround as oneshot;
     use std::future::Future;
     use std::task::Poll;
-    use tor_rtcompat::BlockOn;
+    use tor_rtcompat::ToplevelBlockOn;
     use tor_rtmock::MockRuntime;
+    use web_time_compat::InstantExt;
 
     fn parse_rfc3339(s: &str) -> SystemTime {
         humantime::parse_rfc3339(s).unwrap()
@@ -717,7 +717,7 @@ mod test {
     #[test]
     fn arith_instant_combined() {
         // Adding 1Ms gives us some headroom, since we don't want to underflow
-        let earliest = Instant::now() + secs(1000000);
+        let earliest = Instant::get() + secs(1000000);
         let middle_d = secs(200);
         let middle = earliest + middle_d;
         let later_d = secs(300);

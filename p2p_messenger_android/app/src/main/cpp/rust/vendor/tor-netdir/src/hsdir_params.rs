@@ -25,10 +25,9 @@
 /// or other aspects of the HSDir ring structure.)
 use std::time::{Duration, SystemTime};
 
-use crate::{params::NetParameters, Error, HsDirs, Result};
-use time::{OffsetDateTime, UtcOffset};
+use crate::{Error, HsDirs, Result, params::NetParameters};
 use tor_hscrypto::time::TimePeriod;
-use tor_netdoc::doc::netstatus::{MdConsensus, SharedRandVal};
+use tor_netdoc::doc::netstatus::{SharedRandVal, md::NetworkStatus as MdConsensus};
 
 #[cfg(feature = "hs-service")]
 use tor_hscrypto::ope::SrvPeriodOffset;
@@ -62,9 +61,6 @@ const VOTING_PERIODS_IN_OFFSET: u32 = 12;
 ///
 /// We use this to compute an SRV lifetime if one of the SRV values is missing.
 const VOTING_PERIODS_IN_SRV_ROUND: u32 = 24;
-
-/// One day.
-const ONE_DAY: Duration = Duration::new(86400, 0);
 
 impl HsDirParams {
     /// Return the time period for which these parameters are valid.
@@ -124,7 +120,7 @@ impl HsDirParams {
         consensus: &MdConsensus,
         params: &NetParameters,
     ) -> Result<HsDirs<HsDirParams>> {
-        let srvs = extract_srvs(consensus);
+        let srvs = extract_srvs(consensus)?;
         let tp_length: Duration = params.hsdir_timeperiod_length.try_into().map_err(|_| {
             // Note that this error should be impossible:
             // The type of hsdir_timeperiod_length() is IntegerMinutes<BoundedInt32<30, 14400>>...
@@ -133,9 +129,10 @@ impl HsDirParams {
                 "Minutes in hsdir timeperiod could not be converted to a Duration",
             )
         })?;
-        let offset = consensus.lifetime().voting_period() * VOTING_PERIODS_IN_OFFSET;
-        let cur_period = TimePeriod::new(tp_length, consensus.lifetime().valid_after(), offset)
-            .map_err(|_| {
+        let lifetime = &consensus.preamble.lifetime;
+        let offset = lifetime.voting_period() * VOTING_PERIODS_IN_OFFSET;
+        let cur_period =
+            TimePeriod::new(tp_length, lifetime.valid_after(), offset).map_err(|_| {
                 // This error should be nearly impossible too:
                 // - It can occur if the time period length is not an integer
                 //   number of minutes--but we took it from an IntegerMinutes,
@@ -147,8 +144,10 @@ impl HsDirParams {
                 Error::InvalidConsensus("Consensus valid-after did not fall in a time period")
             })?;
 
-        let current = find_params_for_time(&srvs[..], cur_period)?
-            .unwrap_or_else(|| disaster_params(cur_period));
+        let current = find_params_for_time(&srvs[..], cur_period)?.unwrap_or_else(|| {
+            tracing::debug!("No SRV params for {cur_period:?}; falling back to disaster params");
+            disaster_params(cur_period)
+        });
 
         // When computing secondary rings, we don't try so many fallback operations:
         // if they aren't available, they aren't available.
@@ -224,27 +223,29 @@ fn find_srv_for_time(info: &[SrvInfo], when: SystemTime) -> Option<&SrvInfo> {
 
 /// Return every SRV from a consensus, along with a duration over which it is
 /// most recent SRV.
-fn extract_srvs(consensus: &MdConsensus) -> Vec<SrvInfo> {
+fn extract_srvs(consensus: &MdConsensus) -> Result<Vec<SrvInfo>> {
     let mut v = Vec::new();
-    let consensus_ts = consensus.lifetime().valid_after();
     let srv_interval = srv_interval(consensus);
 
-    if let Some(cur) = consensus.shared_rand_cur() {
+    let shared_rand = &consensus.preamble.shared_rand;
+    if let Some(cur) = &shared_rand.shared_rand_current_value {
         let ts_begin = cur
             .timestamp()
-            .unwrap_or_else(|| start_of_day_containing(consensus_ts));
+            .map(Ok)
+            .unwrap_or_else(|| start_of_sr_round(consensus))?;
         let ts_end = ts_begin + srv_interval;
         v.push((*cur.value(), ts_begin..ts_end));
     }
-    if let Some(prev) = consensus.shared_rand_prev() {
+    if let Some(prev) = &shared_rand.shared_rand_previous_value {
         let ts_begin = prev
             .timestamp()
-            .unwrap_or_else(|| start_of_day_containing(consensus_ts) - ONE_DAY);
+            .map(Ok)
+            .unwrap_or_else(|| start_of_sr_round(consensus).map(|t| t - srv_interval))?;
         let ts_end = ts_begin + srv_interval;
         v.push((*prev.value(), ts_begin..ts_end));
     }
 
-    v
+    Ok(v)
 }
 
 /// Return the length of time for which a single SRV value is valid.
@@ -254,7 +255,11 @@ fn srv_interval(consensus: &MdConsensus) -> Duration {
     // declared time for the current one.
     //
     // (This assumes that proposal 342 is implemented.)
-    if let (Some(cur), Some(prev)) = (consensus.shared_rand_cur(), consensus.shared_rand_prev()) {
+    let shared_rand = &consensus.preamble.shared_rand;
+    if let (Some(cur), Some(prev)) = (
+        &shared_rand.shared_rand_current_value,
+        &shared_rand.shared_rand_previous_value,
+    ) {
         if let (Some(cur_ts), Some(prev_ts)) = (cur.timestamp(), prev.timestamp()) {
             if let Ok(d) = cur_ts.duration_since(prev_ts) {
                 return d;
@@ -265,19 +270,36 @@ fn srv_interval(consensus: &MdConsensus) -> Duration {
     // But if one of those values is missing, or if it has no timestamp, we have
     // to fall back to admitting that we know the schedule for the voting
     // algorithm.
-    consensus.lifetime().voting_period() * VOTING_PERIODS_IN_SRV_ROUND
+    consensus.preamble.lifetime.voting_period() * VOTING_PERIODS_IN_SRV_ROUND
 }
 
-/// Return the length of the voting period in the consensus.
+/// Return the start time of the current SR protocol run
+/// of the specified `consensus`.
 ///
-/// (The "voting period" is the length of time between between one consensus and the next.)
+/// If a full SR protocol run is 24 hours, this function returns
+/// the start of the UTC day containing the `valid-after` timestamp
+/// of the consensus.
+///
+/// Corresponds to C Tor's `sr_state_get_start_time_of_current_protocol_run()`.
+fn start_of_sr_round(consensus: &MdConsensus) -> Result<SystemTime> {
+    let t = consensus.preamble.lifetime.valid_after();
+    let beginning_of_curr_round = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| Error::InvalidConsensus("consensus valid-after is before Unix epoch?!"))?
+        .as_secs();
+    let voting_interval = consensus.preamble.lifetime.voting_period().as_secs();
 
-/// Return a time at the start of the UTC day containing `t`.
-fn start_of_day_containing(t: SystemTime) -> SystemTime {
-    OffsetDateTime::from(t)
-        .to_offset(UtcOffset::UTC)
-        .replace_time(time::macros::time!(00:00))
-        .into()
+    // The voting_interval is always going to be greater than 0,
+    // because the Lifetime's constructor enforces that
+    // valid_after < fresh_until < valid_until.
+    debug_assert!(voting_interval > 0);
+
+    let curr_round_slot =
+        (beginning_of_curr_round / voting_interval) % u64::from(VOTING_PERIODS_IN_SRV_ROUND);
+    let time_elapsed_since_start_of_run = curr_round_slot * voting_interval;
+
+    let offset = Duration::from_secs(beginning_of_curr_round - time_elapsed_since_start_of_run);
+    Ok(SystemTime::UNIX_EPOCH + offset)
 }
 
 #[cfg(test)]
@@ -291,13 +313,16 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
+    use crate::testnet::simple_empty_consensus;
+
     use super::*;
     use hex_literal::hex;
-    use tor_netdoc::doc::netstatus::{ConsensusBuilder, Lifetime, MdConsensusRouterStatus};
+    use tor_netdoc::doc::netstatus::{Lifetime, SharedRandStatusConstructor};
 
     /// Helper: parse an rfc3339 time.
     ///
@@ -328,34 +353,64 @@ mod test {
     const SRV1: [u8; 32] = *b"next saturday night were sending";
     const SRV2: [u8; 32] = *b"you......... back to the future!";
 
-    fn example_consensus_builder() -> ConsensusBuilder<MdConsensusRouterStatus> {
-        let mut bld = MdConsensus::builder();
+    fn example_consensus() -> MdConsensus {
+        let mut bld = simple_empty_consensus(Some(example_lifetime())).unwrap();
 
-        bld.consensus_method(34)
-            .lifetime(example_lifetime())
-            .param("bwweightscale", 1)
-            .param("hsdir_interval", 1440)
-            .weights("".parse().unwrap())
-            .shared_rand_prev(7, SRV1.into(), None)
-            .shared_rand_cur(7, SRV2.into(), None);
+        bld.preamble.params.set("hsdir_interval".into(), 1440);
+        bld.preamble.shared_rand.shared_rand_previous_value = Some(
+            SharedRandStatusConstructor {
+                n_reveals: 7,
+                value: SRV1.into(),
+            }
+            .construct(),
+        );
+        bld.preamble.shared_rand.shared_rand_current_value = Some(
+            SharedRandStatusConstructor {
+                n_reveals: 7,
+                value: SRV2.into(),
+            }
+            .construct(),
+        );
 
         bld
     }
 
     #[test]
-    fn start_of_day() {
-        assert_eq!(
-            start_of_day_containing(t("1985-10-25T07:00:00Z")),
-            t("1985-10-25T00:00:00Z")
-        );
-        assert_eq!(
-            start_of_day_containing(t("1985-10-25T00:00:00Z")),
-            t("1985-10-25T00:00:00Z")
-        );
-        assert_eq!(
-            start_of_day_containing(t("1985-10-25T23:59:59.999Z")),
-            t("1985-10-25T00:00:00Z")
-        );
+    fn invalid_lifetime() {
+        let lifetimes = [
+            // (valid_after, fresh_until, valid_until)
+            //
+            // Invalid because valid_after >= fresh_until
+            (
+                "2015-04-20T00:00:00Z",
+                "2015-04-20T00:00:00Z",
+                "2015-04-22T00:00:00Z",
+            ),
+            (
+                "2015-04-21T00:00:00Z",
+                "2015-04-20T00:00:00Z",
+                "2015-04-22T00:00:00Z",
+            ),
+            // Invalid because fresh_until >= valid_until
+            (
+                "2015-04-20T00:00:00Z",
+                "2015-04-22T00:00:00Z",
+                "2015-04-22T00:00:00Z",
+            ),
+            (
+                "2015-04-20T00:00:00Z",
+                "2015-04-23T00:00:00Z",
+                "2015-04-22T00:00:00Z",
+            ),
+        ];
+
+        for (valid_after, fresh_until, valid_until) in lifetimes {
+            let err = Lifetime::new(t(valid_after), t(fresh_until), t(valid_until))
+                .unwrap_err()
+                .netdoc_error_kind();
+
+            assert_eq!(err, tor_netdoc::NetdocErrorKind::InvalidLifetime);
+        }
     }
 
     #[test]
@@ -372,33 +427,56 @@ mod test {
         assert_eq!(lt2.voting_period(), d("22 min"));
     }
 
+    /// Helper: Adjust the SRV timestamps.
+    ///
+    /// # Panics
+    ///
+    /// Panics if consensus does not have both SRV entries.
+    fn set_srv_timestamps(consensus: &mut MdConsensus, prev: SystemTime, cur: SystemTime) {
+        // If there are timestamps, we look at the difference between them.
+        consensus
+            .preamble
+            .shared_rand
+            .shared_rand_previous_value
+            .as_mut()
+            .unwrap()
+            .timestamp = Some(prev.into());
+        consensus
+            .preamble
+            .shared_rand
+            .shared_rand_current_value
+            .as_mut()
+            .unwrap()
+            .timestamp = Some(cur.into());
+    }
+
     #[test]
     fn srv_period() {
         // In a basic consensus with no SRV timestamps, we'll assume 24 voting periods.
-        let consensus = example_consensus_builder().testing_consensus().unwrap();
+        let mut consensus = example_consensus();
         assert_eq!(srv_interval(&consensus), d("1 day"));
 
         // If there are timestamps, we look at the difference between them.
-        let consensus = example_consensus_builder()
-            .shared_rand_prev(7, SRV1.into(), Some(t("1985-10-25T00:00:00Z")))
-            .shared_rand_cur(7, SRV2.into(), Some(t("1985-10-25T06:00:05Z")))
-            .testing_consensus()
-            .unwrap();
+        set_srv_timestamps(
+            &mut consensus,
+            t("1985-10-25T00:00:00Z"),
+            t("1985-10-25T06:00:05Z"),
+        );
         assert_eq!(srv_interval(&consensus), d("6 hours 5 sec"));
 
         // Note that if the timestamps are in reversed order, we fall back to 24 hours.
-        let consensus = example_consensus_builder()
-            .shared_rand_cur(7, SRV1.into(), Some(t("1985-10-25T00:00:00Z")))
-            .shared_rand_prev(7, SRV2.into(), Some(t("1985-10-25T06:00:05Z")))
-            .testing_consensus()
-            .unwrap();
+        set_srv_timestamps(
+            &mut consensus,
+            t("1985-10-25T06:00:05Z"),
+            t("1985-10-25T00:00:00Z"),
+        );
         assert_eq!(srv_interval(&consensus), d("1 day"));
     }
 
     #[test]
     fn srvs_extract_and_find() {
-        let consensus = example_consensus_builder().testing_consensus().unwrap();
-        let srvs = extract_srvs(&consensus);
+        let mut consensus = example_consensus();
+        let srvs = extract_srvs(&consensus).unwrap();
         assert_eq!(
             srvs,
             vec![
@@ -418,12 +496,12 @@ mod test {
         );
 
         // Now try with explicit timestamps on the SRVs.
-        let consensus = example_consensus_builder()
-            .shared_rand_prev(7, SRV1.into(), Some(t("1985-10-25T00:00:00Z")))
-            .shared_rand_cur(7, SRV2.into(), Some(t("1985-10-25T06:00:05Z")))
-            .testing_consensus()
-            .unwrap();
-        let srvs = extract_srvs(&consensus);
+        set_srv_timestamps(
+            &mut consensus,
+            t("1985-10-25T00:00:00Z"),
+            t("1985-10-25T06:00:05Z"),
+        );
+        let srvs = extract_srvs(&consensus).unwrap();
         assert_eq!(
             srvs,
             vec![
@@ -488,8 +566,8 @@ mod test {
         // Compute ring parameters in a legacy environment, where the time
         // period and the SRV lifetime are one day long, and they are offset by
         // 12 hours.
-        let consensus = example_consensus_builder().testing_consensus().unwrap();
-        let netparams = NetParameters::from_map(consensus.params());
+        let consensus = example_consensus();
+        let netparams = NetParameters::from_netstatus(&consensus.preamble.params);
         let HsDirs { current, secondary } = HsDirParams::compute(&consensus, &netparams).unwrap();
 
         assert_eq!(
@@ -513,13 +591,14 @@ mod test {
     #[cfg(feature = "hs-service")]
     fn ring_params_tricky() {
         // In this case we give the SRVs timestamps and we choose an odd hsdir_interval.
-        let consensus = example_consensus_builder()
-            .shared_rand_prev(7, SRV1.into(), Some(t("1985-10-25T00:00:00Z")))
-            .shared_rand_cur(7, SRV2.into(), Some(t("1985-10-25T05:00:00Z")))
-            .param("hsdir_interval", 120) // 2 hours
-            .testing_consensus()
-            .unwrap();
-        let netparams = NetParameters::from_map(consensus.params());
+        let mut consensus = example_consensus();
+        set_srv_timestamps(
+            &mut consensus,
+            t("1985-10-25T00:00:00Z"),
+            t("1985-10-25T05:00:00Z"),
+        );
+        consensus.preamble.params.set("hsdir_interval".into(), 120);
+        let netparams = NetParameters::from_netstatus(&consensus.preamble.params);
         let HsDirs { current, secondary } = HsDirParams::compute(&consensus, &netparams).unwrap();
 
         assert_eq!(
@@ -576,5 +655,80 @@ mod test {
             params.offset_within_srv_period(after_srv_period).unwrap(),
             SrvPeriodOffset::from((25 * 60 + 19) * 60)
         );
+    }
+
+    #[test]
+    fn start_of_sr_protocol_run() {
+        let test_cases = [
+            // (valid_after, fresh_until, expected_sr_start, expected_srv_interval)
+            //
+            // Voting interval = 1h
+            // The start of the current SR run is always the start
+            // of the day of valid-after of the consensus.
+            // An SRV protocol run takes 1h * 24 rounds = 24h
+            (
+                "2015-04-20T00:00:00Z",
+                "2015-04-20T01:00:00Z",
+                "2015-04-20T00:00:00Z",
+                "24 hours",
+            ),
+            (
+                "2015-04-20T22:00:00Z",
+                "2015-04-20T23:00:00Z",
+                "2015-04-20T00:00:00Z",
+                "24 hours",
+            ),
+            (
+                "2015-04-19T23:00:00Z",
+                "2015-04-20T00:00:00Z",
+                "2015-04-19T00:00:00Z",
+                "24 hours",
+            ),
+            // Voting interval = 10s
+            // An SRV protocol run takes 10s * 24 rounds = 4 mins
+            (
+                "2015-04-20T00:15:30Z",
+                "2015-04-20T00:15:40Z",
+                "2015-04-20T00:12:00Z",
+                "4 minutes",
+            ),
+            // Voting interval = 20s
+            // An SRV protocol run takes 20s * 24 rounds = 8 mins
+            (
+                "2015-04-20T00:15:00Z",
+                "2015-04-20T00:15:20Z",
+                "2015-04-20T00:08:00Z",
+                "8 minutes",
+            ),
+            (
+                "2015-04-20T00:15:30Z",
+                "2015-04-20T00:15:50Z",
+                "2015-04-20T00:08:10Z",
+                "8 minutes",
+            ),
+        ];
+
+        for (valid_after, fresh_until, expected_start, expected_interval) in test_cases {
+            let lifetime = Lifetime::new(
+                t(valid_after),
+                t(fresh_until),
+                // The valid-until doesn't matter for the purposes of this test
+                t("2020-10-25T10:00:00Z"),
+            )
+            .unwrap();
+
+            let mut consensus = example_consensus();
+            consensus.preamble.lifetime = lifetime;
+            let sr_start = start_of_sr_round(&consensus).unwrap();
+
+            assert_eq!(
+                t(expected_start),
+                sr_start,
+                "{expected_start} != {} (valid-after = {valid_after}, fresh-until = {fresh_until})",
+                humantime::format_rfc3339(sr_start)
+            );
+
+            assert_eq!(d(expected_interval), srv_interval(&consensus));
+        }
     }
 }

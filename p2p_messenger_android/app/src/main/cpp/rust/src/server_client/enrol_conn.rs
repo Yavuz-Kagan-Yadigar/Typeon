@@ -88,7 +88,7 @@ impl P2PCore {
             crate::tor::ArtiDialTransport::new(Some(client))
                 .upgrade(Version::V1Lazy)
                 .authenticate(noise)
-                .multiplex(crate::tuning::tuned_yamux())
+                .multiplex(libp2p::yamux::Config::default())
                 .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
             std::time::Duration::from_secs(crate::tuning::SWARM_CONNECTION_TIMEOUT_SECS),
         )
@@ -176,14 +176,14 @@ impl P2PCore {
                             links.push((server, false));
                         }
                         SwarmEvent::Behaviour(EnrolBehaviourEvent::Rpc(ev)) => match ev {
-                            request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. } } => {
+                            request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
                                 events.push(ServerEventLocal::Request { peer, request, channel });
                             }
-                            request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response } } => {
+                            request_response::Event::Message { peer, message: request_response::Message::Response { request_id, response }, .. } => {
                                 outcomes.push((peer, true));
                                 events.push(ServerEventLocal::Response { key: (peer, request_id), response });
                             }
-                            request_response::Event::OutboundFailure { peer, request_id, error } => {
+                            request_response::Event::OutboundFailure { peer, request_id, error, .. } => {
                                 if matches!(error, request_response::OutboundFailure::Timeout) {
                                     outcomes.push((peer, false));
                                 }

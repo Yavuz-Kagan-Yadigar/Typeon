@@ -4,19 +4,21 @@ use crate::config::{ManagedTransportOptions, TransportOptions};
 use crate::err;
 use crate::err::PtError;
 use crate::ipc::{
-    sealed::PluggableTransportPrivate, PluggableClientTransport, PluggableTransport,
-    PtClientParameters, PtCommonParameters,
+    PluggableClientTransport, PluggableTransport, PtClientParameters, PtCommonParameters,
+    sealed::PluggableTransportPrivate,
 };
 use crate::{PtClientMethod, PtSharedState};
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::stream::FuturesUnordered;
-use futures::{select, FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, select};
 use oneshot_fused_workaround as oneshot;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use tor_chanmgr::ProxyProtocol;
+use tor_config_path::CfgPathResolver;
 use tor_error::internal;
 use tor_linkspec::PtTransportName;
 use tor_rtcompat::Runtime;
@@ -27,6 +29,7 @@ pub(crate) enum PtReactorMessage {
     /// Notify the reactor that the currently configured set of PTs has changed.
     Reconfigured,
     /// Ask the reactor to spawn a pluggable transport binary.
+    #[cfg_attr(not(feature = "tor-channel-factory"), allow(dead_code))]
     Spawn {
         /// Spawn a binary to provide this PT.
         pt: PtTransportName,
@@ -61,6 +64,8 @@ pub(crate) struct PtReactor<R> {
     rx: UnboundedReceiver<PtReactorMessage>,
     /// State directory.
     state_dir: PathBuf,
+    /// Path resolver for configuration files.
+    path_resolver: Arc<CfgPathResolver>,
 }
 
 impl<R: Runtime> PtReactor<R> {
@@ -70,6 +75,7 @@ impl<R: Runtime> PtReactor<R> {
         state: Arc<RwLock<PtSharedState>>,
         rx: UnboundedReceiver<PtReactorMessage>,
         state_dir: PathBuf,
+        path_resolver: Arc<CfgPathResolver>,
     ) -> Self {
         let spawning = FuturesUnordered::new();
         spawning.push(Box::pin(futures::future::pending::<SpawnResult>())
@@ -82,6 +88,7 @@ impl<R: Runtime> PtReactor<R> {
             state,
             rx,
             state_dir,
+            path_resolver,
         }
     }
 
@@ -117,10 +124,14 @@ impl<R: Runtime> PtReactor<R> {
                 }
 
                 let requested: HashSet<_> = covers.iter().collect();
-                let found: HashSet<_> = pt.transport_methods().iter().map(|(t, _)| t).collect();
+                let found: HashSet<_> = pt.transport_methods().keys().collect();
                 if requested != found {
-                    warn!("Bug: PT {} succeeded, but did not give the same transports we asked for. ({:?} vs {:?})",
-                          pt.identifier(), found, requested);
+                    warn!(
+                        "Bug: PT {} succeeded, but did not give the same transports we asked for. ({:?} vs {:?})",
+                        pt.identifier(),
+                        found,
+                        requested
+                    );
                 }
                 self.running.push(pt);
             }
@@ -142,14 +153,10 @@ impl<R: Runtime> PtReactor<R> {
     pub(crate) async fn run_one_step(&mut self) -> err::Result<bool> {
         use futures::future::Either;
 
-        // FIXME(eta): This allocates a lot, which is technically unnecessary but requires careful
-        //             engineering to get right. It's not really in the hot path, at least.
         let mut all_next_messages = self
             .running
             .iter_mut()
-            // We could avoid the Box, but that'd require using unsafe to replicate what tokio::pin!
-            // does under the hood.
-            .map(|pt| Box::pin(pt.next_message()))
+            .map(|pt| pt.next_message())
             .collect::<Vec<_>>();
 
         // We can't construct a select_all if all_next_messages is empty.
@@ -223,9 +230,9 @@ impl<R: Runtime> PtReactor<R> {
                             }
                         }
                         // We don't, so time to spawn one.
-                        let config = {
+                        let (config, outbound_proxy) = {
                             let state = self.state.read().expect("ptmgr state poisoned");
-                            state.configured.get(&pt).cloned()
+                            (state.configured.get(&pt).cloned(), state.outbound_proxy.clone())
                         };
 
                         let Some(config) = config else {
@@ -247,8 +254,14 @@ impl<R: Runtime> PtReactor<R> {
 
                         // Add the spawn future to our pile of them.
                         let spawn_fut = Box::pin(
-                            spawn_from_config(self.rt.clone(), self.state_dir.clone(), config.clone())
-                                .map(|result| (config.protocols, result))
+                            spawn_from_config(
+                                self.rt.clone(),
+                                self.state_dir.clone(),
+                                config.clone(),
+                                Arc::clone(&self.path_resolver),
+                                outbound_proxy,
+                            )
+                            .map(|result| (config.protocols, result))
                         );
                         self.spawning.push(spawn_fut);
                     },
@@ -265,15 +278,19 @@ async fn spawn_from_config<R: Runtime>(
     rt: R,
     state_dir: PathBuf,
     cfg: ManagedTransportOptions,
+    path_resolver: Arc<CfgPathResolver>,
+    outbound_proxy: Option<ProxyProtocol>,
 ) -> Result<PluggableClientTransport, PtError> {
     // FIXME(eta): I really think this expansion should happen at builder validation time...
 
     let cfg_path = cfg.path;
 
-    let binary_path = cfg_path.path().map_err(|e| PtError::PathExpansionFailed {
-        path: cfg_path.clone(),
-        error: e,
-    })?;
+    let binary_path = cfg_path
+        .path(&path_resolver)
+        .map_err(|e| PtError::PathExpansionFailed {
+            path: cfg_path.clone(),
+            error: e,
+        })?;
 
     let filename = pt_identifier_as_path(&binary_path)?;
 
@@ -291,8 +308,11 @@ async fn spawn_from_config<R: Runtime>(
         .build()
         .expect("PtCommonParameters constructed incorrectly");
 
+    // The PT spec defines `TOR_PT_PROXY` as a URI, so we only render the
+    // structured `ProxyProtocol` to a string at this boundary.
     let pt_client_params = PtClientParameters::builder()
         .transports(cfg.protocols)
+        .proxy_uri(outbound_proxy.as_ref().map(ToString::to_string))
         .build()
         .expect("PtClientParameters constructed incorrectly");
 

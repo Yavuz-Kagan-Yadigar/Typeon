@@ -19,7 +19,7 @@ use arti_client::{DataStream, TorAddr, TorClient};
 use futures::future::BoxFuture;
 use futures::{AsyncRead, AsyncWrite, StreamExt as _};
 use libp2p::core::multiaddr::Protocol;
-use libp2p::core::transport::{ListenerId, TransportError, TransportEvent};
+use libp2p::core::transport::{DialOpts, ListenerId, TransportError, TransportEvent};
 use libp2p::{Multiaddr, Transport};
 use tokio::io::{AsyncRead as TokioAsyncRead, AsyncWrite as TokioAsyncWrite, ReadBuf};
 use tor_cell::relaycell::msg::{Connected, End, EndReason};
@@ -27,6 +27,7 @@ use tor_proto::stream::IncomingStreamRequest;
 use tor_hsservice::config::OnionServiceConfigBuilder;
 use tor_hsservice::handle_rend_requests;
 use tor_rtcompat::tokio::TokioRustlsRuntime;
+use safelog::DisplayRedacted as _;
 
 /// Fixed nickname for the persistent .onion identity. The same nickname gives the same keystore key, so the device keeps the SAME
 /// .onion address across restarts (the Tor counterpart of PeerId persistence).
@@ -104,7 +105,7 @@ impl TorHandle {
     }
 
     /// Called when the network interface changes (Wi-Fi drops and comes back, or a switch to cellular).
-    /// arti 0.24 has no clean public API for "the network changed, retry NOW". The reactor recovers on its own timers, within minutes.
+    /// arti has no public API for "the network changed, retry NOW". The reactor recovers on its own timers, within minutes.
     /// What this does is call `bootstrap()` again in the background. If already bootstrapped, arti documents this as a no-op. If the bootstrap
     /// state regressed during an outage, it rebuilds it and captures the `.onion` name again. At worst it is a cheap call.
     /// (The client side already re-dials peers on `notifyNetworkChanged`. This is the matching step for refreshing the server's onion.)
@@ -189,7 +190,8 @@ impl TorHandle {
             let svc_config = onion_service_config().map_err(|e| (e, false))?;
             let (service, rend_requests) = client
                 .launch_onion_service(svc_config)
-                .map_err(|e| (format!("Onion service could not be started: {e}"), state_suspect(&e)))?;
+                .map_err(|e| (format!("Onion service could not be started: {e}"), state_suspect(&e)))?
+                .ok_or_else(|| ("Onion service is disabled in its config".to_string(), false))?;
             Ok((client, service, rend_requests))
         };
         // Every error kind other than "corrupted data in persistent state" is handled as well. Otherwise another kind of corruption would skip
@@ -217,7 +219,6 @@ impl TorHandle {
             }
             Ok(v) => v,
         };
-        let client = Arc::new(client);
         let service = Arc::new(Mutex::new(Some(service)));
 
         let status = Arc::new(Mutex::new(TorStatus::Bootstrapping));
@@ -226,9 +227,9 @@ impl TorHandle {
         let rebootstrapping = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
         // Capture the .onion name right away, if it exists.
-        let name = service.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.onion_name());
+        let name = service.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.onion_address());
         if let Some(hsid) = name {
-            *onion_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(hsid.to_string());
+            *onion_addr.lock().unwrap_or_else(|p| p.into_inner()) = Some(hsid.display_unredacted().to_string());
         }
 
         // Background: bootstrap with retries. A temporary network problem must not leave a permanent "Tor not working" state, so it retries with exponential
@@ -259,9 +260,9 @@ impl TorHandle {
                                 }
                             }
                             // The .onion name is guaranteed to exist after a successful bootstrap.
-                            let name = service_bg.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.onion_name());
+                            let name = service_bg.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.onion_address());
                             if let Some(hsid) = name {
-                                *onion_bg.lock().unwrap_or_else(|p| p.into_inner()) = Some(hsid.to_string());
+                                *onion_bg.lock().unwrap_or_else(|p| p.into_inner()) = Some(hsid.display_unredacted().to_string());
                             }
                             set_status(&status_bg, TorStatus::Ready);
                             log::info!("Tor: bootstrap done, onion service published");
@@ -313,8 +314,9 @@ impl TorHandle {
                         let (Some(client), Some(slot)) = (client_br.upgrade(), service_br.upgrade()) else { return };
                         // The old service must be gone before a new one takes its state.
                         drop(slot.lock().unwrap_or_else(|p| p.into_inner()).take());
-                        let launched = onion_service_config()
-                            .and_then(|cfg| client.launch_onion_service(cfg).map_err(|e| e.to_string()));
+                        let launched = onion_service_config().and_then(|cfg| {
+                            client.launch_onion_service(cfg).map_err(|e| e.to_string())?.ok_or_else(|| "onion service disabled".to_string())
+                        });
                         match launched {
                             Ok((svc, rr)) => {
                                 *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(svc);
@@ -773,7 +775,7 @@ async fn bridge_incoming_stream(
 ) {
     // Only BEGIN to our virtual port (the one we publish) is accepted. Anything else gets DONE, as arti advises, so the
     // rejection looks like any onion service's.
-    if !matches!(stream_request.request(), IncomingStreamRequest::Begin(b) if b.port() == onion_port) {
+    if !matches!(stream_request.request(), IncomingStreamRequest::Begin(b) if b.port().get() == onion_port) {
         let _ = stream_request.reject(End::new_with_reason(EndReason::DONE)).await;
         return;
     }
@@ -887,7 +889,7 @@ impl Transport for ArtiDialTransport {
         false
     }
 
-    fn dial(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
+    fn dial(&mut self, addr: Multiaddr, _opts: DialOpts) -> Result<Self::Dial, TransportError<Self::Error>> {
         // Tor off (client is None), or not a `.onion` address: not taken. No other transport dials it either.
         let client = match &self.client {
             Some(c) => c.clone(),
@@ -908,24 +910,15 @@ impl Transport for ArtiDialTransport {
             // gets a few circuits. This is not the `isolate_every_stream` overhead that arti warns about.
             let mut prefs = arti_client::StreamPrefs::new();
             prefs.set_isolation(arti_client::IsolationToken::new());
-            // Its own task: libp2p drops this future when its dial times out. Dropped mid-way, arti 0.24
-            // leaves a half-open channel in its pending map ("'PendingChannelHandle' dropped unexpectedly")
-            // and every later request to that relay waits on it for good. With two bridges as the only guards,
-            // one such drop stopped all traffic over Snowflake. A detached task runs to its end instead.
+            // Its own task: libp2p drops this future when its dial times out. A detached task lets the channel
+            // and circuit build run to its end, so the next dial can use them. (arti 0.24 also left a dropped
+            // channel build in its pending map for good; arti 0.49 cleans it up itself.)
             let stream = tokio::spawn(async move { client.connect_with_prefs(tor_addr, &prefs).await })
                 .await
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
             Ok(TorStream { inner: stream, prefix: Vec::new(), _slot: None })
         }))
-    }
-
-    fn dial_as_listener(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
-        self.dial(addr)
-    }
-
-    fn address_translation(&self, _listen: &Multiaddr, _observed: &Multiaddr) -> Option<Multiaddr> {
-        None
     }
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
@@ -978,16 +971,8 @@ impl Transport for OnionListen {
         }
     }
 
-    fn dial(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
+    fn dial(&mut self, addr: Multiaddr, _opts: DialOpts) -> Result<Self::Dial, TransportError<Self::Error>> {
         Err(TransportError::MultiaddrNotSupported(addr))
-    }
-
-    fn dial_as_listener(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
-        Err(TransportError::MultiaddrNotSupported(addr))
-    }
-
-    fn address_translation(&self, _listen: &Multiaddr, _observed: &Multiaddr) -> Option<Multiaddr> {
-        None
     }
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {

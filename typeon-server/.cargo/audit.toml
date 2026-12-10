@@ -1,0 +1,9 @@
+# cargo audit: accepted advisories. Every entry says why it does not apply; review them on each arti/libp2p update.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5: a dev-dependency of the vendored arti crates. It is in Cargo.lock only and never compiled.
+    "RUSTSEC-2026-0387",
+    # rsa 0.9 (Marvin timing attack on decryption): pulled in by arti. A Tor client only verifies relay RSA
+    # signatures with public keys; it never decrypts or signs with an RSA private key. No fixed rsa release exists.
+    "RUSTSEC-2023-0071",
+]

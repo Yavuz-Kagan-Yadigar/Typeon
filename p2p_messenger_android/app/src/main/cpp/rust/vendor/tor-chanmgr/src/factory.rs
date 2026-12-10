@@ -5,11 +5,14 @@ use std::sync::{Arc, Mutex};
 
 use crate::event::ChanMgrEventSender;
 use async_trait::async_trait;
-use tor_error::{internal, HasKind, HasRetryTime};
+use tor_error::{HasKind, HasRetryTime, internal};
 use tor_linkspec::{HasChanMethod, OwnedChanTarget, PtTransportName};
 use tor_proto::channel::Channel;
 use tor_proto::memquota::ChannelAccount;
-use tracing::debug;
+use tracing::{debug, instrument};
+
+#[cfg(feature = "relay")]
+use safelog::Sensitive;
 
 /// An opaque type that lets a `ChannelFactory` update the `ChanMgr` about bootstrap progress.
 ///
@@ -75,7 +78,7 @@ pub trait IncomingChannelFactory: Send + Sync {
     #[cfg(feature = "relay")]
     async fn accept_from_transport(
         &self,
-        peer: std::net::SocketAddr,
+        peer: Sensitive<std::net::SocketAddr>,
         stream: Self::Stream,
         memquota: ChannelAccount,
     ) -> crate::Result<Arc<Channel>>;
@@ -90,6 +93,7 @@ where
     type BuildSpec = OwnedChanTarget;
     type Stream = CF::Stream;
 
+    #[instrument(skip_all, level = "trace")]
     async fn build_channel(
         &self,
         target: &Self::BuildSpec,
@@ -101,9 +105,10 @@ where
     }
 
     #[cfg(feature = "relay")]
+    #[instrument(skip_all, level = "trace")]
     async fn build_channel_using_incoming(
         &self,
-        peer: std::net::SocketAddr,
+        peer: Sensitive<std::net::SocketAddr>,
         stream: Self::Stream,
         memquota: ChannelAccount,
     ) -> crate::Result<Arc<tor_proto::channel::Channel>> {
@@ -169,6 +174,7 @@ impl<CF> Clone for CompoundFactory<CF> {
 
 #[async_trait]
 impl<CF: ChannelFactory> ChannelFactory for CompoundFactory<CF> {
+    #[instrument(skip_all, level = "trace")]
     async fn connect_via_transport(
         &self,
         target: &OwnedChanTarget,
@@ -191,7 +197,7 @@ impl<CF: ChannelFactory> ChannelFactory for CompoundFactory<CF> {
             _ => {
                 return Err(crate::Error::Internal(internal!(
                     "No support for channel method"
-                )))
+                )));
             }
         };
 
@@ -208,7 +214,7 @@ impl<CF: IncomingChannelFactory> IncomingChannelFactory for CompoundFactory<CF> 
     #[cfg(feature = "relay")]
     async fn accept_from_transport(
         &self,
-        peer: std::net::SocketAddr,
+        peer: Sensitive<std::net::SocketAddr>,
         stream: Self::Stream,
         memquota: ChannelAccount,
     ) -> crate::Result<Arc<Channel>> {
@@ -236,5 +242,17 @@ impl<CF: ChannelFactory + 'static> CompoundFactory<CF> {
     /// Replace the PtMgr in this object.
     pub(crate) fn replace_ptmgr(&mut self, ptmgr: Arc<dyn AbstractPtMgr + 'static>) {
         self.ptmgr = Some(ptmgr);
+    }
+
+    /// Return a reference to the default channel factory.
+    #[cfg(feature = "relay")]
+    pub(crate) fn default_factory(&self) -> &CF {
+        &self.default_factory
+    }
+
+    /// Replace the default channel factory.
+    #[cfg(feature = "relay")]
+    pub(crate) fn replace_default_factory(&mut self, factory: Arc<CF>) {
+        self.default_factory = factory;
     }
 }

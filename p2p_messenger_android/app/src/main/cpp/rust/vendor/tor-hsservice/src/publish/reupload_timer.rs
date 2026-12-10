@@ -48,20 +48,21 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use std::collections::BinaryHeap;
-    use std::time::Duration;
 
     use super::*;
+    use web_time_compat::InstantExt;
 
     #[test]
     fn reupload_for_time_period_ordering() {
         const ONE_SEC: Duration = Duration::from_secs(1);
 
-        let now = Instant::now();
+        let now = Instant::get();
         let later = now + ONE_SEC;
         let later_still = now + ONE_SEC * 2;
         let timer1 = ReuploadTimer {

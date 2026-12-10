@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg, doc_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 // @@ begin lint list maintained by maint/add_warning @@
 #![allow(renamed_and_removed_lints)] // @@REMOVE_WHEN(ci_arti_stable)
@@ -11,7 +11,7 @@
 #![deny(clippy::cargo_common_metadata)]
 #![deny(clippy::cast_lossless)]
 #![deny(clippy::checked_conversions)]
-#![warn(clippy::cognitive_complexity)]
+#![allow(clippy::cognitive_complexity)] // See arti#2556
 #![deny(clippy::debug_assert_with_mut_call)]
 #![deny(clippy::exhaustive_enums)]
 #![deny(clippy::exhaustive_structs)]
@@ -24,21 +24,28 @@
 #![warn(clippy::needless_borrow)]
 #![warn(clippy::needless_pass_by_value)]
 #![warn(clippy::option_option)]
+#![warn(clippy::or_fun_call)]
 #![deny(clippy::print_stderr)]
 #![deny(clippy::print_stdout)]
 #![warn(clippy::rc_buffer)]
 #![deny(clippy::ref_option_ref)]
 #![warn(clippy::semicolon_if_nothing_returned)]
 #![warn(clippy::trait_duplication_in_bounds)]
-#![deny(clippy::unchecked_duration_subtraction)]
+#![deny(clippy::unchecked_time_subtraction)]
 #![deny(clippy::unnecessary_wraps)]
 #![warn(clippy::unseparated_literal_suffix)]
 #![deny(clippy::unwrap_used)]
+#![deny(clippy::mod_module_files)]
 #![allow(clippy::let_unit_value)] // This can reasonably be done for explicitness
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::significant_drop_in_scrutinee)] // arti/-/merge_requests/588/#note_2812945
 #![allow(clippy::result_large_err)] // temporary workaround for arti#587
 #![allow(clippy::needless_raw_string_hashes)] // complained-about code is fine, often best
+#![allow(clippy::needless_lifetimes)] // See arti#1765
+#![allow(mismatched_lifetime_syntaxes)] // temporary workaround for arti#2060
+#![allow(clippy::collapsible_if)] // See arti#2342
+#![deny(clippy::unused_async)]
+#![deny(clippy::string_slice)] // See arti#2571
 //! <!-- @@ end lint list maintained by maint/add_warning @@ -->
 
 pub mod builder;
@@ -51,26 +58,34 @@ mod mgr;
 mod testing;
 pub mod transport;
 
-use futures::select_biased;
-use futures::task::SpawnExt;
 use futures::StreamExt;
+use futures::select_biased;
 use std::result::Result as StdResult;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tor_config::ReconfigureError;
 use tor_error::error_report;
 use tor_linkspec::{ChanTarget, OwnedChanTarget};
-use tor_netdir::{params::NetParameters, NetDirProvider};
+use tor_netdir::{NetDirProvider, params::NetParameters};
 use tor_proto::channel::Channel;
 #[cfg(feature = "experimental-api")]
 use tor_proto::memquota::ChannelAccount;
 use tor_proto::memquota::ToplevelAccount;
+use tor_rtcompat::SpawnExt;
 use tracing::debug;
+use tracing::instrument;
 use void::{ResultVoidErrExt, Void};
+
+#[cfg(feature = "relay")]
+use {
+    async_trait::async_trait, safelog::Sensitive, tor_proto::relay::CreateRequestHandler,
+    tor_proto::relay::channel_provider::ChannelProvider,
+};
 
 pub use err::Error;
 
-pub use config::{ChannelConfig, ChannelConfigBuilder};
+pub use config::{ChannelConfig, ChannelConfigBuilder, ProxyProtocol};
+pub use mgr::ChanMgrConfig;
 
 use tor_rtcompat::Runtime;
 
@@ -86,8 +101,7 @@ use tor_rtcompat::scheduler::{TaskHandle, TaskSchedule};
 ///
 /// Use the [`ChanMgr::get_or_launch`] function to create a new [`Channel`], or
 /// get one if it exists.  (For a slightly lower-level API that does no caching,
-/// see [`ChannelFactory`](factory::ChannelFactory) and its implementors.  For a
-/// much lower-level API, see [`tor_proto::channel::ChannelBuilder`].)
+/// see [`ChannelFactory`](factory::ChannelFactory) and its implementors.
 ///
 /// Each channel is kept open as long as there is a reference to it, or
 /// something else (such as the relay or a network error) kills the channel.
@@ -125,9 +139,9 @@ pub struct ChanMgr<R: Runtime> {
     /// Stream of [`ConnStatus`] events.
     bootstrap_status: event::ConnStatusEvents,
 
-    /// This currently isn't actually used, but we're keeping a PhantomData here
-    /// since probably we'll want it again, sooner or later.
-    runtime: std::marker::PhantomData<fn(R) -> R>,
+    /// The runtime. Needed to possibly spawn tasks.
+    #[allow(unused)] // Relay use this, not client yet. Keep it here instead of gating.
+    runtime: R,
 }
 
 /// Description of how we got a channel.
@@ -208,39 +222,71 @@ impl<R: Runtime> ChanMgr<R> {
     /// # Usage note
     ///
     /// For the manager to work properly, you will need to call `ChanMgr::launch_background_tasks`.
+    ///
+    /// The `keymgr` is only needed for a relay which is used for authenticating its channel to
+    /// other relays. Pass `None` for a client.
     pub fn new(
         runtime: R,
-        config: &ChannelConfig,
+        config: ChanMgrConfig,
         dormancy: Dormancy,
         netparams: &NetParameters,
         memquota: ToplevelAccount,
-    ) -> Self
+    ) -> Result<Self>
     where
         R: 'static,
     {
         let (sender, receiver) = event::channel();
         let sender = Arc::new(std::sync::Mutex::new(sender));
         let reporter = BootstrapReporter(sender);
-        let transport = transport::DefaultTransport::new(runtime.clone());
-        let builder = builder::ChanBuilder::new(runtime, transport);
+        let transport =
+            transport::DefaultTransport::new(runtime.clone(), config.cfg.outbound_proxy.clone());
+        cfg_if::cfg_if! {
+            if #[cfg(feature = "relay")] {
+                let builder = if let Some(auth_material) = &config.auth_material {
+                    builder::ChanBuilder::new_relay(runtime.clone(), transport, auth_material.clone(), config.my_addrs, None)?
+                        .with_bandwidth_pools(config.bw_pools)
+                        .allow_any_addrs(config.allow_any_addrs)
+                } else {
+                    // Yes, clients can have the "relay" feature enabled (unit tests).
+                    builder::ChanBuilder::new_client(runtime.clone(), transport)
+                };
+            } else {
+                let builder =  builder::ChanBuilder::new_client(runtime.clone(), transport);
+            }
+        };
+
         let factory = factory::CompoundFactory::new(
             Arc::new(builder),
             #[cfg(feature = "pt-client")]
             None,
         );
+
+        // Warn if outbound_proxy is configured to a non-loopback address
+        if let Some(ref proxy) = config.cfg.outbound_proxy {
+            if !proxy.is_loopback() {
+                tracing::warn!(
+                    proxy_addr = %proxy,
+                    "outbound_proxy is configured to a non-loopback address; \
+                     this may expose Tor traffic to an untrusted intermediate"
+                );
+            }
+        }
+
         let mgr =
-            mgr::AbstractChanMgr::new(factory, config, dormancy, netparams, reporter, memquota);
-        ChanMgr {
+            mgr::AbstractChanMgr::new(factory, config.cfg, dormancy, netparams, reporter, memquota);
+
+        Ok(ChanMgr {
             mgr,
             bootstrap_status: receiver,
-            runtime: std::marker::PhantomData,
-        }
+            runtime,
+        })
     }
 
     /// Launch the periodic daemon tasks required by the manager to function properly.
     ///
     /// Returns a [`TaskHandle`] that can be used to manage
     /// those daemon tasks that poll periodically.
+    #[instrument(level = "trace", skip_all)]
     pub fn launch_background_tasks(
         self: &Arc<Self>,
         runtime: &R,
@@ -265,26 +311,38 @@ impl<R: Runtime> ChanMgr<R> {
 
     /// Build a channel for an incoming stream.
     ///
-    /// The channel may or may not be authenticated.
-    /// This method will wait until the channel is usable,
-    /// and may return an error if we already have an existing channel to this peer,
-    /// or if there are already too many open connections with this
-    /// peer or subnet (as a dos defence).
+    /// The `my_addrs` are the IP address(es) that are advertised by the relay in the consensus. We
+    /// need to pass them so they can be sent in the NETINFO cell.
+    ///
+    /// The channel may or may not be authenticated. This method will wait until the channel is
+    /// usable, and may return an error if we already have an existing channel to this peer.
     #[cfg(feature = "relay")]
     pub async fn handle_incoming(
         &self,
-        src: std::net::SocketAddr,
+        src: Sensitive<std::net::SocketAddr>,
         stream: <R as tor_rtcompat::NetStreamProvider>::Stream,
     ) -> Result<Arc<Channel>> {
-        self.mgr.handle_incoming(src, stream).await
+        let result = self.mgr.handle_incoming(src, stream).await;
+
+        #[cfg(feature = "metrics")]
+        self.mgr.metrics.increment_inbound_channels_built(&result);
+
+        result
     }
 
     /// Try to get a suitable channel to the provided `target`,
     /// launching one if one does not exist.
     ///
+    /// This function does not guarantee that the returned channel
+    /// satisfies all of the properties of `target`. For example if an
+    /// existing channel is returned, it might not be connected to any
+    /// of the addresses specified in `target`.
+    // ^ see https://gitlab.torproject.org/tpo/core/arti/-/issues/2344
+    ///
     /// If there is already a channel launch attempt in progress, this
     /// function will wait until that launch is complete, and succeed
     /// or fail depending on its outcome.
+    #[instrument(level = "trace", skip_all)]
     pub async fn get_or_launch<T: ChanTarget + ?Sized>(
         &self,
         target: &T,
@@ -332,10 +390,17 @@ impl<R: Runtime> ChanMgr<R> {
         how: tor_config::Reconfigure,
         netparams: Arc<dyn AsRef<NetParameters>>,
     ) -> StdResult<(), ReconfigureError> {
+        if how == tor_config::Reconfigure::CheckAllOrNothing {
+            // Since `self.mgr.reconfigure` returns an error type of `Bug` and not
+            // `ReconfigureError` (see check below), the reconfigure should only fail due to bugs.
+            // This means we can return `Ok` here since there should never be an error with the
+            // provided `config` values.
+            return Ok(());
+        }
+
         let r = self.mgr.reconfigure(config, netparams);
 
-        // We don't care about how, because reconfiguration can only fail due to bugs
-        let _ = how;
+        // Check that `self.mgr.reconfigure` returns an error type of `Bug` (see comment above).
         let _: Option<&tor_error::Bug> = r.as_ref().err();
 
         Ok(r?)
@@ -353,11 +418,63 @@ impl<R: Runtime> ChanMgr<R> {
         self.mgr.with_mut_builder(|f| f.replace_ptmgr(ptmgr));
     }
 
+    /// Replace the relay auth material used for building new channels.
+    ///
+    /// This rebuilds the internal channel builder with the provided `auth_material`, which includes a
+    /// new TLS cert and key. Existing channels are not affected, only newly created channels will
+    /// use the new keys.
+    #[cfg(feature = "relay")]
+    pub fn set_relay_auth_material(
+        &self,
+        auth_material: Arc<tor_proto::RelayChannelAuthMaterial>,
+    ) -> Result<()> {
+        let mut result = Ok(());
+        self.mgr.with_mut_builder(|f| {
+            match f
+                .default_factory()
+                .rebuild_with_auth_material(auth_material)
+            {
+                Ok(b) => f.replace_default_factory(Arc::new(b)),
+                Err(e) => result = Err(e),
+            }
+        });
+        result
+    }
+
+    /// This will be used to handle CREATE* requests on channels.
+    ///
+    /// This handler will only be used for new channels, not existing channels.
+    ///
+    /// This will *not* be updated in any way by the channel manager,
+    /// for example by a netdir update or when any keys change.
+    /// The caller must handle this.
+    /// The idea is that the channel manager shouldn't need to deal with circuit-specific stuff.
+    ///
+    /// It's expected to only ever call this once.
+    /// Ideally it would be an `Option` in the constructor,
+    /// but we don't want conditionally-compiled constructor arguments,
+    /// and the [`CreateRequestHandler`] requires a [`dyn ChannelProvider`]
+    /// which is typically this [`ChanMgr`] itself.
+    #[cfg(feature = "relay")]
+    pub fn set_create_request_handler(&self, handler: Arc<CreateRequestHandler>) -> Result<()> {
+        let mut result = Ok(());
+        self.mgr.with_mut_builder(|f| {
+            match f
+                .default_factory()
+                .rebuild_with_create_request_handler(handler)
+            {
+                Ok(b) => f.replace_default_factory(Arc::new(b)),
+                Err(e) => result = Err(e),
+            }
+        });
+        result
+    }
+
     /// Try to create a new, unmanaged channel to `target`.
     ///
     /// Unlike [`get_or_launch`](ChanMgr::get_or_launch), this function always
     /// creates a new channel, never retries transient failure, and does not
-    /// register this channel with the `ChanMgr`.  
+    /// register this channel with the `ChanMgr`.
     ///
     /// Generally you should not use this function; `get_or_launch` is usually a
     /// better choice.  This function is the right choice if, for whatever
@@ -365,6 +482,7 @@ impl<R: Runtime> ChanMgr<R> {
     /// make sure that no other code with access to this `ChanMgr` will be able
     /// to use the channel.
     #[cfg(feature = "experimental-api")]
+    #[instrument(level = "trace", skip_all)]
     pub async fn build_unmanaged_channel(
         &self,
         target: impl tor_linkspec::IntoOwnedChanTarget,
@@ -386,6 +504,7 @@ impl<R: Runtime> ChanMgr<R> {
     ///
     /// This is a daemon task that runs indefinitely in the background,
     /// and exits when we find that `chanmgr` is dropped.
+    #[instrument(level = "trace", skip_all)]
     async fn continually_update_channels_config(
         self_: Weak<Self>,
         netdir: Arc<dyn NetDirProvider>,
@@ -427,6 +546,7 @@ impl<R: Runtime> ChanMgr<R> {
     /// Exist when we find that `chanmgr` is dropped
     ///
     /// This is a daemon task that runs indefinitely in the background
+    #[instrument(level = "trace", skip_all)]
     async fn continually_expire_channels(mut sched: TaskSchedule<R>, chanmgr: Weak<Self>) {
         while sched.next().await.is_some() {
             let Some(cm) = Weak::upgrade(&chanmgr) else {
@@ -437,5 +557,37 @@ impl<R: Runtime> ChanMgr<R> {
             // This will sometimes be an underestimate, but it's no big deal; we just sleep some more.
             sched.fire_in(delay);
         }
+    }
+}
+
+#[cfg(feature = "relay")]
+#[async_trait]
+impl<R: Runtime> ChannelProvider for ChanMgr<R> {
+    type BuildSpec = OwnedChanTarget;
+
+    fn get_or_launch(
+        self: Arc<Self>,
+        reactor_id: tor_proto::circuit::UniqId,
+        target: Self::BuildSpec,
+        tx: tor_proto::relay::channel_provider::OutboundChanSender,
+    ) -> tor_proto::Result<()> {
+        use tor_error::into_internal;
+
+        debug!("Get or launch channel to {target} for circuit reactor {reactor_id}");
+
+        let chanmgr = self.clone();
+        self.runtime
+            .spawn(async move {
+                let r = chanmgr
+                    .mgr
+                    .get_or_launch(target, ChannelUsage::UserTraffic)
+                    .await
+                    .map_err(|e| tor_proto::Error::ChanProto(e.to_string())); // Is it a ChanProto?
+                // Send back the channel.
+                tx.send(r.map(|(chan, _)| chan));
+            })
+            .map_err(into_internal!("Failed to launch channel provider task"))?;
+
+        Ok(())
     }
 }

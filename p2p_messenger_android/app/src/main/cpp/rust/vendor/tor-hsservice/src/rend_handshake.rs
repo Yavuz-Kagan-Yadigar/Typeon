@@ -7,14 +7,16 @@ use tor_cell::relaycell::{
     hs::intro_payload::{IntroduceHandshakePayload, OnionKey},
     msg::{Introduce2, Rendezvous1},
 };
-use tor_linkspec::{decode::Strictness, verbatim::VerbatimLinkSpecCircTarget};
+use tor_circmgr::{ServiceOnionServiceDataTunnel, build::onion_circparams_from_netparams};
+use tor_linkspec::verbatim::VerbatimLinkSpecCircTarget;
 use tor_proto::{
-    circuit::handshake::{
+    client::circuit::handshake::{
         self,
         hs_ntor::{self, HsNtorHkdfKeyGenerator},
     },
     stream::{IncomingStream, IncomingStreamRequestFilter},
 };
+use tor_protover::Protocols;
 
 /// An error produced while trying to process an introduction request we have
 /// received from a client via an introduction point.
@@ -22,6 +24,19 @@ use tor_proto::{
 #[allow(clippy::enum_variant_names)]
 #[non_exhaustive]
 pub enum IntroRequestError {
+    /// We couldn't get a timely network directory in
+    /// chosen circuits.
+    #[error("Network directory not available")]
+    NetdirUnavailable(#[source] tor_netdir::Error),
+
+    /// Got an onion key with an unrecognized type (not ntor).
+    #[error("Received an unsupported type of onion key")]
+    UnsupportedOnionKey,
+
+    /// The rendezvous point in the Introduce2 message was invalid and couldn't be used.
+    #[error("Couldn't decode rendezvous point")]
+    InvalidRendezvousPoint(#[source] tor_netdir::VerbatimCircTargetDecodeError),
+
     /// The handshake (e.g. hs_ntor) in the Introduce2 message was invalid and
     /// could not be completed.
     #[error("Introduction handshake was invalid")]
@@ -35,6 +50,11 @@ pub enum IntroRequestError {
     #[error("Invalid link specifiers in INTRODUCE2 payload")]
     InvalidLinkSpecs(#[source] tor_linkspec::decode::ChanTargetDecodeError),
 
+    /// The client requested a capability or combination of capabilities
+    /// that we don't support, or don't support negotiating.
+    #[error("Client requested an invalid or unsupported subprotocol capability")]
+    UnsupportedCapability,
+
     /// We weren't able to obtain the subcredentials for decrypting the Introduce2 message.
     #[error("Could not obtain subcredentials")]
     Subcredentials(#[source] crate::FatalError),
@@ -42,12 +62,16 @@ pub enum IntroRequestError {
 
 impl HasKind for IntroRequestError {
     fn kind(&self) -> tor_error::ErrorKind {
-        use tor_error::ErrorKind as EK;
         use IntroRequestError as E;
+        use tor_error::ErrorKind as EK;
         match self {
+            E::NetdirUnavailable(e) => e.kind(),
+            E::UnsupportedOnionKey => EK::RemoteProtocolViolation,
+            E::InvalidRendezvousPoint(_) => EK::RemoteProtocolViolation,
             E::InvalidHandshake(e) => e.kind(),
             E::InvalidPayload(_) => EK::RemoteProtocolViolation,
             E::InvalidLinkSpecs(_) => EK::RemoteProtocolViolation,
+            E::UnsupportedCapability => EK::RemoteProtocolViolation,
             E::Subcredentials(e) => e.kind(),
         }
     }
@@ -62,28 +86,19 @@ pub enum EstablishSessionError {
     /// chosen circuits.
     #[error("Network directory not available")]
     NetdirUnavailable(#[source] tor_netdir::Error),
-    /// Got an onion key with an unrecognized type (not ntor).
-    #[error("Received an unsupported type of onion key")]
-    UnsupportedOnionKey,
     /// Unable to build a circuit to the rendezvous point.
     #[error("Could not establish circuit to rendezvous point")]
     RendCirc(#[source] RetryError<tor_circmgr::Error>),
     /// Encountered a failure while trying to add a virtual hop to the circuit.
     #[error("Could not add virtual hop to circuit")]
-    VirtualHop(#[source] tor_proto::Error),
+    VirtualHop(#[source] tor_circmgr::Error),
     /// We encountered an error while configuring the virtual hop to send us
     /// BEGIN messages.
     #[error("Could not configure circuit to allow BEGIN messages")]
-    AcceptBegins(#[source] tor_proto::Error),
+    AcceptBegins(#[source] tor_circmgr::Error),
     /// We encountered an error while sending the rendezvous1 message.
     #[error("Could not send RENDEZVOUS1 message")]
-    SendRendezvous(#[source] tor_proto::Error),
-    /// The client sent us a rendezvous point with an impossible set of identities.
-    ///
-    /// (For example, it gave us `(Ed1, Rsa1)`, but in the network directory `Ed1` is
-    /// associated with `Rsa2`.)
-    #[error("Impossible combination of identities for rendezvous point")]
-    ImpossibleIds(#[source] tor_netdir::RelayLookupError),
+    SendRendezvous(#[source] tor_circmgr::Error),
     /// An internal error occurred.
     #[error("Internal error")]
     Bug(#[from] tor_error::Bug),
@@ -91,18 +106,15 @@ pub enum EstablishSessionError {
 
 impl HasKind for EstablishSessionError {
     fn kind(&self) -> tor_error::ErrorKind {
-        use tor_error::ErrorKind as EK;
         use EstablishSessionError as E;
         match self {
             E::NetdirUnavailable(e) => e.kind(),
-            E::UnsupportedOnionKey => EK::RemoteProtocolViolation,
             EstablishSessionError::RendCirc(e) => {
                 tor_circmgr::Error::summarized_error_kind(e.sources())
             }
             EstablishSessionError::VirtualHop(e) => e.kind(),
             EstablishSessionError::AcceptBegins(e) => e.kind(),
             EstablishSessionError::SendRendezvous(e) => e.kind(),
-            EstablishSessionError::ImpossibleIds(_) => EK::RemoteProtocolViolation,
             EstablishSessionError::Bug(e) => e.kind(),
         }
     }
@@ -136,9 +148,11 @@ pub(crate) struct IntroRequest {
     /// The decrypted and parsed body of the introduce2 message.
     intro_payload: IntroduceHandshakePayload,
 
-    /// The (in progress) ChanTarget that we'll use to build a circuit target
-    /// for connecting to the rendezvous point.
-    chan_target: OwnedChanTargetBuilder,
+    /// A set of capabilities requested by the client that we are willing to support.
+    requested_protocols: Protocols,
+
+    /// The circuit target for the rendezvous point.
+    rend_point: VerbatimLinkSpecCircTarget<OwnedCircTarget>,
 }
 
 /// An open session with a single client.
@@ -153,7 +167,7 @@ pub(crate) struct OpenSession {
     ///
     /// See `RendRequest::accept()` for more information on the life cycle of
     /// this circuit.
-    pub(crate) circuit: Arc<ClientCirc>,
+    pub(crate) tunnel: ServiceOnionServiceDataTunnel,
 }
 
 /// Dyn-safe trait to represent a `HsCircPool`.
@@ -162,12 +176,20 @@ pub(crate) struct OpenSession {
 /// `RendRequestContext` without needing to parameterize on R.
 #[async_trait]
 pub(crate) trait RendCircConnector: Send + Sync {
+    /// Launch or return an existing circuit to the specified target.
     async fn get_or_launch_specific(
         &self,
         netdir: &tor_netdir::NetDir,
-        kind: HsCircKind,
         target: VerbatimLinkSpecCircTarget<OwnedCircTarget>,
-    ) -> tor_circmgr::Result<Arc<ClientCirc>>;
+    ) -> tor_circmgr::Result<ServiceOnionServiceDataTunnel>;
+
+    /// Return the current time instant from the runtime.
+    ///
+    /// This provides mockable time for use in error tracking.
+    fn now(&self) -> Instant;
+
+    /// Return the current wall-clock time from the runtime.
+    fn wallclock(&self) -> SystemTime;
 }
 
 #[async_trait]
@@ -175,10 +197,17 @@ impl<R: Runtime> RendCircConnector for HsCircPool<R> {
     async fn get_or_launch_specific(
         &self,
         netdir: &tor_netdir::NetDir,
-        kind: HsCircKind,
         target: VerbatimLinkSpecCircTarget<OwnedCircTarget>,
-    ) -> tor_circmgr::Result<Arc<ClientCirc>> {
-        HsCircPool::get_or_launch_specific(self, netdir, kind, target).await
+    ) -> tor_circmgr::Result<ServiceOnionServiceDataTunnel> {
+        HsCircPool::get_or_launch_svc_rend(self, netdir, target).await
+    }
+
+    fn now(&self) -> Instant {
+        HsCircPool::now(self)
+    }
+
+    fn wallclock(&self) -> SystemTime {
+        HsCircPool::wallclock(self)
     }
 }
 
@@ -197,7 +226,7 @@ impl IncomingStreamRequestFilter for RequestFilter {
     fn disposition(
         &mut self,
         _ctx: &tor_proto::stream::IncomingStreamRequestContext<'_>,
-        circ: &tor_proto::circuit::ClientCircSyncView<'_>,
+        circ: &tor_proto::circuit::CircHopSyncView<'_>,
     ) -> tor_proto::Result<tor_proto::stream::IncomingStreamRequestDisposition> {
         if circ.n_open_streams() >= self.max_concurrent_streams {
             // TODO: We may want to have a way to send back an END message as
@@ -216,7 +245,7 @@ impl IntroRequest {
         context: &RendRequestContext,
     ) -> Result<Self, IntroRequestError> {
         use IntroRequestError as E;
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // We need the subcredential for the *current time period* in order to do the hs_ntor
         // handshake. But that can change over time.  We will instead use KeyMgr::get_matching to
@@ -242,14 +271,22 @@ impl IntroRequest {
             // explicitly expect the payload of an introduce2 message to be
             // padded to hide its size.
         };
+        let requested_protocols = crate::caps::negotiated_capabilities(&intro_payload)?;
 
-        // We build the OwnedChanTargetBuilder now, so that we can detect any
-        // problems here earlier.
-        let chan_target = OwnedChanTargetBuilder::from_encoded_linkspecs(
-            Strictness::Standard,
-            intro_payload.link_specifiers(),
-        )
-        .map_err(E::InvalidLinkSpecs)?;
+        // We build the rend_point now, so that we can detect any
+        // problems as early as possible.
+        let netdir = context
+            .netdir_provider
+            .netdir(tor_netdir::Timeliness::Timely)
+            .map_err(E::NetdirUnavailable)?;
+        let ntor_onion_key = match intro_payload.onion_key() {
+            OnionKey::NtorOnionKey(ntor_key) => ntor_key,
+            _ => return Err(E::UnsupportedOnionKey),
+        };
+
+        let rend_point = netdir
+            .circ_target_from_verbatim_linkspecs(intro_payload.link_specifiers(), ntor_onion_key)
+            .map_err(E::InvalidRendezvousPoint)?;
 
         let rend1_msg = Rendezvous1::new(*intro_payload.cookie(), rend1_body);
 
@@ -258,7 +295,8 @@ impl IntroRequest {
             key_gen,
             rend1_msg,
             intro_payload,
-            chan_target,
+            requested_protocols,
+            rend_point,
         })
     }
 
@@ -281,107 +319,82 @@ impl IntroRequest {
             .netdir(tor_netdir::Timeliness::Timely)
             .map_err(E::NetdirUnavailable)?;
 
-        // Try to construct a CircTarget for rendezvous point based on the
-        // intro_payload.
-        let rend_point = {
-            // TODO: We might have checked for a recognized onion key type earlier.
-            let ntor_onion_key = match self.intro_payload.onion_key() {
-                OnionKey::NtorOnionKey(ntor_key) => ntor_key,
-                _ => return Err(E::UnsupportedOnionKey),
-            };
-            let mut bld = OwnedCircTarget::builder();
-            *bld.chan_target() = self.chan_target;
-
-            // TODO (#1223): This block is very similar to circtarget_from_pieces in
-            // relay_info.rs.
-            // Is there a clean way to refactor this?
-            let protocols = {
-                let chan_target = bld.chan_target().build().map_err(into_internal!(
-                    "from_encoded_linkspecs gave an invalid output"
-                ))?;
-                match netdir
-                    .by_ids_detailed(&chan_target)
-                    .map_err(E::ImpossibleIds)?
-                {
-                    Some(relay) => relay.protovers().clone(),
-                    None => netdir.relay_protocol_status().required_protocols().clone(),
-                }
-            };
-            bld.protocols(protocols);
-            bld.ntor_onion_key(*ntor_onion_key);
-            VerbatimLinkSpecCircTarget::new(
-                bld.build()
-                    .map_err(into_internal!("Failed to construct a valid circtarget"))?,
-                self.intro_payload.link_specifiers().into(),
-            )
-        };
-
         let max_n_attempts = netdir.params().hs_service_rendezvous_failures_max;
-        let mut circuit = None;
+        let mut tunnel = None;
         let mut retry_err: RetryError<tor_circmgr::Error> =
             RetryError::in_attempt_to("Establish a circuit to a rendezvous point");
 
         // Open circuit to rendezvous point.
         for _attempt in 1..=max_n_attempts.into() {
             match hs_pool
-                .get_or_launch_specific(&netdir, HsCircKind::SvcRend, rend_point.clone())
+                .get_or_launch_specific(&netdir, self.rend_point.clone())
                 .await
             {
-                Ok(circ) => {
-                    circuit = Some(circ);
+                Ok(t) => {
+                    tunnel = Some(t);
                     break;
                 }
                 Err(e) => {
-                    retry_err.push(e);
+                    retry_err.push_timed(e, hs_pool.now(), Some(hs_pool.wallclock()));
                     // Note that we do not sleep on errors: if there is any
                     // error that will be solved by waiting, it would probably
                     // require waiting too long to satisfy the client.
                 }
             }
         }
-        let circuit = circuit.ok_or_else(|| E::RendCirc(retry_err))?;
+        let tunnel = tunnel.ok_or_else(|| E::RendCirc(retry_err))?;
 
         // We'll need parameters to extend the virtual hop.
-        let params = circparameters_from_netparameters(netdir.params());
+        //
+        // (TODO #2594: If we stored our cc_sendme_inc along with our intro points, this would be the
+        // place to look at it.)
+        let params = onion_circparams_from_netparams(netdir.params())
+            .map_err(into_internal!("Unable to build CircParameters"))?;
 
         // We won't need the netdir any longer; stop holding the reference.
         drop(netdir);
 
-        let last_real_hop = circuit
-            .last_hop_num()
+        let last_real_hop = tunnel
+            .last_hop()
             .map_err(into_internal!("Circuit with no final hop"))?;
 
         // Add a virtual hop.
-        circuit
+        tunnel
             .extend_virtual(
                 handshake::RelayProtocol::HsV3,
                 handshake::HandshakeRole::Responder,
                 self.key_gen,
                 params,
+                &self.requested_protocols,
             )
             .await
             .map_err(E::VirtualHop)?;
 
-        let virtual_hop = circuit
-            .last_hop_num()
+        let virtual_hop = tunnel
+            .last_hop()
             .map_err(into_internal!("Circuit with no virtual hop"))?;
 
         // Accept begins from that virtual hop
-        let stream_requests = circuit
+        let stream_requests = tunnel
             .allow_stream_requests(&[tor_cell::relaycell::RelayCmd::BEGIN], virtual_hop, filter)
             .await
             .map_err(E::AcceptBegins)?
             .boxed();
 
         // Send the RENDEZVOUS1 message.
-        circuit
+        tunnel
             .send_raw_msg(self.rend1_msg.into(), last_real_hop)
             .await
             .map_err(E::SendRendezvous)?;
 
         Ok(OpenSession {
             stream_requests,
-            circuit,
+            tunnel,
         })
+    }
+
+    /// Get the [`IntroduceHandshakePayload`] associated with this [`IntroRequest`].
+    pub(crate) fn intro_payload(&self) -> &IntroduceHandshakePayload {
+        &self.intro_payload
     }
 }

@@ -1,5 +1,7 @@
 //! [`IptLocalId`]
 
+use rand::{Rng, RngExt};
+
 use crate::internal_prelude::*;
 
 /// Persistent local identifier for an introduction point
@@ -51,9 +53,9 @@ impl IptLocalId {
     }
 }
 
-impl rand::distributions::Distribution<IptLocalId> for rand::distributions::Standard {
-    fn sample<R: rand::Rng + ?Sized>(&self, rng: &mut R) -> IptLocalId {
-        IptLocalId(rng.gen())
+impl rand::distr::Distribution<IptLocalId> for rand::distr::StandardUniform {
+    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> IptLocalId {
+        IptLocalId(rng.random())
     }
 }
 
@@ -68,12 +70,13 @@ pub(crate) mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
-    use itertools::{chain, Itertools};
+    use itertools::{Itertools, chain};
 
     #[derive(Serialize, Deserialize, Eq, PartialEq, Debug)]
     struct IptLidTest {

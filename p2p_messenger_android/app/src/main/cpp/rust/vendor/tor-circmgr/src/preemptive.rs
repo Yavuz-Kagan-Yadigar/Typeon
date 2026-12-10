@@ -1,10 +1,10 @@
 //! Tools for determining what circuits to preemptively build.
 
-use crate::{PathConfig, PreemptiveCircuitConfig, TargetCircUsage, TargetPort};
+use crate::{PathConfig, PreemptiveCircuitConfig, TargetPort, TargetTunnelUsage};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 use tracing::warn;
+use web_time_compat::{Instant, InstantExt};
 
 /// Predicts what circuits might be used in future based on past activity, and suggests
 /// circuits to preemptively build as a result.
@@ -25,11 +25,11 @@ impl PreemptiveCircuitPredictor {
         let mut usages = HashMap::new();
         for port in &config.initial_predicted_ports {
             // TODO(nickm) should this be IPv6? Should we have a way to configure IPv6 initial ports?
-            usages.insert(Some(TargetPort::ipv4(*port)), Instant::now());
+            usages.insert(Some(TargetPort::ipv4(*port)), Instant::get());
         }
 
         // We want to build circuits for resolving DNS, too.
-        usages.insert(None, Instant::now());
+        usages.insert(None, Instant::get());
 
         Self {
             usages,
@@ -55,13 +55,13 @@ impl PreemptiveCircuitPredictor {
     }
 
     /// Make some predictions for what circuits should be built.
-    pub(crate) fn predict(&self, path_config: &PathConfig) -> Vec<TargetCircUsage> {
+    pub(crate) fn predict(&self, path_config: &PathConfig) -> Vec<TargetTunnelUsage> {
         let config = self.config();
-        let now = Instant::now();
+        let now = Instant::get();
         let circs = config.min_exit_circs_for_port;
         self.usages
             .iter()
-            .filter(|(_, &time)| {
+            .filter(|&(_, &time)| {
                 time.checked_add(config.prediction_lifetime)
                     .map(|t| t > now)
                     .unwrap_or_else(|| {
@@ -73,7 +73,7 @@ impl PreemptiveCircuitPredictor {
             })
             .map(|(&port, _)| {
                 let require_stability = port.is_some_and(|p| path_config.long_lived_ports.contains(&p.port));
-                TargetCircUsage::Preemptive {
+                TargetTunnelUsage::Preemptive {
                     port, circs, require_stability,
                 }
             })
@@ -102,17 +102,18 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use crate::{
-        PathConfig, PreemptiveCircuitConfig, PreemptiveCircuitPredictor, TargetCircUsage,
-        TargetPort,
+        PathConfig, PreemptiveCircuitConfig, PreemptiveCircuitPredictor, TargetPort,
+        TargetTunnelUsage,
     };
-    use std::time::{Duration, Instant};
+    use web_time_compat::{Duration, Instant, InstantExt};
 
-    use crate::isolation::test::{assert_isoleq, IsolationTokenEq};
+    use crate::isolation::test::{IsolationTokenEq, assert_isoleq};
 
     #[test]
     fn predicts_starting_ports() {
@@ -124,7 +125,7 @@ mod test {
 
         assert_isoleq!(
             predictor.predict(&path_config),
-            vec![TargetCircUsage::Preemptive {
+            vec![TargetTunnelUsage::Preemptive {
                 port: None,
                 circs: 2,
                 require_stability: false,
@@ -138,20 +139,24 @@ mod test {
 
         let results = predictor.predict(&path_config);
         assert_eq!(results.len(), 2);
-        assert!(results
-            .iter()
-            .any(|r| r.isol_eq(&TargetCircUsage::Preemptive {
-                port: None,
-                circs: 2,
-                require_stability: false,
-            })));
-        assert!(results
-            .iter()
-            .any(|r| r.isol_eq(&TargetCircUsage::Preemptive {
-                port: Some(TargetPort::ipv4(80)),
-                circs: 2,
-                require_stability: false,
-            })));
+        assert!(
+            results
+                .iter()
+                .any(|r| r.isol_eq(&TargetTunnelUsage::Preemptive {
+                    port: None,
+                    circs: 2,
+                    require_stability: false,
+                }))
+        );
+        assert!(
+            results
+                .iter()
+                .any(|r| r.isol_eq(&TargetTunnelUsage::Preemptive {
+                    port: Some(TargetPort::ipv4(80)),
+                    circs: 2,
+                    require_stability: false,
+                }))
+        );
     }
 
     #[test]
@@ -164,31 +169,35 @@ mod test {
 
         assert_isoleq!(
             predictor.predict(&path_config),
-            vec![TargetCircUsage::Preemptive {
+            vec![TargetTunnelUsage::Preemptive {
                 port: None,
                 circs: 2,
                 require_stability: false,
             }]
         );
 
-        predictor.note_usage(Some(TargetPort::ipv4(1234)), Instant::now());
+        predictor.note_usage(Some(TargetPort::ipv4(1234)), Instant::get());
 
         let results = predictor.predict(&path_config);
         assert_eq!(results.len(), 2);
-        assert!(results
-            .iter()
-            .any(|r| r.isol_eq(&TargetCircUsage::Preemptive {
-                port: None,
-                circs: 2,
-                require_stability: false,
-            })));
-        assert!(results
-            .iter()
-            .any(|r| r.isol_eq(&TargetCircUsage::Preemptive {
-                port: Some(TargetPort::ipv4(1234)),
-                circs: 2,
-                require_stability: false,
-            })));
+        assert!(
+            results
+                .iter()
+                .any(|r| r.isol_eq(&TargetTunnelUsage::Preemptive {
+                    port: None,
+                    circs: 2,
+                    require_stability: false,
+                }))
+        );
+        assert!(
+            results
+                .iter()
+                .any(|r| r.isol_eq(&TargetTunnelUsage::Preemptive {
+                    port: Some(TargetPort::ipv4(1234)),
+                    circs: 2,
+                    require_stability: false,
+                }))
+        );
     }
 
     #[test]
@@ -198,14 +207,14 @@ mod test {
         cfg.set_initial_predicted_ports(vec![]);
         cfg.prediction_lifetime(Duration::from_secs(2));
         let mut predictor = PreemptiveCircuitPredictor::new(cfg.build().unwrap());
-        let now = Instant::now();
+        let now = Instant::get();
         let three_seconds_ago = now - Duration::from_secs(2 + 1);
 
         predictor.note_usage(Some(TargetPort::ipv4(2345)), three_seconds_ago);
 
         assert_isoleq!(
             predictor.predict(&path_config),
-            vec![TargetCircUsage::Preemptive {
+            vec![TargetTunnelUsage::Preemptive {
                 port: None,
                 circs: 2,
                 require_stability: false,

@@ -4,11 +4,11 @@
 //! version 1, and communicate with them in order to specify configuration parameters and
 //! receive updates as to the current state of the PT.
 
+use crate::PtClientMethod;
 use crate::err;
 use crate::err::PtError;
-use crate::PtClientMethod;
-use futures::channel::mpsc::Receiver;
 use futures::StreamExt;
+use futures::channel::mpsc::Receiver;
 use itertools::Itertools;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use std::{io, thread};
 use tor_basic_utils::PathExt as _;
 use tor_error::{internal, warn_report};
@@ -27,6 +26,7 @@ use tor_linkspec::PtTransportName;
 use tor_rtcompat::{Runtime, SleepProviderExt};
 use tor_socksproto::SocksVersion;
 use tracing::{debug, error, info, trace, warn};
+use web_time_compat::{Duration, Instant, InstantExt};
 
 /// Amount of time we give a pluggable transport child process to exit gracefully.
 const GRACEFUL_EXIT_TIME: Duration = Duration::from_secs(5);
@@ -145,8 +145,11 @@ fn parse_one_value(from: &str) -> Result<(String, &str), &'static str> {
         (ret, chars.as_str())
     } else {
         // Simple: just find the space
-        let space = from.find(' ').unwrap_or(from.len());
-        (from[0..space].into(), &from[space..])
+        if let Some((start, rest)) = from.split_once(' ') {
+            (start.to_string(), rest)
+        } else {
+            (from.to_string(), "")
+        }
     })
 }
 
@@ -192,7 +195,6 @@ impl FromStr for PtMessage {
 
     // NOTE(eta): This, of course, implies that the PT IPC communications are valid UTF-8.
     //            This assumption might turn out to be false.
-    #[allow(clippy::cognitive_complexity)]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         // TODO(eta): Maybe tolerate additional whitespace (using `split_whitespace`)?.
         //            This requires modified words.join() logic, though.
@@ -331,14 +333,13 @@ impl FromStr for PtMessage {
                 let message = words.join(" ");
                 let mut message = &message as &str;
                 while !message.is_empty() {
-                    let equals = message
-                        .find('=')
+                    let (k, rest) = message
+                        .split_once('=')
                         .ok_or_else(|| Cow::from(format!("failed to find = in '{}'", message)))?;
-                    let k = &message[..equals];
-                    if equals + 1 == message.len() {
+                    if rest.is_empty() {
                         return Err(Cow::from("key with no value"));
                     }
-                    let (v, rest) = parse_one_value(&message[(equals + 1)..]).map_err(Cow::from)?;
+                    let (v, rest) = parse_one_value(rest).map_err(Cow::from)?;
                     if ret.contains_key(k) {
                         // At least check our assumption that this is actually k/v
                         // and not Vec<(String, String)>.
@@ -346,8 +347,8 @@ impl FromStr for PtMessage {
                     }
                     ret.insert(k.to_owned(), v);
                     message = rest;
-                    if message.starts_with(' ') {
-                        message = &message[1..];
+                    if let Some(remainder) = message.strip_prefix(" ") {
+                        message = remainder;
                     }
                 }
                 Self::Status(PtStatus { data: ret })
@@ -389,7 +390,6 @@ pub(crate) mod sealed {
             // TODO RELAY #1649 We don't use a tor_memquota::mq_queue here yet
             let (mut tx, rx) = tor_async_utils::mpsc_channel_no_memquota(PT_STDIO_BUFFER);
             let ident = identifier.clone();
-            #[allow(clippy::cognitive_complexity)]
             thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 let _stdin = stdin;
@@ -534,7 +534,7 @@ pub(crate) mod sealed {
                         return Err(PtError::ProtocolViolation(format!(
                             "unknown CMETHOD protocol '{}'",
                             x
-                        )))
+                        )));
                     }
                 },
                 None => SocksVersion::V5,
@@ -600,7 +600,7 @@ pub(crate) mod sealed {
             match rt
                 .timeout(
                     // FIXME(eta): It'd be nice if SleepProviderExt took an `Instant` natively.
-                    deadline.saturating_duration_since(Instant::now()),
+                    deadline.saturating_duration_since(Instant::get()),
                     async_child.recv(),
                 )
                 .await
@@ -915,7 +915,7 @@ impl PluggableClientTransport {
                 all_env_vars,
             )?;
 
-        let deadline = Instant::now() + self.common_params.timeout.unwrap_or(PT_START_TIMEOUT);
+        let deadline = Instant::get() + self.common_params.timeout.unwrap_or(PT_START_TIMEOUT);
         let mut cmethods = HashMap::new();
         let mut proxy_done = self.client_params.proxy_uri.is_none();
 
@@ -1069,7 +1069,7 @@ impl PluggableServerTransport {
                 all_env_vars,
             )?;
 
-        let deadline = Instant::now() + self.common_params.timeout.unwrap_or(PT_START_TIMEOUT);
+        let deadline = Instant::get() + self.common_params.timeout.unwrap_or(PT_START_TIMEOUT);
         let mut smethods = HashMap::new();
 
         loop {
@@ -1140,9 +1140,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use crate::ipc::{PtMessage, PtStatus};

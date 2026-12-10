@@ -1,9 +1,9 @@
 //! Abstract implementation of a channel manager
 
+use crate::factory::BootstrapReporter;
 use crate::mgr::state::{ChannelForTarget, PendingChannelHandle};
 use crate::{ChanProvenance, ChannelConfig, ChannelUsage, Dormancy, Error, Result};
 
-use crate::factory::BootstrapReporter;
 use async_trait::async_trait;
 use futures::future::Shared;
 use oneshot_fused_workaround as oneshot;
@@ -11,10 +11,19 @@ use std::result::Result as StdResult;
 use std::sync::Arc;
 use std::time::Duration;
 use tor_error::{error_report, internal};
-use tor_linkspec::HasRelayIds;
+use tor_linkspec::{ChannelMethod, HasChanMethod, HasRelayIds};
 use tor_netdir::params::NetParameters;
+use tor_proto::channel::kist::KistParams;
 use tor_proto::channel::params::ChannelPaddingInstructionsUpdates;
 use tor_proto::memquota::{ChannelAccount, SpecificAccount as _, ToplevelAccount};
+use tracing::{instrument, trace};
+
+#[cfg(feature = "relay")]
+use {
+    safelog::Sensitive, std::net::SocketAddr, std::num::NonZero,
+    tor_async_utils::bw_pool::BandwidthPool,
+    tor_async_utils::global_rate_limit::GlobalRateLimitedConn, tor_proto::RelayChannelAuthMaterial,
+};
 
 mod select;
 mod state;
@@ -23,6 +32,14 @@ mod state;
 /// [`Channel`](tor_proto::channel::Channel) as `AbstractChanMgr`
 /// needs to use.
 pub(crate) trait AbstractChannel: HasRelayIds {
+    /// Return true iff this channel is considered canonical by us.
+    fn is_canonical(&self) -> bool;
+    /// Return true if we think the peer considers this channel as canonical.
+    fn is_canonical_to_peer(&self) -> bool;
+    /// Return true iff the IP address of this channel's peer matches the given method.
+    fn peer_matches_chan_method(&self, method: &ChannelMethod) -> bool;
+    /// Return the amount of time that has passed since this channel became open.
+    fn age(&self) -> Duration;
     /// Return true if this channel is usable.
     ///
     /// A channel might be unusable because it is closed, because it has
@@ -42,6 +59,12 @@ pub(crate) trait AbstractChannel: HasRelayIds {
         updates: Arc<ChannelPaddingInstructionsUpdates>,
     ) -> tor_proto::Result<()>;
 
+    /// Update the KIST parameters.
+    ///
+    /// The changed parameters may not be implemented "immediately",
+    /// but this will be done "reasonably soon".
+    fn reparameterize_kist(&self, kist_params: KistParams) -> tor_proto::Result<()>;
+
     /// Specify that this channel should do activities related to channel padding
     ///
     /// See [`Channel::engage_padding_activities`]
@@ -60,7 +83,7 @@ pub(crate) trait AbstractChannelFactory {
     /// The type of channel that this factory can build.
     type Channel: AbstractChannel;
     /// Type that explains how to build an outgoing channel.
-    type BuildSpec: HasRelayIds;
+    type BuildSpec: HasRelayIds + HasChanMethod;
     /// The type of byte stream that's required to build channels for incoming connections.
     type Stream;
 
@@ -81,10 +104,118 @@ pub(crate) trait AbstractChannelFactory {
     #[cfg(feature = "relay")]
     async fn build_channel_using_incoming(
         &self,
-        peer: std::net::SocketAddr,
+        peer: Sensitive<std::net::SocketAddr>,
         stream: Self::Stream,
         memquota: ChannelAccount,
     ) -> Result<Arc<Self::Channel>>;
+}
+
+/// This is the configuration for a [`ChanMgr`](crate::ChanMgr) given to the constructor.
+#[derive(Default)]
+pub struct ChanMgrConfig {
+    /// Channel configuration which usually comes from a configuration file.
+    pub(crate) cfg: ChannelConfig,
+    /// Relay authentication key material for relay channels.
+    #[cfg(feature = "relay")]
+    pub(crate) auth_material: Option<Arc<RelayChannelAuthMaterial>>,
+    /// Our address(es). When building outgoing channel, we need our addresses in order to send
+    /// them in the NETINFO cell. It will also be used to validate initiator channel target.
+    #[cfg(feature = "relay")]
+    pub(crate) my_addrs: Vec<SocketAddr>,
+    /// Bandwidth pools shared by all channels for global rate limiting.
+    #[cfg(feature = "relay")]
+    pub(crate) bw_pools: Option<ChannelBandwidthPools>,
+    /// Allow outgoing relay channels to all addresses, including local and private
+    /// addresses.
+    #[cfg(feature = "relay")]
+    pub(crate) allow_any_addrs: bool,
+    // TODO: Would be good to add more things such as NetParameters and Dormancy maybe?
+}
+
+impl ChanMgrConfig {
+    /// Constructor.
+    pub fn new(cfg: ChannelConfig) -> Self {
+        Self {
+            cfg,
+            #[cfg(feature = "relay")]
+            auth_material: None,
+            #[cfg(feature = "relay")]
+            my_addrs: Vec::new(),
+            #[cfg(feature = "relay")]
+            bw_pools: None,
+            #[cfg(feature = "relay")]
+            allow_any_addrs: false,
+        }
+    }
+
+    /// Set whether outgoing relay channels may connect to all addresses, including local
+    /// and private addresses.
+    ///
+    /// This is should only be used in a testing network.
+    #[cfg(feature = "relay")]
+    pub fn allow_any_addrs(mut self, allow_any_addrs: bool) -> Self {
+        self.allow_any_addrs = allow_any_addrs;
+        self
+    }
+
+    /// Set the relay channel authentication key material and return itself.
+    #[cfg(feature = "relay")]
+    pub fn with_auth_material(mut self, auth_material: Arc<RelayChannelAuthMaterial>) -> Self {
+        self.auth_material = Some(auth_material);
+        self
+    }
+
+    /// Set our addresses that we advertise to the world.
+    #[cfg(feature = "relay")]
+    pub fn with_my_addrs(mut self, my_addrs: Vec<SocketAddr>) -> Self {
+        self.my_addrs = my_addrs;
+        self
+    }
+
+    /// Set the read and write bandwidth pools shared by all channels.
+    #[cfg(feature = "relay")]
+    pub fn with_bandwidth_pools(mut self, read: BandwidthPool, write: BandwidthPool) -> Self {
+        self.bw_pools = Some(ChannelBandwidthPools { read, write });
+        self
+    }
+}
+
+/// Maximum number of bytes a single channel requests from the bandwidth pool.
+///
+/// This is the maximum TLS record plaintext size of 16KiB. See:
+/// [RFC 8446 section 5.1](https://www.rfc-editor.org/rfc/rfc8446#section-5.1) (TLS 1.3) and
+/// [RFC 5246 section 6.2.1](https://www.rfc-editor.org/rfc/rfc5246#section-6.2.1) (TLS 1.2).
+#[cfg(feature = "relay")]
+const BW_MAX_CHUNK: NonZero<usize> = NonZero::new(16 * 1024).expect("bandwidth max chunk is zero");
+
+/// Global read and write bandwidth pools shared by all channels.
+#[cfg(feature = "relay")]
+pub(crate) struct ChannelBandwidthPools {
+    /// Pool for bytes read from channels.
+    pub(crate) read: BandwidthPool,
+    /// Pool for bytes written to channels.
+    pub(crate) write: BandwidthPool,
+}
+
+#[cfg(feature = "relay")]
+impl ChannelBandwidthPools {
+    /// Return another [`ChannelBandwidthPools`] sharing the same pools.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            read: self.read.share(),
+            write: self.write.share(),
+        }
+    }
+
+    /// Return `stream` rate limited by these pools.
+    pub(crate) fn rate_limit<S>(&self, stream: S) -> GlobalRateLimitedConn<S> {
+        GlobalRateLimitedConn::new(
+            stream,
+            self.read.new_acquirer(),
+            self.write.new_acquirer(),
+            BW_MAX_CHUNK,
+        )
+    }
 }
 
 /// A type- and network-agnostic implementation for [`ChanMgr`](crate::ChanMgr).
@@ -107,6 +238,209 @@ pub(crate) struct AbstractChanMgr<CF: AbstractChannelFactory> {
 
     /// The memory quota account that every channel will be a child of
     pub(crate) memquota: ToplevelAccount,
+
+    /// Metrics counters / gauges / histograms.
+    #[cfg(feature = "metrics")]
+    pub(crate) metrics: ChanMgrMetrics,
+}
+
+/// Struct to hold all the metrics counters / gauges / histograms we use.
+///
+/// We create these and store them in the [`AbstractChanMgr`] in order to avoid
+/// the performance hit associated with re-registering counters.
+#[cfg(feature = "metrics")]
+pub(crate) struct ChanMgrMetrics {
+    /// Number of inbound channels successfully built.
+    pub(crate) inbound_channels_built_success: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::UnusableTarget`] error.
+    pub(crate) inbound_channels_built_failure_unusable_target: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::PendingFailed`] error.
+    pub(crate) inbound_channels_built_failure_pending_failed: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::ChanTimeout`] error.
+    pub(crate) inbound_channels_built_failure_chan_timeout: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Proto`] error.
+    pub(crate) inbound_channels_built_failure_proto: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Io`] error.
+    pub(crate) inbound_channels_built_failure_io: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Connect`] error.
+    pub(crate) inbound_channels_built_failure_connect: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Spawn`] error.
+    pub(crate) inbound_channels_built_failure_spawn: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::MissingId`] error.
+    pub(crate) inbound_channels_built_failure_missing_id: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::IdentityConflict`] error.
+    pub(crate) inbound_channels_built_failure_identity_conflict: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::NoSuchTransport`] error.
+    pub(crate) inbound_channels_built_failure_no_such_transport: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::RequestCancelled`] error.
+    pub(crate) inbound_channels_built_failure_request_cancelled: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Pt`] error.
+    pub(crate) inbound_channels_built_failure_pt: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Memquota`] error.
+    pub(crate) inbound_channels_built_failure_memquota: metrics::Counter,
+    /// Number of inbound channels that we tried to build but had an [`Error::Internal`] error.
+    pub(crate) inbound_channels_built_failure_internal: metrics::Counter,
+}
+
+#[cfg(feature = "metrics")]
+impl ChanMgrMetrics {
+    /// Create a new instance of [`ChanMgrMetrics`].
+    pub(crate) fn new() -> Self {
+        ChanMgrMetrics {
+            inbound_channels_built_success: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "success",
+                "direction" => "inbound",
+            ),
+            inbound_channels_built_failure_unusable_target: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "unusable_target",
+            ),
+            inbound_channels_built_failure_pending_failed: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "pending_failed",
+            ),
+            inbound_channels_built_failure_chan_timeout: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "chan_timeout",
+            ),
+            inbound_channels_built_failure_proto: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "proto",
+            ),
+            inbound_channels_built_failure_io: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "io",
+            ),
+            inbound_channels_built_failure_connect: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "connect",
+            ),
+            inbound_channels_built_failure_spawn: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "spawn",
+            ),
+            inbound_channels_built_failure_missing_id: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "missing_id",
+            ),
+            inbound_channels_built_failure_identity_conflict: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "identity_conflict",
+            ),
+            inbound_channels_built_failure_no_such_transport: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "no_such_transport",
+            ),
+            inbound_channels_built_failure_request_cancelled: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "request_cancelled",
+            ),
+            inbound_channels_built_failure_pt: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "pt",
+            ),
+            inbound_channels_built_failure_memquota: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "memquota",
+            ),
+            inbound_channels_built_failure_internal: metrics::counter!(
+                description: "Total number of channels built",
+                unit: metrics::Unit::Count,
+                "arti_chanmgr_channels_built",
+                "result" => "failure",
+                "direction" => "inbound",
+                "error" => "internal",
+            ),
+        }
+    }
+
+    /// Increment the correct inbound_channels_built counter for the given result.
+    pub(crate) fn increment_inbound_channels_built<R>(&self, result: &Result<R>) {
+        match result {
+            Ok(_) => self.inbound_channels_built_success.increment(1),
+            Err(Error::UnusableTarget(_)) => self
+                .inbound_channels_built_failure_unusable_target
+                .increment(1),
+            Err(Error::PendingFailed { .. }) => self
+                .inbound_channels_built_failure_pending_failed
+                .increment(1),
+            Err(Error::ChanTimeout { .. }) => self
+                .inbound_channels_built_failure_chan_timeout
+                .increment(1),
+            Err(Error::Proto { .. }) => self.inbound_channels_built_failure_proto.increment(1),
+            Err(Error::Io { .. }) => self.inbound_channels_built_failure_io.increment(1),
+            Err(Error::Connect { .. }) => self.inbound_channels_built_failure_connect.increment(1),
+            Err(Error::Spawn { .. }) => self.inbound_channels_built_failure_spawn.increment(1),
+            Err(Error::MissingId) => self.inbound_channels_built_failure_missing_id.increment(1),
+            Err(Error::IdentityConflict) => self
+                .inbound_channels_built_failure_identity_conflict
+                .increment(1),
+            Err(Error::NoSuchTransport(_)) => self
+                .inbound_channels_built_failure_no_such_transport
+                .increment(1),
+            Err(Error::RequestCancelled) => self
+                .inbound_channels_built_failure_request_cancelled
+                .increment(1),
+            Err(Error::Pt(_)) => self.inbound_channels_built_failure_pt.increment(1),
+            Err(Error::Memquota(_)) => self.inbound_channels_built_failure_memquota.increment(1),
+            Err(Error::Internal(_)) => self.inbound_channels_built_failure_internal.increment(1),
+        }
+    }
 }
 
 /// Type alias for a future that we wait on to see when a pending
@@ -117,25 +451,93 @@ type Pending = Shared<oneshot::Receiver<Result<()>>>;
 /// complete it).
 type Sending = oneshot::Sender<Result<()>>;
 
+/// Keeps a pending launch entry and its waiters in sync.
+///
+/// Every exit path from a launch attempt must either remove the pending entry
+/// or upgrade it to an open channel, and must notify all waiters with the
+/// outcome. This guard makes cancellation and early returns follow the same
+/// cleanup path as ordinary failures.
+struct PendingLaunchGuard<'a, CF: AbstractChannelFactory> {
+    /// Channel state used to remove or upgrade the pending entry.
+    channels: &'a state::MgrState<CF>,
+    /// Handle to the pending entry, if it has not yet been removed.
+    handle: Option<PendingChannelHandle>,
+    /// Sender used to notify tasks waiting on this launch.
+    send: Option<Sending>,
+    /// Result to report to the waiters if the launch ends here.
+    result: Result<()>,
+}
+
+impl<'a, CF: AbstractChannelFactory> PendingLaunchGuard<'a, CF> {
+    /// Create a new guard for a pending launch.
+    fn new(channels: &'a state::MgrState<CF>, handle: PendingChannelHandle, send: Sending) -> Self {
+        Self {
+            channels,
+            handle: Some(handle),
+            send: Some(send),
+            result: Err(Error::RequestCancelled),
+        }
+    }
+
+    /// Record the result that should be reported to any waiters.
+    fn note_result(&mut self, result: Result<()>) {
+        self.result = result;
+    }
+
+    /// Replace the pending channel with an open one.
+    fn upgrade_pending_channel_to_open(&mut self, channel: Arc<CF::Channel>) -> Result<()> {
+        let handle = self
+            .handle
+            .take()
+            .expect("pending launch guard lost its handle before upgrade");
+        self.channels
+            .upgrade_pending_channel_to_open(handle, channel)
+    }
+}
+
+impl<'a, CF: AbstractChannelFactory> Drop for PendingLaunchGuard<'a, CF> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            if let Err(e) = self.channels.remove_pending_channel(handle) {
+                // Just log an error if we're unable to remove it, since there's
+                // nothing else we can do here, and returning the error would
+                // hide the actual error that we care about (the channel build
+                // failure).
+                #[allow(clippy::missing_docs_in_private_items)]
+                const MSG: &str = "Unable to remove the pending channel";
+                error_report!(internal!("{e}"), "{}", MSG);
+            }
+        }
+
+        if let Some(send) = self.send.take() {
+            // It's okay if all the receivers went away:
+            // that means that nobody was waiting for this channel.
+            let _ignore_err = send.send(self.result.clone());
+        }
+    }
+}
+
 impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
     /// Make a new empty channel manager.
     pub(crate) fn new(
         connector: CF,
-        config: &ChannelConfig,
+        config: ChannelConfig,
         dormancy: Dormancy,
         netparams: &NetParameters,
         reporter: BootstrapReporter,
         memquota: ToplevelAccount,
     ) -> Self {
         AbstractChanMgr {
-            channels: state::MgrState::new(connector, config.clone(), dormancy, netparams),
+            channels: state::MgrState::new(connector, config, dormancy, netparams),
             reporter,
             memquota,
+            #[cfg(feature = "metrics")]
+            metrics: ChanMgrMetrics::new(),
         }
     }
 
     /// Run a function to modify the channel builder in this object.
-    #[allow(dead_code)]
+    #[allow(unused)]
     pub(crate) fn with_mut_builder<F>(&self, func: F)
     where
         F: FnOnce(&mut CF),
@@ -154,17 +556,17 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
     #[cfg(feature = "relay")]
     pub(crate) async fn handle_incoming(
         &self,
-        src: std::net::SocketAddr,
+        src: Sensitive<std::net::SocketAddr>,
         stream: CF::Stream,
     ) -> Result<Arc<CF::Channel>> {
         let chan_builder = self.channels.builder();
         let memquota = ChannelAccount::new(&self.memquota)?;
-        let _outcome = chan_builder
+        let channel = chan_builder
             .build_channel_using_incoming(src, stream, memquota)
             .await?;
-
-        // TODO RELAY: we need to do something with the channel here now that we've created it
-        todo!();
+        // Add it to our list.
+        self.channels.add_open(channel.clone())?;
+        Ok(channel)
     }
 
     /// Get a channel corresponding to the identities of `target`.
@@ -176,6 +578,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
     ///
     /// If no such channel exists already, but we have one that's in
     /// progress, wait for it to succeed or fail.
+    #[instrument(skip_all, level = "trace")]
     pub(crate) async fn get_or_launch(
         &self,
         target: CF::BuildSpec,
@@ -194,6 +597,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
     }
 
     /// Get a channel whose identity is `ident` - internal implementation
+    #[instrument(skip_all, level = "trace")]
     async fn get_or_launch_internal(
         &self,
         target: CF::BuildSpec,
@@ -231,6 +635,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                 }
                 // Easy case: we have an error or a channel to return.
                 Some(Action::Return(v)) => {
+                    trace!("Returning existing channel");
                     if v.is_ok() {
                         // Typeon patch: see `ChanMgrEventSender::record_channel_used`.
                         self.reporter.0.lock().expect("Lock poisoned").record_channel_used();
@@ -239,6 +644,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                 }
                 // There's an in-progress channel.  Wait for it.
                 Some(Action::Wait(pend)) => {
+                    trace!("Waiting for in-progress channel");
                     match pend.await {
                         Ok(Ok(())) => {
                             // We were waiting for a channel, and it succeeded, or it
@@ -261,66 +667,39 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                 }
                 // We need to launch a channel.
                 Some(Action::Launch((handle, send))) => {
-                    // Typeon patch: if this future is dropped while the channel is being built (a
-                    // circuit-build timeout above us drops it), the guard removes the pending entry.
-                    // Upstream 0.24 left it in the map for good, so no channel to that relay was ever
-                    // built again: with two bridges as the only guards, Snowflake never carried traffic.
-                    let mut guard = PendingGuard { channels: &self.channels, handle: Some(handle) };
-                    // WARNING: do not drop the handle without calling
-                    // `upgrade_pending_channel_to_open` or `remove_pending_channel`. If you don't,
-                    // then the pending entry will remain in the channel map forever, and arti will
-                    // be unable to build new channels to the target relay of that pending channel.
-                    //
-                    // This code is ugly since it tries to use IIFE-inspired immediately awaited
-                    // async block expressions to prevent the code from returning early (for example
-                    // due to a `?` operator). When modifying this code, be careful to not add a
-                    // code path that returns early before properly passing `handle` back to
-                    // `MgrState` (see `PendingChannelHandle` for details).
-                    let outcome = async {
-                        let chan_result = async {
-                            let connector = self.channels.builder();
-                            let memquota = ChannelAccount::new(&self.memquota)?;
-
-                            connector
-                                .build_channel(&target, self.reporter.clone(), memquota)
-                                .await
+                    trace!("Launching channel");
+                    let connector = self.channels.builder();
+                    let mut launch = PendingLaunchGuard::new(&self.channels, handle, send);
+                    let memquota = match ChannelAccount::new(&self.memquota) {
+                        Ok(memquota) => memquota,
+                        Err(e) => {
+                            let e: Error = e.into();
+                            launch.note_result(Err(e.clone()));
+                            return Err(e);
                         }
+                    };
+
+                    let outcome = connector
+                        .build_channel(&target, self.reporter.clone(), memquota)
                         .await;
 
-                        match chan_result {
-                            Ok(ref chan) => {
-                                // Replace the pending channel with the newly built channel.
-                                let handle = guard.handle.take().expect("pending handle used once");
-                                self.channels
-                                    .upgrade_pending_channel_to_open(handle, Arc::clone(chan))?;
-                            }
-                            Err(_) => {
-                                // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
-                                self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
-                                // Remove the pending channel.
-                                let handle = guard.handle.take().expect("pending handle used once");
-                                if let Err(e) = self.channels.remove_pending_channel(handle) {
-                                    // Just log an error if we're unable to remove it, since there's
-                                    // nothing else we can do here, and returning the error would
-                                    // hide the actual error that we care about (the channel build
-                                    // failure). Panic in debug builds so that we catch this error
-                                    // sooner.
-                                    #[allow(clippy::missing_docs_in_private_items)]
-                                    const MSG: &str = "Unable to remove the pending channel";
-                                    error_report!(internal!("{e}"), "{}", MSG);
-                                    #[cfg(debug_assertions)]
-                                    panic!("{MSG}: {e}");
+                    match outcome {
+                        Ok(ref chan) => {
+                            // Replace the pending channel with the newly built channel.
+                            match launch.upgrade_pending_channel_to_open(Arc::clone(chan)) {
+                                Ok(()) => launch.note_result(Ok(())),
+                                Err(e) => {
+                                    launch.note_result(Err(e.clone()));
+                                    return Err(e);
                                 }
                             }
                         }
-
-                        chan_result
+                        Err(_) => {
+                            // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
+                            self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
+                            launch.note_result(outcome.clone().map(|_| ()));
+                        }
                     }
-                    .await;
-
-                    // It's okay if all the receivers went away:
-                    // that means that nobody was waiting for this channel.
-                    let _ignore_err = send.send(outcome.clone().map(|_| ()));
 
                     match outcome {
                         Ok(chan) => {
@@ -345,6 +724,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
     /// instead return `Ok(None)`.  (We could instead have the caller detect
     /// such actions, but it's less efficient to construct them, insert them,
     /// and immediately revert them.)
+    #[instrument(skip_all, level = "trace")]
     fn choose_action(
         &self,
         target: &CF::BuildSpec,
@@ -428,7 +808,7 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                 channel_map
                     .by_id(ident)
                     .filter_map(|entry| match entry {
-                        Open(ref ent) if ent.channel.is_usable() => Some(Arc::clone(&ent.channel)),
+                        Open(ent) if ent.channel.is_usable() => Some(Arc::clone(&ent.channel)),
                         _ => None,
                     })
                     .collect()
@@ -461,27 +841,36 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use crate::Error;
 
-    use futures::join;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use futures::{join, poll};
+    use std::error::Error as StdError;
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
     use tor_error::bad_api_usage;
+    use tor_linkspec::ChannelMethod;
     use tor_llcrypto::pk::ed25519::Ed25519Identity;
     use tor_memquota::ArcMemoryQuotaTrackerExt as _;
 
     use crate::ChannelUsage as CU;
-    use tor_rtcompat::{task::yield_now, test_with_one_runtime, Runtime};
+    use tor_rtcompat::{Runtime, task::yield_now, test_with_one_runtime};
+
+    // Two distinct addresses we can use in tests.
+    const ADDR_A: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443));
+    const ADDR_B: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(2, 2, 2, 2), 443));
 
     #[derive(Clone)]
     struct FakeChannelFactory<RT> {
         runtime: RT,
+        build_attempts: Arc<AtomicUsize>,
     }
 
     #[derive(Clone, Debug)]
@@ -500,6 +889,18 @@ mod test {
     }
 
     impl AbstractChannel for FakeChannel {
+        fn is_canonical(&self) -> bool {
+            true
+        }
+        fn is_canonical_to_peer(&self) -> bool {
+            unimplemented!()
+        }
+        fn peer_matches_chan_method(&self, _method: &ChannelMethod) -> bool {
+            unimplemented!()
+        }
+        fn age(&self) -> Duration {
+            unimplemented!()
+        }
         fn is_usable(&self) -> bool {
             !self.closing.load(Ordering::SeqCst)
         }
@@ -511,6 +912,15 @@ mod test {
             _updates: Arc<ChannelPaddingInstructionsUpdates>,
         ) -> tor_proto::Result<()> {
             // *self.last_params.lock().unwrap() = Some((*updates).clone());
+            match self.mood {
+                // Build succeeds, but installing the channel into the manager fails.
+                'r' => Err(tor_proto::Error::ChanProto(
+                    "synthetic reparameterize failure".into(),
+                )),
+                _ => Ok(()),
+            }
+        }
+        fn reparameterize_kist(&self, _kist_params: KistParams) -> tor_proto::Result<()> {
             Ok(())
         }
         fn engage_padding_activities(&self) {}
@@ -535,25 +945,36 @@ mod test {
     }
 
     impl<RT: Runtime> FakeChannelFactory<RT> {
-        fn new(runtime: RT) -> Self {
-            FakeChannelFactory { runtime }
+        fn new(runtime: RT, build_attempts: Arc<AtomicUsize>) -> Self {
+            FakeChannelFactory {
+                runtime,
+                build_attempts,
+            }
         }
     }
 
     fn new_test_abstract_chanmgr<R: Runtime>(runtime: R) -> AbstractChanMgr<FakeChannelFactory<R>> {
-        let cf = FakeChannelFactory::new(runtime);
-        AbstractChanMgr::new(
+        new_test_abstract_chanmgr_and_build_attempts(runtime).0
+    }
+
+    fn new_test_abstract_chanmgr_and_build_attempts<R: Runtime>(
+        runtime: R,
+    ) -> (AbstractChanMgr<FakeChannelFactory<R>>, Arc<AtomicUsize>) {
+        let build_attempts = Arc::new(AtomicUsize::new(0));
+        let cf = FakeChannelFactory::new(runtime, Arc::clone(&build_attempts));
+        let mgr = AbstractChanMgr::new(
             cf,
-            &ChannelConfig::default(),
+            Default::default(),
             Default::default(),
             &Default::default(),
             BootstrapReporter::fake(),
             ToplevelAccount::new_noop(),
-        )
+        );
+        (mgr, build_attempts)
     }
 
     #[derive(Clone, Debug)]
-    struct FakeBuildSpec(u32, char, Ed25519Identity);
+    struct FakeBuildSpec(u32, char, Ed25519Identity, SocketAddr);
 
     impl HasRelayIds for FakeBuildSpec {
         fn identity(
@@ -567,11 +988,29 @@ mod test {
         }
     }
 
+    impl HasChanMethod for FakeBuildSpec {
+        fn chan_method(&self) -> ChannelMethod {
+            ChannelMethod::Direct(vec![self.3.clone()])
+        }
+    }
+
     /// Helper to make a fake Ed identity from a u32.
     fn u32_to_ed(n: u32) -> Ed25519Identity {
         let mut bytes = [0; 32];
         bytes[0..4].copy_from_slice(&n.to_be_bytes());
         bytes.into()
+    }
+
+    /// Return true if `needle` appears anywhere in `err`'s error chain.
+    fn error_contains(err: &Error, needle: &str) -> bool {
+        let mut source: Option<&(dyn StdError + 'static)> = Some(err);
+        while let Some(err) = source {
+            if err.to_string().contains(needle) || format!("{err:?}").contains(needle) {
+                return true;
+            }
+            source = err.source();
+        }
+        false
     }
 
     #[async_trait]
@@ -586,8 +1025,9 @@ mod test {
             _reporter: BootstrapReporter,
             _memquota: ChannelAccount,
         ) -> Result<Arc<FakeChannel>> {
+            self.build_attempts.fetch_add(1, Ordering::SeqCst);
             yield_now().await;
-            let FakeBuildSpec(ident, mood, id) = *target;
+            let FakeBuildSpec(ident, mood, id, _addr) = *target;
             let ed_ident = u32_to_ed(ident);
             assert_eq!(ed_ident, id);
             match mood {
@@ -611,7 +1051,7 @@ mod test {
         #[cfg(feature = "relay")]
         async fn build_channel_using_incoming(
             &self,
-            _peer: std::net::SocketAddr,
+            _peer: Sensitive<std::net::SocketAddr>,
             _stream: Self::Stream,
             _memquota: ChannelAccount,
         ) -> Result<Arc<Self::Channel>> {
@@ -623,7 +1063,7 @@ mod test {
     fn connect_one_ok() {
         test_with_one_runtime!(|runtime| async {
             let mgr = new_test_abstract_chanmgr(runtime);
-            let target = FakeBuildSpec(413, '!', u32_to_ed(413));
+            let target = FakeBuildSpec(413, '!', u32_to_ed(413), ADDR_A);
             let chan1 = mgr
                 .get_or_launch(target.clone(), CU::UserTraffic)
                 .await
@@ -642,7 +1082,7 @@ mod test {
             let mgr = new_test_abstract_chanmgr(runtime);
 
             // This is set up to always fail.
-            let target = FakeBuildSpec(999, '❌', u32_to_ed(999));
+            let target = FakeBuildSpec(999, '❌', u32_to_ed(999), ADDR_A);
             let res1 = mgr.get_or_launch(target, CU::UserTraffic).await;
             assert!(matches!(res1, Err(Error::UnusableTarget(_))));
 
@@ -651,34 +1091,125 @@ mod test {
     }
 
     #[test]
+    fn connect_different_address() {
+        test_with_one_runtime!(|runtime| async {
+            let mgr = new_test_abstract_chanmgr(runtime);
+
+            // Two targets that have different addresses.
+            let target1 = FakeBuildSpec(413, '!', u32_to_ed(413), ADDR_A);
+            let mut target2 = target1.clone();
+            target2.3 = ADDR_B;
+
+            let chan1 = mgr.get_or_launch(target1, CU::UserTraffic).await.unwrap().0;
+            let chan2 = mgr.get_or_launch(target2, CU::UserTraffic).await.unwrap().0;
+
+            // Even with different addresses, the original channel is returned.
+            assert_eq!(chan1, chan2);
+            assert_eq!(mgr.get_nowait(&u32_to_ed(413)), vec![chan1]);
+        });
+    }
+
+    #[test]
     fn test_concurrent() {
         test_with_one_runtime!(|runtime| async {
             let mgr = new_test_abstract_chanmgr(runtime);
 
+            let usage = CU::UserTraffic;
+
             // TODO(nickm): figure out how to make these actually run
             // concurrently. Right now it seems that they don't actually
             // interact.
-            let (ch3a, ch3b, ch44a, ch44b, ch86a, ch86b) = join!(
-                mgr.get_or_launch(FakeBuildSpec(3, 'a', u32_to_ed(3)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(3, 'b', u32_to_ed(3)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(44, 'a', u32_to_ed(44)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(44, 'b', u32_to_ed(44)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(86, '❌', u32_to_ed(86)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(86, '🔥', u32_to_ed(86)), CU::UserTraffic),
+            let (ch3a, ch3b, ch44a, ch44b, ch50a, ch50b, ch86a, ch86b) = join!(
+                mgr.get_or_launch(FakeBuildSpec(3, 'a', u32_to_ed(3), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(3, 'b', u32_to_ed(3), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(44, 'a', u32_to_ed(44), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(44, 'b', u32_to_ed(44), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(50, 'a', u32_to_ed(50), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(50, 'b', u32_to_ed(50), ADDR_B), usage),
+                mgr.get_or_launch(FakeBuildSpec(86, '❌', u32_to_ed(86), ADDR_A), usage),
+                mgr.get_or_launch(FakeBuildSpec(86, '🔥', u32_to_ed(86), ADDR_A), usage),
             );
             let ch3a = ch3a.unwrap();
             let ch3b = ch3b.unwrap();
             let ch44a = ch44a.unwrap();
             let ch44b = ch44b.unwrap();
+            let ch50a = ch50a.unwrap();
+            let ch50b = ch50b.unwrap();
             let err_a = ch86a.unwrap_err();
             let err_b = ch86b.unwrap_err();
 
             assert_eq!(ch3a, ch3b);
             assert_eq!(ch44a, ch44b);
+            assert_ne!(ch50a, ch50b);
             assert_ne!(ch44a, ch3a);
 
             assert!(matches!(err_a, Error::UnusableTarget(_)));
             assert!(matches!(err_b, Error::UnusableTarget(_)));
+        });
+    }
+
+    #[test]
+    fn dropped_launch_reports_request_cancelled_to_waiters() {
+        test_with_one_runtime!(|runtime| async {
+            let mgr = new_test_abstract_chanmgr(runtime);
+            let target = FakeBuildSpec(777, '💤', u32_to_ed(777), ADDR_A);
+            let usage = CU::UserTraffic;
+
+            let mut owner1 = Box::pin(mgr.get_or_launch(target.clone(), usage));
+            assert!(poll!(&mut owner1).is_pending());
+
+            let mut waiter = Box::pin(mgr.get_or_launch(target.clone(), usage));
+            assert!(poll!(&mut waiter).is_pending());
+
+            drop(owner1);
+
+            let mut owner2 = Box::pin(mgr.get_or_launch(target, usage));
+            assert!(poll!(&mut owner2).is_pending());
+
+            assert!(poll!(&mut waiter).is_pending());
+
+            drop(owner2);
+
+            let waiter = waiter.await;
+            assert!(
+                matches!(&waiter, Err(Error::RequestCancelled)),
+                "{waiter:?}"
+            );
+            if let Err(ref err) = waiter {
+                assert!(!error_contains(err, "channel build task disappeared"));
+            }
+        });
+    }
+
+    #[test]
+    fn failed_upgrade_reports_original_error_without_owner_retry() {
+        test_with_one_runtime!(|runtime| async {
+            let (mgr, build_attempts) = new_test_abstract_chanmgr_and_build_attempts(runtime);
+            let target = FakeBuildSpec(778, 'r', u32_to_ed(778), ADDR_A);
+            let usage = CU::UserTraffic;
+
+            let mut owner = Box::pin(mgr.get_or_launch(target.clone(), usage));
+            assert!(poll!(&mut owner).is_pending());
+
+            let mut waiter = Box::pin(mgr.get_or_launch(target.clone(), usage));
+            assert!(poll!(&mut waiter).is_pending());
+
+            let owner = owner.await;
+            assert!(matches!(&owner, Err(Error::Internal(_))), "{owner:?}");
+            if let Err(ref err) = owner {
+                assert!(error_contains(err, "failure on new channel"));
+                assert!(!error_contains(err, "channel build task disappeared"));
+            }
+
+            assert_eq!(build_attempts.load(Ordering::SeqCst), 1);
+            assert!(mgr.get_nowait(&u32_to_ed(778)).is_empty());
+
+            let waiter = waiter.await;
+            assert!(matches!(&waiter, Err(Error::Internal(_))), "{waiter:?}");
+            if let Err(ref err) = waiter {
+                assert!(error_contains(err, "failure on new channel"));
+                assert!(!error_contains(err, "channel build task disappeared"));
+            }
         });
     }
 
@@ -688,9 +1219,9 @@ mod test {
             let mgr = new_test_abstract_chanmgr(runtime);
 
             let (ch3, ch4, ch5) = join!(
-                mgr.get_or_launch(FakeBuildSpec(3, 'a', u32_to_ed(3)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(4, 'a', u32_to_ed(4)), CU::UserTraffic),
-                mgr.get_or_launch(FakeBuildSpec(5, 'a', u32_to_ed(5)), CU::UserTraffic),
+                mgr.get_or_launch(FakeBuildSpec(3, 'a', u32_to_ed(3), ADDR_A), CU::UserTraffic),
+                mgr.get_or_launch(FakeBuildSpec(4, 'a', u32_to_ed(4), ADDR_A), CU::UserTraffic),
+                mgr.get_or_launch(FakeBuildSpec(5, 'a', u32_to_ed(5), ADDR_A), CU::UserTraffic),
             );
 
             let ch3 = ch3.unwrap().0;
@@ -701,7 +1232,7 @@ mod test {
             ch5.start_closing();
 
             let ch3_new = mgr
-                .get_or_launch(FakeBuildSpec(3, 'b', u32_to_ed(3)), CU::UserTraffic)
+                .get_or_launch(FakeBuildSpec(3, 'b', u32_to_ed(3), ADDR_A), CU::UserTraffic)
                 .await
                 .unwrap()
                 .0;
@@ -714,22 +1245,5 @@ mod test {
             assert!(!mgr.get_nowait(&u32_to_ed(4)).is_empty());
             assert!(mgr.get_nowait(&u32_to_ed(5)).is_empty());
         });
-    }
-}
-
-/// Typeon patch: removes a pending channel entry when the future building it is dropped (see the
-/// `Action::Launch` arm of `get_or_launch_internal`).
-struct PendingGuard<'a, CF: AbstractChannelFactory> {
-    /// The channel map holding the pending entry.
-    channels: &'a state::MgrState<CF>,
-    /// Taken by the normal paths, which remove or upgrade the entry themselves.
-    handle: Option<state::PendingChannelHandle>,
-}
-
-impl<CF: AbstractChannelFactory> Drop for PendingGuard<'_, CF> {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            let _ = self.channels.remove_pending_channel(handle);
-        }
     }
 }

@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/builder.rs vendor/tor-chanmgr/src/builder.rs
---- upstream/tor-chanmgr/src/builder.rs
-+++ vendor/tor-chanmgr/src/builder.rs
-@@ -73,7 +73,10 @@
+--- upstream/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.688301404 +0300
++++ vendor/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.719657946 +0300
+@@ -243,7 +243,10 @@
          let delay = if target.chan_method().is_direct() {
              std::time::Duration::new(5, 0)
          } else {
@@ -12,11 +12,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
 +            std::time::Duration::new(60, 0)
          };
  
-         let connect_future = self.connect_no_timeout(target, reporter.0, memquota);
+         self.runtime
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/event.rs vendor/tor-chanmgr/src/event.rs
---- upstream/tor-chanmgr/src/event.rs
-+++ vendor/tor-chanmgr/src/event.rs
-@@ -219,6 +219,9 @@
+--- upstream/tor-chanmgr/src/event.rs	2026-12-10 16:59:59.688301404 +0300
++++ vendor/tor-chanmgr/src/event.rs	2026-12-10 16:59:59.719657946 +0300
+@@ -217,6 +217,9 @@
      /// If we get to this point, we can successfully talk to something that
      /// holds the private key that it's supposed to.
      last_chan_success: Option<Instant>,
@@ -26,7 +26,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  }
  
  impl ChanMgrStatus {
-@@ -233,6 +236,7 @@
+@@ -231,6 +234,7 @@
              last_tls_success: None,
              last_chan_auth_success: None,
              last_chan_success: None,
@@ -34,7 +34,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          }
      }
  
-@@ -261,7 +265,12 @@
+@@ -259,7 +263,12 @@
              (false, false) => Some(false),
          };
  
@@ -48,7 +48,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
              (true, _) => Some(true),
              (_, true) => None,
              (false, false) => Some(false),
-@@ -304,6 +313,7 @@
+@@ -302,6 +311,7 @@
      fn record_handshake_done(&mut self, now: Instant) {
          self.last_chan_auth_success = Some(now);
          self.last_chan_success = Some(now);
@@ -56,14 +56,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
  
-@@ -380,6 +390,21 @@
+@@ -378,6 +388,21 @@
          self.mgr_status.record_handshake_done(now);
          self.push_at(now);
      }
 +
 +    /// Typeon patch: a channel build failed (any stage, including a PT that did not start).
 +    pub(crate) fn record_channel_failed(&mut self) {
-+        let now = Instant::now();
++        let now = Instant::get();
 +        self.mgr_status.failures_since_chan_success += 1;
 +        self.push_at(now);
 +    }
@@ -71,14 +71,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
 +    /// Typeon patch: a request was served by an open channel, so a channel still works. Counts like a
 +    /// fresh handshake for the staleness rule in `conn_status_at`.
 +    pub(crate) fn record_channel_used(&mut self) {
-+        let now = Instant::now();
++        let now = Instant::get();
 +        self.mgr_status.record_handshake_done(now);
 +        self.push_at(now);
 +    }
  }
  
  /// Create a new channel for sending connectivity status events to other crates.
-@@ -417,6 +442,24 @@
+@@ -415,6 +440,24 @@
      const TOL: f32 = 0.00001;
  
      #[test]
@@ -104,12 +104,12 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          let s1 = ConnStatus::default();
          assert_eq!(s1.to_string(), "connecting to the internet");
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/mgr.rs vendor/tor-chanmgr/src/mgr.rs
---- upstream/tor-chanmgr/src/mgr.rs
-+++ vendor/tor-chanmgr/src/mgr.rs
-@@ -231,6 +231,10 @@
-                 }
+--- upstream/tor-chanmgr/src/mgr.rs	2026-12-10 16:59:59.688620672 +0300
++++ vendor/tor-chanmgr/src/mgr.rs	2026-12-10 16:59:59.719657946 +0300
+@@ -636,6 +636,10 @@
                  // Easy case: we have an error or a channel to return.
                  Some(Action::Return(v)) => {
+                     trace!("Returning existing channel");
 +                    if v.is_ok() {
 +                        // Typeon patch: see `ChanMgrEventSender::record_channel_used`.
 +                        self.reporter.0.lock().expect("Lock poisoned").record_channel_used();
@@ -117,59 +117,19 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                      return v.map(|chan| (chan, provenance));
                  }
                  // There's an in-progress channel.  Wait for it.
-@@ -257,6 +261,11 @@
-                 }
-                 // We need to launch a channel.
-                 Some(Action::Launch((handle, send))) => {
-+                    // Typeon patch: if this future is dropped while the channel is being built (a
-+                    // circuit-build timeout above us drops it), the guard removes the pending entry.
-+                    // Upstream 0.24 left it in the map for good, so no channel to that relay was ever
-+                    // built again: with two bridges as the only guards, Snowflake never carried traffic.
-+                    let mut guard = PendingGuard { channels: &self.channels, handle: Some(handle) };
-                     // WARNING: do not drop the handle without calling
-                     // `upgrade_pending_channel_to_open` or `remove_pending_channel`. If you don't,
-                     // then the pending entry will remain in the channel map forever, and arti will
-@@ -281,11 +290,15 @@
-                         match chan_result {
-                             Ok(ref chan) => {
-                                 // Replace the pending channel with the newly built channel.
-+                                let handle = guard.handle.take().expect("pending handle used once");
-                                 self.channels
-                                     .upgrade_pending_channel_to_open(handle, Arc::clone(chan))?;
+@@ -691,6 +695,8 @@
                              }
-                             Err(_) => {
-+                                // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
-+                                self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
-                                 // Remove the pending channel.
-+                                let handle = guard.handle.take().expect("pending handle used once");
-                                 if let Err(e) = self.channels.remove_pending_channel(handle) {
-                                     // Just log an error if we're unable to remove it, since there's
-                                     // nothing else we can do here, and returning the error would
-@@ -703,3 +716,20 @@
-         });
-     }
- }
-+
-+/// Typeon patch: removes a pending channel entry when the future building it is dropped (see the
-+/// `Action::Launch` arm of `get_or_launch_internal`).
-+struct PendingGuard<'a, CF: AbstractChannelFactory> {
-+    /// The channel map holding the pending entry.
-+    channels: &'a state::MgrState<CF>,
-+    /// Taken by the normal paths, which remove or upgrade the entry themselves.
-+    handle: Option<state::PendingChannelHandle>,
-+}
-+
-+impl<CF: AbstractChannelFactory> Drop for PendingGuard<'_, CF> {
-+    fn drop(&mut self) {
-+        if let Some(handle) = self.handle.take() {
-+            let _ = self.channels.remove_pending_channel(handle);
-+        }
-+    }
-+}
+                         }
+                         Err(_) => {
++                            // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
++                            self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
+                             launch.note_result(outcome.clone().map(|_| ()));
+                         }
+                     }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-circmgr/src/timeouts/pareto.rs vendor/tor-circmgr/src/timeouts/pareto.rs
---- upstream/tor-circmgr/src/timeouts/pareto.rs
-+++ vendor/tor-circmgr/src/timeouts/pareto.rs
-@@ -562,6 +562,12 @@
+--- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.691968021 +0300
++++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.720840065 +0300
+@@ -561,6 +561,12 @@
          self.p = parameters;
          let new_success_len = self.p.success_history_len;
          self.history.set_success_history_len(new_success_len);
@@ -183,8 +143,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
      fn note_hop_completed(&mut self, hop: u8, delay: Duration, is_last: bool) {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/anon_level.rs vendor/tor-hsservice/src/anon_level.rs
---- upstream/tor-hsservice/src/anon_level.rs
-+++ vendor/tor-hsservice/src/anon_level.rs
+--- upstream/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.694786179 +0300
++++ vendor/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.722028489 +0300
 @@ -16,7 +16,7 @@
      ///
      /// (This is implemented using our "single onion service" design.)
@@ -195,9 +155,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      DangerouslyNonAnonymous,
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_mgr.rs vendor/tor-hsservice/src/ipt_mgr.rs
---- upstream/tor-hsservice/src/ipt_mgr.rs
-+++ vendor/tor-hsservice/src/ipt_mgr.rs
-@@ -1689,6 +1689,20 @@
+--- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-10 16:59:59.695478109 +0300
++++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-10 16:59:59.722028489 +0300
+@@ -1685,6 +1685,20 @@
              TS::Good { .. } => Err(()),
          };
  
@@ -219,8 +179,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
              ISS::Establishing => TS::Establishing {
                  started: started.unwrap_or_else(|()| now()),
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_set.rs vendor/tor-hsservice/src/ipt_set.rs
---- upstream/tor-hsservice/src/ipt_set.rs
-+++ vendor/tor-hsservice/src/ipt_set.rs
+--- upstream/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.695478109 +0300
++++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.722028489 +0300
 @@ -235,7 +235,7 @@
  /// Lock the shared state and obtain a lock guard
  ///
@@ -231,9 +191,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      // the other one cannot survive.
      shared.lock().expect("IPT set shared state poisoned")
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/keys.rs vendor/tor-hsservice/src/keys.rs
---- upstream/tor-hsservice/src/keys.rs
-+++ vendor/tor-hsservice/src/keys.rs
-@@ -147,7 +147,7 @@
+--- upstream/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.695478109 +0300
++++ vendor/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.722028489 +0300
+@@ -129,7 +129,7 @@
  pub(crate) enum IptKeyRole {
      /// `k_hss_ntor`
      KHssNtor,
@@ -243,9 +203,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  }
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/publish/reactor.rs vendor/tor-hsservice/src/publish/reactor.rs
---- upstream/tor-hsservice/src/publish/reactor.rs
-+++ vendor/tor-hsservice/src/publish/reactor.rs
-@@ -138,6 +138,9 @@
+--- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.696050761 +0300
++++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.721814233 +0300
+@@ -145,6 +145,9 @@
      inner: Arc<Mutex<Inner>>,
      /// A channel for receiving IPT change notifications.
      ipt_watcher: IptsPublisherView,
@@ -255,7 +215,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      /// A channel for receiving onion service config change notifications.
      config_rx: watch::Receiver<Arc<OnionServiceConfig>>,
      /// A channel for receiving restricted discovery key_dirs change notifications.
-@@ -593,6 +596,7 @@
+@@ -639,6 +642,7 @@
              inner: Arc::new(Mutex::new(inner)),
              dir_provider,
              ipt_watcher,
@@ -263,7 +223,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
              config_rx,
              key_dirs_rx,
              key_dirs_tx,
-@@ -834,6 +838,9 @@
+@@ -893,6 +897,9 @@
              humantime::format_duration(duration),
          );
  
@@ -273,7 +233,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          inner.reupload_timers.push(ReuploadTimer {
              period: time_period,
              when: reupload_when,
-@@ -1061,6 +1068,35 @@
+@@ -1120,6 +1127,35 @@
          trace!(nickname=%self.imm.nickname, "received IPT change notification from IPT manager");
          match update {
              Some(Ok(())) => {
@@ -310,8 +270,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                  debug!(nickname=%self.imm.nickname, "the introduction points have changed");
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/timeout_track.rs vendor/tor-hsservice/src/timeout_track.rs
---- upstream/tor-hsservice/src/timeout_track.rs
-+++ vendor/tor-hsservice/src/timeout_track.rs
+--- upstream/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.696510261 +0300
++++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.722028489 +0300
 @@ -582,7 +582,7 @@
      /// also,
      /// when working with checked time arithmetic,
@@ -331,8 +291,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-netdir/src/params.rs vendor/tor-netdir/src/params.rs
---- upstream/tor-netdir/src/params.rs
-+++ vendor/tor-netdir/src/params.rs
+--- upstream/tor-netdir/src/params.rs	2026-12-10 16:59:59.699466937 +0300
++++ vendor/tor-netdir/src/params.rs	2026-12-10 16:59:59.722710976 +0300
 @@ -33,7 +33,8 @@
  ///   <https://gitlab.torproject.org/tpo/core/arti/-/merge_requests/586#note_2813638>
  /// pending an update to the specifications
@@ -344,9 +304,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  /// An object that can be constructed from an i32, with saturating semantics.
  pub trait FromInt32Saturating {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/managed.rs vendor/tor-ptmgr/src/managed.rs
---- upstream/tor-ptmgr/src/managed.rs
-+++ vendor/tor-ptmgr/src/managed.rs
-@@ -185,7 +185,30 @@
+--- upstream/tor-ptmgr/src/managed.rs	2026-12-10 16:59:59.702335167 +0300
++++ vendor/tor-ptmgr/src/managed.rs	2026-12-10 16:59:59.723230312 +0300
+@@ -192,7 +192,30 @@
                  drop(all_next_messages);
  
                  match internal {

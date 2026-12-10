@@ -14,7 +14,6 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use hkdf::Hkdf;
 use ml_kem::{Decapsulate, Encapsulate, Kem, KeyExport, MlKem1024};
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -496,8 +495,7 @@ pub const KEM_HEADER_LEN: usize = 32 + 1568;
 /// the transcript into HKDF, with no ML-KEM key of the sender. Returns the key and the header the
 /// recipient needs: `x25519 public (32) || ML-KEM ciphertext`.
 pub fn kem_key_to(peer_x25519_pubkey: &[u8], peer_kyber_pubkey: &[u8]) -> Result<([u8; 32], Vec<u8>), RatchetError> {
-    let mut csprng = OsRng;
-    let own_x25519_secret = StaticSecret::random_from_rng(&mut csprng);
+    let own_x25519_secret = StaticSecret::random();
     let own_x25519_bytes = *X25519PublicKey::from(&own_x25519_secret).as_bytes();
     let peer_x25519_bytes: [u8; 32] = peer_x25519_pubkey.try_into().map_err(|_| "Bad peer X25519 key length")?;
     let dh_shared = x25519(&own_x25519_secret, &X25519PublicKey::from(peer_x25519_bytes))?;
@@ -570,9 +568,8 @@ impl DeviceRatchetState {
         peer_kyber_pubkey: &[u8],
         now_ms: u64,
     ) -> Result<(Self, Vec<u8>, Vec<u8>), RatchetError> {
-        // X25519 takes its randomness from `OsRng`. ML-KEM draws its own (see the module doc).
-        let mut csprng = OsRng;
-        let own_x25519_secret = StaticSecret::random_from_rng(&mut csprng);
+        // X25519 and ML-KEM both draw from the OS RNG (see the module doc).
+        let own_x25519_secret = StaticSecret::random();
 
         let peer_x25519_bytes: [u8; 32] = peer_x25519_pubkey.try_into().map_err(|_| "Bad peer X25519 key length")?;
         let peer_x25519_pk = X25519PublicKey::from(peer_x25519_bytes);
@@ -700,8 +697,7 @@ impl DeviceRatchetState {
         /// header `ratchet_pubkey` field (`RatchetPublicKeys` plus this ciphertext). The peer synchronizes
         /// with `derive_rotation` + `apply_rotation` when it receives it.
     pub fn perform_dh_ratchet(&mut self, now_ms: u64) -> Result<Vec<u8>, RatchetError> {
-        let mut csprng = OsRng;
-        let new_x25519_secret = StaticSecret::random_from_rng(&mut csprng);
+        let new_x25519_secret = StaticSecret::random();
         let (new_kyber_secret, new_kyber_ek) = mlkem_generate();
 
         let dh_shared = x25519(&new_x25519_secret, &self.peer_x25519_pubkey)?;
@@ -1219,12 +1215,12 @@ mod tests {
 
     #[test]
     fn kem_key_needs_the_recipient_secrets() {
-        let x_secret = StaticSecret::random_from_rng(&mut OsRng);
+        let x_secret = StaticSecret::random();
         let (kyber_secret, kyber_ek) = mlkem_generate();
         let (key, header) = kem_key_to(X25519PublicKey::from(&x_secret).as_bytes(), &kyber_ek.to_bytes()).unwrap();
         assert_eq!(header.len(), KEM_HEADER_LEN);
         assert_eq!(kem_key_from(&x_secret, &kyber_secret, &header).unwrap(), key);
-        let other_x = StaticSecret::random_from_rng(&mut OsRng);
+        let other_x = StaticSecret::random();
         assert_ne!(kem_key_from(&other_x, &kyber_secret, &header).unwrap(), key);
         let (other_kyber, _) = mlkem_generate();
         assert_ne!(kem_key_from(&x_secret, &other_kyber, &header).unwrap(), key);
@@ -1251,7 +1247,7 @@ mod tests {
     }
 
     fn handshake_init() -> (Init, StaticSecret, MlKem1024DecapsulationKey) {
-        let x_secret = StaticSecret::random_from_rng(&mut OsRng);
+        let x_secret = StaticSecret::random();
         let (kyber_secret, kyber_ek) = mlkem_generate();
         let init = DeviceRatchetState::initiate(X25519PublicKey::from(&x_secret).as_bytes(), &kyber_ek.to_bytes(), T0)
             .expect("initiate should succeed");

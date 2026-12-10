@@ -2,6 +2,7 @@
 
 use crate::config::restricted_discovery::HsClientNickname;
 use crate::internal_prelude::*;
+use derive_more::From;
 
 use std::collections::BTreeMap;
 use std::fs::DirEntry;
@@ -12,8 +13,11 @@ use fs_mistrust::{CheckedDir, Mistrust, MistrustBuilder};
 use amplify::Getters;
 use serde_with::DisplayFromStr;
 
+use tor_config::define_list_builder_helper;
+use tor_config::derive::prelude::*;
+use tor_config::extend_builder::extend_with_replace;
 use tor_config::mistrust::BuilderExt as _;
-use tor_config::{define_list_builder_helper, CfgPath, CfgPathError};
+use tor_config_path::{CfgPath, CfgPathError, CfgPathResolver};
 use tor_error::warn_report;
 use tor_hscrypto::pk::HsClientDescEncKeyParseError;
 use tor_persist::slug::BadSlug;
@@ -35,6 +39,7 @@ define_list_builder_helper! {
     built: StaticKeyProvider = build_static(keys)?;
     default = vec![];
     item_build: |value| Ok(value.clone());
+    item_apply_defaults: |_| Ok::<_, tor_config::ConfigBuildError>(());
     #[serde(try_from = "StaticKeyProvider", into = "StaticKeyProvider")]
 }
 
@@ -90,16 +95,19 @@ fn build_static(
 ///
 /// Each file in this directory must have a file name of the form `<nickname>.auth`,
 /// where `<nickname>` is a valid [`HsClientNickname`].
-#[derive(Debug, Clone, Builder, Eq, PartialEq, Getters)]
-#[builder(derive(Serialize, Deserialize, Debug))]
-#[builder(build_fn(error = "ConfigBuildError"))]
+#[derive(Debug, Clone, Deftly, Eq, PartialEq, Getters)]
+#[derive_deftly(TorConfig)]
+#[deftly(tor_config(no_default_trait))]
 pub struct DirectoryKeyProvider {
     /// The path.
+    #[deftly(tor_config(no_default))]
     path: CfgPath,
 
     /// Configuration about which permissions we want to enforce on our files.
-    #[builder(sub_builder(fn_name = "build_for_arti"))]
-    #[builder_field_attr(serde(default))]
+    #[deftly(tor_config(
+        sub_builder(build_fn = "build_for_arti"),
+        extend_with = "extend_with_replace"
+    ))]
     permissions: Mistrust,
 }
 
@@ -118,14 +126,14 @@ impl DirectoryKeyProvider {
     /// Read the client service discovery keys from the specified directory.
     pub(super) fn read_keys(
         &self,
+        path_resolver: &CfgPathResolver,
     ) -> Result<Vec<(HsClientNickname, HsClientDescEncKey)>, DirectoryKeyProviderError> {
-        let dir_path =
-            self.path
-                .path()
-                .map_err(|err| DirectoryKeyProviderError::PathExpansionFailed {
-                    path: self.path.clone(),
-                    err,
-                })?;
+        let dir_path = self.path.path(path_resolver).map_err(|err| {
+            DirectoryKeyProviderError::PathExpansionFailed {
+                path: self.path.clone(),
+                err,
+            }
+        })?;
 
         let checked_dir = self
             .permissions

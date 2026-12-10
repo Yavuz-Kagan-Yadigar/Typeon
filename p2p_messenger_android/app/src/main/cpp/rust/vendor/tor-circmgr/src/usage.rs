@@ -4,11 +4,11 @@ use rand::Rng;
 use std::fmt::{self, Display};
 use std::sync::Arc;
 use std::time::SystemTime;
-use tracing::trace;
+use tracing::{instrument, trace};
 #[cfg(not(feature = "geoip"))]
 use void::Void;
 
-use crate::path::{dirpath::DirPathBuilder, exitpath::ExitPathBuilder, TorPath};
+use crate::path::{TorPath, dirpath::DirPathBuilder, exitpath::ExitPathBuilder};
 use tor_chanmgr::ChannelUsage;
 #[cfg(feature = "geoip")]
 use tor_error::internal;
@@ -17,7 +17,7 @@ use tor_netdir::Relay;
 use tor_netdoc::types::policy::PortPolicy;
 use tor_rtcompat::Runtime;
 #[cfg(feature = "hs-common")]
-use {crate::path::hspath::HsPathBuilder, crate::HsCircStemKind};
+use {crate::HsCircKind, crate::HsCircStemKind, crate::path::hspath::HsPathBuilder};
 
 #[cfg(feature = "specific-relay")]
 use tor_linkspec::{HasChanMethod, HasRelayIds};
@@ -41,9 +41,9 @@ use tor_linkspec::OwnedChanTarget;
 #[cfg(all(feature = "vanguards", feature = "hs-common"))]
 use tor_guardmgr::vanguards::VanguardMgr;
 
-use crate::isolation::{IsolationHelper, StreamIsolation};
-use crate::mgr::{AbstractCirc, OpenEntry, RestrictionFailed};
 use crate::Result;
+use crate::isolation::{IsolationHelper, StreamIsolation};
+use crate::mgr::{AbstractTunnel, OpenEntry, RestrictionFailed};
 
 pub use tor_relay_selection::TargetPort;
 
@@ -109,9 +109,11 @@ impl ExitPolicy {
 
         Self {
             v4: PortPolicy::from_allowed_port_list(v4_ports.iter().map(|port| port.port).collect())
-                .intern(),
+                .intern()
+                .into(),
             v6: PortPolicy::from_allowed_port_list(v6_ports.iter().map(|port| port.port).collect())
-                .intern(),
+                .intern()
+                .into(),
         }
     }
 
@@ -132,7 +134,7 @@ impl ExitPolicy {
 /// This type should stay internal to the circmgr crate for now: we'll probably
 /// want to refactor it a lot.
 #[derive(Clone, Debug)]
-pub(crate) enum TargetCircUsage {
+pub(crate) enum TargetTunnelUsage {
     /// Use for BEGINDIR-based non-anonymous directory connections
     Dir,
     /// Use to exit to one or more ports.
@@ -188,7 +190,10 @@ pub(crate) enum TargetCircUsage {
         /// family restrictions).
         compatible_with_target: Option<OwnedChanTarget>,
         /// The kind of circuit stem to build.
-        kind: HsCircStemKind,
+        stem_kind: HsCircStemKind,
+        /// If present, add additional rules to the stem so it can _definitely_
+        /// be used as a circuit of this kind.
+        circ_kind: Option<HsCircKind>,
     },
 }
 
@@ -197,7 +202,7 @@ pub(crate) enum TargetCircUsage {
 /// This type should stay internal to the circmgr crate for now: we'll probably
 /// want to refactor it a lot.
 #[derive(Clone, Debug)]
-pub(crate) enum SupportedCircUsage {
+pub(crate) enum SupportedTunnelUsage {
     /// Usable for BEGINDIR-based non-anonymous directory connections
     Dir,
     /// Usable to exit to a set of ports.
@@ -227,9 +232,10 @@ pub(crate) enum SupportedCircUsage {
     DirSpecificTarget(OwnedChanTarget),
 }
 
-impl TargetCircUsage {
+impl TargetTunnelUsage {
     /// Construct path for a given circuit purpose; return it and the
     /// usage that it _actually_ supports.
+    #[instrument(level = "trace", skip_all)]
     pub(crate) fn build_path<'a, R: Rng, RT: Runtime>(
         &self,
         rng: &mut R,
@@ -240,16 +246,16 @@ impl TargetCircUsage {
         now: SystemTime,
     ) -> Result<(
         TorPath<'a>,
-        SupportedCircUsage,
+        SupportedTunnelUsage,
         Option<GuardMonitor>,
         Option<GuardUsable>,
     )> {
         match self {
-            TargetCircUsage::Dir => {
+            TargetTunnelUsage::Dir => {
                 let (path, mon, usable) = DirPathBuilder::new().pick_path(guards)?;
-                Ok((path, SupportedCircUsage::Dir, Some(mon), Some(usable)))
+                Ok((path, SupportedTunnelUsage::Dir, Some(mon), Some(usable)))
             }
-            TargetCircUsage::Preemptive {
+            TargetTunnelUsage::Preemptive {
                 port,
                 require_stability,
                 ..
@@ -268,7 +274,7 @@ impl TargetCircUsage {
                 let all_relays_stable = path.appears_stable();
                 Ok((
                     path,
-                    SupportedCircUsage::Exit {
+                    SupportedTunnelUsage::Exit {
                         policy,
                         isolation: None,
                         country_code,
@@ -278,7 +284,7 @@ impl TargetCircUsage {
                     Some(usable),
                 ))
             }
-            TargetCircUsage::Exit {
+            TargetTunnelUsage::Exit {
                 ports: p,
                 isolation,
                 country_code,
@@ -316,7 +322,7 @@ impl TargetCircUsage {
                 let resulting_cc = *country_code; // avoid unused var warning
                 Ok((
                     path,
-                    SupportedCircUsage::Exit {
+                    SupportedTunnelUsage::Exit {
                         policy,
                         isolation: Some(isolation.clone()),
                         country_code: resulting_cc,
@@ -326,7 +332,7 @@ impl TargetCircUsage {
                     Some(usable),
                 ))
             }
-            TargetCircUsage::TimeoutTesting => {
+            TargetTunnelUsage::TimeoutTesting => {
                 let (path, mon, usable) = ExitPathBuilder::for_timeout_testing()
                     .require_stability(false)
                     .pick_path(rng, netdir, guards, config, now)?;
@@ -336,29 +342,31 @@ impl TargetCircUsage {
                 #[cfg(not(feature = "geoip"))]
                 let country_code = None;
                 let usage = match policy {
-                    Some(policy) if policy.allows_some_port() => SupportedCircUsage::Exit {
+                    Some(policy) if policy.allows_some_port() => SupportedTunnelUsage::Exit {
                         policy,
                         isolation: None,
                         country_code,
                         all_relays_stable: path.appears_stable(),
                     },
-                    _ => SupportedCircUsage::NoUsage,
+                    _ => SupportedTunnelUsage::NoUsage,
                 };
 
                 Ok((path, usage, Some(mon), Some(usable)))
             }
             #[cfg(feature = "specific-relay")]
-            TargetCircUsage::DirSpecificTarget(target) => {
+            TargetTunnelUsage::DirSpecificTarget(target) => {
                 let path = TorPath::new_one_hop_owned(target);
-                let usage = SupportedCircUsage::DirSpecificTarget(target.clone());
+                let usage = SupportedTunnelUsage::DirSpecificTarget(target.clone());
                 Ok((path, usage, None, None))
             }
             #[cfg(feature = "hs-common")]
-            TargetCircUsage::HsCircBase {
+            TargetTunnelUsage::HsCircBase {
                 compatible_with_target,
-                kind,
+                stem_kind,
+                circ_kind,
             } => {
-                let path_builder = HsPathBuilder::new(compatible_with_target.clone(), *kind);
+                let path_builder =
+                    HsPathBuilder::new(compatible_with_target.clone(), *stem_kind, *circ_kind);
                 cfg_if::cfg_if! {
                     if #[cfg(all(feature = "vanguards", feature = "hs-common"))] {
                         let (path, mon, usable) = path_builder
@@ -368,7 +376,7 @@ impl TargetCircUsage {
                             .pick_path::<_, RT>(rng, netdir, guards, config, now)?;
                     }
                 };
-                let usage = SupportedCircUsage::HsOnly;
+                let usage = SupportedTunnelUsage::HsOnly;
                 Ok((path, usage, Some(mon), Some(usable)))
             }
         }
@@ -378,7 +386,7 @@ impl TargetCircUsage {
     /// use in tests.
     #[cfg(test)]
     pub(crate) fn new_from_ipv4_ports(ports: &[u16]) -> Self {
-        TargetCircUsage::Exit {
+        TargetTunnelUsage::Exit {
             ports: ports.iter().map(|p| TargetPort::ipv4(*p)).collect(),
             isolation: StreamIsolation::no_isolation(),
             country_code: None,
@@ -397,15 +405,15 @@ fn owned_targets_equivalent(a: &OwnedChanTarget, b: &OwnedChanTarget) -> bool {
     a.same_relay_ids(b) && a.chan_method() == b.chan_method()
 }
 
-impl SupportedCircUsage {
+impl SupportedTunnelUsage {
     /// Return true if this spec permits the usage described by `other`.
     ///
     /// If this function returns `true`, then it is okay to use a circuit
     /// with this spec for the target usage described by `other`.
-    pub(crate) fn supports(&self, target: &TargetCircUsage) -> bool {
-        use SupportedCircUsage::*;
+    pub(crate) fn supports(&self, target: &TargetTunnelUsage) -> bool {
+        use SupportedTunnelUsage::*;
         match (self, target) {
-            (Dir, TargetCircUsage::Dir) => true,
+            (Dir, TargetTunnelUsage::Dir) => true,
             (
                 Exit {
                     policy: p1,
@@ -413,7 +421,7 @@ impl SupportedCircUsage {
                     country_code: cc1,
                     all_relays_stable,
                 },
-                TargetCircUsage::Exit {
+                TargetTunnelUsage::Exit {
                     ports: p2,
                     isolation: i2,
                     country_code: cc2,
@@ -436,7 +444,7 @@ impl SupportedCircUsage {
                     all_relays_stable,
                     ..
                 },
-                TargetCircUsage::Preemptive {
+                TargetTunnelUsage::Preemptive {
                     port,
                     require_stability,
                     ..
@@ -460,9 +468,9 @@ impl SupportedCircUsage {
                     true
                 }
             }
-            (Exit { .. } | NoUsage, TargetCircUsage::TimeoutTesting) => true,
+            (Exit { .. } | NoUsage, TargetTunnelUsage::TimeoutTesting) => true,
             #[cfg(feature = "specific-relay")]
-            (DirSpecificTarget(a), TargetCircUsage::DirSpecificTarget(b)) => {
+            (DirSpecificTarget(a), TargetTunnelUsage::DirSpecificTarget(b)) => {
                 owned_targets_equivalent(a, b)
             }
             (_, _) => false,
@@ -477,21 +485,20 @@ impl SupportedCircUsage {
     /// will support `usage`.
     pub(crate) fn restrict_mut(
         &mut self,
-        usage: &TargetCircUsage,
+        usage: &TargetTunnelUsage,
     ) -> std::result::Result<(), RestrictionFailed> {
-        use SupportedCircUsage::*;
+        use SupportedTunnelUsage::*;
         match (self, usage) {
-            (Dir, TargetCircUsage::Dir) => Ok(()),
+            (Dir, TargetTunnelUsage::Dir) => Ok(()),
             // This usage is only used to create circuits preemptively, and doesn't actually
             // correspond to any streams; accordingly, we don't need to modify the circuit's
             // acceptable usage at all.
-            (Exit { .. }, TargetCircUsage::Preemptive { .. }) => Ok(()),
+            (Exit { .. }, TargetTunnelUsage::Preemptive { .. }) => Ok(()),
             (
                 Exit {
-                    isolation: ref mut isol1,
-                    ..
+                    isolation: isol1, ..
                 },
-                TargetCircUsage::Exit { isolation: i2, .. },
+                TargetTunnelUsage::Exit { isolation: i2, .. },
             ) => {
                 if let Some(i1) = isol1 {
                     if let Some(new_isolation) = i1.join_same_type(i2) {
@@ -508,9 +515,9 @@ impl SupportedCircUsage {
                     Ok(())
                 }
             }
-            (Exit { .. } | NoUsage, TargetCircUsage::TimeoutTesting) => Ok(()),
+            (Exit { .. } | NoUsage, TargetTunnelUsage::TimeoutTesting) => Ok(()),
             #[cfg(feature = "specific-relay")]
-            (DirSpecificTarget(a), TargetCircUsage::DirSpecificTarget(b))
+            (DirSpecificTarget(a), TargetTunnelUsage::DirSpecificTarget(b))
                 if owned_targets_equivalent(a, b) =>
             {
                 Ok(())
@@ -520,20 +527,20 @@ impl SupportedCircUsage {
     }
 
     /// Find all open circuits in `list` whose specifications permit `usage`.
-    pub(crate) fn find_supported<'a, 'b, C: AbstractCirc>(
+    pub(crate) fn find_supported<'a, 'b, C: AbstractTunnel>(
         list: impl Iterator<Item = &'b mut OpenEntry<C>>,
-        usage: &TargetCircUsage,
+        usage: &TargetTunnelUsage,
     ) -> Vec<&'b mut OpenEntry<C>> {
         /// Returns all circuits in `list` for which `circuit.spec.supports(usage)` returns `true`.
-        fn find_supported_internal<'a, 'b, C: AbstractCirc>(
+        fn find_supported_internal<'a, 'b, C: AbstractTunnel>(
             list: impl Iterator<Item = &'b mut OpenEntry<C>>,
-            usage: &TargetCircUsage,
+            usage: &TargetTunnelUsage,
         ) -> Vec<&'b mut OpenEntry<C>> {
             list.filter(|circ| circ.supports(usage)).collect()
         }
 
         match usage {
-            TargetCircUsage::Preemptive { circs, .. } => {
+            TargetTunnelUsage::Preemptive { circs, .. } => {
                 let supported = find_supported_internal(list, usage);
                 // We need to have at least two circuits that support `port` in order
                 // to reuse them; otherwise, we must create a new circuit, so
@@ -556,7 +563,7 @@ impl SupportedCircUsage {
     /// How the circuit will be used, for use by the channel
     pub(crate) fn channel_usage(&self) -> ChannelUsage {
         use ChannelUsage as CU;
-        use SupportedCircUsage as SCU;
+        use SupportedTunnelUsage as SCU;
         match self {
             SCU::Dir => CU::Dir,
             #[cfg(feature = "specific-relay")]
@@ -567,13 +574,47 @@ impl SupportedCircUsage {
             SCU::HsOnly => CU::UserTraffic,
         }
     }
+
+    /// True if this usage is compatible with a long-lived circuit.
+    ///
+    /// (We leave long-lived circuits alive until they have been disused for a long time,
+    /// and never expire them for being dirty.)
+    pub(crate) fn is_long_lived(&self) -> bool {
+        use SupportedTunnelUsage::*;
+        match self {
+            // We _could_ say "true" for these, but in practice we are done with them pretty
+            // quickly, and we can make another cheaply.
+            //
+            // If we did make these "true", we'd want to give them a different lifetime.
+            Dir => false,
+            #[cfg(feature = "specific-relay")]
+            DirSpecificTarget(_) => false,
+
+            Exit { isolation, .. } => {
+                // For Exit usage, we just care about whether the isolation enables long-lived circuits.
+                isolation
+                    .as_ref()
+                    .is_some_and(StreamIsolation::enables_long_lived_circuits)
+            }
+            NoUsage => {
+                // If the circuit is suitable for nothing, it is not long-lived.
+                false
+            }
+            #[cfg(feature = "hs-common")]
+            HsOnly => {
+                // This circuit's lifetime is managed by the hspool code, and later by the hsclient
+                // code.  We will not manage it within the mgr.rs code.
+                false
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod test {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use crate::isolation::test::{assert_isoleq, IsolationTokenEq};
+    use crate::isolation::test::{IsolationTokenEq, assert_isoleq};
     use crate::isolation::{IsolationToken, StreamIsolationBuilder};
     use crate::path::OwnedPath;
     use tor_basic_utils::test_rng::testing_rng;
@@ -581,10 +622,11 @@ pub(crate) mod test {
     use tor_llcrypto::pk::ed25519::Ed25519Identity;
     use tor_netdir::testnet;
     use tor_persist::TestingStateMgr;
+    use web_time_compat::SystemTimeExt;
 
-    impl IsolationTokenEq for TargetCircUsage {
+    impl IsolationTokenEq for TargetTunnelUsage {
         fn isol_eq(&self, other: &Self) -> bool {
-            use TargetCircUsage::*;
+            use TargetTunnelUsage::*;
             match (self, other) {
                 (Dir, Dir) => true,
                 (
@@ -619,9 +661,9 @@ pub(crate) mod test {
         }
     }
 
-    impl IsolationTokenEq for SupportedCircUsage {
+    impl IsolationTokenEq for SupportedTunnelUsage {
         fn isol_eq(&self, other: &Self) -> bool {
-            use SupportedCircUsage::*;
+            use SupportedTunnelUsage::*;
             match (self, other) {
                 (Dir, Dir) => true,
                 (
@@ -647,11 +689,11 @@ pub(crate) mod test {
     #[test]
     fn exit_policy() {
         use tor_netdir::testnet::construct_custom_netdir;
-        use tor_netdoc::doc::netstatus::RelayFlags;
+        use tor_netdoc::types::relay_flags::RelayFlag;
 
         let network = construct_custom_netdir(|idx, nb, _| {
             if (0x21..0x27).contains(&idx) {
-                nb.rs.add_flags(RelayFlags::BAD_EXIT);
+                nb.rs.add_flags(RelayFlag::BadExit);
             }
         })
         .unwrap()
@@ -721,60 +763,60 @@ pub(crate) mod test {
             .build()
             .unwrap();
 
-        let supp_dir = SupportedCircUsage::Dir;
-        let targ_dir = TargetCircUsage::Dir;
-        let supp_exit = SupportedCircUsage::Exit {
+        let supp_dir = SupportedTunnelUsage::Dir;
+        let targ_dir = TargetTunnelUsage::Dir;
+        let supp_exit = SupportedTunnelUsage::Exit {
             policy: policy.clone(),
             isolation: Some(isolation.clone()),
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_exit_iso2 = SupportedCircUsage::Exit {
+        let supp_exit_iso2 = SupportedTunnelUsage::Exit {
             policy: policy.clone(),
             isolation: Some(isolation2.clone()),
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_exit_no_iso = SupportedCircUsage::Exit {
+        let supp_exit_no_iso = SupportedTunnelUsage::Exit {
             policy,
             isolation: None,
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_none = SupportedCircUsage::NoUsage;
+        let supp_none = SupportedTunnelUsage::NoUsage;
 
-        let targ_80_v4 = TargetCircUsage::Exit {
+        let targ_80_v4 = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80)],
             isolation: isolation.clone(),
             country_code: None,
             require_stability: false,
         };
-        let targ_80_v4_iso2 = TargetCircUsage::Exit {
+        let targ_80_v4_iso2 = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80)],
             isolation: isolation2,
             country_code: None,
             require_stability: false,
         };
-        let targ_80_23_v4 = TargetCircUsage::Exit {
+        let targ_80_23_v4 = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80), TargetPort::ipv4(23)],
             isolation: isolation.clone(),
             country_code: None,
             require_stability: false,
         };
 
-        let targ_80_23_mixed = TargetCircUsage::Exit {
+        let targ_80_23_mixed = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80), TargetPort::ipv6(23)],
             isolation: isolation.clone(),
             country_code: None,
             require_stability: false,
         };
-        let targ_999_v6 = TargetCircUsage::Exit {
+        let targ_999_v6 = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv6(999)],
             isolation,
             country_code: None,
             require_stability: false,
         };
-        let targ_testing = TargetCircUsage::TimeoutTesting;
+        let targ_testing = TargetTunnelUsage::TimeoutTesting;
 
         assert!(supp_dir.supports(&targ_dir));
         assert!(!supp_dir.supports(&targ_80_v4));
@@ -817,40 +859,40 @@ pub(crate) mod test {
             .build()
             .unwrap();
 
-        let supp_dir = SupportedCircUsage::Dir;
-        let targ_dir = TargetCircUsage::Dir;
-        let supp_exit = SupportedCircUsage::Exit {
+        let supp_dir = SupportedTunnelUsage::Dir;
+        let targ_dir = TargetTunnelUsage::Dir;
+        let supp_exit = SupportedTunnelUsage::Exit {
             policy: policy.clone(),
             isolation: Some(isolation.clone()),
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_exit_iso2 = SupportedCircUsage::Exit {
+        let supp_exit_iso2 = SupportedTunnelUsage::Exit {
             policy: policy.clone(),
             isolation: Some(isolation2.clone()),
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_exit_no_iso = SupportedCircUsage::Exit {
+        let supp_exit_no_iso = SupportedTunnelUsage::Exit {
             policy,
             isolation: None,
             country_code: None,
             all_relays_stable: true,
         };
-        let supp_none = SupportedCircUsage::NoUsage;
-        let targ_exit = TargetCircUsage::Exit {
+        let supp_none = SupportedTunnelUsage::NoUsage;
+        let targ_exit = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80)],
             isolation,
             country_code: None,
             require_stability: false,
         };
-        let targ_exit_iso2 = TargetCircUsage::Exit {
+        let targ_exit_iso2 = TargetTunnelUsage::Exit {
             ports: vec![TargetPort::ipv4(80)],
             isolation: isolation2,
             country_code: None,
             require_stability: false,
         };
-        let targ_testing = TargetCircUsage::TimeoutTesting;
+        let targ_testing = TargetTunnelUsage::TimeoutTesting;
 
         // not allowed, do nothing
         let mut supp_dir_c = supp_dir.clone();
@@ -917,7 +959,7 @@ pub(crate) mod test {
                 tor_guardmgr::GuardMgr::new(rt.clone(), statemgr.clone(), &TestConfig::default())
                     .unwrap();
             guards.install_test_netdir(&netdir);
-            let now = SystemTime::now();
+            let now = SystemTime::get();
 
             // Only doing basic tests for now.  We'll test the path
             // building code a lot more closely in the tests for TorPath
@@ -928,7 +970,7 @@ pub(crate) mod test {
                 VanguardMgr::new(&Default::default(), rt.clone(), statemgr, false).unwrap();
 
             // First, a one-hop directory circuit
-            let (p_dir, u_dir, _, _) = TargetCircUsage::Dir
+            let (p_dir, u_dir, _, _) = TargetTunnelUsage::Dir
                 .build_path(
                     &mut rng,
                     di,
@@ -939,7 +981,7 @@ pub(crate) mod test {
                     now,
                 )
                 .unwrap();
-            assert!(matches!(u_dir, SupportedCircUsage::Dir));
+            assert!(matches!(u_dir, SupportedTunnelUsage::Dir));
             assert_eq!(p_dir.len(), 1);
 
             // Now an exit circuit, to port 995.
@@ -949,7 +991,7 @@ pub(crate) mod test {
                 .build()
                 .unwrap();
 
-            let exit_usage = TargetCircUsage::Exit {
+            let exit_usage = TargetTunnelUsage::Exit {
                 ports: vec![TargetPort::ipv4(995)],
                 isolation: isolation.clone(),
                 country_code: None,
@@ -968,7 +1010,7 @@ pub(crate) mod test {
                 .unwrap();
             assert!(matches!(
                 u_exit,
-                SupportedCircUsage::Exit {
+                SupportedTunnelUsage::Exit {
                     isolation: ref iso,
                     ..
                 } if iso.isol_eq(&Some(isolation))
@@ -977,7 +1019,7 @@ pub(crate) mod test {
             assert_eq!(p_exit.len(), 3);
 
             // Now try testing circuits.
-            let (path, usage, _, _) = TargetCircUsage::TimeoutTesting
+            let (path, usage, _, _) = TargetTunnelUsage::TimeoutTesting
                 .build_path(
                     &mut rng,
                     di,
@@ -1003,7 +1045,7 @@ pub(crate) mod test {
             assert!(last_relay.low_level_details().policies_allow_some_port());
             assert_isoleq!(
                 usage,
-                SupportedCircUsage::Exit {
+                SupportedTunnelUsage::Exit {
                     policy,
                     isolation: None,
                     country_code: None,
@@ -1032,13 +1074,13 @@ pub(crate) mod test {
                 tor_guardmgr::GuardMgr::new(rt.clone(), statemgr.clone(), &TestConfig::default())
                     .unwrap();
             guards.install_test_netdir(&netdir);
-            let now = SystemTime::now();
+            let now = SystemTime::get();
 
             #[cfg(all(feature = "vanguards", feature = "hs-common"))]
             let vanguards =
                 VanguardMgr::new(&Default::default(), rt.clone(), statemgr, false).unwrap();
 
-            let (path, usage, _, _) = TargetCircUsage::TimeoutTesting
+            let (path, usage, _, _) = TargetTunnelUsage::TimeoutTesting
                 .build_path(
                     &mut rng,
                     di,
@@ -1050,7 +1092,7 @@ pub(crate) mod test {
                 )
                 .unwrap();
             assert_eq!(path.len(), 3);
-            assert_isoleq!(usage, SupportedCircUsage::NoUsage);
+            assert_isoleq!(usage, SupportedTunnelUsage::NoUsage);
         });
     }
 

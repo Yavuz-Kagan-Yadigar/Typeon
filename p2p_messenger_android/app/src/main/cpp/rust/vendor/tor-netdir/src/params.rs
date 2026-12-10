@@ -26,7 +26,7 @@ use tor_units::{
 /// Upper limit for channel padding timeouts
 ///
 /// This is just a safety catch which might help prevent integer overflow,
-/// and also might prevent a client getting permantently stuck in a state
+/// and also might prevent a client getting permanently stuck in a state
 /// where it ought to send padding but never does.
 ///
 /// The actual value is stolen from C Tor as per
@@ -44,46 +44,110 @@ pub trait FromInt32Saturating {
     /// valid.  If `val` is too high, treat it as the highest value that
     /// would be valid.
     fn from_saturating(val: i32) -> Self;
+
+    /// Try to construct an instance of this object from `val`.
+    ///
+    /// If `val` is out of range, return an error instead.
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized;
 }
 
 impl FromInt32Saturating for i32 {
     fn from_saturating(val: i32) -> Self {
         val
     }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(val)
+    }
 }
 impl<const L: i32, const H: i32> FromInt32Saturating for BoundedInt32<L, H> {
     fn from_saturating(val: i32) -> Self {
         Self::saturating_new(val)
+    }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Self::checked_new(val)
     }
 }
 impl<T: Copy + Into<f64> + FromInt32Saturating> FromInt32Saturating for Percentage<T> {
     fn from_saturating(val: i32) -> Self {
         Self::new(T::from_saturating(val))
     }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(T::from_checked(val)?))
+    }
 }
 impl<T: FromInt32Saturating + TryInto<u64>> FromInt32Saturating for IntegerMilliseconds<T> {
     fn from_saturating(val: i32) -> Self {
         Self::new(T::from_saturating(val))
+    }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(T::from_checked(val)?))
     }
 }
 impl<T: FromInt32Saturating + TryInto<u64>> FromInt32Saturating for IntegerSeconds<T> {
     fn from_saturating(val: i32) -> Self {
         Self::new(T::from_saturating(val))
     }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(T::from_checked(val)?))
+    }
 }
 impl<T: FromInt32Saturating + TryInto<u64>> FromInt32Saturating for IntegerMinutes<T> {
     fn from_saturating(val: i32) -> Self {
         Self::new(T::from_saturating(val))
+    }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(T::from_checked(val)?))
     }
 }
 impl<T: FromInt32Saturating + TryInto<u64>> FromInt32Saturating for IntegerDays<T> {
     fn from_saturating(val: i32) -> Self {
         Self::new(T::from_saturating(val))
     }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(T::from_checked(val)?))
+    }
 }
 impl FromInt32Saturating for SendMeVersion {
     fn from_saturating(val: i32) -> Self {
         Self::new(val.clamp(0, 255) as u8)
+    }
+
+    fn from_checked(val: i32) -> Result<Self, tor_units::Error>
+    where
+        Self: Sized,
+    {
+        let val = BoundedInt32::<0, 255>::checked_new(val)?;
+        Ok(Self::new(val.get() as u8))
     }
 }
 
@@ -130,7 +194,13 @@ macro_rules! declare_net_parameters {
                 match key {
                     $( $p_string => self.$p_name = {
                         type T = $p_type;
-                        T::from_saturating(val)
+                        match T::from_checked(val) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::warn!("For key {key}, clamping out of range value: {e:?}");
+                                T::from_saturating(val)
+                            }
+                        }
                     }, )*
                     _ => return false,
                 }
@@ -198,6 +268,136 @@ pub struct NetParameters {
     pub cbt_max_open_circuits_for_testing: BoundedInt32<0, 14> = (10)
         from "cbtmaxopencircs",
 
+    /// Specifies which congestion control algorithm clients should use.
+    /// Current values are 0 for the fixed window algorithm and 2 for Vegas.
+    pub cc_alg: BoundedInt32<0, 2> = (2)
+        from "cc_alg",
+
+    /// Vegas only. This parameter defines the integer number of 'cc_sendme_inc' multiples
+    /// of gap allowed between inflight and cwnd, to still declare the cwnd full.
+    pub cc_cwnd_full_gap: BoundedInt32<0, { i16::MAX as i32 }> = (4444)
+        from "cc_cwnd_full_gap",
+    /// Vegas only. This parameter defines a low watermark in percent.
+    pub cc_cwnd_full_minpct: Percentage<BoundedInt32<0, 100>> = (25)
+        from "cc_cwnd_full_minpct",
+    /// Vegas only. This parameter governs how often a cwnd must be full.
+    pub cc_cwnd_full_per_cwnd: BoundedInt32<0, 1> = (1)
+        from "cc_cwnd_full_per_cwnd",
+
+    /// Initial congestion window for new congestion control Tor clients.
+    pub cc_cwnd_init: BoundedInt32<31, 10_000> = (4 * 31)
+        from "cc_cwnd_init",
+    /// Percentage of the current congestion window to increment by during slow start,
+    /// every congestion window.
+    pub cc_cwnd_inc_pct_ss: Percentage<BoundedInt32<1, 500>> = (50)
+        from "cc_cwnd_inc_pct_ss",
+    /// How much to increment the congestion window by during steady state,
+    /// every congestion window.
+    pub cc_cwnd_inc: BoundedInt32<1, 1000> = (31)
+        from "cc_cwnd_inc",
+    /// How often we update our congestion window, per cwnd worth of packets.
+    /// (For example, if this is 2, we will update the window twice every window.)
+    pub cc_cwnd_inc_rate: BoundedInt32<1, 250> = (1)
+        from "cc_cwnd_inc_rate",
+    /// The minimum allowed congestion window.
+    pub cc_cwnd_min: BoundedInt32<31, 1000> = (31)
+        from "cc_cwnd_min",
+    /// The maximum allowed congestion window.
+    pub cc_cwnd_max: BoundedInt32<500, { i32::MAX }> = (i32::MAX)
+        from "cc_cwnd_max",
+
+    /// This specifies the N in N-EWMA smoothing of RTT and BDP estimation,
+    /// as a percent of the number of SENDME acks in a congestion window.
+    ///
+    /// A percentage over 100% indicates smoothing with more than one
+    /// congestion window's worth of SENDMEs.
+    pub cc_ewma_cwnd_pct: Percentage<BoundedInt32<1, 255>> = (50)
+        from "cc_ewma_cwnd_pct",
+    /// This specifies the max N in N_EWMA smoothing of RTT and BDP estimation.
+    pub cc_ewma_max: BoundedInt32<2, { i32::MAX }> = (10)
+        from "cc_ewma_max",
+    /// This specifies the N in N_EWMA smoothing of RTT during Slow Start.
+    pub cc_ewma_ss: BoundedInt32<2, { i32::MAX }> = (2)
+        from "cc_ewma_ss",
+    /// Describes a percentile average between RTT_min and RTT_current_ewma,
+    /// for use to reset RTT_min, when the congestion window hits cwnd_min.
+    pub cc_rtt_reset_pct: Percentage<BoundedInt32<0, 100>> = (100)
+        from "cc_rtt_reset_pct",
+    /// Specifies how many cells a SENDME acks.
+    pub cc_sendme_inc: BoundedInt32<1, 254> = (31)
+        from "cc_sendme_inc",
+    /// This parameter provides a hard-max on the congestion window in Slow Start.
+    pub cc_ss_max: BoundedInt32<500, { i32::MAX }> = (5000)
+        from "cc_ss_max",
+
+    /// Vegas alpha parameter for an Exit circuit.
+    pub cc_vegas_alpha_exit: BoundedInt32<0, 1000> = (3 * 62)
+        from "cc_vegas_alpha_exit",
+    /// Vegas beta parameter for an Exit circuit.
+    pub cc_vegas_beta_exit: BoundedInt32<0, 1000> = (4 * 62)
+        from "cc_vegas_beta_exit",
+    /// Vegas delta parameter for an Exit circuit.
+    pub cc_vegas_delta_exit: BoundedInt32<0, 1000> = (5 * 62)
+        from "cc_vegas_delta_exit",
+    /// Vegas gamma parameter for an Exit circuit.
+    pub cc_vegas_gamma_exit: BoundedInt32<0, 1000> = (3 * 62)
+        from "cc_vegas_gamma_exit",
+
+    /// Vegas alpha parameter for an Onion circuit.
+    pub cc_vegas_alpha_onion: BoundedInt32<0, 1000> = (3 * 62)
+        from "cc_vegas_alpha_onion",
+    /// Vegas beta parameter for an Onion circuit.
+    pub cc_vegas_beta_onion: BoundedInt32<0, 1000> = (6 * 62)
+        from "cc_vegas_beta_onion",
+    /// Vegas delta parameter for an Onion circuit.
+    pub cc_vegas_delta_onion: BoundedInt32<0, 1000> = (7 * 62)
+        from "cc_vegas_delta_onion",
+    /// Vegas gamma parameter for an Onion circuit.
+    pub cc_vegas_gamma_onion: BoundedInt32<0, 1000> = (4 * 62)
+        from "cc_vegas_gamma_onion",
+
+    /// Parameter for Exit circuit that describes the RFC3742 'cap', after which
+    /// congestion window increments are reduced. The MAX disables RFC3742.
+    pub cc_vegas_sscap_exit: BoundedInt32<100, { i32::MAX }> = (600)
+        from "cc_sscap_exit",
+    /// Parameter for Onion circuit that describes the RFC3742 'cap', after which
+    /// congestion window increments are reduced. The MAX disables RFC3742.
+    pub cc_vegas_sscap_onion: BoundedInt32<100, { i32::MAX }> = (475)
+        from "cc_sscap_onion",
+
+    // Stream flow control parameters.
+    // TODO: There is a `circwindow` for circuit flow control, but is there a similar package window
+    // parameter for pre-cc stream flow control?
+
+    /// The outbuf length, in relay cell multiples, before we send an XOFF.
+    /// Used by clients (including onion services).
+    ///
+    /// See prop 324.
+    pub cc_xoff_client: BoundedInt32<1, 10_000> = (500)
+        from "cc_xoff_client",
+    /// The outbuf length, in relay cell multiples, before we send an XOFF.
+    /// Used by exits.
+    ///
+    /// See prop 324.
+    pub cc_xoff_exit: BoundedInt32<1, 10_000> = (500)
+        from "cc_xoff_exit",
+    /// Specifies how many full packed cells of bytes must arrive before we can compute a rate,
+    /// as well as how often we can send XONs.
+    ///
+    /// See prop 324.
+    pub cc_xon_rate: BoundedInt32<1, 5000> = (500)
+        from "cc_xon_rate",
+    /// Specifies how much the edge drain rate can change before we send another advisory cell.
+    ///
+    /// See prop 324.
+    pub cc_xon_change_pct: BoundedInt32<1, 99> = (25)
+        from "cc_xon_change_pct",
+    /// Specifies the `N` in the `N_EWMA` of rates.
+    ///
+    /// See prop 324.
+    pub cc_xon_ewma_cnt: BoundedInt32<2, 100> = (2)
+        from "cc_xon_ewma_cnt",
+
     /// The maximum cell window size?
     pub circuit_window: BoundedInt32<100, 1000> = (1_000)
         from "circwindow",
@@ -207,6 +407,15 @@ pub struct NetParameters {
     /// Whether to perform circuit extensions by Ed25519 ID
     pub extend_by_ed25519_id: BoundedInt32<0, 1> = (0)
         from "ExtendByEd25519ID",
+
+    /// How long (in days) a relay's ntor onion key is valid before it is rotated.
+    pub onion_key_rotation_days: BoundedInt32<1, 90> = (28)
+        from "onion-key-rotation-days",
+    /// How long (in days) after expiry a relay continues to use its old ntor key.
+    ///
+    /// Clamped at runtime to be at most `onion_key_rotation_days`.
+    pub onion_key_grace_period_days: BoundedInt32<1, 90> = (7)
+        from "onion-key-grace-period-days",
 
     /// If we have excluded so many possible guards that the
     /// available fraction is below this threshold, we should use a different
@@ -313,28 +522,6 @@ pub struct NetParameters {
     pub unused_client_circ_timeout_while_learning_cbt: IntegerSeconds<BoundedInt32<10, 60_000>> = (3*60)
         from "cbtlearntimeout",
 
-    /// The minimum number of SENDME acks required to estimate RTT and/or bandwidth.
-    pub cc_min_sendme_acks: BoundedInt32<2, 20> = (5)
-        from "cc_bwe_min",
-    /// The "N" parameter in N-EWMA smoothing of RTT and/or bandwidth estimation, specified as a
-    /// percentage of the number of SENDME acks in a congestion window.
-    ///
-    /// A percentage over 100% indicates smoothing with more than one congestion window's worth
-    /// of SENDMEs.
-    pub cc_ewma_n_by_sendme_acks: Percentage<BoundedInt32<1, 255>> = (50)
-        from "cc_ewma_cwnd_pct",
-    /// The maximum value of the "N" parameter in N-EWMA smoothing of RTT and/or bandwidth
-    /// estimation.
-    pub cc_ewma_n_max: BoundedInt32<2, {i32::MAX}> = (10)
-        from "cc_ewma_max",
-    /// How many cells a SENDME acks under the congestion-control regime.
-    pub cc_sendme_cell_ack_count: BoundedInt32<1, 255> = (31)
-        from "cc_sendme_inc",
-    /// How often we update our congestion window, per congestion window worth of packets.
-    /// (For example, if this is 2, we will update the window twice every window.)
-    pub cc_cwnd_inc_rate: BoundedInt32<1, 250> = (1)
-        from "cc_cwnd_inc_rate",
-
     /// Lower bound on the number of INTRODUCE2 cells to allow per introduction
     /// circuit before the service decides to rotate to a new introduction
     /// circuit.
@@ -360,12 +547,22 @@ pub struct NetParameters {
     pub hs_intro_num_extra_intropoints: BoundedInt32<0, 128> = (2)
         from "hs_intro_num_extra",
 
+    /// Largest number of allowable relay cells received
+    /// in reply to an hsdir download attempt.
+    pub hsdir_dl_max_reply_cells: BoundedInt32<2, 2304> = (110)
+        from "hsdir_dl_max_reply_cells",
+
+    /// Largest number of allowable relay cells received
+    /// in reply to an hsdir upload attempt.
+    pub hsdir_ul_max_reply_cells: BoundedInt32<2, 1024> = (8)
+        from "hsdir_ul_max_reply_cells",
+
     /// The duration of a time period, as used in the onion service directory
     /// protocol.
     ///
     /// During each "time period", each onion service gets a different blinded
     /// ID, and the hash ring gets a new layout.
-    pub hsdir_timeperiod_length: IntegerMinutes<BoundedInt32<30, 14400>> = (1440)
+    pub hsdir_timeperiod_length: IntegerMinutes<BoundedInt32<5, 14400>> = (1440)
         from "hsdir_interval",
 
     /// The number of positions at the hash ring where an onion service
@@ -414,6 +611,30 @@ pub struct NetParameters {
     /// <https://spec.torproject.org/param-spec.html#HiddenServiceEnableIntroDoSRatePerSec>
     pub hs_intro_dos_rate: BoundedInt32<0, {i32::MAX}> = (25)
         from  "HiddenServiceEnableIntroDoSRatePerSec",
+
+    /// Maximum Proof-of-Work V1 effort clients should send. Services will cap higher efforts to
+    /// this value.
+    ///
+    /// See
+    /// <https://spec.torproject.org/proposals/362-update-pow-control-loop.html>
+    // TODO POW: Make u32, or change spec.
+    pub hs_pow_v1_max_effort: BoundedInt32<0, {i32::MAX}> = (10_000)
+        from "HiddenServiceProofOfWorkV1MaxEffort",
+
+    /// The maximum age for items in the onion service intro queue, when Proof-of-Work V1 is
+    /// enabled.
+    ///
+    /// See
+    /// <https://spec.torproject.org/proposals/362-update-pow-control-loop.html>
+    pub hs_pow_v1_service_intro_timeout: IntegerSeconds<BoundedInt32<1, {i32::MAX}>> = (300)
+        from "HiddenServiceProofOfWorkV1ServiceIntroTimeoutSeconds",
+
+    /// The default Proof-of-Work V1 decay adjustment value.
+    ///
+    /// See
+    /// <https://spec.torproject.org/proposals/362-update-pow-control-loop.html>
+    pub hs_pow_v1_default_decay_adjustment: Percentage<BoundedInt32<0, 99>> = (0)
+        from "HiddenServiceProofOfWorkV1ServiceDefaultDecayAdjustment",
 
     /// The type of vanguards to use by default when building onion service circuits:
     ///
@@ -484,6 +705,42 @@ pub struct NetParameters {
     /// <https://spec.torproject.org/param-spec.html#vanguards>
     pub guard_hs_l3_lifetime_max: IntegerSeconds<BoundedInt32<1, {i32::MAX}>> = (172800)
         from  "guard-hs-l3-lifetime-max",
+
+    /// The KIST to use by default when building inter-relay channels:
+    ///
+    /// ```text
+    ///    0: No KIST.
+    ///    1: KIST using TCP_NOTSENT_LOWAT.
+    /// ```
+    ///
+    // TODO(KIST): add this to param spec
+    // TODO(KIST): make this default to 1 (KIST with TCP_NOTSENT_LOWAT)
+    // when we're confident it behaves correctly in conjunction with cc
+    pub kist_enabled: BoundedInt32<0, 1> = (0)
+        from "kist-enabled",
+
+    /// If `kist_enabled` is `1` (KIST using TCP_NOTSENT_LOWAT),
+    /// the TCP_NOTSENT_LOWAT value to set for each channel.
+    ///
+    /// If `kist_enabled` is `0` (disabled),
+    /// the TCP_NOTSENT_LOWAT option is set to 0xFFFFFFFF (u32::MAX).
+    ///
+    // TODO(KIST): technically, this should be a u32, not an i32.
+    // However, because we're using it to limit the amount of unsent data in TCP sockets,
+    // it's unlikely we're ever going to want to set this to a high value,
+    // so an upper bound of i32::MAX is good enough for our purposes.
+    pub kist_tcp_notsent_lowat: BoundedInt32<1, {i32::MAX}> = (1)
+        from  "kist-tcp-notsent-lowat",
+
+    /// If true, we use lists of family members
+    /// when making decisions about which relays belong to the same family.
+    pub use_family_lists: BoundedInt32<0,1> = (1)
+        from "use-family-lists",
+
+    /// If true, we use lists of family IDs
+    /// when making decisions about which relays belong to the same family.
+    pub use_family_ids: BoundedInt32<0,1> = (1)
+        from "use-family-ids",
 }
 
 }
@@ -503,12 +760,22 @@ impl AsRef<NetParameters> for NetParameters {
 }
 
 impl NetParameters {
+    /// Construct a new NetParameters from the list of key=value parameters in a consensus.
+    ///
+    /// Unrecognized parameters are ignored.
+    pub fn from_netstatus(p: &tor_netdoc::doc::netstatus::NetParams) -> Self {
+        Self::from_map(p.without_defaults())
+    }
+
     /// Construct a new NetParameters from a given list of key=value parameters.
     ///
     /// Unrecognized parameters are ignored.
-    pub fn from_map(p: &tor_netdoc::doc::netstatus::NetParams<i32>) -> Self {
+    pub fn from_map(p: &tor_netdoc::doc::netstatus::NetParamValues) -> Self {
         let mut params = NetParameters::default();
-        let _ = params.saturating_update(p.iter());
+        let unrecognized = params.saturating_update(p.iter());
+        for u in unrecognized {
+            tracing::debug!("Ignored unrecognized net param: {u}");
+        }
         params
     }
 
@@ -535,8 +802,6 @@ impl NetParameters {
 
 #[cfg(test)]
 #[allow(clippy::many_single_char_names)]
-#[allow(clippy::unwrap_used)]
-#[allow(clippy::cognitive_complexity)]
 mod test {
     // @@ begin test lint list maintained by maint/add_warning @@
     #![allow(clippy::bool_assert_comparison)]
@@ -547,9 +812,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use std::string::String;
@@ -673,9 +939,6 @@ mod test {
     }
 
     #[test]
-    // TODO remove when this upstream bug is fixed
-    ///  https://github.com/rust-lang/rust-clippy/issues/11764
-    #[allow(clippy::map_identity)]
     fn all_parameters() {
         use std::time::Duration;
         let mut p = NetParameters::default();

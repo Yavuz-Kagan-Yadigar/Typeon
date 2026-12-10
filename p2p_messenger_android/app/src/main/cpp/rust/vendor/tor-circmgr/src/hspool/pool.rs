@@ -1,16 +1,16 @@
 //! An internal pool object that we use to implement HsCircPool.
 
-use std::time::{Duration, Instant};
+use web_time_compat::{Duration, Instant};
 
 use crate::{
+    AbstractTunnel,
     hspool::{HsCircStem, HsCircStemKind},
-    AbstractCirc,
 };
 use rand::Rng;
 use tor_basic_utils::RngExt as _;
 
 /// A collection of circuits used to fulfil onion-service-related requests.
-pub(super) struct Pool<C: AbstractCirc> {
+pub(super) struct Pool<C: AbstractTunnel> {
     /// The collection of circuits themselves, in no particular order.
     circuits: Vec<HsCircStem<C>>,
 
@@ -114,7 +114,7 @@ impl CircsToLaunch {
     }
 }
 
-impl<C: AbstractCirc> Default for Pool<C> {
+impl<C: AbstractTunnel> Default for Pool<C> {
     fn default() -> Self {
         Self {
             circuits: Vec::new(),
@@ -127,7 +127,7 @@ impl<C: AbstractCirc> Default for Pool<C> {
     }
 }
 
-impl<C: AbstractCirc> Pool<C> {
+impl<C: AbstractTunnel> Pool<C> {
     /// Add `circ` to this pool
     pub(super) fn insert(&mut self, circ: HsCircStem<C>) {
         self.circuits.push(circ);
@@ -338,9 +338,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;

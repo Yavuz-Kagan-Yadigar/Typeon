@@ -118,14 +118,15 @@ impl P2PCore {
     }
 
     pub(crate) fn generate_identity(&mut self, device_name: String) -> Result<(String, Vec<u8>), String> {
-        let mut csprng = OsRng;
-        let sign_sk_ed25519 = SigningKey::generate(&mut csprng);
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::RngCore::fill_bytes(&mut OsRng, &mut *seed);
+        let sign_sk_ed25519 = SigningKey::from_bytes(&seed);
         let sign_pk_ed25519 = sign_sk_ed25519.verifying_key();
         // Parameter sets: ML-KEM-1024 and ML-DSA-87 (NIST category 5). See SECURITY.md for key sizes.
         // Keygen runs without parameters through the getrandom feature, which avoids a rand_core version clash (see Cargo.toml).
         let sign_sk_mldsa: MlDsaSigningKey<MlDsa87> = MlDsaGenerate::generate();
         let sign_pk_mldsa = sign_sk_mldsa.verifying_key().clone();
-        let kem_sk_x25519 = StaticSecret::random_from_rng(&mut csprng);
+        let kem_sk_x25519 = StaticSecret::random();
         let kem_pk_x25519 = X25519PublicKey::from(&kem_sk_x25519);
         // ML-KEM draws from the system RNG itself (getrandom feature), like ML-DSA above.
         let (kem_sk_mlkem, kem_pk_mlkem) = mlkem_generate();

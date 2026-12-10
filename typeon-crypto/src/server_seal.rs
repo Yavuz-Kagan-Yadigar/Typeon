@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn first_contact_seal_roundtrip() {
         use ml_kem::KeyExport;
-        let x_secret = x25519_dalek::StaticSecret::random_from_rng(&mut OsRng);
+        let x_secret = x25519_dalek::StaticSecret::random();
         let x_public = x25519_dalek::PublicKey::from(&x_secret);
         let (kyber_secret, kyber_ek) = crate::ratchet::mlkem_generate();
         let kyber_public = kyber_ek.to_bytes();
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn padding_roundtrips_all_seal_kinds() {
         let fc_secret = [9u8; 16];
-        let x = x25519_dalek::StaticSecret::random_from_rng(&mut OsRng);
+        let x = x25519_dalek::StaticSecret::random();
         let (kyber_sk, _) = crate::ratchet::mlkem_generate();
         for len in [0usize, 1, 100, 511, 512, 1000, 65_537] {
             // Trailing zeros in the data itself must survive.

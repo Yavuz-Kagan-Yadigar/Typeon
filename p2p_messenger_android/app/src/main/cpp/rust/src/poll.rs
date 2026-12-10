@@ -245,7 +245,7 @@ impl P2PCore {
                         }
                         libp2p::swarm::SwarmEvent::Behaviour(P2PBehaviourEvent::Envelopes(rr_event)) => {
                             match rr_event {
-                                request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. } } => {
+                                request_response::Event::Message { peer, message: request_response::Message::Request { request, channel, .. }, .. } => {
                                     // Answered below, once the rate limit is known.
                                     direct_requests.push((peer, request.bytes, channel));
                                 }

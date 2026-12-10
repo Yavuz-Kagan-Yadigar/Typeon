@@ -73,18 +73,25 @@
 //! We can also transition from `Broken`, `DegradedReachable`, or `DegradedUnreachable`
 //! back to `Bootstrapping` (those transitions were omitted for brevity).
 
+use tor_circmgr::ServiceOnionServiceDirTunnel;
 use tor_config::file_watcher::{
     self, Event as FileEvent, FileEventReceiver, FileEventSender, FileWatcher, FileWatcherBuilder,
 };
+use tor_config_path::{CfgPath, CfgPathResolver};
+use tor_dirclient::{RequestError, SourceInfo};
 use tor_netdir::{DirEvent, NetDir};
+use tor_persist::state_dir::InstanceRawSubdir;
+use tracing::instrument;
 
+use crate::config::OnionServiceConfigPublisherView;
 use crate::config::restricted_discovery::{
     DirectoryKeyProviderList, RestrictedDiscoveryConfig, RestrictedDiscoveryKeys,
 };
-use crate::config::OnionServiceConfigPublisherView;
 use crate::status::{DescUploadRetryError, Problem};
 
 use super::*;
+use derive_more::From;
+use fs_mistrust::anon_home::PathExt;
 
 // TODO-CLIENT-AUTH: perhaps we should add a separate CONFIG_CHANGE_REPUBLISH_DEBOUNCE_INTERVAL
 // for rate-limiting the publish jobs triggered by a change in the config?
@@ -182,6 +189,11 @@ pub(super) struct Reactor<R: Runtime, M: Mockable> {
     ///
     /// Closing this channel will cause any pending upload tasks to be dropped.
     shutdown_tx: broadcast::Sender<Void>,
+    /// Path resolver for configuration files.
+    path_resolver: Arc<CfgPathResolver>,
+    /// Queue on which we receive messages from the [`PowManager`] telling us that a seed has
+    /// rotated and thus we need to republish the descriptor for a particular time period.
+    update_from_pow_manager_rx: mpsc::Receiver<TimePeriod>,
 }
 
 /// The immutable, shared state of the descriptor publisher reactor.
@@ -199,6 +211,10 @@ struct Immutable<R: Runtime, M: Mockable> {
     keymgr: Arc<KeyMgr>,
     /// A sender for updating the status of the onion service.
     status_tx: PublisherStatusSender,
+    /// Proof-of-work state.
+    pow_manager: Arc<PowManager<R>>,
+    /// The directory to dump invalid HS descriptors to.
+    bad_hsdescs_dir: InstanceRawSubdir,
 }
 
 impl<R: Runtime, M: Mockable> Immutable<R, M> {
@@ -235,7 +251,11 @@ impl<R: Runtime, M: Mockable> Immutable<R, M> {
                     // run out of its pre-previsioned keys).
                     //
                     // This will be addressed when we add support for offline hs_id mode
-                    .ok_or_else(|| internal!("identity keys are offline, but descriptor signing key is unavailable?!"))?
+                    .ok_or_else(|| {
+                        internal!(
+                            "identity keys are offline, but descriptor signing key is unavailable?!"
+                        )
+                    })?
                     .into();
                 key.to_bytes()
             }
@@ -283,18 +303,17 @@ pub(crate) trait Mockable: Clone + Send + Sync + Sized + 'static {
     type Rng: rand::Rng + rand::CryptoRng;
 
     /// The type of client circuit.
-    type ClientCirc: MockableClientCirc;
+    type Tunnel: MockableDirTunnel;
 
     /// Return a random number generator.
     fn thread_rng(&self) -> Self::Rng;
 
     /// Create a circuit of the specified `kind` to `target`.
-    async fn get_or_launch_specific<T>(
+    async fn get_or_launch_hs_dir<T>(
         &self,
         netdir: &NetDir,
-        kind: HsCircKind,
         target: T,
-    ) -> Result<Arc<Self::ClientCirc>, tor_circmgr::Error>
+    ) -> Result<Self::Tunnel, tor_circmgr::Error>
     where
         T: CircTarget + Send + Sync;
 
@@ -308,21 +327,28 @@ pub(crate) trait Mockable: Clone + Send + Sync + Sized + 'static {
 
 /// Mockable client circuit
 #[async_trait]
-pub(crate) trait MockableClientCirc: Send + Sync {
+pub(crate) trait MockableDirTunnel: Send + Sync {
     /// The data stream type.
     type DataStream: AsyncRead + AsyncWrite + Send + Unpin;
 
     /// Start a new stream to the last relay in the circuit, using
     /// a BEGIN_DIR cell.
-    async fn begin_dir_stream(self: Arc<Self>) -> Result<Self::DataStream, tor_proto::Error>;
+    async fn begin_dir_stream(&self) -> Result<Self::DataStream, tor_circmgr::Error>;
+
+    /// Try to get a SourceInfo for this circuit, for using it in a directory request.
+    fn source_info(&self) -> tor_proto::Result<Option<SourceInfo>>;
 }
 
 #[async_trait]
-impl MockableClientCirc for ClientCirc {
-    type DataStream = tor_proto::stream::DataStream;
+impl MockableDirTunnel for ServiceOnionServiceDirTunnel {
+    type DataStream = tor_proto::client::stream::DataStream;
 
-    async fn begin_dir_stream(self: Arc<Self>) -> Result<Self::DataStream, tor_proto::Error> {
-        ClientCirc::begin_dir_stream(self).await
+    async fn begin_dir_stream(&self) -> Result<Self::DataStream, tor_circmgr::Error> {
+        Self::begin_dir_stream(self).await
+    }
+
+    fn source_info(&self) -> tor_proto::Result<Option<SourceInfo>> {
+        SourceInfo::from_tunnel(self)
     }
 }
 
@@ -333,22 +359,22 @@ pub(crate) struct Real<R: Runtime>(Arc<HsCircPool<R>>);
 #[async_trait]
 impl<R: Runtime> Mockable for Real<R> {
     type Rng = rand::rngs::ThreadRng;
-    type ClientCirc = ClientCirc;
+    type Tunnel = ServiceOnionServiceDirTunnel;
 
     fn thread_rng(&self) -> Self::Rng {
-        rand::thread_rng()
+        rand::rng()
     }
 
-    async fn get_or_launch_specific<T>(
+    #[instrument(level = "trace", skip_all)]
+    async fn get_or_launch_hs_dir<T>(
         &self,
         netdir: &NetDir,
-        kind: HsCircKind,
         target: T,
-    ) -> Result<Arc<ClientCirc>, tor_circmgr::Error>
+    ) -> Result<Self::Tunnel, tor_circmgr::Error>
     where
         T: CircTarget + Send + Sync,
     {
-        self.0.get_or_launch_specific(netdir, kind, target).await
+        self.0.get_or_launch_svc_dir(netdir, target).await
     }
 
     fn estimate_upload_timeout(&self) -> Duration {
@@ -529,13 +555,26 @@ pub enum UploadError {
 
     /// Failed to establish stream to hidden service directory
     #[error("failed to establish directory stream to HsDir")]
-    Stream(#[source] tor_proto::Error),
+    Stream(#[source] tor_circmgr::Error),
 
     /// An internal error.
     #[error("Internal error")]
     Bug(#[from] tor_error::Bug),
 }
 define_asref_dyn_std_error!(UploadError);
+
+impl UploadError {
+    /// Return true if this error is one that we should report as a suspicious event,
+    /// along with the dirserver, and description of the relevant document.
+    pub(crate) fn should_report_as_suspicious(&self) -> bool {
+        match self {
+            UploadError::Request(e) => e.error.should_report_as_suspicious_if_anon(),
+            UploadError::Circuit(_) => false, // TODO prop360
+            UploadError::Stream(_) => false,  // TODO prop360
+            UploadError::Bug(_) => false,
+        }
+    }
+}
 
 impl<R: Runtime, M: Mockable> Reactor<R, M> {
     /// Create a new `Reactor`.
@@ -550,6 +589,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
         config_rx: watch::Receiver<Arc<OnionServiceConfig>>,
         status_tx: PublisherStatusSender,
         keymgr: Arc<KeyMgr>,
+        path_resolver: Arc<CfgPathResolver>,
+        pow_manager: Arc<PowManager<R>>,
+        update_from_pow_manager_rx: mpsc::Receiver<TimePeriod>,
+        bad_hsdescs_dir: InstanceRawSubdir,
     ) -> Self {
         /// The maximum size of the upload completion notifier channel.
         ///
@@ -567,7 +610,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
         // since we never actually send anything on this channel.
         let (shutdown_tx, _shutdown_rx) = broadcast::channel(0);
 
-        let authorized_clients = Self::read_authorized_clients(&config.restricted_discovery);
+        let authorized_clients =
+            Self::read_authorized_clients(&config.restricted_discovery, &path_resolver);
 
         // Create a channel for watching for changes in the configured
         // restricted_discovery.key_dirs.
@@ -579,6 +623,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             nickname,
             keymgr,
             status_tx,
+            pow_manager,
+            bad_hsdescs_dir,
         };
 
         let inner = Inner {
@@ -605,6 +651,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             upload_task_complete_rx,
             upload_task_complete_tx,
             shutdown_tx,
+            path_resolver,
+            update_from_pow_manager_rx,
         }
     }
 
@@ -618,7 +666,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
         debug!(nickname=%self.imm.nickname, "starting descriptor publisher reactor");
 
         {
-            let netdir = wait_for_netdir(self.dir_provider.as_ref(), Timeliness::Timely).await?;
+            let netdir = self
+                .dir_provider
+                .wait_for_netdir(Timeliness::Timely)
+                .await?;
             let time_periods = self.compute_time_periods(&netdir, &[])?;
 
             let mut inner = self.inner.lock().expect("poisoned lock");
@@ -745,7 +796,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
                         //
                         // Probably this should be fixed by moving the logging
                         // out of the reactor, where it won't be blocked.
-                        wait_for_netdir(self.dir_provider.as_ref(), Timeliness::Timely)
+                        self.dir_provider.wait_for_netdir(Timeliness::Timely)
                             .await?
                     }
                 };
@@ -793,6 +844,14 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
                     self.upload_all().await?;
                 }
             }
+            update_tp_pow_seed = self.update_from_pow_manager_rx.next().fuse() => {
+                debug!("Update PoW seed for TP!");
+                let Some(time_period) = update_tp_pow_seed else {
+                    return Ok(ShutdownStatus::Terminate);
+                };
+                self.mark_dirty(&time_period);
+                self.upload_all().await?;
+            }
         }
 
         Ok(ShutdownStatus::Continue)
@@ -821,7 +880,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             return;
         };
 
-        // We will need to reupload this descriptor at at some point, so we pick
+        // We will need to reupload this descriptor at some point, so we pick
         // a random time between 60 minutes and 120 minutes in the future.
         //
         // See https://spec.torproject.org/rend-spec/deriving-keys.html#WHEN-HSDESC
@@ -1032,7 +1091,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
 
             let dirs = inner.config.restricted_discovery.key_dirs().clone();
 
-            watch_dirs(&mut watcher, &dirs);
+            watch_dirs(&mut watcher, &dirs, &self.path_resolver);
 
             let watcher = watcher
                 .start_watching(self.key_dirs_tx.clone())
@@ -1189,7 +1248,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
         let new_config = Arc::new(config.into());
         if self.replace_config_if_changed(Arc::clone(&new_config)) {
             self.update_file_watcher();
-            self.update_authorized_clients_if_changed().await?;
+            self.update_authorized_clients_if_changed();
 
             info!(nickname=%self.imm.nickname, "Config has changed, generating a new descriptor");
             self.mark_all_dirty();
@@ -1220,7 +1279,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
         // Update the file watcher, in case the change was triggered by a key_dir move.
         self.update_file_watcher();
 
-        if self.update_authorized_clients_if_changed().await? {
+        if self.update_authorized_clients_if_changed() {
             self.mark_all_dirty();
 
             // Schedule an upload, unless we're still waiting for IPTs.
@@ -1234,9 +1293,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
     /// Recreate the authorized_clients based on the current config.
     ///
     /// Returns `true` if the authorized clients have changed.
-    async fn update_authorized_clients_if_changed(&mut self) -> Result<bool, FatalError> {
+    fn update_authorized_clients_if_changed(&mut self) -> bool {
         let mut inner = self.inner.lock().expect("poisoned lock");
-        let authorized_clients = Self::read_authorized_clients(&inner.config.restricted_discovery);
+        let authorized_clients =
+            Self::read_authorized_clients(&inner.config.restricted_discovery, &self.path_resolver);
 
         let clients = &mut inner.authorized_clients;
         let changed = clients.as_ref() != authorized_clients.as_ref();
@@ -1246,14 +1306,15 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             *clients = authorized_clients;
         }
 
-        Ok(changed)
+        changed
     }
 
     /// Read the authorized `RestrictedDiscoveryKeys` from `config`.
     fn read_authorized_clients(
         config: &RestrictedDiscoveryConfig,
+        path_resolver: &CfgPathResolver,
     ) -> Option<Arc<RestrictedDiscoveryKeys>> {
-        let authorized_clients = config.read_keys();
+        let authorized_clients = config.read_keys(path_resolver);
 
         if matches!(authorized_clients.as_ref(), Some(c) if c.is_empty()) {
             warn!(
@@ -1479,6 +1540,12 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             Fatal(#[from] FatalError),
         }
 
+        let max_hsdesc_len: usize = netdir
+            .params()
+            .hsdir_max_desc_size
+            .try_into()
+            .expect("Unable to convert positive int32 to usize!?");
+
         let upload_results = futures::stream::iter(hs_dirs)
             .map(|relay_ids| {
                 let netdir = netdir.clone();
@@ -1559,6 +1626,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
                                 "building descriptor"
                             );
                             let mut rng = imm.mockable.thread_rng();
+                            let mut key_rng = tor_llcrypto::rng::CautiousRng;
 
                             // We're about to generate a new version of the descriptor,
                             // so let's generate a new revision counter.
@@ -1567,13 +1635,17 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
 
                             build_sign(
                                 &imm.keymgr,
+                                &imm.pow_manager,
                                 &config,
+                                netdir.params(),
                                 authorized_clients.as_deref(),
                                 ipts,
                                 time_period,
                                 revision_counter,
                                 &mut rng,
+                                &mut key_rng,
                                 imm.runtime.wallclock(),
+                                max_hsdesc_len,
                             )?
                         };
 
@@ -1595,6 +1667,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
                         desc,
                         revision_counter,
                     } = hsdesc;
+                    let desc: Arc<str> = desc.into();
 
                     trace!(
                         nickname=%imm.nickname, time_period=?time_period,
@@ -1694,7 +1767,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
     ///
     /// This function does not handle timeouts.
     async fn upload_descriptor(
-        hsdesc: String,
+        hsdesc: Arc<str>,
         netdir: &Arc<NetDir>,
         hsdir: &Relay<'_>,
         imm: Arc<Immutable<R, M>>,
@@ -1705,21 +1778,20 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             "starting descriptor upload",
         );
 
-        let circuit = imm
+        let tunnel = imm
             .mockable
-            .get_or_launch_specific(
-                netdir,
-                HsCircKind::SvcHsDir,
-                OwnedCircTarget::from_circ_target(hsdir),
-            )
+            .get_or_launch_hs_dir(netdir, OwnedCircTarget::from_circ_target(hsdir))
             .await?;
+        let source: Option<SourceInfo> = tunnel
+            .source_info()
+            .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
 
-        let mut stream = circuit
+        let mut stream = tunnel
             .begin_dir_stream()
             .await
             .map_err(UploadError::Stream)?;
 
-        let _response: String = send_request(&imm.runtime, &request, &mut stream, None)
+        let _response: String = send_request(&imm.runtime, &request, &mut stream, source)
             .await
             .map_err(|dir_error| -> UploadError {
                 match dir_error {
@@ -1747,7 +1819,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
     ///
     /// See also [`BackoffSchedule`].
     async fn upload_descriptor_with_retries(
-        hsdesc: String,
+        hsdesc: Arc<str>,
         netdir: &Arc<NetDir>,
         hsdir: &Relay<'_>,
         ed_id: &str,
@@ -1767,8 +1839,53 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
             imm.runtime.clone(),
         );
 
-        let fallible_op =
-            || Self::upload_descriptor(hsdesc.clone(), netdir, hsdir, Arc::clone(&imm));
+        let fallible_op = || async {
+            let r = Self::upload_descriptor(hsdesc.clone(), netdir, hsdir, Arc::clone(&imm)).await;
+
+            if let Err(e) = &r {
+                if e.should_report_as_suspicious() {
+                    // Note that not every protocol violation is suspicious:
+                    // we only warn on the protocol violations that look like attempts
+                    // to do a traffic tagging attack via hsdir inflation.
+                    // (See proposal 360.)
+                    warn_report!(
+                        e,
+                        "Suspicious error while uploading descriptor to {}/{}",
+                        ed_id,
+                        rsa_id
+                    );
+                }
+
+                if let UploadError::Request(req_err) = e {
+                    if let RequestError::HttpStatus(status, _msg) = &req_err.error {
+                        if (400..500).contains(status) {
+                            // This should never happen (it's a bug if it does!)
+                            log_ratelim!(
+                                "The peer says our HS descriptor upload request was invalid. This is a bug (maybe theirs; maybe ours)";
+                                Err::<(), _>(e.clone());
+                            );
+                        }
+
+                        // C Tor HsDirs return a 400 status code if they deem
+                        // the descriptor to be invalid.
+                        if *status == 400 {
+                            let res = dump_invalid_hsdesc(&hsdesc, &imm);
+
+                            log_ratelim!(
+                                "Dumping rejected HS descriptor to {}",
+                                imm.bad_hsdescs_dir.as_path().display_lossy();
+                                res;
+                            );
+
+                            // TODO: we might want to garbage-collect this at some point
+                            // (e.g. if the mtime of the last dumped
+                            // bad descriptor is far enough into the past?)
+                        }
+                    }
+                }
+            }
+            r
+        };
 
         let outcome: Result<(), BackoffError<UploadError>> = runner.run(fallible_op).await;
         match outcome {
@@ -1822,6 +1939,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
     /// Returns `Ok(None)` if restricted discovery mode is disabled.
     ///
     /// Returns an error if restricted discovery mode is enabled, but the client list is empty.
+    #[cfg_attr(
+        not(feature = "restricted-discovery"),
+        allow(clippy::unnecessary_wraps)
+    )]
     fn authorized_clients(&self) -> Result<Option<Arc<RestrictedDiscoveryKeys>>, FatalError> {
         cfg_if::cfg_if! {
             if #[cfg(feature = "restricted-discovery")] {
@@ -1844,11 +1965,80 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
     }
 }
 
+/// Dump an invalid HS descriptor to disk, for debugging purposes.
+///
+/// The descriptor will get written to the state directory,
+/// in `hss/<HS_NICKNAME>/bad_hsdescs/current`.
+///
+// TODO(#2760): this is a quick and dirty hack for debugging #2760.
+// We may want to eventually replace this with a more principled
+// "invalid descriptor" dumping utility, like the one C Tor has
+// in dirparse/unparseable.c.
+fn dump_invalid_hsdesc<R, M>(
+    hsdesc: &Arc<str>,
+    imm: &Arc<Immutable<R, M>>,
+) -> Result<(), HsDescDumpError>
+where
+    R: Runtime,
+    M: Mockable,
+{
+    use rand::distr::{Alphanumeric, SampleString};
+    // If multiple upload tasks have an invalid
+    // descriptor, they will all race to write to "filename.tmp",
+    // so we need a unique id for the temporary file
+    // (TODO: maybe it would be useful to have a FileAccess API for this?):
+    //
+    // Case-insensitive file systems are going to have a higher risk
+    // of tmpname collisions for the tasks trying to write an invalid descriptor,
+    // but we can try mitigate that by generating a relatively long string
+    // (in practice, the chances of this happening are going to be very slim).
+    let mut rng = imm.mockable.thread_rng();
+    let tmpname = Alphanumeric.sample_string(&mut rng, 16);
+    imm.bad_hsdescs_dir
+        .write_and_replace(&tmpname, hsdesc.as_ref())?;
+
+    let tmp_path = imm.bad_hsdescs_dir.as_path().join(tmpname);
+    let target = imm.bad_hsdescs_dir.as_path().join("current");
+
+    // This rename() bypasses the fs-mistrust checks, but I believe that's okay,
+    // because the write_and_replace() above already checked the permissions
+    // of the parent dir.
+    let res = std::fs::rename(&tmp_path, &target).map_err(|err| HsDescDumpError::Rename {
+        filename: target,
+        err: Arc::new(err),
+    });
+
+    if res.is_err() {
+        // Try to at least clean up the temp file...
+        let _ = std::fs::remove_file(tmp_path);
+    }
+
+    Ok(())
+}
+
+/// An error returned when trying to dump an invalid HS desc to disk.
+#[derive(Clone, Debug, thiserror::Error)]
+enum HsDescDumpError {
+    /// We encountered a problem while inspecting or creating a directory.
+    #[error("Problem accessing filesystem")]
+    FsMistrust(#[from] fs_mistrust::Error),
+
+    /// We encountered an error while attempting an IO operation on a file.
+    #[error(r#"IO error while attempting to rename file to {}"#, filename.anonymize_home())]
+    Rename {
+        /// The file that we were trying to modify or inspect
+        filename: PathBuf,
+        /// The error that we got when trying to perform the operation.
+        #[source]
+        err: Arc<std::io::Error>,
+    },
+}
+
 /// Try to expand a path, logging a warning on failure.
-fn maybe_expand_path(p: &tor_config::CfgPath) -> Option<PathBuf> {
+fn maybe_expand_path(p: &CfgPath, r: &CfgPathResolver) -> Option<PathBuf> {
     // map_err returns unit for clarity
     #[allow(clippy::unused_unit, clippy::semicolon_if_nothing_returned)]
-    p.path()
+    p.path(r)
         .map_err(|e| {
             tor_error::warn_report!(e, "invalid path");
             ()
@@ -1868,11 +2058,14 @@ macro_rules! watch_path {
 }
 
 /// Add the specified directories to the watcher.
-#[allow(clippy::cognitive_complexity)]
-fn watch_dirs<R: Runtime>(watcher: &mut FileWatcherBuilder<R>, dirs: &DirectoryKeyProviderList) {
+fn watch_dirs<R: Runtime>(
+    watcher: &mut FileWatcherBuilder<R>,
+    dirs: &DirectoryKeyProviderList,
+    path_resolver: &CfgPathResolver,
+) {
     for path in dirs {
         let path = path.path();
-        let Some(path) = maybe_expand_path(path) else {
+        let Some(path) = maybe_expand_path(path, path_resolver) else {
             warn!("failed to expand key_dir path {:?}", path);
             continue;
         };
@@ -2142,9 +2335,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use tor_netdir::testnet;
@@ -2179,12 +2373,25 @@ mod test {
     }
 
     fn construct_netdir() -> NetDir {
+        use tor_netdoc::doc::netstatus::SharedRandStatusConstructor;
         const SRV1: [u8; 32] = *b"The door refused to open.       ";
         const SRV2: [u8; 32] = *b"It said, 'Five cents, please.'  ";
 
         let dir = testnet::construct_custom_netdir(|_, _, bld| {
-            bld.shared_rand_prev(7, SRV1.into(), None)
-                .shared_rand_prev(7, SRV2.into(), None);
+            bld.preamble.shared_rand.shared_rand_previous_value = Some(
+                SharedRandStatusConstructor {
+                    n_reveals: 7,
+                    value: SRV1.into(),
+                }
+                .construct(),
+            );
+            bld.preamble.shared_rand.shared_rand_current_value = Some(
+                SharedRandStatusConstructor {
+                    n_reveals: 7,
+                    value: SRV2.into(),
+                }
+                .construct(),
+            );
         })
         .unwrap();
 

@@ -152,8 +152,8 @@ impl P2PCore {
             None => "/ip4/0.0.0.0/tcp/0".parse().map_err(|e: libp2p::multiaddr::Error| e.to_string())?,
         };
 
-        // The swarm is built by hand, not with `SwarmBuilder`. libp2p 0.53's `build()`
-        // sets a fixed 10 s timeout on every connection and offers no way to change it.
+        // The swarm is built by hand, not with `SwarmBuilder`. Its `build()` wraps the whole
+        // transport in one connection timeout (10 s by default).
         // Tor onion dials (circuit build plus Noise) and relay circuits routinely exceed
         // that on mobile data; measured on device: constant "Timeout has been reached".
         // The transports: arti onion dial, onion inbound (`OnionListen`), relay client, and the gated LAN direct TCP.
@@ -168,7 +168,7 @@ impl P2PCore {
             let relay_t = relay_transport
                 .upgrade(Version::V1Lazy)
                 .authenticate(noise_for(&keypair)?)
-                .multiplex(tuned_yamux())
+                .multiplex(yamux::Config::default())
                 .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
             let combined = match onion_listen {
                 Some(onion_listen) => {
@@ -178,14 +178,14 @@ impl P2PCore {
                         onion_listen
                             .upgrade(Version::V1Lazy)
                             .authenticate(noise_for(&keypair)?)
-                            .multiplex(tuned_yamux())
+                            .multiplex(yamux::Config::default())
                             .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
                         std::time::Duration::from_secs(tor::INBOUND_UPGRADE_SECS),
                     );
                     let tor_t = tor::ArtiDialTransport::new(tor_client.clone())
                         .upgrade(Version::V1Lazy)
                         .authenticate(noise_for(&keypair)?)
-                        .multiplex(tuned_yamux())
+                        .multiplex(yamux::Config::default())
                         .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
                     // Per-contact LAN direct (`network/lan.rs`): TCP that dials only the gate's addresses, takes inbound
                     // only from LAN addresses, and after Noise keeps only a gated PeerId. With an empty gate it
@@ -194,7 +194,7 @@ impl P2PCore {
                     let lan_t = lan::LanOnly(libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true)), Some(gate.clone()))
                         .upgrade(Version::V1Lazy)
                         .authenticate(noise_for(&keypair)?)
-                        .multiplex(tuned_yamux())
+                        .multiplex(yamux::Config::default())
                         .and_then(move |(p, m), _| {
                             let ok = gate.allows_peer(&p);
                             async move {
@@ -221,7 +221,7 @@ impl P2PCore {
                     let lan_t = lan::LanOnly(libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default().nodelay(true)), None)
                         .upgrade(Version::V1Lazy)
                         .authenticate(noise_for(&keypair)?)
-                        .multiplex(tuned_yamux())
+                        .multiplex(yamux::Config::default())
                         .map(|(p, m), _| (p, StreamMuxerBox::new(m)));
                     relay_t
                         .or_transport(lan_t)

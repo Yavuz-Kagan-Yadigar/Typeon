@@ -1,6 +1,6 @@
 //! Declare an error type for tor-circmgr
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use futures::task::SpawnError;
 use retry_error::RetryError;
@@ -10,6 +10,7 @@ use oneshot_fused_workaround as oneshot;
 use tor_error::{Bug, ErrorKind, HasKind, HasRetryTime};
 use tor_linkspec::{LoggedChanTarget, OwnedChanTarget};
 use tor_proto::circuit::UniqId;
+use web_time_compat::Instant;
 
 use crate::mgr::RestrictionFailed;
 
@@ -199,8 +200,8 @@ impl HasKind for Error {
 
 impl HasRetryTime for Error {
     fn retry_time(&self) -> tor_error::RetryTime {
-        use tor_error::RetryTime as RT;
         use Error as E;
+        use tor_error::RetryTime as RT;
 
         match self {
             // If we fail because of a timeout, there is no need to wait before trying again.

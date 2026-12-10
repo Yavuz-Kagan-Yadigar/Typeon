@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use ed25519_dalek::{Signer as _, SigningKey};
 use ml_dsa::{
     Generate as MlDsaGenerate, KeyExport as _, Keypair as MlDsaKeypair, MlDsa87,
-    Signature as MlDsaSignature, Signer as MlDsaSigner, SigningKey as MlDsaSigningKey,
+    Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
 };
 use libp2p::{request_response, Multiaddr, PeerId};
 use log::{error, info, warn};
@@ -898,7 +898,9 @@ impl P2PCore {
         }
 
         // Fresh keys for this server only (see `ServerRecord.enroll_sk`). Hybrid, like every signature in the app.
-        let signing = SigningKey::generate(&mut rand::rngs::OsRng);
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
+        let signing = SigningKey::from_bytes(&seed);
         let signing_pq: MlDsaSigningKey<MlDsa87> = MlDsaGenerate::generate();
         let rec = ServerRecord {
             server_id: server_id.clone(),

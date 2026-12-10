@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg, doc_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 // @@ begin lint list maintained by maint/add_warning @@
 #![allow(renamed_and_removed_lints)] // @@REMOVE_WHEN(ci_arti_stable)
@@ -11,7 +11,7 @@
 #![deny(clippy::cargo_common_metadata)]
 #![deny(clippy::cast_lossless)]
 #![deny(clippy::checked_conversions)]
-#![warn(clippy::cognitive_complexity)]
+#![allow(clippy::cognitive_complexity)] // See arti#2556
 #![deny(clippy::debug_assert_with_mut_call)]
 #![deny(clippy::exhaustive_enums)]
 #![deny(clippy::exhaustive_structs)]
@@ -24,22 +24,32 @@
 #![warn(clippy::needless_borrow)]
 #![warn(clippy::needless_pass_by_value)]
 #![warn(clippy::option_option)]
+#![warn(clippy::or_fun_call)]
 #![deny(clippy::print_stderr)]
 #![deny(clippy::print_stdout)]
 #![warn(clippy::rc_buffer)]
 #![deny(clippy::ref_option_ref)]
 #![warn(clippy::semicolon_if_nothing_returned)]
 #![warn(clippy::trait_duplication_in_bounds)]
-#![deny(clippy::unchecked_duration_subtraction)]
+#![deny(clippy::unchecked_time_subtraction)]
 #![deny(clippy::unnecessary_wraps)]
 #![warn(clippy::unseparated_literal_suffix)]
 #![deny(clippy::unwrap_used)]
+#![deny(clippy::mod_module_files)]
 #![allow(clippy::let_unit_value)] // This can reasonably be done for explicitness
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::significant_drop_in_scrutinee)] // arti/-/merge_requests/588/#note_2812945
 #![allow(clippy::result_large_err)] // temporary workaround for arti#587
 #![allow(clippy::needless_raw_string_hashes)] // complained-about code is fine, often best
+#![allow(clippy::needless_lifetimes)] // See arti#1765
+#![allow(mismatched_lifetime_syntaxes)] // temporary workaround for arti#2060
+#![allow(clippy::collapsible_if)] // See arti#2342
+#![deny(clippy::unused_async)]
+#![deny(clippy::string_slice)] // See arti#2571
 //! <!-- @@ end lint list maintained by maint/add_warning @@ -->
+
+// TODO: add to the list maintained by maint/add_warning once it's available on all crates
+#![warn(unnameable_types)]
 
 pub mod details;
 mod err;
@@ -55,28 +65,32 @@ pub mod testnet;
 #[cfg(feature = "testing")]
 pub mod testprovider;
 
+use async_trait::async_trait;
 #[cfg(feature = "hs-service")]
 use itertools::chain;
-use static_assertions::const_assert;
+use tor_error::warn_report;
+#[cfg(feature = "hs-common")]
+use tor_linkspec::OwnedCircTarget;
 use tor_linkspec::{
     ChanTarget, DirectChanMethodsHelper, HasAddrs, HasRelayIds, RelayIdRef, RelayIdType,
 };
 use tor_llcrypto as ll;
 use tor_llcrypto::pk::{ed25519::Ed25519Identity, rsa::RsaIdentity};
-use tor_netdoc::doc::microdesc::{MdDigest, Microdesc};
-use tor_netdoc::doc::netstatus::{self, MdConsensus, MdConsensusRouterStatus, RouterStatus};
+use tor_netdoc::doc::microdesc::{MdDigest, MicrodescAndHash};
+use tor_netdoc::doc::netstatus::{self, MdRouterStatus, md::NetworkStatus as MdConsensus};
 #[cfg(feature = "hs-common")]
 use {hsdir_ring::HsDirRing, std::iter};
 
 use derive_more::{From, Into};
-use futures::stream::BoxStream;
+use futures::{StreamExt, stream::BoxStream};
 use num_enum::{IntoPrimitive, TryFromPrimitive};
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom as _, SliceRandom as _, WeightError};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::ops::Deref;
 use std::sync::Arc;
+use std::time::SystemTime;
 use strum::{EnumCount, EnumIter};
 use tracing::warn;
 use typed_index_collections::{TiSlice, TiVec};
@@ -85,8 +99,11 @@ use typed_index_collections::{TiSlice, TiVec};
 use {
     itertools::Itertools,
     std::collections::HashSet,
-    tor_error::{internal, Bug},
+    std::result::Result as StdResult,
+    tor_error::{Bug, internal},
     tor_hscrypto::{pk::HsBlindId, time::TimePeriod},
+    tor_linkspec::{OwnedChanTargetBuilder, verbatim::VerbatimLinkSpecCircTarget},
+    tor_llcrypto::pk::curve25519,
 };
 
 pub use err::Error;
@@ -95,14 +112,13 @@ pub use weight::WeightRole;
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(feature = "hs-common")]
-pub use err::OnionDirLookupError;
+pub use err::{OnionDirLookupError, VerbatimCircTargetDecodeError};
 
 use params::NetParameters;
 #[cfg(feature = "geoip")]
 use tor_geoip::{CountryCode, GeoipDb, HasCountryCode};
 
 #[cfg(feature = "hs-common")]
-#[cfg_attr(docsrs, doc(cfg(feature = "hs-common")))]
 pub use hsdir_params::HsDirParams;
 
 /// Index into the consensus relays
@@ -126,15 +142,15 @@ pub(crate) struct RouterStatusIdx(usize);
 pub(crate) trait ConsensusRelays {
     /// Obtain the list of relays in the consensus
     //
-    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdConsensusRouterStatus>;
+    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdRouterStatus>;
 }
 impl ConsensusRelays for MdConsensus {
-    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdConsensusRouterStatus> {
-        TiSlice::from_ref(MdConsensus::relays(self))
+    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdRouterStatus> {
+        TiSlice::from_ref(&self.routers)
     }
 }
 impl ConsensusRelays for NetDir {
-    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdConsensusRouterStatus> {
+    fn c_relays(&self) -> &TiSlice<RouterStatusIdx, MdRouterStatus> {
         self.consensus.c_relays()
     }
 }
@@ -142,7 +158,7 @@ impl ConsensusRelays for NetDir {
 /// Configuration for determining when two relays have addresses "too close" in
 /// the network.
 ///
-/// Used by [`Relay::low_level_details().in_same_subnet()`].
+/// Used by `Relay::low_level_details().in_same_subnet()`.
 #[derive(Deserialize, Debug, Clone, Copy, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SubnetConfig {
@@ -220,9 +236,8 @@ impl SubnetConfig {
         T: tor_linkspec::HasAddrs,
         U: tor_linkspec::HasAddrs,
     {
-        a.addrs().iter().any(|aa| {
+        a.addrs().any(|aa| {
             b.addrs()
-                .iter()
                 .any(|bb| self.addrs_in_same_subnet(&aa.ip(), &bb.ip()))
         })
     }
@@ -238,6 +253,55 @@ impl SubnetConfig {
         Self {
             subnets_family_v4: min(self.subnets_family_v4, other.subnets_family_v4),
             subnets_family_v6: min(self.subnets_family_v6, other.subnets_family_v6),
+        }
+    }
+}
+
+/// Configuration for which listed family information to use when deciding
+/// whether relays belong to the same family.
+///
+/// Derived from network parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct FamilyRules {
+    /// If true, we use family information from lists of family IDs and from family certs.
+    use_family_ids: bool,
+}
+
+impl<'a> From<&'a NetParameters> for FamilyRules {
+    fn from(params: &'a NetParameters) -> Self {
+        FamilyRules {
+            use_family_ids: bool::from(params.use_family_ids),
+        }
+    }
+}
+
+impl FamilyRules {
+    /// Return a `FamilyRules` that will use all recognized kinds of family information.
+    pub fn all_family_info() -> Self {
+        Self {
+            use_family_ids: true,
+        }
+    }
+
+    /// Return a `FamilyRules` that will ignore all family information declared by relays.
+    pub fn ignore_declared_families() -> Self {
+        Self {
+            use_family_ids: false,
+        }
+    }
+
+    /// Configure this `FamilyRules` to use (or not use) family information from
+    /// family IDs and family certs.
+    pub fn use_family_ids(&mut self, val: bool) -> &mut Self {
+        self.use_family_ids = val;
+        self
+    }
+
+    /// Return a `FamilyRules` that will look at every source of information
+    /// requested by `self` or by `other`.
+    pub fn union(&self, other: &Self) -> Self {
+        Self {
+            use_family_ids: self.use_family_ids || other.use_family_ids,
         }
     }
 }
@@ -342,7 +406,7 @@ pub struct NetDir {
     /// and clamped to certain defaults.
     params: NetParameters,
     /// Map from routerstatus index, to that routerstatus's microdescriptor (if we have one.)
-    mds: TiVec<RouterStatusIdx, Option<Arc<Microdesc>>>,
+    mds: TiVec<RouterStatusIdx, Option<Arc<MicrodescAndHash>>>,
     /// Map from SHA256 of _missing_ microdescriptors to the index of their
     /// corresponding routerstatus.
     rsidx_by_missing: HashMap<MdDigest, RouterStatusIdx>,
@@ -422,7 +486,7 @@ pub(crate) struct HsDirs<D> {
     /// secondary rings will be active at a time.  We have two here in order
     /// to conform with a more flexible regime in proposal 342.
     //
-    // TODO: hs clients never need this; so I've made it not-present for thm.
+    // TODO: hs clients never need this; so I've made it not-present for them.
     // But does that risk too much with respect to side channels?
     //
     // TODO: Perhaps we should refactor this so that it is clear that these
@@ -499,6 +563,23 @@ pub enum DirEvent {
     /// (This event is _not_ broadcast when receiving new descriptors for a
     /// consensus which is not yet ready to replace the current consensus.)
     NewDescriptors,
+
+    /// We have received updated recommendations and requirements
+    /// for which subprotocols we should have to use the network.
+    NewProtocolRecommendation,
+}
+
+/// The network directory provider is shutting down without giving us the
+/// netdir we asked for.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("Network directory provider is shutting down")]
+#[non_exhaustive]
+pub struct NetdirProviderShutdown;
+
+impl tor_error::HasKind for NetdirProviderShutdown {
+    fn kind(&self) -> tor_error::ErrorKind {
+        tor_error::ErrorKind::ArtiShuttingDown
+    }
 }
 
 /// How "timely" must a network directory be?
@@ -518,7 +599,7 @@ pub enum Timeliness {
     Strict,
     /// The network directory must be roughly timely.
     ///
-    /// This is, it must be be based on a consensus that is not _too_ far in the
+    /// This is, it must be based on a consensus that is not _too_ far in the
     /// future, and not _too_ far in the past.
     ///
     /// (The tolerances for "too far" will depend on configuration.)
@@ -540,6 +621,7 @@ pub enum Timeliness {
 ///
 /// In usual configurations, Arti uses `tor_dirmgr::DirMgr`
 /// as its `NetDirProvider`.
+#[async_trait]
 pub trait NetDirProvider: UpcastArcNetDirProvider + Send + Sync {
     /// Return a network directory that's live according to the provided
     /// `timeliness`.
@@ -565,8 +647,78 @@ pub trait NetDirProvider: UpcastArcNetDirProvider + Send + Sync {
     ///
     /// If we have no directory, return a reasonable set of defaults.
     fn params(&self) -> Arc<dyn AsRef<NetParameters>>;
+
+    /// Get a NetDir from `provider`, waiting until one exists.
+    async fn wait_for_netdir(
+        &self,
+        timeliness: Timeliness,
+    ) -> std::result::Result<Arc<NetDir>, NetdirProviderShutdown> {
+        if let Ok(nd) = self.netdir(timeliness) {
+            return Ok(nd);
+        }
+
+        let mut stream = self.events();
+        loop {
+            // We need to retry `self.netdir()` before waiting for any stream events, to
+            // avoid deadlock.
+            //
+            // We ignore all errors here: they can all potentially be fixed by
+            // getting a fresh consensus, and they will all get warned about
+            // by the NetDirProvider itself.
+            if let Ok(nd) = self.netdir(timeliness) {
+                return Ok(nd);
+            }
+            match stream.next().await {
+                Some(_) => {}
+                None => {
+                    return Err(NetdirProviderShutdown);
+                }
+            }
+        }
+    }
+
+    /// Wait until `provider` lists `target`.
+    ///
+    /// NOTE: This might potentially wait indefinitely, if `target` is never actually
+    /// becomes listed in the directory.  It will exit if the `NetDirProvider` shuts down.
+    async fn wait_for_netdir_to_list(
+        &self,
+        target: &tor_linkspec::RelayIds,
+        timeliness: Timeliness,
+    ) -> std::result::Result<(), NetdirProviderShutdown> {
+        let mut events = self.events();
+        loop {
+            // See if the desired relay is in the netdir.
+            //
+            // We do this before waiting for any events, to avoid race conditions.
+            {
+                let netdir = self.wait_for_netdir(timeliness).await?;
+                if netdir.ids_listed(target) == Some(true) {
+                    return Ok(());
+                }
+                // If we reach this point, then ids_listed returned `Some(false)`,
+                // meaning "This relay is definitely not in the current directory";
+                // or it returned `None`, meaning "waiting for more information
+                // about this network directory.
+                // In both cases, it's reasonable to just wait for another netdir
+                // event and try again.
+            }
+            // We didn't find the relay; wait for the provider to have a new netdir
+            // or more netdir information.
+            if events.next().await.is_none() {
+                // The event stream is closed; the provider has shut down.
+                return Err(NetdirProviderShutdown);
+            }
+        }
+    }
+
+    /// Return the latest set of recommended and required protocols, if there is one.
+    ///
+    /// This may be more recent (or more available) than this provider's associated NetDir.
+    fn protocol_statuses(&self) -> Option<(SystemTime, Arc<netstatus::ProtoStatuses>)>;
 }
 
+#[async_trait]
 impl<T> NetDirProvider for Arc<T>
 where
     T: NetDirProvider,
@@ -585,6 +737,27 @@ where
 
     fn params(&self) -> Arc<dyn AsRef<NetParameters>> {
         self.deref().params()
+    }
+
+    async fn wait_for_netdir(
+        &self,
+        timeliness: Timeliness,
+    ) -> std::result::Result<Arc<NetDir>, NetdirProviderShutdown> {
+        self.deref().wait_for_netdir(timeliness).await
+    }
+
+    async fn wait_for_netdir_to_list(
+        &self,
+        target: &tor_linkspec::RelayIds,
+        timeliness: Timeliness,
+    ) -> std::result::Result<(), NetdirProviderShutdown> {
+        self.deref()
+            .wait_for_netdir_to_list(target, timeliness)
+            .await
+    }
+
+    fn protocol_statuses(&self) -> Option<(SystemTime, Arc<netstatus::ProtoStatuses>)> {
+        self.deref().protocol_statuses()
     }
 }
 
@@ -640,9 +813,9 @@ pub struct PartialNetDir {
 #[derive(Clone)]
 pub struct Relay<'a> {
     /// A router descriptor for this relay.
-    rs: &'a netstatus::MdConsensusRouterStatus,
+    rs: &'a netstatus::MdRouterStatus,
     /// A microdescriptor for this relay.
-    md: &'a Microdesc,
+    md: &'a MicrodescAndHash,
     /// The country code this relay is in, if we know one.
     #[cfg(feature = "geoip")]
     cc: Option<CountryCode>,
@@ -653,9 +826,9 @@ pub struct Relay<'a> {
 #[derive(Debug)]
 pub struct UncheckedRelay<'a> {
     /// A router descriptor for this relay.
-    rs: &'a netstatus::MdConsensusRouterStatus,
+    rs: &'a netstatus::MdRouterStatus,
     /// A microdescriptor for this relay, if there is one.
-    md: Option<&'a Microdesc>,
+    md: Option<&'a MicrodescAndHash>,
     /// The country code this relay is in, if we know one.
     #[cfg(feature = "geoip")]
     cc: Option<CountryCode>,
@@ -670,7 +843,7 @@ pub trait MdReceiver {
     /// Add a microdescriptor to this netdir, if it was wanted.
     ///
     /// Return true if it was indeed wanted.
-    fn add_microdesc(&mut self, md: Microdesc) -> bool;
+    fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool;
     /// Return the number of missing microdescriptors.
     fn n_missing(&self) -> usize;
 }
@@ -683,7 +856,7 @@ impl PartialNetDir {
     /// the consensus with those from `replacement_params`.
     pub fn new(
         consensus: MdConsensus,
-        replacement_params: Option<&netstatus::NetParams<i32>>,
+        replacement_params: Option<&netstatus::NetParamValues>,
     ) -> Self {
         Self::new_inner(
             consensus,
@@ -698,10 +871,9 @@ impl PartialNetDir {
     /// This does the same thing as `new()`, except the provided GeoIP database is used to add
     /// country codes to relays.
     #[cfg(feature = "geoip")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "geoip")))]
     pub fn new_with_geoip(
         consensus: MdConsensus,
-        replacement_params: Option<&netstatus::NetParams<i32>>,
+        replacement_params: Option<&netstatus::NetParamValues>,
         geoip_db: &GeoipDb,
     ) -> Self {
         Self::new_inner(consensus, replacement_params, Some(geoip_db))
@@ -710,7 +882,7 @@ impl PartialNetDir {
     /// Implementation of the `new()` functions.
     fn new_inner(
         consensus: MdConsensus,
-        replacement_params: Option<&netstatus::NetParams<i32>>,
+        replacement_params: Option<&netstatus::NetParamValues>,
         #[cfg(feature = "geoip")] geoip_db: Option<&GeoipDb>,
     ) -> Self {
         let mut params = NetParameters::default();
@@ -718,7 +890,9 @@ impl PartialNetDir {
         // (We ignore unrecognized options here, since they come from
         // the consensus, and we don't expect to recognize everything
         // there.)
-        let _ = params.saturating_update(consensus.params().iter());
+        //
+        // TODO this is rather duplicative of NetParameters::from_netstatus
+        let _ = params.saturating_update(consensus.preamble.params.without_defaults().iter());
 
         // Now see if the user has any parameters to override.
         // (We have to do this now, or else changes won't be reflected in our
@@ -752,10 +926,8 @@ impl PartialNetDir {
                 .c_relays()
                 .iter()
                 .map(|rs| {
-                    let ret = db
-                        .lookup_country_code_multi(rs.addrs().iter().map(|x| x.ip()))
-                        .cloned();
-                    ret
+                    db.lookup_country_code_multi(rs.addrs().map(|x| x.ip()))
+                        .cloned()
                 })
                 .collect()
         } else {
@@ -855,7 +1027,7 @@ impl MdReceiver for PartialNetDir {
     fn missing_microdescs(&self) -> Box<dyn Iterator<Item = &MdDigest> + '_> {
         self.netdir.missing_microdescs()
     }
-    fn add_microdesc(&mut self, md: Microdesc) -> bool {
+    fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
         self.netdir.add_microdesc(md)
     }
     fn n_missing(&self) -> usize {
@@ -866,13 +1038,13 @@ impl MdReceiver for PartialNetDir {
 impl NetDir {
     /// Return the declared lifetime of this NetDir.
     pub fn lifetime(&self) -> &netstatus::Lifetime {
-        self.consensus.lifetime()
+        &self.consensus.preamble.lifetime
     }
 
     /// Add `md` to this NetDir.
     ///
     /// Return true if we wanted it, and false otherwise.
-    fn add_arc_microdesc(&mut self, md: Arc<Microdesc>) -> bool {
+    fn add_arc_microdesc(&mut self, md: Arc<MicrodescAndHash>) -> bool {
         if let Some(rsidx) = self.rsidx_by_missing.remove(md.digest()) {
             assert_eq!(self.c_relays()[rsidx].md_digest(), md.digest());
 
@@ -900,7 +1072,7 @@ impl NetDir {
     /// index within the consensus.
     fn relay_from_rs_and_rsidx<'a>(
         &'a self,
-        rs: &'a netstatus::MdConsensusRouterStatus,
+        rs: &'a netstatus::MdRouterStatus,
         rsidx: RouterStatusIdx,
     ) -> UncheckedRelay<'a> {
         debug_assert_eq!(self.c_relays()[rsidx].rsa_identity(), rs.rsa_identity());
@@ -969,18 +1141,15 @@ impl NetDir {
                 move |replica: u8| {
                     let hsdir_idx = hsdir_ring::service_hsdir_index(&hsid, replica, ring.params());
 
-                    let items = ring
-                        .ring_items_at(hsdir_idx, spread, |(hsdir_idx, _)| {
-                            // According to rend-spec 2.2.3:
-                            //                                                  ... If any of those
-                            // nodes have already been selected for a lower-numbered replica of the
-                            // service, any nodes already chosen are disregarded (i.e. skipped over)
-                            // when choosing a replica's hsdir_spread_store nodes.
-                            selected_nodes.insert(*hsdir_idx)
-                        })
-                        .collect::<Vec<_>>();
-
-                    items
+                    ring.ring_items_at(hsdir_idx, spread, |(hsdir_idx, _)| {
+                        // According to rend-spec 2.2.3:
+                        //                                                  ... If any of those
+                        // nodes have already been selected for a lower-numbered replica of the
+                        // service, any nodes already chosen are disregarded (i.e. skipped over)
+                        // when choosing a replica's hsdir_spread_store nodes.
+                        selected_nodes.insert(*hsdir_idx)
+                    })
+                    .collect::<Vec<_>>()
                 }
             })
             .filter_map(move |(_hsdir_idx, rs_idx)| {
@@ -994,10 +1163,11 @@ impl NetDir {
     /// After this function is done, the netdir's parameters will be those in
     /// the consensus, overridden by settings from `new_replacement`.  Any
     /// settings in the old replacement parameters will be discarded.
-    pub fn replace_overridden_parameters(&mut self, new_replacement: &netstatus::NetParams<i32>) {
+    pub fn replace_overridden_parameters(&mut self, new_replacement: &netstatus::NetParamValues) {
         // TODO(nickm): This is largely duplicate code from PartialNetDir::new().
         let mut new_params = NetParameters::default();
-        let _ = new_params.saturating_update(self.consensus.params().iter());
+        let _ =
+            new_params.saturating_update(self.consensus.preamble.params.without_defaults().iter());
         for u in new_params.saturating_update(new_replacement.iter()) {
             warn!("Unrecognized option: override_net_params.{}", u);
         }
@@ -1019,9 +1189,9 @@ impl NetDir {
         self.all_relays().filter_map(UncheckedRelay::into_relay)
     }
 
-    /// Look up a relay's `MicroDesc` by its `RouterStatusIdx`
+    /// Look up a relay's [`MicrodescAndHash`] by its [`RouterStatusIdx`]
     #[cfg_attr(not(feature = "hs-common"), allow(dead_code))]
-    pub(crate) fn md_by_rsidx(&self, rsidx: RouterStatusIdx) -> Option<&Microdesc> {
+    pub(crate) fn md_by_rsidx(&self, rsidx: RouterStatusIdx) -> Option<&MicrodescAndHash> {
         self.mds.get(rsidx)?.as_deref()
     }
 
@@ -1058,7 +1228,7 @@ impl NetDir {
     /// Obtain a `Relay` given a `RouterStatusIdx`
     ///
     /// Differs from `relay_from_rs_and_rsi` as follows:
-    ///  * That function expects the caller to already have an `MdConsensusRouterStatus`;
+    ///  * That function expects the caller to already have an `MdRouterStatus`;
     ///    it checks with `debug_assert` that the relay in the netdir matches.
     ///  * That function panics if the `RouterStatusIdx` is invalid; this one returns `None`.
     ///  * That function returns an `UncheckedRelay`; this one a `Relay`.
@@ -1220,7 +1390,7 @@ impl NetDir {
 
         // TODO: If we later support more identity key types, this will
         // become incorrect.  This assertion might help us recognize that case.
-        const_assert!(RelayIdType::COUNT == 2);
+        const _: () = assert!(RelayIdType::COUNT == 2);
 
         match (rsa_id, ed25519_id) {
             (Some(r), Some(e)) => self.id_pair_listed(e, r),
@@ -1249,8 +1419,10 @@ impl NetDir {
         assert_eq!(rs.rsa_identity(), rsa_id);
         Some(self.relay_from_rs_and_rsidx(rs, rsidx))
     }
+
     /// Return the relay with a given RSA identity, if we have one
     /// and it is [usable](NetDir#usable).
+    #[cfg(test)]
     fn by_rsa_id(&self, rsa_id: &RsaIdentity) -> Option<Relay<'_>> {
         self.by_rsa_id_unchecked(rsa_id)?.into_relay()
     }
@@ -1302,7 +1474,62 @@ impl NetDir {
     // to put it behind the `hs-common` feature to give us time to consider more.
     #[cfg(feature = "hs-common")]
     pub fn relay_protocol_status(&self) -> &netstatus::ProtoStatus {
-        self.consensus.relay_protocol_status()
+        self.consensus.preamble.proto_statuses.relay()
+    }
+
+    /// Return a [`ProtoStatus`](netstatus::ProtoStatus) that lists the
+    /// network's current requirements and recommendations for the list of
+    /// protocols that every relay must implement.
+    //
+    // TODO HS: See notes on relay_protocol_status above.
+    #[cfg(feature = "hs-common")]
+    pub fn client_protocol_status(&self) -> &netstatus::ProtoStatus {
+        self.consensus.preamble.proto_statuses.client()
+    }
+
+    /// Construct a `CircTarget` from an externally provided list of link specifiers,
+    /// and an externally provided onion key.
+    ///
+    /// This method is used in the onion service protocol,
+    /// where introduction points and rendezvous points are specified using these inputs.
+    ///
+    /// This function is a member of `NetDir` so that it can provide a reasonable list of
+    /// [`Protocols`](tor_protover::Protocols) capabilities for the generated `CircTarget`.
+    /// It does not (and should not!) look up anything else from the directory.
+    #[cfg(feature = "hs-common")]
+    pub fn circ_target_from_verbatim_linkspecs(
+        &self,
+        linkspecs: &[tor_linkspec::EncodedLinkSpec],
+        ntor_onion_key: &curve25519::PublicKey,
+    ) -> StdResult<VerbatimLinkSpecCircTarget<OwnedCircTarget>, VerbatimCircTargetDecodeError> {
+        use VerbatimCircTargetDecodeError as E;
+        use tor_linkspec::CircTarget as _;
+        use tor_linkspec::decode::Strictness;
+
+        let mut bld = OwnedCircTarget::builder();
+        use tor_error::into_internal;
+
+        *bld.chan_target() =
+            OwnedChanTargetBuilder::from_encoded_linkspecs(Strictness::Standard, linkspecs)?;
+        let protocols = {
+            let chan_target = bld.chan_target().build().map_err(into_internal!(
+                "from_encoded_linkspecs gave an invalid output"
+            ))?;
+            match self
+                .by_ids_detailed(&chan_target)
+                .map_err(E::ImpossibleIds)?
+            {
+                Some(relay) => relay.protovers().clone(),
+                None => self.relay_protocol_status().required_protocols().clone(),
+            }
+        };
+        bld.protocols(protocols);
+        bld.ntor_onion_key(*ntor_onion_key);
+        Ok(VerbatimLinkSpecCircTarget::new(
+            bld.build()
+                .map_err(into_internal!("Failed to construct a valid circtarget"))?,
+            linkspecs.to_vec(),
+        ))
     }
 
     /// Return weighted the fraction of relays we can use.  We only
@@ -1371,7 +1598,6 @@ impl NetDir {
     }
     /// Return true if there is enough information in this NetDir to build
     /// multihop circuits.
-
     fn have_enough_paths(&self) -> bool {
         // TODO-A001: This should check for our guards as well, and
         // make sure that if they're listed in the consensus, we have
@@ -1395,7 +1621,10 @@ impl NetDir {
     /// returns true for it.
     ///
     /// This function returns None if (and only if) there are no relays
-    /// with nonzero weight where `usable` returned true.
+    /// where `usable` returned true.
+    ///
+    /// A relay with zero weight will be chosen iff all `usable` relays have
+    /// zero weight.
     //
     // TODO this API, with the `usable` closure, invites mistakes where we fail to
     // check conditions that are implied by the role we have selected for the relay:
@@ -1413,7 +1642,19 @@ impl NetDir {
         P: FnMut(&Relay<'a>) -> bool,
     {
         let relays: Vec<_> = self.relays().filter(usable).collect();
-        // This algorithm uses rand::distributions::WeightedIndex, and uses
+
+        tracing::trace!(?role, "picking from {} relays", relays.len());
+
+        // Preemptively check for and handle an empty sequence ourselves, since it's
+        // cheap to do so and the `choose_weighted` behavior for this edge-case
+        // is a bit unpredictable.
+        // See e.g. <https://github.com/rust-random/rand/issues/1783>
+        if relays.is_empty() {
+            tracing::debug!(?role, "No eligible relays");
+            return None;
+        }
+
+        // This algorithm uses rand::distr::WeightedIndex, and uses
         // gives O(n) time and space  to build the index, plus O(log n)
         // sampling time.
         //
@@ -1434,10 +1675,89 @@ impl NetDir {
         // This code will give the wrong result if the total of all weights
         // can exceed u64::MAX.  We make sure that can't happen when we
         // set up `self.weights`.
-        relays[..]
-            .choose_weighted(rng, |r| self.weights.weight_rs_for_role(r.rs, role))
-            .ok()
-            .cloned()
+        match relays[..].choose_weighted(rng, |r| {
+            let weight = self.weights.weight_rs_for_role(r.rs, role);
+            tracing::trace!("relay:{id:?} role:{role:?} weight:{weight}", id = r.id());
+            weight
+        }) {
+            Ok(relay) => Some(relay.clone()),
+            Err(WeightError::InsufficientNonZero) => {
+                warn!(?self.weights, ?role,
+                        "After filtering, all {} relays had zero weight. Choosing one at random. See bug #1907.",
+                        relays.len());
+                relays.choose(rng).cloned()
+            }
+            Err(e) => {
+                warn_report!(
+                    e,
+                    "Unexpected error while choosing from {} relays for role {:?}",
+                    relays.len(),
+                    role
+                );
+                None
+            }
+        }
+    }
+
+    /// Choose `n` items (relays) at random, using the provided weights.
+    ///
+    /// This is intended as an internal, easier-to-test, implementation of
+    /// `pick_n_relays`. `T` is generic for testing, but intended to be `Relay`.
+    ///
+    /// Items are chosen without replacement: no item will be returned twice.
+    ///
+    /// If *all* items have zero-weight, then up to `n` will be chosen randomly
+    /// and returned. Otherwise, never returns items with zero-weight.
+    ///
+    /// May return fewer than `n` items if there are fewer than `n` with non-zero weight
+    /// (or all have zero-weight but there are fewer than `n` total).
+    fn pick_n_weighted<R, T>(rng: &mut R, n: usize, weighted_items: &[(T, u64)]) -> Vec<T>
+    where
+        R: rand::Rng,
+        T: Clone,
+    {
+        let mut sampled_items = match weighted_items[..]
+            .sample_weighted(rng, n, |(_r, w)| *w as f64)
+        {
+            Err(e) => {
+                warn_report!(e, "Unexpected error while sampling a set of items");
+                Vec::new()
+            }
+            Ok(sampled_items) => {
+                if sampled_items.len() < n {
+                    // Too few items had nonzero weights: return all of those that are okay.
+                    let nonzero_weight_items: Vec<_> = weighted_items
+                        .iter()
+                        .filter_map(|(i, w)| if *w > 0 { Some(i) } else { None })
+                        .cloned()
+                        .collect();
+                    if nonzero_weight_items.is_empty() {
+                        tracing::debug!(
+                            "All {} items had zero weight! Picking some at random. See bug #1907.",
+                            weighted_items.len()
+                        );
+                        let items: Vec<_> =
+                            weighted_items.iter().map(|(i, _w)| i.clone()).collect();
+                        if items.len() >= n {
+                            items.sample(rng, n).cloned().collect()
+                        } else {
+                            items
+                        }
+                    } else {
+                        tracing::debug!(
+                            "After filtering, only had {}/{} items with nonzero weight. Returning them all. See bug #1907.",
+                            nonzero_weight_items.len(),
+                            weighted_items.len()
+                        );
+                        nonzero_weight_items
+                    }
+                } else {
+                    sampled_items.map(|(i, _w)| i.clone()).collect()
+                }
+            }
+        };
+        sampled_items.shuffle(rng);
+        sampled_items
     }
 
     /// Choose `n` relay at random.
@@ -1450,9 +1770,11 @@ impl NetDir {
     /// returned twice. Therefore, the resulting vector may be smaller
     /// than `n` if we happen to have fewer than `n` appropriate relays.
     ///
-    /// This function returns an empty vector if (and only if) there
-    /// are no relays with nonzero weight where `usable` returned
-    /// true.
+    /// Relays with zero-weight will be chosen only if there are *no* usable
+    /// relays with nonzero-weight.
+    ///
+    /// This function returns an empty vector if (and only if) there are no
+    /// relays where `usable` returned true.
     pub fn pick_n_relays<'a, R, P>(
         &'a self,
         rng: &mut R,
@@ -1464,16 +1786,20 @@ impl NetDir {
         R: rand::Rng,
         P: FnMut(&Relay<'a>) -> bool,
     {
-        let relays: Vec<_> = self.relays().filter(usable).collect();
-        // NOTE: See discussion in pick_relay().
-        let mut relays = match relays[..].choose_multiple_weighted(rng, n, |r| {
-            self.weights.weight_rs_for_role(r.rs, role) as f64
-        }) {
-            Err(_) => Vec::new(),
-            Ok(iter) => iter.map(Relay::clone).collect(),
-        };
-        relays.shuffle(rng);
-        relays
+        let filtered_weighted_relays: Vec<(Relay<'a>, u64)> = self
+            .relays()
+            .filter(usable)
+            .map(|r| (r.clone(), self.weights.weight_rs_for_role(r.rs, role)))
+            .collect();
+        let res = NetDir::pick_n_weighted(rng, n, filtered_weighted_relays.as_slice());
+        let n_found = res.len();
+        if n_found < n {
+            warn!(?self.weights, ?role,
+                "Requested {n} relays, but only {n_usable} were usable, and only {n_found} were chosen after weighting {role:?}.",
+                n_usable=filtered_weighted_relays.len(),
+            );
+        }
+        res
     }
 
     /// Compute the weight with which `relay` will be selected for a given
@@ -1487,7 +1813,7 @@ impl NetDir {
     ///
     /// Note: because this function is used to assess the total
     /// properties of the consensus, the `usable` predicate takes a
-    /// [`RouterStatus`] rather than a [`Relay`].
+    /// [`MdRouterStatus`] rather than a [`Relay`].
     pub fn total_weight<P>(&self, role: WeightRole, usable: P) -> RelayWeight
     where
         P: Fn(&UncheckedRelay<'_>) -> bool,
@@ -1523,8 +1849,8 @@ impl NetDir {
     ///
     /// # Limitations
     ///
-    /// Two relays only belong to the same family if _each_ relay
-    /// claims to share a family with the other.  But if we are
+    /// Two relays only belong to the same family if they both list the same
+    /// family ID. But if we are
     /// missing a microdescriptor for one of the relays listed by this
     /// relay, we cannot know whether it acknowledges family
     /// membership with this relay or not.  Therefore, this function
@@ -1534,11 +1860,10 @@ impl NetDir {
         &'a self,
         relay: &'a Relay<'a>,
     ) -> impl Iterator<Item = Relay<'a>> {
-        let relay_rsa_id = relay.rsa_id();
-        relay.md.family().members().filter_map(move |other_rsa_id| {
-            self.by_rsa_id(other_rsa_id)
-                .filter(|other_relay| other_relay.md.family().contains(relay_rsa_id))
-        })
+        // TODO: This is not an efficient implementation.
+        let family_ids = relay.md.family_ids();
+        self.relays()
+            .filter(|r| r.md.family_ids().iter().any(|id| family_ids.contains(id)))
     }
 
     /// Return the current hidden service directory "time period".
@@ -1740,18 +2065,15 @@ impl NetDir {
                 move |(ring, replica): (&HsDirRing, u8)| {
                     let hsdir_idx = hsdir_ring::service_hsdir_index(hsid, replica, ring.params());
 
-                    let items = ring
-                        .ring_items_at(hsdir_idx, spread, |(hsdir_idx, _)| {
-                            // According to rend-spec 2.2.3:
-                            //                                                  ... If any of those
-                            // nodes have already been selected for a lower-numbered replica of the
-                            // service, any nodes already chosen are disregarded (i.e. skipped over)
-                            // when choosing a replica's hsdir_spread_store nodes.
-                            selected_nodes.insert(*hsdir_idx)
-                        })
-                        .collect::<Vec<_>>();
-
-                    items
+                    ring.ring_items_at(hsdir_idx, spread, |(hsdir_idx, _)| {
+                        // According to rend-spec 2.2.3:
+                        //                                                  ... If any of those
+                        // nodes have already been selected for a lower-numbered replica of the
+                        // service, any nodes already chosen are disregarded (i.e. skipped over)
+                        // when choosing a replica's hsdir_spread_store nodes.
+                        selected_nodes.insert(*hsdir_idx)
+                    })
+                    .collect::<Vec<_>>()
                 }
             })
             .filter_map(|(_hsdir_idx, rs_idx)| {
@@ -1779,7 +2101,7 @@ impl MdReceiver for NetDir {
     fn missing_microdescs(&self) -> Box<dyn Iterator<Item = &MdDigest> + '_> {
         Box::new(self.rsidx_by_missing.keys())
     }
-    fn add_microdesc(&mut self, md: Microdesc) -> bool {
+    fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
         self.add_arc_microdesc(Arc::new(md))
     }
     fn n_missing(&self) -> usize {
@@ -1862,7 +2184,7 @@ impl<'a> Relay<'a> {
     /// This function is only available if the crate was built with
     /// its `experimental-api` feature.
     #[cfg(feature = "experimental-api")]
-    pub fn rs(&self) -> &netstatus::MdConsensusRouterStatus {
+    pub fn rs(&self) -> &netstatus::MdRouterStatus {
         self.rs
     }
     /// Return a reference to this relay's "microdescriptor" entry in
@@ -1875,7 +2197,7 @@ impl<'a> Relay<'a> {
     /// This function is only available if the crate was built with
     /// its `experimental-api` feature.
     #[cfg(feature = "experimental-api")]
-    pub fn md(&self) -> &Microdesc {
+    pub fn md(&self) -> &MicrodescAndHash {
         self.md
     }
 }
@@ -1892,12 +2214,11 @@ pub enum RelayLookupError {
 }
 
 impl<'a> HasAddrs for Relay<'a> {
-    fn addrs(&self) -> &[std::net::SocketAddr] {
+    fn addrs(&self) -> impl Iterator<Item = std::net::SocketAddr> {
         self.rs.addrs()
     }
 }
 #[cfg(feature = "geoip")]
-#[cfg_attr(docsrs, doc(cfg(feature = "geoip")))]
 impl<'a> HasCountryCode for Relay<'a> {
     fn country_code(&self) -> Option<CountryCode> {
         self.cc
@@ -1953,17 +2274,17 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
-    #![allow(clippy::cognitive_complexity)]
     use super::*;
     use crate::testnet::*;
     use float_eq::assert_float_eq;
     use std::collections::HashSet;
     use std::time::Duration;
-    use tor_basic_utils::test_rng;
+    use tor_basic_utils::test_rng::{self, testing_rng};
     use tor_linkspec::{RelayIdType, RelayIds};
 
     #[cfg(feature = "hs-common")]
@@ -2200,6 +2521,40 @@ mod test {
     }
 
     #[test]
+    fn test_pick_multiple_from_insufficient() {
+        // This is intended to test `NetDir::pick_n_relays`, but targets the internal,
+        // easier-to-test `NetDir::pick_n_weighted` that is used to implement it.
+
+        let mut rng = testing_rng();
+
+        // If *any* item (relay) has non-zero weight, then we return only those, even if we asked for more.
+        let mostly_zeros = vec![("dud1", 0), ("dud2", 0), ("ok", 1), ("dud3", 0)];
+        for n in [1, 2, 10] {
+            assert_eq!(
+                NetDir::pick_n_weighted(&mut rng, n, &mostly_zeros[..]),
+                vec!["ok"],
+                "where n={n}"
+            );
+        }
+
+        // If *all* items have zero weight, and we ask for as many or more than
+        // we have, we get back all of them.
+        let all_zeros = vec![("dud1", 0), ("dud2", 0), ("dud3", 0)];
+        let all_zeros_items = all_zeros.iter().map(|(x, _w)| *x).collect::<Vec<_>>();
+        for n in [all_zeros.len(), all_zeros.len() + 10] {
+            let mut res = NetDir::pick_n_weighted(&mut rng, n, &all_zeros[..]);
+            res.sort();
+            assert_eq!(res, all_zeros_items, "where n={n}");
+        }
+
+        // If *all* items have zero weight, and we ask for fewer than we have,
+        // we get back as many as we asked for.
+        let n = all_zeros.len() / 2;
+        let res = NetDir::pick_n_weighted(&mut rng, n, &all_zeros[..]);
+        assert_eq!(res.len(), n);
+    }
+
+    #[test]
     fn subnets() {
         let cfg = SubnetConfig::default();
 
@@ -2286,6 +2641,7 @@ mod test {
         )
         .unwrap();
         let subnet_config = SubnetConfig::default();
+        let all_family_info = FamilyRules::all_family_info();
         let mut dir = PartialNetDir::new(consensus, None);
         for md in microdescs.into_iter() {
             let wanted = dir.add_microdesc(md.clone());
@@ -2335,14 +2691,14 @@ mod test {
         assert!(!r3.low_level_details().policies_allow_some_port());
         assert!(r10.low_level_details().policies_allow_some_port());
 
-        assert!(r0.low_level_details().in_same_family(&r0));
-        assert!(r0.low_level_details().in_same_family(&r1));
-        assert!(r1.low_level_details().in_same_family(&r0));
-        assert!(r1.low_level_details().in_same_family(&r1));
-        assert!(!r0.low_level_details().in_same_family(&r2));
-        assert!(!r2.low_level_details().in_same_family(&r0));
-        assert!(r2.low_level_details().in_same_family(&r2));
-        assert!(r2.low_level_details().in_same_family(&r3));
+        assert!(r0.low_level_details().in_same_family(&r0, all_family_info));
+        assert!(r0.low_level_details().in_same_family(&r1, all_family_info));
+        assert!(r1.low_level_details().in_same_family(&r0, all_family_info));
+        assert!(r1.low_level_details().in_same_family(&r1, all_family_info));
+        assert!(!r0.low_level_details().in_same_family(&r2, all_family_info));
+        assert!(!r2.low_level_details().in_same_family(&r0, all_family_info));
+        assert!(r2.low_level_details().in_same_family(&r2, all_family_info));
+        assert!(r2.low_level_details().in_same_family(&r3, all_family_info));
 
         assert!(r0.low_level_details().in_same_subnet(&r10, &subnet_config));
         assert!(r10.low_level_details().in_same_subnet(&r10, &subnet_config));
@@ -2371,10 +2727,10 @@ mod test {
     fn test_badexit() {
         // make a netdir where relays 10-19 are badexit, and everybody
         // exits to 443 on IPv6.
-        use tor_netdoc::doc::netstatus::RelayFlags;
+        use tor_netdoc::types::relay_flags::RelayFlag;
         let netdir = construct_custom_netdir(|pos, nb, _| {
             if (10..20).contains(&pos) {
-                nb.rs.add_flags(RelayFlags::BAD_EXIT);
+                nb.rs.add_flags(RelayFlag::BadExit);
             }
             nb.md.parse_ipv6_policy("accept 443").unwrap();
         })
@@ -2400,14 +2756,16 @@ mod test {
         assert!(e32.low_level_details().ipv4_policy().allows_some_port());
         assert!(e32.low_level_details().ipv6_policy().allows_some_port());
 
-        assert!(e12
-            .low_level_details()
-            .ipv4_declared_policy()
-            .allows_some_port());
-        assert!(e12
-            .low_level_details()
-            .ipv6_declared_policy()
-            .allows_some_port());
+        assert!(
+            e12.low_level_details()
+                .ipv4_declared_policy()
+                .allows_some_port()
+        );
+        assert!(
+            e12.low_level_details()
+                .ipv6_declared_policy()
+                .allows_some_port()
+        );
     }
 
     #[cfg(feature = "experimental-api")]
@@ -2589,54 +2947,40 @@ mod test {
             .unwrap();
         assert_eq!(w, RelayWeight(4_000));
 
-        assert!(netdir
-            .weight_by_rsa_id(&[99; 20].into(), WeightRole::Guard)
-            .is_none());
+        assert!(
+            netdir
+                .weight_by_rsa_id(&[99; 20].into(), WeightRole::Guard)
+                .is_none()
+        );
     }
 
     #[test]
     fn family_list() {
-        let netdir = construct_custom_netdir(|pos, n, _| {
-            if pos == 0x0a {
-                n.md.family(
-                    "$0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B0B \
-                     $0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C0C \
-                     $0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D0D"
-                        .parse()
-                        .unwrap(),
-                );
-            } else if pos == 0x0c {
-                n.md.family("$0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A".parse().unwrap());
-            }
-        })
-        .unwrap()
-        .unwrap_if_sufficient()
-        .unwrap();
+        let netdir = construct_custom_netdir(|_, _, _| {})
+            .unwrap()
+            .unwrap_if_sufficient()
+            .unwrap();
 
-        // In the testing netdir, adjacent members are in the same family by default...
+        // In the testing netdir, adjacent members are in the same family by default.
         let r0 = netdir.by_id(&Ed25519Identity::from([0; 32])).unwrap();
         let family: Vec<_> = netdir.known_family_members(&r0).collect();
-        assert_eq!(family.len(), 1);
-        assert_eq!(family[0].id(), &Ed25519Identity::from([1; 32]));
-
-        // But we've made this relay claim membership with several others.
-        let r10 = netdir.by_id(&Ed25519Identity::from([10; 32])).unwrap();
-        let family: HashSet<_> = netdir.known_family_members(&r10).map(|r| *r.id()).collect();
-        assert_eq!(family.len(), 2);
-        assert!(family.contains(&Ed25519Identity::from([11; 32])));
-        assert!(family.contains(&Ed25519Identity::from([12; 32])));
-        // Note that 13 doesn't get put in, even though it's listed, since it doesn't claim
-        //  membership with 10.
+        // It is undefined whether known_family_members(r0) includes r0 or not.
+        assert!([1, 2].contains(&family.len()));
+        assert!(
+            family
+                .iter()
+                .any(|r| r.id() == &Ed25519Identity::from([1; 32]))
+        );
     }
     #[test]
     #[cfg(feature = "geoip")]
     fn relay_has_country_code() {
         let src_v6 = r#"
         fe80:dead:beef::,fe80:dead:ffff::,US
-        fe80:feed:eeee::1,fe80:feed:eeee::2,AT
+        fe80:feed:eeee::1,fe80:feed:eeee::1,AT
         fe80:feed:eeee::2,fe80:feed:ffff::,DE
         "#;
-        let db = GeoipDb::new_from_legacy_format("", src_v6).unwrap();
+        let db = GeoipDb::new_from_legacy_format("", src_v6, true).unwrap();
 
         let netdir = construct_custom_netdir_with_geoip(
             |pos, n, _| {
@@ -2738,5 +3082,26 @@ mod test {
         //
         // If we use relays [A, B, C] for replica 1, and hs_index(2) = E, then replica 2 _must_ get
         // relays [E, F, D]. We should have a test that checks this.
+    }
+
+    #[test]
+    fn zero_weights() {
+        // Here we check the behavior of IndexedRandom::choose_weighted
+        // in the presence of items whose weight is 0.
+        //
+        // We think that the behavior is:
+        //   - If all items have weight 0, choose_weighted returns an error.
+        //   - If any items have non-zero weight, one of them will be returned.
+        let items = vec![1, 2, 3];
+        let mut rng = testing_rng();
+
+        let a = items.choose_weighted(&mut rng, |_| 0);
+        assert!(matches!(a, Err(WeightError::InsufficientNonZero)));
+
+        let only_one = |n: &i32| if *n == 1 { 1 } else { 0 };
+        for _ in 0..100 {
+            let a = items.choose_weighted(&mut rng, only_one);
+            assert_eq!(a.unwrap(), &1);
+        }
     }
 }

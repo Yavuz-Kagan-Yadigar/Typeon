@@ -3,6 +3,7 @@ use super::TorPath;
 use crate::Result;
 use tor_guardmgr::{GuardMgr, GuardMonitor, GuardUsable};
 use tor_rtcompat::Runtime;
+use tracing::instrument;
 
 /// A PathBuilder that can connect to a directory.
 #[non_exhaustive]
@@ -22,6 +23,7 @@ impl DirPathBuilder {
 
     /// Try to create and return a path corresponding to the requirements of
     /// this builder.
+    #[instrument(skip_all, level = "trace")]
     pub(crate) fn pick_path<'a, RT: Runtime>(
         &self,
         guards: &GuardMgr<RT>,
@@ -46,9 +48,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;

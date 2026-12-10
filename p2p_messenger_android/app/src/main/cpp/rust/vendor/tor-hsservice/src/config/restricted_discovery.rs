@@ -100,13 +100,16 @@ pub use key_provider::{
 };
 
 use crate::internal_prelude::*;
+use derive_more::From;
 
-use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use amplify::Getters;
 use derive_more::{Display, Into};
 
+use tor_config::derive::prelude::*;
+use tor_config_path::CfgPathResolver;
 use tor_error::warn_report;
 use tor_persist::slug::BadSlug;
 
@@ -182,10 +185,9 @@ impl FromStr for HsClientNickname {
 /// its restricted discovery settings in order for the changes to be applied.
 ///
 /// See the [module-level documentation](self) for more details.
-#[derive(Debug, Clone, Builder, Eq, PartialEq, Getters)]
-#[builder(build_fn(error = "ConfigBuildError", name = "build_unvalidated"))]
-#[builder(derive(Serialize, Deserialize, Debug, Deftly))]
-#[non_exhaustive]
+#[derive(Debug, Clone, Deftly, Eq, PartialEq, Getters)]
+#[derive_deftly(TorConfig)]
+#[deftly(tor_config(post_build = "Self::post_build_validate"))]
 pub struct RestrictedDiscoveryConfig {
     /// Whether to enable restricted discovery mode.
     ///
@@ -198,12 +200,11 @@ pub struct RestrictedDiscoveryConfig {
     /// or the directories where the authorized client keys should be read from (via `key_dirs`).
     ///
     /// Restricted discovery mode is disabled by default.
-    #[builder(default)]
+    #[deftly(tor_config(default))]
     pub(crate) enabled: bool,
 
     /// If true, the provided `key_dirs` will be watched for changes.
-    #[builder(default)]
-    #[builder_field_attr(serde(skip))]
+    #[deftly(tor_config(default, attr = serde(skip)))]
     #[getter(as_mut, as_copy)]
     watch_configuration: bool,
 
@@ -212,16 +213,20 @@ pub struct RestrictedDiscoveryConfig {
     ///
     /// Each file in this directory must have a file name of the form `<nickname>.auth`,
     /// where `<nickname>` is a valid [`HsClientNickname`].
-    #[builder(default, sub_builder(fn_name = "build"))]
-    #[builder_field_attr(serde(default))]
+    //
+    // TODO: Use the list-builder pattern instead. (Right now this uses the sub_builder pattern
+    // directly, since before migration to TorConfig, this builder didn't declare list accessors.)
+    #[deftly(tor_config(sub_builder, no_magic))]
     key_dirs: DirectoryKeyProviderList,
 
     /// A static mapping from client nicknames to keys.
     ///
     /// Each client key must be in the `descriptor:x25519:<base32-encoded-x25519-public-key>`
     /// format.
-    #[builder(default, sub_builder(fn_name = "build"))]
-    #[builder_field_attr(serde(default))]
+    //
+    // TODO: We could eventually migrate to use the map-builder pattern, but that would
+    // be a breaking change.
+    #[deftly(tor_config(sub_builder))]
     static_keys: StaticKeyProvider,
 }
 
@@ -241,7 +246,10 @@ impl RestrictedDiscoveryConfig {
     /// The deduplication logic is as follows:
     ///   * the `static_keys` take precedence over the keys from `key_dirs`
     ///   * the ordering of the directories in `key_dirs` represents the order of precedence
-    pub(crate) fn read_keys(&self) -> Option<RestrictedDiscoveryKeys> {
+    pub(crate) fn read_keys(
+        &self,
+        path_resolver: &CfgPathResolver,
+    ) -> Option<RestrictedDiscoveryKeys> {
         if !self.enabled {
             return None;
         }
@@ -258,7 +266,7 @@ impl RestrictedDiscoveryConfig {
         // The key_dirs are read in order of appearance,
         // which is also the order of precedence.
         for dir in &self.key_dirs {
-            match dir.read_keys() {
+            match dir.read_keys(path_resolver) {
                 Ok(keys) => extend_key_map(&mut authorized_clients, keys),
                 Err(e) => {
                     warn_report!(e, "Failed to read keys at {}", dir.path());
@@ -306,13 +314,15 @@ impl RestrictedDiscoveryConfigBuilder {
     ///   - restricted mode is enabled but the `restricted-discovery` feature is not enabled
     ///   - restricted mode is enabled but no client key providers are configured
     ///   - restricted mode is disabled, but some client key providers are configured
-    pub fn build(&self) -> Result<RestrictedDiscoveryConfig, ConfigBuildError> {
+    fn post_build_validate(
+        config: RestrictedDiscoveryConfig,
+    ) -> Result<RestrictedDiscoveryConfig, ConfigBuildError> {
         let RestrictedDiscoveryConfig {
             enabled,
             key_dirs,
             static_keys,
             watch_configuration,
-        } = self.build_unvalidated()?;
+        } = config;
         let key_list = static_keys.as_ref().iter().collect_vec();
 
         cfg_if::cfg_if! {
@@ -346,6 +356,10 @@ impl RestrictedDiscoveryConfigBuilder {
                 }
             } else {
                 // Restricted mode can only be enabled if the `experimental` feature is enabled.
+
+                // TODO: This could migrate to use tor_config(cfg) instead, but that would change
+                // these errors into warnings.  We could add error support for this into
+                // tor_config.
                 if enabled {
                     return Err(ConfigBuildError::NoCompileTimeSupport {
                         field: "enabled".into(),
@@ -399,9 +413,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;
@@ -410,7 +425,7 @@ mod test {
 
     use tor_basic_utils::test_rng::Config;
     use tor_config::assert_config_error;
-    use tor_config::CfgPath;
+    use tor_config_path::CfgPath;
     use tor_hscrypto::pk::HsClientDescEncKeypair;
 
     /// A helper for creating a test (`HsClientNickname`, `HsClientDescEncKey`) pair.
@@ -494,7 +509,13 @@ mod test {
             .push(dir_prov_builder);
 
         let restricted_config = builder.build().unwrap();
-        assert!(restricted_config.read_keys().unwrap().is_empty());
+        let path_resolver = CfgPathResolver::default();
+        assert!(
+            restricted_config
+                .read_keys(&path_resolver)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -587,8 +608,13 @@ mod test {
 
         for (range, builder) in test_cases {
             let config = builder.build().unwrap();
+            let path_resolver = CfgPathResolver::default();
 
-            let mut authorized_clients = config.read_keys().unwrap().into_iter().collect_vec();
+            let mut authorized_clients = config
+                .read_keys(&path_resolver)
+                .unwrap()
+                .into_iter()
+                .collect_vec();
             authorized_clients.sort_by(|k1, k2| k1.0.cmp(&k2.0));
 
             assert_eq!(authorized_clients.as_slice(), all_keys.index(range));
@@ -639,7 +665,8 @@ mod test {
 
         builder.key_dirs().access().extend([key_dir1, key_dir2]);
         let config = builder.build().unwrap();
-        let keys = config.read_keys().unwrap();
+        let path_resolver = CfgPathResolver::default();
+        let keys = config.read_keys(&path_resolver).unwrap();
 
         // Check that foo is the entry we inserted into static_keys:
         let foo_key_found = keys.get(&foo_nick).unwrap();
@@ -689,6 +716,7 @@ mod test {
             .push(dir_prov_builder);
         let config = builder.build().unwrap();
 
-        assert_eq!(config.read_keys().unwrap().len(), VALID_COUNT);
+        let path_resolver = CfgPathResolver::default();
+        assert_eq!(config.read_keys(&path_resolver).unwrap().len(), VALID_COUNT);
     }
 }

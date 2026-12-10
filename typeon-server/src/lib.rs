@@ -440,23 +440,6 @@ pub struct ServerStats {
 }
 
 
-// ponytail: these deprecated setters force libp2p-yamux onto yamux 0.12.1, which has a remote panic (GHSA-vxx9-2994-q338)
-// that only drops the attacker's own connection. yamux 0.13 measured ~2x slower file transfer over Tor (2026-12-06):
-// move to 0.13 once a file chunk plus framing fits its 256 KiB stream window.
-/// See `YAMUX_RECEIVE_WINDOW` in the core. The server's RECEIVE window governs the upload direction
-/// (client to server), so this value must be at least as large as the client's. The default is 256 KiB, while
-/// a file chunk is 256 KiB plus 16 bytes. Without a larger window, every chunk ends with an extra window update
-/// round trip.
-fn tuned_yamux() -> yamux::Config {
-    let mut cfg = yamux::Config::default();
-    #[allow(deprecated)]
-    {
-        cfg.set_receive_window_size(4 * 1024 * 1024);
-        cfg.set_max_buffer_size(8 * 1024 * 1024);
-    }
-    cfg
-}
-
 impl ServerCore {
     pub fn new(config: ServerConfig) -> Result<ServerCore, String> {
         std::fs::create_dir_all(&config.data_dir).map_err(|e| format!("Veri dizini: {e}"))?;
@@ -523,7 +506,7 @@ impl ServerCore {
                         onion_listen
                             .upgrade(Version::V1Lazy)
                             .authenticate(noise::Config::new(keypair)?)
-                            .multiplex(tuned_yamux())
+                            .multiplex(yamux::Config::default())
                             .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
                         Duration::from_secs(p2p_messenger::tor::INBOUND_UPGRADE_SECS),
                     ),
@@ -783,7 +766,7 @@ impl ServerCore {
                 }
             }
             SwarmEvent::Behaviour(ServerBehaviourEvent::ServerRpc(
-                request_response::Event::Message { peer, message },
+                request_response::Event::Message { peer, message, .. },
             )) => {
                 if let request_response::Message::Request { request, channel, .. } = message {
                     let response = self.handle_request(peer, request);

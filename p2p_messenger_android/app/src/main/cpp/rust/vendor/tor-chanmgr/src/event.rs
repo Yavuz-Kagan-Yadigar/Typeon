@@ -4,11 +4,9 @@
 use educe::Educe;
 use futures::{Stream, StreamExt};
 use postage::watch;
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::fmt;
 use tor_basic_utils::skip_fmt;
+use web_time_compat::{Duration, Instant, InstantExt};
 
 /// The status of our connection to the internet.
 #[derive(Default, Debug, Clone)]
@@ -354,12 +352,12 @@ impl ChanMgrEventSender {
     /// Note that an attempt to connect has been started.
     pub(crate) fn record_attempt(&mut self) {
         self.mgr_status.record_attempt();
-        self.push_at(Instant::now());
+        self.push_at(Instant::get());
     }
 
     /// Note that we've successfully done a TCP handshake with an alleged relay.
     pub(crate) fn record_tcp_success(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.record_tcp_success(now);
         self.push_at(now);
     }
@@ -368,7 +366,7 @@ impl ChanMgrEventSender {
     ///
     /// (Its identity won't be verified till the next step.)
     pub(crate) fn record_tls_finished(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.record_tls_finished(now);
         self.push_at(now);
     }
@@ -376,7 +374,7 @@ impl ChanMgrEventSender {
     /// Record that a handshake has succeeded _except for the certificate
     /// timeliness check, which may indicate a skewed clock.
     pub(crate) fn record_handshake_done_with_skewed_clock(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.record_handshake_done_with_skewed_clock(now);
         self.push_at(now);
     }
@@ -386,14 +384,14 @@ impl ChanMgrEventSender {
     /// (This includes performing the TLS handshake, and verifying that the
     /// relay was indeed the one that we wanted to reach.)
     pub(crate) fn record_handshake_done(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.record_handshake_done(now);
         self.push_at(now);
     }
 
     /// Typeon patch: a channel build failed (any stage, including a PT that did not start).
     pub(crate) fn record_channel_failed(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.failures_since_chan_success += 1;
         self.push_at(now);
     }
@@ -401,7 +399,7 @@ impl ChanMgrEventSender {
     /// Typeon patch: a request was served by an open channel, so a channel still works. Counts like a
     /// fresh handshake for the staleness rule in `conn_status_at`.
     pub(crate) fn record_channel_used(&mut self) {
-        let now = Instant::now();
+        let now = Instant::get();
         self.mgr_status.record_handshake_done(now);
         self.push_at(now);
     }
@@ -413,14 +411,13 @@ pub(crate) fn channel() -> (ChanMgrEventSender, ConnStatusEvents) {
     let receiver = ConnStatusEvents { inner: receiver };
     let sender = ChanMgrEventSender {
         last_conn_status: ConnStatus::default(),
-        mgr_status: ChanMgrStatus::new_at(Instant::now()),
+        mgr_status: ChanMgrStatus::new_at(Instant::get()),
         sender,
     };
     (sender, receiver)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::cognitive_complexity)]
 mod test {
     // @@ begin test lint list maintained by maint/add_warning @@
     #![allow(clippy::bool_assert_comparison)]
@@ -431,9 +428,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use float_eq::assert_float_eq;
@@ -528,7 +526,7 @@ mod test {
 
     #[test]
     fn derive_status() {
-        let start = Instant::now();
+        let start = Instant::get();
         let sec = Duration::from_secs(1);
         let hour = Duration::from_secs(3600);
 

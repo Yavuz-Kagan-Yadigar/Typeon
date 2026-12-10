@@ -19,20 +19,22 @@ pub(crate) mod hspath;
 use std::result::Result as StdResult;
 use std::time::SystemTime;
 
+use itertools::Either;
 use rand::Rng;
 
-use tor_error::{bad_api_usage, internal, Bug};
+use tor_dircommon::fallback::FallbackDir;
+use tor_error::{Bug, bad_api_usage, internal};
 #[cfg(feature = "geoip")]
 use tor_geoip::{CountryCode, HasCountryCode};
-use tor_guardmgr::fallback::FallbackDir;
 use tor_guardmgr::{GuardMgr, GuardMonitor, GuardUsable};
 use tor_linkspec::{HasAddrs, HasRelayIds, OwnedChanTarget, OwnedCircTarget, RelayIdSet};
-use tor_netdir::{NetDir, Relay};
+use tor_netdir::{FamilyRules, NetDir, Relay};
 use tor_relay_selection::{RelayExclusion, RelaySelectionConfig, RelaySelector, RelayUsage};
 use tor_rtcompat::Runtime;
 
 #[cfg(all(feature = "vanguards", feature = "hs-common"))]
 use tor_guardmgr::vanguards::Vanguard;
+use tracing::instrument;
 
 use crate::usage::ExitPolicy;
 use crate::{DirInfo, Error, PathConfig, Result};
@@ -102,10 +104,10 @@ impl<'a> From<Relay<'a>> for MaybeOwnedRelay<'a> {
     }
 }
 impl<'a> HasAddrs for MaybeOwnedRelay<'a> {
-    fn addrs(&self) -> &[std::net::SocketAddr] {
+    fn addrs(&self) -> impl Iterator<Item = std::net::SocketAddr> {
         match self {
-            MaybeOwnedRelay::Relay(r) => r.addrs(),
-            MaybeOwnedRelay::Owned(r) => r.addrs(),
+            MaybeOwnedRelay::Relay(r) => Either::Left(r.addrs()),
+            MaybeOwnedRelay::Owned(r) => Either::Right(r.addrs()),
         }
     }
 }
@@ -264,6 +266,15 @@ impl OwnedPath {
             OwnedPath::Normal(p) => p.len(),
         }
     }
+
+    /// Return a reference to the first hop of this path, as an OwnedChanTarget.
+    pub(crate) fn first_hop_as_chantarget(&self) -> &OwnedChanTarget {
+        match self {
+            OwnedPath::ChannelOnly(ct) => ct,
+            // This access won't panic, since we enforce that path is nonempty.
+            OwnedPath::Normal(path) => path[0].chan_target(),
+        }
+    }
 }
 
 /// A path builder that builds multi-hop, anonymous paths.
@@ -290,6 +301,7 @@ trait AnonymousPathBuilder {
 
 /// Try to create and return a path corresponding to the requirements of
 /// this builder.
+#[instrument(skip_all, level = "trace")]
 fn pick_path<'a, B: AnonymousPathBuilder, R: Rng, RT: Runtime>(
     builder: &B,
     rng: &mut R,
@@ -304,10 +316,11 @@ fn pick_path<'a, B: AnonymousPathBuilder, R: Rng, RT: Runtime>(
             return Err(bad_api_usage!(
                 "Tried to build a multihop path without a network directory"
             )
-            .into())
+            .into());
         }
     };
     let rs_cfg = config.relay_selection_config();
+    let family_rules = FamilyRules::from(netdir.params());
 
     let target_exclusion = match builder.compatible_with() {
         Some(ct) => {
@@ -331,6 +344,7 @@ fn pick_path<'a, B: AnonymousPathBuilder, R: Rng, RT: Runtime>(
         MaybeOwnedRelay::Relay(r) => RelayExclusion::exclude_relays_in_same_family(
             &config.relay_selection_config(),
             vec![r.clone()],
+            family_rules,
         ),
         MaybeOwnedRelay::Owned(ct) => RelayExclusion::exclude_channel_target_family(
             &config.relay_selection_config(),
@@ -344,7 +358,7 @@ fn pick_path<'a, B: AnonymousPathBuilder, R: Rng, RT: Runtime>(
     let (exit, middle_usage) = builder.pick_exit(rng, netdir, exclusion, &rs_cfg)?;
 
     let mut family_exclusion =
-        RelayExclusion::exclude_relays_in_same_family(&rs_cfg, vec![exit.clone()]);
+        RelayExclusion::exclude_relays_in_same_family(&rs_cfg, vec![exit.clone()], family_rules);
     family_exclusion.extend(&guard_exclusion);
     let mut exclusion = family_exclusion;
     exclusion.extend(&target_exclusion);
@@ -388,6 +402,7 @@ fn ensure_unique_hops<'a>(hops: &'a [MaybeOwnedRelay<'a>]) -> StdResult<(), Bug>
 
 /// Try to select a guard corresponding to the requirements of
 /// this builder.
+#[instrument(skip_all, level = "trace")]
 fn select_guard<'a, RT: Runtime>(
     netdir: &'a NetDir,
     guardmgr: &GuardMgr<RT>,

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ed25519_dalek::Signer as _;
 use log::warn;
-use ml_dsa::{MlDsa87, Signature as MlDsaSignature, Signer as _};
+use ml_dsa::{MlDsa87, Signature as MlDsaSignature};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use rusqlite::params;

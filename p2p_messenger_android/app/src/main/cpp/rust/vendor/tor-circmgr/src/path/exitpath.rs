@@ -3,6 +3,7 @@
 use std::time::SystemTime;
 
 use rand::Rng;
+use tracing::instrument;
 
 use super::{AnonymousPathBuilder, TorPath};
 use crate::path::pick_path;
@@ -75,7 +76,6 @@ impl ExitPathBuilder {
     }
 
     #[cfg(feature = "geoip")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "geoip")))]
     /// Create a new builder that will try to get an exit relay in `country`,
     /// containing all the ports in `ports`.
     ///
@@ -104,6 +104,7 @@ impl ExitPathBuilder {
 
     /// Try to create and return a path corresponding to the requirements of
     /// this builder.
+    #[instrument(skip_all, level = "trace")]
     pub(crate) fn pick_path<'a, R: Rng, RT: Runtime>(
         &self,
         rng: &mut R,
@@ -202,28 +203,31 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use crate::path::{
-        assert_same_path_when_owned, MaybeOwnedRelay, OwnedPath, TorPath, TorPathInner,
+        MaybeOwnedRelay, OwnedPath, TorPath, TorPathInner, assert_same_path_when_owned,
     };
     use std::collections::HashSet;
     use tor_basic_utils::test_rng::testing_rng;
     use tor_guardmgr::TestConfig;
     use tor_linkspec::{HasRelayIds, RelayIds};
-    use tor_netdir::{testnet, SubnetConfig};
+    use tor_netdir::{FamilyRules, SubnetConfig, testnet};
     use tor_persist::TestingStateMgr;
     use tor_relay_selection::LowLevelRelayPredicate;
     use tor_rtcompat::SleepProvider;
+    use web_time_compat::SystemTimeExt;
 
     impl<'a> MaybeOwnedRelay<'a> {
         fn can_share_circuit(
             &self,
             other: &MaybeOwnedRelay<'_>,
             subnet_config: SubnetConfig,
+            family_rules: FamilyRules,
         ) -> bool {
             use MaybeOwnedRelay as M;
             match (self, other) {
@@ -235,15 +239,19 @@ mod test {
                     };
                     // This use of "low_level_predicate_permits_relay" is okay because
                     // because we're in tests.
-                    RelayExclusion::exclude_relays_in_same_family(&cfg, vec![a.clone()])
-                        .low_level_predicate_permits_relay(b)
+                    RelayExclusion::exclude_relays_in_same_family(
+                        &cfg,
+                        vec![a.clone()],
+                        family_rules,
+                    )
+                    .low_level_predicate_permits_relay(b)
                 }
                 (a, b) => !subnet_config.any_addrs_in_same_subnet(a, b),
             }
         }
     }
 
-    fn assert_exit_path_ok(relays: &[MaybeOwnedRelay<'_>]) {
+    fn assert_exit_path_ok(relays: &[MaybeOwnedRelay<'_>], family_rules: FamilyRules) {
         assert_eq!(relays.len(), 3);
 
         let r1 = &relays[0];
@@ -259,15 +267,16 @@ mod test {
         assert!(!r2.same_relay_ids(r3));
 
         let subnet_config = SubnetConfig::default();
-        assert!(r1.can_share_circuit(r2, subnet_config));
-        assert!(r2.can_share_circuit(r3, subnet_config));
-        assert!(r1.can_share_circuit(r3, subnet_config));
+        assert!(r1.can_share_circuit(r2, subnet_config, family_rules));
+        assert!(r2.can_share_circuit(r3, subnet_config, family_rules));
+        assert!(r1.can_share_circuit(r3, subnet_config, family_rules));
     }
 
     #[test]
     fn by_ports() {
         tor_rtcompat::test_with_all_runtimes!(|rt| async move {
             let mut rng = testing_rng();
+            let family_rules = FamilyRules::all_family_info();
             let netdir = testnet::construct_netdir().unwrap_if_sufficient().unwrap();
             let ports = vec![TargetPort::ipv4(443), TargetPort::ipv4(1119)];
             let dirinfo = (&netdir).into();
@@ -276,7 +285,7 @@ mod test {
             let guards =
                 tor_guardmgr::GuardMgr::new(rt.clone(), statemgr, &TestConfig::default()).unwrap();
             guards.install_test_netdir(&netdir);
-            let now = SystemTime::now();
+            let now = SystemTime::get();
 
             for _ in 0..1000 {
                 let (path, _, _) = ExitPathBuilder::from_target_ports(ports.clone())
@@ -286,7 +295,7 @@ mod test {
                 assert_same_path_when_owned(&path);
 
                 if let TorPathInner::Path(p) = path.inner {
-                    assert_exit_path_ok(&p[..]);
+                    assert_exit_path_ok(&p[..], family_rules);
                     let exit = match &p[2] {
                         MaybeOwnedRelay::Relay(r) => r,
                         MaybeOwnedRelay::Owned(_) => panic!("Didn't asked for an owned target!"),
@@ -303,13 +312,14 @@ mod test {
     fn any_exit() {
         tor_rtcompat::test_with_all_runtimes!(|rt| async move {
             let mut rng = testing_rng();
+            let family_rules = FamilyRules::all_family_info();
             let netdir = testnet::construct_netdir().unwrap_if_sufficient().unwrap();
             let dirinfo = (&netdir).into();
             let statemgr = TestingStateMgr::new();
             let guards =
                 tor_guardmgr::GuardMgr::new(rt.clone(), statemgr, &TestConfig::default()).unwrap();
             guards.install_test_netdir(&netdir);
-            let now = SystemTime::now();
+            let now = SystemTime::get();
 
             let config = PathConfig::default();
             for _ in 0..1000 {
@@ -318,7 +328,7 @@ mod test {
                     .unwrap();
                 assert_same_path_when_owned(&path);
                 if let TorPathInner::Path(p) = path.inner {
-                    assert_exit_path_ok(&p[..]);
+                    assert_exit_path_ok(&p[..], family_rules);
                     let exit = match &p[2] {
                         MaybeOwnedRelay::Relay(r) => r,
                         MaybeOwnedRelay::Owned(_) => panic!("Didn't asked for an owned target!"),
@@ -364,7 +374,7 @@ mod test {
                 tor_guardmgr::GuardMgr::new(rt.clone(), statemgr, &TestConfig::default()).unwrap();
             guards.install_test_netdir(&netdir);
             let config = PathConfig::default();
-            let now = SystemTime::now();
+            let now = SystemTime::get();
 
             // With target ports
             let outcome = ExitPathBuilder::from_target_ports(vec![TargetPort::ipv4(80)])
@@ -391,6 +401,7 @@ mod test {
 
         tor_rtcompat::test_with_all_runtimes!(|rt| async move {
             let netdir = testnet::construct_netdir().unwrap_if_sufficient().unwrap();
+            let family_rules = FamilyRules::all_family_info();
             let mut rng = testing_rng();
             let dirinfo = (&netdir).into();
             let statemgr = TestingStateMgr::new();
@@ -413,7 +424,7 @@ mod test {
                 assert_eq!(path.len(), 3);
                 assert_same_path_when_owned(&path);
                 if let TorPathInner::Path(p) = path.inner {
-                    assert_exit_path_ok(&p[..]);
+                    assert_exit_path_ok(&p[..], family_rules);
                     distinct_guards.insert(RelayIds::from_relay_ids(&p[0]));
                     distinct_mid.insert(RelayIds::from_relay_ids(&p[1]));
                     distinct_exit.insert(RelayIds::from_relay_ids(&p[2]));

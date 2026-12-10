@@ -9,9 +9,7 @@
 //! For TP-based keys, that involves deriving [`HsTimePeriodKeySpecifier`]
 //! and adding a call to `remove_if_expired!` in [`expire_publisher_keys`].
 
-use tor_keymgr::{CTorPath, CTorServicePath};
-
-use crate::internal_prelude::*;
+use crate::{internal_prelude::*, list_expired_keys_for_service};
 
 /// Keys that are used by publisher, which relate to our HS and a TP
 ///
@@ -19,7 +17,7 @@ use crate::internal_prelude::*;
 /// the derive-deftly macro of the same name.
 // We'd like to link to crate::derive_deftly_template_HsTimePeriodKeySpecifier
 // but linking to a module-local macro doesn't work with rustdoc.
-trait HsTimePeriodKeySpecifier: Debug {
+pub(crate) trait HsTimePeriodKeySpecifier: Debug {
     /// Inspect the nickname
     fn nickname(&self) -> &HsNickname;
     /// Inspect the period
@@ -45,20 +43,12 @@ define_derive_deftly! {
 #[deftly(prefix = "hss")]
 #[deftly(role = "KP_hs_id")]
 #[deftly(summary = "Public part of the identity key")]
-#[deftly(keypair_specifier = "HsIdKeypairSpecifier")]
-#[deftly(ctor_path = "hsid_public_key_specifier_ctor_path")]
+#[deftly(keypair_specifier = HsIdKeypairSpecifier)]
+#[deftly(ctor_path = HsIdPublicKey)]
 /// The public part of the identity key of the service.
 pub struct HsIdPublicKeySpecifier {
     /// The nickname of the  hidden service.
     nickname: HsNickname,
-}
-
-/// The `CTorPath` of HsIdPublicKeySpecifier
-fn hsid_public_key_specifier_ctor_path(spec: &HsIdPublicKeySpecifier) -> CTorPath {
-    CTorPath::Service {
-        nickname: spec.nickname.clone(),
-        path: CTorServicePath::PublicKey,
-    }
 }
 
 #[derive(Deftly, PartialEq, Debug, Constructor)]
@@ -66,7 +56,7 @@ fn hsid_public_key_specifier_ctor_path(spec: &HsIdPublicKeySpecifier) -> CTorPat
 #[deftly(prefix = "hss")]
 #[deftly(role = "KS_hs_id")]
 #[deftly(summary = "Long-term identity keypair")]
-#[deftly(ctor_path = "hsid_keypair_key_specifier_ctor_path")]
+#[deftly(ctor_path = HsIdKeypair)]
 /// The long-term identity keypair of the service.
 pub struct HsIdKeypairSpecifier {
     /// The nickname of the  hidden service.
@@ -76,14 +66,6 @@ pub struct HsIdKeypairSpecifier {
 impl From<&HsIdPublicKeySpecifier> for HsIdKeypairSpecifier {
     fn from(hs_id_public_key_specifier: &HsIdPublicKeySpecifier) -> HsIdKeypairSpecifier {
         HsIdKeypairSpecifier::new(hs_id_public_key_specifier.nickname.clone())
-    }
-}
-
-/// The `CTorPath` of HsIdKeypairKeySpecifier
-fn hsid_keypair_key_specifier_ctor_path(spec: &HsIdKeypairSpecifier) -> CTorPath {
-    CTorPath::Service {
-        nickname: spec.nickname.clone(),
-        path: CTorServicePath::PrivateKey,
     }
 }
 
@@ -105,7 +87,7 @@ pub struct BlindIdKeypairSpecifier {
 #[derive_deftly(KeySpecifier, HsTimePeriodKeySpecifier)]
 #[deftly(prefix = "hss")]
 #[deftly(role = "KP_hs_blind_id")]
-#[deftly(keypair_specifier = "BlindIdKeypairSpecifier")]
+#[deftly(keypair_specifier = BlindIdKeypairSpecifier)]
 #[deftly(summary = "Blinded public key")]
 /// The blinded public key.
 pub struct BlindIdPublicKeySpecifier {
@@ -176,46 +158,11 @@ pub(crate) fn expire_publisher_keys(
     nickname: &HsNickname,
     relevant_periods: &[HsDirParams],
 ) -> tor_keymgr::Result<()> {
-    // Only remove the keys of the hidden service
-    // that concerns us
-    let arti_pat = tor_keymgr::KeyPathPattern::Arti(format!("hss/{}/*", &nickname));
-    let possibly_relevant_keys = keymgr.list_matching(&arti_pat)?;
-
-    for entry in possibly_relevant_keys {
-        let key_path = entry.key_path();
-        // Remove the key identified by `spec` if it's no longer relevant
-        let remove_if_expired = |spec: &dyn HsTimePeriodKeySpecifier| {
-            if spec.nickname() != nickname {
-                return Err(internal!(
-                    "keymgr gave us key {spec:?} that doesn't match our pattern {arti_pat:?}"
-                )
-                .into());
-            }
-            let is_expired = relevant_periods
-                .iter()
-                .all(|p| &p.time_period() != spec.period());
-
-            if is_expired {
-                keymgr.remove_entry(&entry)?;
-            }
-
-            tor_keymgr::Result::Ok(())
-        };
-
-        /// Remove the specified key, if it's no longer relevant.
-        macro_rules! remove_if_expired {
-            ($K:ty) => {{
-                if let Ok(spec) = <$K>::try_from(key_path) {
-                    remove_if_expired(&spec)?;
-                }
-            }};
-        }
-
-        // TODO: any invalid/malformed keys are ignored (rather than
-        // removed).
-        remove_if_expired!(BlindIdPublicKeySpecifier);
-        remove_if_expired!(BlindIdKeypairSpecifier);
-        remove_if_expired!(DescSigningKeypairSpecifier);
+    // TODO: any invalid/malformed keys are ignored (rather than
+    // removed).
+    let keys_to_remove = list_expired_keys_for_service(relevant_periods, nickname, keymgr)?;
+    for entry in keys_to_remove {
+        keymgr.remove_entry(&entry)?;
     }
 
     Ok(())
@@ -232,13 +179,14 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
-    use tor_keymgr::test_utils::check_key_specifier;
     use tor_keymgr::KeySpecifier;
+    use tor_keymgr::test_utils::check_key_specifier;
 
     #[test]
     fn hsid_key_specifiers() {

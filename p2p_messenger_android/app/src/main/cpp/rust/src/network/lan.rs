@@ -8,7 +8,7 @@
 //! fallback. No mDNS. The TCP listener runs, on the LAN IPs only, while at least one contact has the switch on.
 
 use super::*;
-use libp2p::core::transport::{ListenerId, Transport, TransportError, TransportEvent};
+use libp2p::core::transport::{DialOpts, ListenerId, PortUse, Transport, TransportError, TransportEvent};
 use std::pin::Pin;
 use std::collections::HashSet;
 use std::task::{Context, Poll};
@@ -79,18 +79,12 @@ impl<T: Transport + Unpin> Transport for LanOnly<T> {
         self.0.remove_listener(id)
     }
 
-    fn dial(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
+    fn dial(&mut self, addr: Multiaddr, opts: DialOpts) -> Result<Self::Dial, TransportError<Self::Error>> {
         if !self.may_dial(&addr) {
             return Err(TransportError::MultiaddrNotSupported(addr));
         }
-        self.0.dial(addr)
-    }
-
-    fn dial_as_listener(&mut self, addr: Multiaddr) -> Result<Self::Dial, TransportError<Self::Error>> {
-        if !self.may_dial(&addr) {
-            return Err(TransportError::MultiaddrNotSupported(addr));
-        }
-        self.0.dial_as_listener(addr)
+        // A fresh source port per dial, as before (no port reuse with the listener).
+        self.0.dial(addr, DialOpts { port_use: PortUse::New, ..opts })
     }
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
@@ -104,10 +98,6 @@ impl<T: Transport + Unpin> Transport for LanOnly<T> {
                 other => return other,
             }
         }
-    }
-
-    fn address_translation(&self, listen: &Multiaddr, observed: &Multiaddr) -> Option<Multiaddr> {
-        self.0.address_translation(listen, observed)
     }
 }
 
@@ -384,15 +374,17 @@ mod tests {
         assert!(gate.allows_dial(&ok));
         assert!(!gate.allows_dial(&a(format!("/ip4/192.168.1.5/tcp/4001/p2p/{stranger}"))));
         assert!(!gate.allows_dial(&a(format!("/ip4/192.168.1.9/tcp/4001/p2p/{friend}"))));
+        use libp2p::core::transport::{DialOpts, PortUse};
+        const DIAL: DialOpts = DialOpts { role: libp2p::core::Endpoint::Dialer, port_use: PortUse::New };
         let mut t = LanOnly(libp2p::tcp::tokio::Transport::new(libp2p::tcp::Config::default()), Some(gate.clone()));
         for bad in [format!("/ip4/192.168.1.9/tcp/4001/p2p/{friend}"), format!("/ip4/1.1.1.1/tcp/4001/p2p/{friend}")] {
-            assert!(matches!(t.dial(a(bad)), Err(TransportError::MultiaddrNotSupported(_))));
+            assert!(matches!(t.dial(a(bad), DIAL), Err(TransportError::MultiaddrNotSupported(_))));
         }
         let _rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _g = _rt.enter();
-        assert!(t.dial(ok).is_ok());
+        assert!(t.dial(ok, DIAL).is_ok());
         // Switch off: the gate empties and the same address is refused.
         gate.set(HashSet::new(), HashSet::new());
-        assert!(matches!(t.dial(a(format!("/ip4/192.168.1.5/tcp/4001/p2p/{friend}"))), Err(TransportError::MultiaddrNotSupported(_))));
+        assert!(matches!(t.dial(a(format!("/ip4/192.168.1.5/tcp/4001/p2p/{friend}")), DIAL), Err(TransportError::MultiaddrNotSupported(_))));
     }
 }

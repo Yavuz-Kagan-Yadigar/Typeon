@@ -1,11 +1,11 @@
 //! Declarations for a [`TimeoutEstimator`] type that can change implementation.
 
+use crate::TimeoutStateHandle;
 use crate::timeouts::{
+    Action, TimeoutEstimator,
     pareto::{ParetoTimeoutEstimator, ParetoTimeoutState},
     readonly::ReadonlyTimeoutEstimator,
-    Action, TimeoutEstimator,
 };
-use crate::TimeoutStateHandle;
 use std::sync::Mutex;
 use std::time::Duration;
 use tor_error::warn_report;
@@ -127,6 +127,18 @@ impl Estimator {
     }
 }
 
+impl tor_proto::client::circuit::TimeoutEstimator for Estimator {
+    fn circuit_build_timeout(&self, length: usize) -> Duration {
+        let (timeout, _abandon) = self
+            .inner
+            .lock()
+            .expect("poisoned lock")
+            .timeouts(&Action::BuildCircuit { length });
+
+        timeout
+    }
+}
+
 /// Try to construct a new boxed TimeoutEstimator based on the contents of
 /// storage, and whether it is read-only.
 ///
@@ -162,9 +174,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use tor_persist::StateMgr;

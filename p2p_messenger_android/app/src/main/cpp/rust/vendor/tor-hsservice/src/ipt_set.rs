@@ -252,7 +252,7 @@ impl IptsManagerView {
     pub(crate) fn borrow_for_update(
         &mut self,
         runtime: impl SleepProvider,
-    ) -> impl DerefMut<Target = PublishIptSet> + '_ {
+    ) -> impl std::ops::DerefMut<Target = PublishIptSet> + '_ {
         let guard = lock_shared(&self.shared);
         NotifyingBorrow {
             guard,
@@ -264,7 +264,7 @@ impl IptsManagerView {
     /// Peek at the list of introduction points we are providing to the publisher
     ///
     /// (Used for testing and during startup.)
-    pub(crate) fn borrow_for_read(&mut self) -> impl Deref<Target = PublishIptSet> + '_ {
+    pub(crate) fn borrow_for_read(&mut self) -> impl std::ops::Deref<Target = PublishIptSet> + '_ {
         lock_shared(&self.shared)
     }
 }
@@ -345,7 +345,9 @@ impl IptsPublisherView {
     ///
     /// The returned value is a lock guard.
     /// (It is not `Send` so cannot be held across await points.)
-    pub(crate) fn borrow_for_publish(&self) -> impl DerefMut<Target = PublishIptSet> + '_ {
+    pub(crate) fn borrow_for_publish(
+        &self,
+    ) -> impl std::ops::DerefMut<Target = PublishIptSet> + '_ {
         lock_shared(&self.shared)
     }
 
@@ -360,7 +362,9 @@ impl IptsPublisherUploadView {
     /// Look at the list of introduction points to publish
     ///
     /// See [`IptsPublisherView::borrow_for_publish`].
-    pub(crate) fn borrow_for_publish(&self) -> impl DerefMut<Target = PublishIptSet> + '_ {
+    pub(crate) fn borrow_for_publish(
+        &self,
+    ) -> impl std::ops::DerefMut<Target = PublishIptSet> + '_ {
         lock_shared(&self.shared)
     }
 }
@@ -526,17 +530,18 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
-    use crate::test::create_storage_handles;
     use crate::FatalError;
+    use crate::test::create_storage_handles;
     use futures::{pin_mut, poll};
     use std::task::Poll::{self, *};
     use test_temp_dir::test_temp_dir;
-    use tor_rtcompat::BlockOn as _;
+    use tor_rtcompat::ToplevelBlockOn as _;
 
     fn test_intro_point() -> Ipt {
         use tor_netdoc::doc::hsdesc::test_data;

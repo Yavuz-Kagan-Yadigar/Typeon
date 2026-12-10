@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg, doc_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 // @@ begin lint list maintained by maint/add_warning @@
 #![allow(renamed_and_removed_lints)] // @@REMOVE_WHEN(ci_arti_stable)
@@ -11,7 +11,7 @@
 #![deny(clippy::cargo_common_metadata)]
 #![deny(clippy::cast_lossless)]
 #![deny(clippy::checked_conversions)]
-#![warn(clippy::cognitive_complexity)]
+#![allow(clippy::cognitive_complexity)] // See arti#2556
 #![deny(clippy::debug_assert_with_mut_call)]
 #![deny(clippy::exhaustive_enums)]
 #![deny(clippy::exhaustive_structs)]
@@ -24,21 +24,28 @@
 #![warn(clippy::needless_borrow)]
 #![warn(clippy::needless_pass_by_value)]
 #![warn(clippy::option_option)]
+#![warn(clippy::or_fun_call)]
 #![deny(clippy::print_stderr)]
 #![deny(clippy::print_stdout)]
 #![warn(clippy::rc_buffer)]
 #![deny(clippy::ref_option_ref)]
 #![warn(clippy::semicolon_if_nothing_returned)]
 #![warn(clippy::trait_duplication_in_bounds)]
-#![deny(clippy::unchecked_duration_subtraction)]
+#![deny(clippy::unchecked_time_subtraction)]
 #![deny(clippy::unnecessary_wraps)]
 #![warn(clippy::unseparated_literal_suffix)]
 #![deny(clippy::unwrap_used)]
+#![deny(clippy::mod_module_files)]
 #![allow(clippy::let_unit_value)] // This can reasonably be done for explicitness
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::significant_drop_in_scrutinee)] // arti/-/merge_requests/588/#note_2812945
 #![allow(clippy::result_large_err)] // temporary workaround for arti#587
 #![allow(clippy::needless_raw_string_hashes)] // complained-about code is fine, often best
+#![allow(clippy::needless_lifetimes)] // See arti#1765
+#![allow(mismatched_lifetime_syntaxes)] // temporary workaround for arti#2060
+#![allow(clippy::collapsible_if)] // See arti#2342
+#![deny(clippy::unused_async)]
+#![deny(clippy::string_slice)] // See arti#2571
 //! <!-- @@ end lint list maintained by maint/add_warning @@ -->
 
 pub mod config;
@@ -52,23 +59,22 @@ mod managed;
 
 use crate::config::{TransportConfig, TransportOptions};
 use crate::err::PtError;
-use oneshot_fused_workaround as oneshot;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use tor_chanmgr::ProxyProtocol;
+use tor_config_path::CfgPathResolver;
 use tor_linkspec::PtTransportName;
 use tor_rtcompat::Runtime;
 use tor_socksproto::SocksVersion;
-#[cfg(any(feature = "tor-channel-factory", feature = "managed-pts"))]
-use tracing::info;
 use tracing::warn;
 #[cfg(feature = "managed-pts")]
 use {
     crate::managed::{PtReactor, PtReactorMessage},
     futures::channel::mpsc::{self, UnboundedSender},
-    futures::task::SpawnExt,
     tor_error::error_report,
+    tor_rtcompat::SpawnExt,
 };
 #[cfg(feature = "tor-channel-factory")]
 use {
@@ -80,6 +86,8 @@ use {
     },
     tracing::trace,
 };
+#[cfg(all(feature = "managed-pts", feature = "tor-channel-factory"))]
+use {oneshot_fused_workaround as oneshot, tracing::info};
 
 /// Shared mutable state between the `PtReactor` and `PtMgr`.
 #[derive(Default, Debug)]
@@ -87,10 +95,12 @@ struct PtSharedState {
     /// Connection information for pluggable transports from currently running binaries.
     ///
     /// Unmanaged pluggable transports are not included in this map.
-    #[allow(dead_code)]
+    #[cfg(feature = "managed-pts")]
     managed_cmethods: HashMap<PtTransportName, PtClientMethod>,
     /// Current configured set of pluggable transports.
     configured: HashMap<PtTransportName, TransportOptions>,
+    /// The global Tor outbound proxy, if any.
+    outbound_proxy: Option<ProxyProtocol>,
 }
 
 /// A pluggable transport manager knows how to make different
@@ -122,9 +132,19 @@ impl<R: Runtime> PtMgr<R> {
             }
         }
         for opt in ret.values() {
-            if let TransportOptions::Unmanaged(u) = opt {
-                if !u.is_localhost() {
-                    warn!("Configured to connect to a PT on a non-local addresses. This is usually insecure! We recommend running PTs on localhost only.");
+            match opt {
+                TransportOptions::Unmanaged(u) => {
+                    if !u.is_localhost() {
+                        warn!(
+                            "Configured to connect to a PT on a non-local addresses. This is usually insecure! We recommend running PTs on localhost only."
+                        );
+                    }
+                }
+                #[cfg(feature = "managed-pts")]
+                TransportOptions::Managed(_) => {
+                    // Nothing to check here,
+                    // since we should spawn the managed PT and
+                    // we shouldn't know what address it will listen on yet.
                 }
             }
         }
@@ -136,11 +156,15 @@ impl<R: Runtime> PtMgr<R> {
     pub fn new(
         transports: Vec<TransportConfig>,
         #[allow(unused)] state_dir: PathBuf,
+        #[allow(unused)] path_resolver: Arc<CfgPathResolver>,
+        outbound_proxy: Option<ProxyProtocol>,
         rt: R,
     ) -> Result<Self, PtError> {
         let state = PtSharedState {
+            #[cfg(feature = "managed-pts")]
             managed_cmethods: Default::default(),
             configured: Self::transform_config(transports)?,
+            outbound_proxy,
         };
         let state = Arc::new(RwLock::new(state));
 
@@ -149,7 +173,8 @@ impl<R: Runtime> PtMgr<R> {
         let tx = {
             let (tx, rx) = mpsc::unbounded();
 
-            let mut reactor = PtReactor::new(rt.clone(), state.clone(), rx, state_dir);
+            let mut reactor =
+                PtReactor::new(rt.clone(), state.clone(), rx, state_dir, path_resolver);
             rt.spawn(async move {
                 loop {
                     match reactor.run_one_step().await {
@@ -180,6 +205,7 @@ impl<R: Runtime> PtMgr<R> {
         &self,
         how: tor_config::Reconfigure,
         transports: Vec<TransportConfig>,
+        outbound_proxy: Option<ProxyProtocol>,
     ) -> Result<(), tor_config::ReconfigureError> {
         let configured = Self::transform_config(transports)?;
         if how == tor_config::Reconfigure::CheckAllOrNothing {
@@ -188,9 +214,14 @@ impl<R: Runtime> PtMgr<R> {
         {
             let mut inner = self.state.write().expect("ptmgr poisoned");
             inner.configured = configured;
+            inner.outbound_proxy = outbound_proxy;
         }
         // We don't have any way of propagating this sanely; the caller will find out the reactor
         // has died later on anyway.
+        // TODO(#2634):
+        // PT reactor doesn't appear to update its running list when Reconfigured.
+        // Change logic in PtReactor::run_one_step(...)
+        // to update the running list upon receiving a reconfigured message.
         #[cfg(feature = "managed-pts")]
         let _ = self.tx.unbounded_send(PtReactorMessage::Reconfigured);
         Ok(())
@@ -206,7 +237,6 @@ impl<R: Runtime> PtMgr<R> {
         &self,
         transport: &PtTransportName,
     ) -> Result<Option<PtClientMethod>, PtError> {
-        #[allow(unused)]
         let (cfg, managed_cmethod) = {
             // NOTE(eta): This is using a RwLock inside async code (but not across an await point).
             //            Arguably this is fine since it's just a small read, and nothing should ever
@@ -216,6 +246,9 @@ impl<R: Runtime> PtMgr<R> {
             let managed_cmethod = inner.managed_cmethods.get(transport);
             (cfg.cloned(), managed_cmethod.cloned())
         };
+
+        #[cfg(not(feature = "managed-pts"))]
+        let _ = managed_cmethod; // avoid unused variable warning
 
         match cfg {
             Some(TransportOptions::Unmanaged(cfg)) => {
@@ -230,7 +263,9 @@ impl<R: Runtime> PtMgr<R> {
                 match managed_cmethod {
                     // A configured-and-running cmethod.
                     Some(cmethod) => {
-                        trace!("Found configured managed transport {transport} accessible via {cmethod:?}");
+                        trace!(
+                            "Found configured managed transport {transport} accessible via {cmethod:?}"
+                        );
                         Ok(Some(cmethod))
                     }
                     // A configured-but-not-running cmethod.
@@ -276,7 +311,9 @@ impl<R: Runtime> PtMgr<R> {
     ) -> Result<PtClientMethod, PtError> {
         // Tell the reactor to spawn the PT, and wait for it.
         // (The reactor will handle coalescing multiple requests.)
-        info!("Got a request for transport {transport}, which is not currently running. Launching it.");
+        info!(
+            "Got a request for transport {transport}, which is not currently running. Launching it."
+        );
 
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -341,7 +378,7 @@ impl<R: Runtime> tor_chanmgr::factory::AbstractPtMgr for PtMgr<R> {
         };
 
         let proxy = ExternalProxyPlugin::new(self.runtime.clone(), cmethod.endpoint, cmethod.kind);
-        let factory = ChanBuilder::new(self.runtime.clone(), proxy);
+        let factory = ChanBuilder::new_client(self.runtime.clone(), proxy);
         // FIXME(eta): Should we cache constructed factories? If no: should this still be an Arc?
         // FIXME(eta): Should we track what transports are live somehow, so we can shut them down?
         Ok(Some(Arc::new(factory)))

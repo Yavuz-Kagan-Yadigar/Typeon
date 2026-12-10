@@ -21,12 +21,17 @@ jobs:
             typeon-crypto
             typeon-server
             p2p_messenger_android/app/src/main/cpp/rust
+            Linux
       - run: cargo test --locked --manifest-path typeon-crypto/Cargo.toml
       - run: cargo test --locked --manifest-path typeon-server/Cargo.toml --lib
       - run: cargo test --locked --manifest-path p2p_messenger_android/app/src/main/cpp/rust/Cargo.toml --lib
-      # Advisories are reported, not gating: an advisory with no fixed version would block every release.
+      # The desktop client's tests need the GTK 4, libadwaita and GStreamer headers (opusdec for the call pipeline test).
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
+      - run: cargo test --locked --manifest-path Linux/Cargo.toml
+      # Advisories gate the release. An advisory that does not apply goes into that crate's `.cargo/audit.toml` with the reason.
       - name: cargo audit
-        continue-on-error: true
         run: |
           cargo install cargo-audit --locked --version 0.23.0
           for d in typeon-crypto typeon-server p2p_messenger_android/app/src/main/cpp/rust Linux; do

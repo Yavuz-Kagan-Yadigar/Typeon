@@ -36,13 +36,16 @@ use std::sync::Arc;
 use tor_linkspec::HasRelayIds;
 use tor_netdoc::{doc::netstatus, types::policy::PortPolicy};
 
-use crate::{Relay, SubnetConfig};
+use crate::{FamilyRules, Relay, SubnetConfig};
 
 /// A view for lower-level details about a [`Relay`].
 ///
 /// Most callers should avoid using this structure;
 /// they should instead call higher-level functions
 /// like those in the `tor-relay-selection` crate.
+///
+/// For flags, see <https://spec.torproject.org/dir-spec/assigning-flags-vote.html>.
+
 #[derive(Clone)]
 pub struct RelayDetails<'a>(pub(crate) &'a super::Relay<'a>);
 
@@ -67,6 +70,10 @@ impl<'a> RelayDetails<'a> {
     pub fn is_flagged_fast(&self) -> bool {
         self.0.rs.is_flagged_fast()
     }
+    /// Return true if this relay has the "Exit" flag.
+    pub fn is_flagged_exit(&self) -> bool {
+        self.0.rs.is_flagged_exit()
+    }
     /// Return true if this relay has the "Stable" flag.
     ///
     /// Most relays have this flag. It indicates that the relay is suitable for
@@ -76,7 +83,15 @@ impl<'a> RelayDetails<'a> {
     }
     /// Return true if this relay is a potential HS introduction point
     pub fn is_hs_intro_point(&self) -> bool {
-        self.is_flagged_fast() && self.0.rs.is_flagged_stable()
+        self.is_flagged_fast()
+            && self.0.rs.is_flagged_stable()
+            && !self.0.rs.is_flagged_middle_only()
+    }
+    /// Return true if this relay is a potential HS rendezvous point
+    pub fn is_hs_rend_point(&self) -> bool {
+        self.is_flagged_fast()
+            && self.0.rs.is_flagged_stable()
+            && !self.0.rs.is_flagged_middle_only()
     }
     /// Return true if this relay is suitable for use as a newly sampled guard,
     /// or for continuing to use as a guard.
@@ -96,11 +111,20 @@ impl<'a> RelayDetails<'a> {
     /// Return true if both relays are in the same family.
     ///
     /// (Every relay is considered to be in the same family as itself.)
-    pub fn in_same_family(&self, other: &Relay<'_>) -> bool {
+    pub fn in_same_family(&self, other: &Relay<'_>, family_rules: FamilyRules) -> bool {
+        #![allow(clippy::collapsible_if)] // I prefer this style here.
         if self.0.same_relay_ids(other) {
             return true;
         }
-        self.0.md.family().contains(other.rsa_id()) && other.md.family().contains(self.0.rsa_id())
+        if family_rules.use_family_ids {
+            let my_ids = self.0.md.family_ids();
+            let their_ids = other.md.family_ids();
+            if my_ids.iter().any(|my_id| their_ids.contains(my_id)) {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// Return true if there are any ports for which this Relay can be
@@ -120,7 +144,7 @@ impl<'a> RelayDetails<'a> {
     /// empty policy
     pub fn ipv4_policy(&self) -> Arc<PortPolicy> {
         if !self.0.rs.is_flagged_bad_exit() {
-            Arc::clone(self.0.md.ipv4_policy())
+            Arc::clone(self.0.md.ipv4_policy().into())
         } else {
             Arc::new(PortPolicy::new_reject_all())
         }
@@ -129,7 +153,7 @@ impl<'a> RelayDetails<'a> {
     /// empty policy
     pub fn ipv6_policy(&self) -> Arc<PortPolicy> {
         if !self.0.rs.is_flagged_bad_exit() {
-            Arc::clone(self.0.md.ipv6_policy())
+            Arc::clone(self.0.md.ipv6_policy().into())
         } else {
             Arc::new(PortPolicy::new_reject_all())
         }
@@ -139,14 +163,14 @@ impl<'a> RelayDetails<'a> {
     /// In contrast to [`RelayDetails::ipv4_policy`],
     /// this does not verify if the relay is marked BadExit.
     pub fn ipv4_declared_policy(&self) -> &Arc<PortPolicy> {
-        self.0.md.ipv4_policy()
+        self.0.md.ipv4_policy().into()
     }
     /// Return the IPv6 exit policy declared by this relay.
     ///
     /// In contrast to [`RelayDetails::ipv6_policy`],
     /// this does not verify if the relay is marked BadExit.
     pub fn ipv6_declared_policy(&self) -> &Arc<PortPolicy> {
-        self.0.md.ipv6_policy()
+        self.0.md.ipv6_policy().into()
     }
 }
 
@@ -171,7 +195,7 @@ impl<'a> UncheckedRelayDetails<'a> {
 }
 
 /// Return true if `rs` is usable as a directory cache.
-fn rs_is_dir_cache(rs: &netstatus::MdConsensusRouterStatus) -> bool {
-    use tor_protover::ProtoKind;
-    rs.is_flagged_v2dir() && rs.protovers().supports_known_subver(ProtoKind::DirCache, 2)
+fn rs_is_dir_cache(rs: &netstatus::MdRouterStatus) -> bool {
+    use tor_protover::named::DIRCACHE_CONSDIFF;
+    rs.is_flagged_v2dir() && rs.protovers().supports_named_subver(DIRCACHE_CONSDIFF)
 }

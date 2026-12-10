@@ -280,8 +280,7 @@ impl P2PCore {
         }
         let due = self.own_prekeys.last().map_or(true, |k| now.saturating_sub(k.signed.id) >= PREKEY_ROTATE_MS);
         if due {
-            let mut csprng = OsRng;
-            let sk_x25519 = StaticSecret::random_from_rng(&mut csprng);
+            let sk_x25519 = StaticSecret::random();
             let (sk_mlkem, ek_mlkem) = mlkem_generate();
             let kem_pubkey_x25519 = X25519PublicKey::from(&sk_x25519).as_bytes().to_vec();
             let kem_pubkey_mlkem = mlkem_ek_to_bytes(&ek_mlkem);

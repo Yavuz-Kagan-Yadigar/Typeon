@@ -26,8 +26,8 @@
 //!
 //! ```
 //! use serde::{Serialize, Deserialize};
-//! use std::time::{Duration, Instant};
 //! use tor_rtcompat::{PreferredRuntime, SleepProvider as _};
+//! use web_time_compat::{Duration, Instant};
 //!
 //! # use tor_hsservice::time_store_for_doctests_unstable_no_semver_guarantees as time_store;
 //! # #[cfg(all)] // works like #[cfg(FALSE)].  Instead, we have this workaround ^.
@@ -80,9 +80,9 @@
 
 use std::fmt::{self, Display};
 use std::str::FromStr;
-use std::time::{Duration, Instant, SystemTime};
+use web_time_compat::{Duration, Instant, SystemTime};
 
-use derive_deftly::{define_derive_deftly, Deftly};
+use derive_deftly::{Deftly, define_derive_deftly};
 use serde::{Deserialize, Serialize};
 use serde::{Deserializer, Serializer};
 use thiserror::Error;
@@ -161,7 +161,10 @@ define_derive_deftly! {
             s.parse().map_err(|e| E::custom(e))
         }
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            write!(f, concat!("string representing ", stringify!($tname)))
+            #[allow(clippy::useless_concat)] // False positive
+            {
+                write!(f, concat!("string representing ", stringify!($tname)))
+            }
         }
     }
 }
@@ -481,14 +484,16 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use humantime::parse_rfc3339;
-    use itertools::{chain, Itertools};
-    use tor_rtmock::{simple_time::SimpleMockTimeProvider, MockRuntime};
+    use itertools::{Itertools, chain};
+    use tor_rtmock::{MockRuntime, simple_time::SimpleMockTimeProvider};
+    use web_time_compat::InstantExt;
 
     fn secs(s: u64) -> Duration {
         Duration::from_secs(s)
@@ -546,7 +551,6 @@ mod test {
         assert_eq!(e, p("2008-08-02T00:00Z"));
         assert_eq!(e, p("2008-08-02T00:00:00"));
         assert_eq!(e, p("2008-08-02T00:00:00B"));
-        assert_eq!(e, p("2008-08-02T00:00:00+00:00"));
     }
 
     #[test]
@@ -559,7 +563,7 @@ mod test {
             s2: FutureTimestamp,
         }
 
-        let real_instant = Instant::now();
+        let real_instant = Instant::get();
         let test_systime = parse_rfc3339("2008-08-02T00:00:00Z").unwrap();
 
         let mk_runtime = |instant, systime| {
@@ -587,10 +591,10 @@ mod test {
         println!("{json}");
         assert_eq!(
             json,
-            format!(concat!(
-                r#"{{"stored":"2008-08-02T00:00:00Z","#,
-                r#""s0":"T+0s","s1":"T+10s","s2":"T+50m"}}"#
-            ))
+            concat!(
+                r#"{"stored":"2008-08-02T00:00:00Z","#,
+                r#""s0":"T+0s","s1":"T+10s","s2":"T+50m"}"#
+            ),
         );
 
         let mpack = rmp_serde::to_vec_named(&stored).unwrap();

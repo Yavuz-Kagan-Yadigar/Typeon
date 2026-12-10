@@ -112,7 +112,7 @@ where
 }
 pub(crate) type CborCodec<Req, Resp> = <request_response::cbor::Behaviour<Req, Resp> as HasCodec>::Codec;
 
-/// See above. The methods are written as `#[async_trait]` expands them (the `Codec` trait is declared with it).
+/// See above.
 /// `RESP`: the same cap on a response (default none).
 pub(crate) struct Capped<C, const MAX: u64, const RESP: u64 = { u64::MAX }> {
     inner: C,
@@ -128,8 +128,6 @@ impl<C: Clone, const MAX: u64, const RESP: u64> Clone for Capped<C, MAX, RESP> {
     }
 }
 
-type CodecFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<T>> + Send + 'a>>;
-
 impl<C, const MAX: u64, const RESP: u64> request_response::Codec for Capped<C, MAX, RESP>
 where
     C: request_response::Codec + Send,
@@ -139,72 +137,38 @@ where
     type Request = C::Request;
     type Response = C::Response;
 
-    fn read_request<'life0, 'life1, 'life2, 'async_trait, T>(
-        &'life0 mut self,
-        protocol: &'life1 Self::Protocol,
-        io: &'life2 mut T,
-    ) -> CodecFuture<'async_trait, Self::Request>
+    fn read_request<T>(&mut self, protocol: &Self::Protocol, io: &mut T) -> impl std::future::Future<Output = std::io::Result<Self::Request>> + Send
     where
-        T: futures::AsyncRead + Unpin + Send + 'async_trait,
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
+        T: futures::AsyncRead + Unpin + Send,
     {
-        Box::pin(async move {
+        async move {
             let mut limited = futures::AsyncReadExt::take(io, MAX);
             self.inner.read_request(protocol, &mut limited).await
-        })
+        }
     }
 
-    fn read_response<'life0, 'life1, 'life2, 'async_trait, T>(
-        &'life0 mut self,
-        protocol: &'life1 Self::Protocol,
-        io: &'life2 mut T,
-    ) -> CodecFuture<'async_trait, Self::Response>
+    fn read_response<T>(&mut self, protocol: &Self::Protocol, io: &mut T) -> impl std::future::Future<Output = std::io::Result<Self::Response>> + Send
     where
-        T: futures::AsyncRead + Unpin + Send + 'async_trait,
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
+        T: futures::AsyncRead + Unpin + Send,
     {
-        Box::pin(async move {
+        async move {
             let mut limited = futures::AsyncReadExt::take(io, RESP);
             self.inner.read_response(protocol, &mut limited).await
-        })
+        }
     }
 
-    fn write_request<'life0, 'life1, 'life2, 'async_trait, T>(
-        &'life0 mut self,
-        protocol: &'life1 Self::Protocol,
-        io: &'life2 mut T,
-        req: Self::Request,
-    ) -> CodecFuture<'async_trait, ()>
+    fn write_request<T>(&mut self, protocol: &Self::Protocol, io: &mut T, req: Self::Request) -> impl std::future::Future<Output = std::io::Result<()>> + Send
     where
-        T: futures::AsyncWrite + Unpin + Send + 'async_trait,
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
+        T: futures::AsyncWrite + Unpin + Send,
     {
-        Box::pin(async move { self.inner.write_request(protocol, io, req).await })
+        self.inner.write_request(protocol, io, req)
     }
 
-    fn write_response<'life0, 'life1, 'life2, 'async_trait, T>(
-        &'life0 mut self,
-        protocol: &'life1 Self::Protocol,
-        io: &'life2 mut T,
-        res: Self::Response,
-    ) -> CodecFuture<'async_trait, ()>
+    fn write_response<T>(&mut self, protocol: &Self::Protocol, io: &mut T, res: Self::Response) -> impl std::future::Future<Output = std::io::Result<()>> + Send
     where
-        T: futures::AsyncWrite + Unpin + Send + 'async_trait,
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
+        T: futures::AsyncWrite + Unpin + Send,
     {
-        Box::pin(async move { self.inner.write_response(protocol, io, res).await })
+        self.inner.write_response(protocol, io, res)
     }
 }
 
@@ -299,8 +263,9 @@ impl NetworkBehaviour for OnionIdentify {
         peer: PeerId,
         addr: &Multiaddr,
         role: libp2p::core::Endpoint,
+        port_use: libp2p::core::transport::PortUse,
     ) -> Result<libp2p::swarm::THandler<Self>, libp2p::swarm::ConnectionDenied> {
-        self.0.handle_established_outbound_connection(id, peer, addr, role)
+        self.0.handle_established_outbound_connection(id, peer, addr, role, port_use)
     }
 
     fn on_swarm_event(&mut self, event: libp2p::swarm::FromSwarm) {

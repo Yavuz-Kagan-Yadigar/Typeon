@@ -5,11 +5,13 @@
 //!
 //! See [`IptManager::run_once`] for discussion of the implementation approach.
 
-use crate::internal_prelude::*;
+use rand::RngExt;
 
-use tor_relay_selection::{RelayExclusion, RelaySelector, RelayUsage};
+use crate::{internal_prelude::*, replay::OpenReplayLogError};
+
 use IptStatusStatus as ISS;
 use TrackedStatus as TS;
+use tor_relay_selection::{RelayExclusion, RelaySelector, RelayUsage};
 
 mod persist;
 pub(crate) use persist::IptStorageHandle;
@@ -290,7 +292,7 @@ enum ChooseIptError {
 /// An error that happened while trying to crate an IPT (at a selected relay)
 ///
 /// Used only within the IPT manager.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub(crate) enum CreateIptError {
     /// Fatal error
     #[error("fatal error")]
@@ -301,14 +303,8 @@ pub(crate) enum CreateIptError {
     Keystore(#[from] tor_keymgr::Error),
 
     /// Error opening the intro request replay log
-    #[error("unable to open the intro req replay log: {file:?}")]
-    OpenReplayLog {
-        /// What filesystem object we tried to do it to
-        file: PathBuf,
-        /// What happened
-        #[source]
-        error: Arc<io::Error>,
-    },
+    #[error(transparent)]
+    OpenReplayLog(#[from] OpenReplayLogError),
 }
 
 //========== Relays we've chosen, and IPTs ==========
@@ -348,7 +344,7 @@ impl IptRelay {
         new_configs: &watch::Receiver<Arc<OnionServiceConfig>>,
         mockable: &mut M,
     ) -> Result<(), CreateIptError> {
-        let lid: IptLocalId = mockable.thread_rng().gen();
+        let lid: IptLocalId = mockable.thread_rng().random();
 
         let ipt = Ipt::start_establisher(
             imm,
@@ -391,7 +387,7 @@ impl Ipt {
         expect_existing_keys: Option<IptExpectExistingKeys>,
         _: PromiseLastDescriptorExpiryNoneIsGood,
     ) -> Result<Ipt, CreateIptError> {
-        let mut rng = mockable.thread_rng();
+        let mut rng = tor_llcrypto::rng::CautiousRng;
 
         /// Load (from disk) or generate an IPT key with role IptKeyRole::$role
         ///
@@ -434,7 +430,7 @@ impl Ipt {
                     return Err(FatalError::IptKeysFoundUnexpectedly(arti_path()?).into())
                 },
                 (Some(_), None) => {
-                    error!("HS service {} missing previous key {:?}, regenerating",
+                    error!("bug: HS service {} missing previous key {:?}. Regenerating.",
                            &imm.nick, arti_path()?);
                 }
              }
@@ -457,7 +453,6 @@ impl Ipt {
 
         let k_hss_ntor = get_or_gen_key!(HsSvcNtorKeypair, KHssNtor)?;
         let k_sid = get_or_gen_key!(HsIntroPtSessionIdKeypair, KSid)?;
-        drop(rng);
 
         // we'll treat it as Establishing until we find otherwise
         let status_last = TS::Establishing {
@@ -465,7 +460,7 @@ impl Ipt {
         };
 
         // TODO #1186 Support ephemeral services (without persistent replay log)
-        let replay_log = ReplayLog::new_logged(&imm.replay_log_dir, &lid)?;
+        let replay_log = IptReplayLog::new_logged(&imm.replay_log_dir, &lid)?;
 
         let params = IptParameters {
             replay_log,
@@ -589,9 +584,9 @@ impl Debug for IptRelay {
                     Some(IsCurrent) => "cur",
                     None => "old",
                 },
-                &ipt.lid,
-                &ipt.status_last,
-                &ipt.last_descriptor_expiry_including_slop,
+                ipt.lid,
+                ipt.status_last,
+                ipt.last_descriptor_expiry_including_slop,
             )?;
         }
         Ok(())
@@ -807,7 +802,7 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
         /// Return value which means "we changed something, please run me again"
         ///
         /// In each case, if we make any changes which indicate we might
-        /// want to restart, , we `return CONTINUE`, and
+        /// want to restart, we `return CONTINUE`, and
         /// our caller will just call us again.
         ///
         /// This approach simplifies the logic: everything here is idempotent.
@@ -1075,7 +1070,6 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
     /// This function is at worst O(N) where N is the number of IPTs.
     /// See the performance note on [`run_once()`](Self::run_once).
     #[allow(clippy::unnecessary_wraps)] // for regularity
-    #[allow(clippy::cognitive_complexity)] // this function is in fact largely linear
     fn compute_iptsetstatus_publish(
         &mut self,
         now: &TrackingNow,
@@ -1332,7 +1326,6 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
     /// See the comment in [`IptManager::import_new_expiry_times`].
     /// If that invariant is violated, we would delete on-disk files for the affected IPTs.
     /// That's fine since we couldn't re-establish them anyway.)
-    #[allow(clippy::cognitive_complexity)] // Splitting this up would make it worse
     fn expire_old_ipts_external_persistent_state(&self) -> Result<(), StateExpiryError> {
         self.state
             .mockable
@@ -1384,9 +1377,12 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
             let ent = ent.map_err(handle_rl_err("read dir", replay_logs))?;
             let leaf = ent.file_name();
             // Try to identify this replay logfile (including its IptLocalId)
-            match ReplayLog::parse_log_leafname(&leaf) {
-                Ok((lid, _)) if all_ipts.contains(&lid) => continue,
-                Ok((_lid, leaf)) => trace!("deleting replay log for old IPT: {leaf}"),
+            match IptReplayLog::parse_log_leafname(&leaf) {
+                Ok(lid) if all_ipts.contains(&lid) => continue,
+                Ok(_) => trace!(
+                    leaf = leaf.to_string_lossy().as_ref(),
+                    "deleting replay log for old IPT"
+                ),
                 Err(bad) => info!(
                     "deleting garbage in IPT replay log dir: {} ({})",
                     leaf.to_string_lossy(),
@@ -1574,7 +1570,7 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
             .await
             {
                 Err(crash) => {
-                    error!("HS service {} crashed! {}", &self.imm.nick, crash);
+                    error!("bug: HS service {} crashed! {}", &self.imm.nick, crash);
 
                     self.imm.status_tx.send_broken(crash);
                     break;
@@ -1768,7 +1764,7 @@ impl<R: Runtime> Mockable<R> for Real<R> {
 
     /// Return a random number generator
     fn thread_rng(&mut self) -> Self::Rng<'_> {
-        rand::thread_rng()
+        rand::rng()
     }
 
     fn make_new_ipt(
@@ -1802,9 +1798,10 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     #![allow(clippy::match_single_binding)] // false positives, need the lifetime extension
     use super::*;
@@ -1817,7 +1814,7 @@ mod test {
     use slotmap_careful::DenseSlotMap;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
-    use test_temp_dir::{test_temp_dir, TestTempDir};
+    use test_temp_dir::{TestTempDir, test_temp_dir};
     use tor_basic_utils::test_rng::TestingRng;
     use tor_netdir::testprovider::TestNetDirProvider;
     use tor_rtmock::MockRuntime;
@@ -1984,9 +1981,9 @@ mod test {
             assert_eq!(runtime.mock_task().n_tasks(), 1); // just us
         }
 
-        fn estabs_inventory(&self) -> impl Eq + Debug + 'static {
+        fn estabs_inventory(&self) -> impl Eq + Debug + 'static + use<> {
             let estabs = self.estabs.lock().unwrap();
-            let estabs = estabs
+            estabs
                 .values()
                 .map(|MockEstabState { params: p, .. }| {
                     (
@@ -2003,8 +2000,7 @@ mod test {
                         ),
                     )
                 })
-                .collect::<BTreeMap<_, _>>();
-            estabs
+                .collect::<BTreeMap<_, _>>()
         }
     }
 

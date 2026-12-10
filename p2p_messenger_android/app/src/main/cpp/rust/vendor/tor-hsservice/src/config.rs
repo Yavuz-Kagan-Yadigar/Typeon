@@ -5,6 +5,7 @@ use crate::internal_prelude::*;
 use amplify::Getters;
 use derive_deftly::derive_deftly_adhoc;
 use tor_cell::relaycell::hs::est_intro;
+use tor_config::derive::prelude::*;
 
 use crate::config::restricted_discovery::{
     RestrictedDiscoveryConfig, RestrictedDiscoveryConfigBuilder,
@@ -15,29 +16,34 @@ pub mod restricted_discovery;
 
 // Only exported with pub visibility if the restricted-discovery feature is enabled.
 #[cfg(not(feature = "restricted-discovery"))]
-// Use cfg(all()) to prevent this from being documented as
+// Use cfg(true) to prevent this from being documented as
 // "Available on non-crate feature `restricted-discovery` only"
-#[cfg_attr(docsrs, doc(cfg(all())))]
+#[cfg_attr(docsrs, doc(cfg(true)))]
 pub(crate) mod restricted_discovery;
 
 /// Configuration for one onion service.
-#[derive(Debug, Clone, Builder, Eq, PartialEq, Deftly, Getters)]
-#[builder(build_fn(error = "ConfigBuildError", validate = "Self::validate"))]
-#[builder(derive(Serialize, Deserialize, Debug, Deftly))]
-#[builder_struct_attr(derive_deftly(tor_config::Flattenable))]
+#[derive(Debug, Clone, Eq, PartialEq, Deftly, Getters)]
+#[derive_deftly(TorConfig)]
 #[derive_deftly_adhoc]
+#[deftly(tor_config(no_default_trait, pre_build = "Self::validate"))]
 pub struct OnionServiceConfig {
     /// The nickname used to look up this service's keys, state, configuration, etc.
     #[deftly(publisher_view)]
+    #[deftly(tor_config(no_default))]
     pub(crate) nickname: HsNickname,
 
+    /// If true, this service will be started. It should be available to
+    /// commands that don't require it to start regardless.
+    #[deftly(tor_config(default = "true"))]
+    pub(crate) enabled: bool,
+
     /// Number of intro points; defaults to 3; max 20.
-    #[builder(default = "DEFAULT_NUM_INTRO_POINTS")]
+    #[deftly(tor_config(default = "DEFAULT_NUM_INTRO_POINTS"))]
     pub(crate) num_intro_points: u8,
 
     /// A rate-limit on the acceptable rate of introduction requests.
     ///
-    /// We send this to the send to the introduction point to configure how many
+    /// We send this to the introduction point to configure how many
     /// introduction requests it sends us.
     /// If this is not set, the introduction point chooses a default based on
     /// the current consensus.
@@ -46,23 +52,47 @@ pub struct OnionServiceConfig {
     ///
     /// This configuration is sent as a `DOS_PARAMS` extension, as documented in
     /// <https://spec.torproject.org/rend-spec/introduction-protocol.html#EST_INTRO_DOS_EXT>.
-    #[builder(default)]
+    #[deftly(tor_config(default))]
     rate_limit_at_intro: Option<TokenBucketConfig>,
 
     /// How many streams will we allow to be open at once for a single circuit on
     /// this service?
-    #[builder(default = "65535")]
+    ///
+    /// If a client attempts to open more than this many streams on a rendezvous circuit,
+    /// the circuit will be torn down.
+    ///
+    /// Equivalent to C Tor's HiddenServiceMaxStreamsCloseCircuit option.
+    #[deftly(tor_config(default = "65535"))]
     max_concurrent_streams_per_circuit: u32,
+
+    /// If true, we will require proof-of-work when we're under heavy load.
+    #[deftly(tor_config(default = "false"))]
+    #[deftly(publisher_view)]
+    pub(crate) enable_pow: bool,
+
+    /// The maximum number of entries allowed in the rendezvous request queue when PoW is enabled.
+    ///
+    /// If you are seeing dropped requests, have a bursty traffic pattern, and have some memory to
+    /// spare, you may want to increase this.
+    ///
+    /// Each request will take a few KB, the default queue is expected to take 32MB at most.
+    // The "a few KB" measurement was done by using the get_size crate to
+    // measure the size of the RendRequest object, but due to limitations in
+    // that crate (and in my willingness to go implement ways of checking the
+    // size of external types), it might be somewhat off. The ~32MB value is
+    // based on the idea that each RendRequest is 4KB.
+    #[deftly(tor_config(default = "8192"))]
+    pub(crate) pow_rend_queue_depth: usize,
 
     /// Configure restricted discovery mode.
     ///
     /// When this is enabled, we encrypt our list of introduction point and keys
     /// so that only clients holding one of the listed keys can decrypt it.
-    #[builder(sub_builder)]
-    #[builder_field_attr(serde(default))]
+    #[deftly(tor_config(sub_builder))]
     #[deftly(publisher_view)]
     #[getter(as_mut)]
     pub(crate) restricted_discovery: RestrictedDiscoveryConfig,
+
     // TODO(#727): add support for single onion services
     //
     // TODO: Perhaps this belongs at a higher level.  Perhaps we don't need it
@@ -75,22 +105,10 @@ pub struct OnionServiceConfig {
     // #[builder(default)]
     // #[deftly(publisher_view)]
     // pub(crate) anonymity: crate::Anonymity,
-
-    // TODO POW: The POW items are disabled for now, since they aren't implemented.
-    // /// If true, we will require proof-of-work when we're under heavy load.
-    // // enable_pow: bool,
-    // /// Disable the compiled backend for proof-of-work.
-    // // disable_pow_compilation: bool,
-
-    // TODO POW: C tor has this, but I don't know if we want it.
-    //
-    // TODO POW: It's possible that we want this to relate, somehow, to our
-    // rate_limit_at_intro settings.
-    //
-    // /// A rate-limit on dispatching requests from the request queue when
-    // /// our proof-of-work defense is enabled.
-    // pow_queue_rate: TokenBucketConfig,
-    // ...
+    /// Whether to use the compiled backend for proof-of-work.
+    // TODO: Consider making this a global option instead?
+    #[deftly(tor_config(default = "false"))]
+    disable_pow_compilation: bool,
 }
 
 derive_deftly_adhoc! {
@@ -208,6 +226,10 @@ impl OnionServiceConfig {
         fields! {
             nickname: unchangeable,
 
+            // TODO: allow starting/stopping onion services while the client is
+            // running
+            enabled: unchangeable,
+
             // IPT manager will respond by adding or removing IPTs as desired.
             // (Old IPTs are not proactively removed, but they will not be replaced
             // as they are rotated out.)
@@ -222,6 +244,19 @@ impl OnionServiceConfig {
 
             // The descriptor publisher responds by generating and publishing a new descriptor.
             restricted_discovery: simply_update,
+
+            // TODO (#2082): allow changing enable_pow while the client is running
+            enable_pow: unchangeable,
+
+            // Do note that if the depth of the queue is decreased at runtime to a value smaller
+            // than the number of items in the queue, that will prevent new requests from coming in
+            // until the queue is smaller than the new size, but if will not trim the existing
+            // queue.
+            pow_rend_queue_depth: simply_update,
+
+            // This is a little too much effort to allow to by dynamically changeable for what it's
+            // worth.
+            disable_pow_compilation: unchangeable,
         }
 
         Ok(other)
@@ -276,6 +311,15 @@ impl OnionServiceConfigBuilder {
         if let Some(Some(ref rate_limit)) = self.rate_limit_at_intro {
             let _ignore_extension: est_intro::DosParams =
                 dos_params_from_token_bucket_config(rate_limit)?;
+        }
+
+        cfg_if::cfg_if! {
+            if #[cfg(not(feature = "hs-pow-full"))] {
+                if self.enable_pow == Some(true) {
+                    // TODO (#2020) is it correct for this to raise a error?
+                    return Err(ConfigBuildError::NoCompileTimeSupport { field: "enable_pow".into(), problem: "Arti was built without hs-pow-full feature!".into() });
+                }
+            }
         }
 
         Ok(())

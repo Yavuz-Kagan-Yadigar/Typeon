@@ -41,19 +41,19 @@ pub fn chunk_size_ok(chunk_size: usize) -> bool {
     (64 * 1024..=crate::server_proto::MAX_BLOB_CHUNK_BYTES - 16).contains(&chunk_size)
 }
 
-/// Chunk size for NEW files.
+/// Chunk size for NEW files: 255 KiB.
 ///
-/// 256 KiB. This is a MEASURED decision, not a placeholder. The legacy size (files without a stored per-file size) is also 256 KiB.
+/// A chunk travels as one `request_response` answer on its own yamux substream, and a new substream starts with yamux's
+/// 256 KiB receive window (yamux 0.13 has no setter for it). The answer is the chunk, the 16-byte AEAD tag and about 20
+/// bytes of CBOR. 256 KiB went 16 bytes over the window, so each chunk waited one extra round trip for a window update
+/// (about 2x slower over Tor, measured 2026-12-06). 255 KiB leaves about 1 KiB of room.
 ///
-/// Each chunk costs one `request_response` round trip, so a bigger chunk should halve the round trips. It does not pay off here:
-/// measured with the same setup and files, 256 KiB gave a median of 199 KB/s (n=4, 121-291) with no timeouts, and 512 KiB gave
-/// 157 KB/s (n=3, 134-195) with one of the four runs never finished. The round trip also doubles with the chunk, and on a timeout
-/// the WHOLE chunk is sent again, so a failure costs twice as much.
+/// Measured earlier: 512 KiB chunks were slower than 256 KiB (157 vs 199 KB/s median) and failed more often, because a
+/// timeout resends the whole chunk.
 ///
-/// The mechanism (chunk size per file, carried in the offer, the `files.chunk_size` column, `BlobPut.chunk_size`) is kept on purpose:
-/// it is correct, and retrying a different size means changing a single constant. The ceiling is
-/// `server_proto::MAX_BLOB_CHUNK_BYTES`.
-pub const FILE_CHUNK_SIZE_V2: usize = 256 * 1024;
+/// The size is per file (carried in the offer, the `files.chunk_size` column, `BlobPut.chunk_size`), so files sent with
+/// another size stay readable. The ceiling is `server_proto::MAX_BLOB_CHUNK_BYTES`.
+pub const FILE_CHUNK_SIZE_V2: usize = 255 * 1024;
 
 /// Chunk size of local-only `.enc` files (my sticker store, conversion caches). They have no stored size, so this stays
 /// fixed: a change makes every existing copy unreadable. Independent of `FILE_CHUNK_SIZE_V2`.
@@ -62,6 +62,8 @@ pub const LOCAL_CHUNK_SIZE: usize = 256 * 1024;
 /// Compile-time guarantee: the chunk size the client picks can NEVER exceed the ceiling the server accepts. Once these two drifted apart,
 /// transfers silently stalled with `TooLarge`.
 const _: () = assert!(FILE_CHUNK_SIZE_V2 + 16 <= crate::server_proto::MAX_BLOB_CHUNK_BYTES);
+/// A chunk answer (chunk, tag, CBOR) must fit the 256 KiB yamux window (see `FILE_CHUNK_SIZE_V2`).
+const _: () = assert!(FILE_CHUNK_SIZE_V2 + 16 + 64 <= 256 * 1024);
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -109,7 +109,7 @@ impl P2PCore {
             crate::tor::ArtiDialTransport::new(Some(client))
                 .upgrade(Version::V1Lazy)
                 .authenticate(noise)
-                .multiplex(crate::tuning::tuned_yamux())
+                .multiplex(libp2p::yamux::Config::default())
                 .map(|(p, m), _| (p, StreamMuxerBox::new(m))),
             std::time::Duration::from_secs(crate::tuning::SWARM_CONNECTION_TIMEOUT_SECS),
         )

@@ -109,7 +109,7 @@ use log::{debug, error, info, warn};
 // Uses the maintained RustCrypto `ml-dsa` and `ml-kem` crates instead of pqcrypto-dilithium and pqcrypto-kyber, which have advisories
 // (RUSTSEC-2024-0380, RUSTSEC-2024-0381) and FIPS 204/203 byte incompatibilities (see the Cargo.toml note). The parameter sets are
 // ML-KEM-1024 and ML-DSA-87 (NIST category 5), for extra margin. See the "Key sizes" note in SECURITY.md.
-use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Generate as MlDsaGenerate, KeyExport as MlDsaKeyExport, Keypair as MlDsaKeypair, MlDsa87, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, Signer as MlDsaSigner, VerifyingKey as MlDsaVerifyingKey, Verifier as MlDsaVerifier};
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Generate as MlDsaGenerate, KeyExport as MlDsaKeyExport, Keypair as MlDsaKeypair, MlDsa87, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey, Verifier as MlDsaVerifier};
 use ratchet::{kyber_pubkey_from_bytes, mlkem_dk_from_bytes, mlkem_dk_to_bytes, mlkem_ek_to_bytes, mlkem_generate};
 use rand::rngs::OsRng;
 use rusqlite::{params, Connection};

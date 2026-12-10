@@ -1,22 +1,33 @@
 //! Logic for filtering and selecting channels in order to find suitable channels for a target.
 
-use crate::mgr::state::{ChannelState, OpenEntry, PendingEntry};
 use crate::mgr::AbstractChannel;
-use tor_linkspec::{HasRelayIds, RelayIds};
+use crate::mgr::state::{ChannelState, OpenEntry, PendingEntry};
+use tor_linkspec::{HasChanMethod, HasRelayIds, RelayIds};
 
 /// Returns `true` if the open channel is allowed to be used for a new channel request to the
 /// target.
 pub(crate) fn open_channel_is_allowed<C: AbstractChannel>(
     chan: &OpenEntry<C>,
-    target: &impl HasRelayIds,
+    target: &(impl HasRelayIds + HasChanMethod),
 ) -> bool {
     Some(chan)
         // only usable channels
         .filter(|entry| entry.channel.is_usable())
         // only channels which have *all* the relay ids of `target`
         .filter(|entry| entry.channel.has_all_relay_ids_from(target))
-        // TODO: only channels which are canonical or have the same address as `target`
-        .filter(|_entry| true)
+        // only channels that satisfy the torspec rules at
+        // https://spec.torproject.org/tor-spec/creating-circuits.html#canonical-connections
+        .filter(|entry| {
+            // Any of:
+            // - the relay knows that the IP of the connection it's using is canonical because it
+            //   was listed in the NETINFO cell
+            // - the IP address matches a requested address (port is ignored)
+            // TODO: the IP matches the relay address in the consensus
+            entry.channel.is_canonical()
+                || entry
+                    .channel
+                    .peer_matches_chan_method(&target.chan_method())
+        })
         .is_some()
 }
 
@@ -25,7 +36,7 @@ pub(crate) fn open_channel_is_allowed<C: AbstractChannel>(
 /// using it.
 pub(crate) fn pending_channel_maybe_allowed(
     chan: &PendingEntry,
-    target: &impl HasRelayIds,
+    target: &(impl HasRelayIds + HasChanMethod),
 ) -> bool {
     /// An empty [`RelayIds`].
     const EMPTY_IDS: RelayIds = RelayIds::empty();
@@ -75,8 +86,8 @@ pub(crate) fn pending_channel_maybe_allowed(
         // - If the built channel gains additional ids that `target` doesn't have, that's fine and
         //   we can still use the channel for `target`.
         .filter(|entry| target.has_all_relay_ids_from(&entry.ids))
-        // TODO: Only channels which have the exact same address list as `target` (the two sets of
-        // addresses must match exactly).
+        // Only channels which have the exact same address (IP + Port) list as `target`
+        // (the two sets of addresses must match exactly).
         // - While an EXTEND2 message usually only contains one IPv4 and IPv6 address, `target`
         //   (which is a `HasAddrs`) may have more addresses. According to tor-spec, an EXTEND2
         //   message can contain multiple IPv4 and IPv6 addresses:
@@ -93,31 +104,24 @@ pub(crate) fn pending_channel_maybe_allowed(
         // - If the pending channel had fewer addresses compared to `target`, the channel would have
         //   a lower possibility of building successfully compared to a newly created channel to
         //   `target`, so this would not be a good channel for us to return.
-        .filter(|_entry| true)
+        .filter(|entry| entry.method.has_same_addrs(&target.chan_method()))
         // Don't allow a pending channel that has no relay ids. I don't have a good reason for
         // excluding this, other than "it seems weird".
         .filter(|entry| entry.ids != EMPTY_IDS)
         .is_some()
 }
 
-/// Returns the best channel for `target`.
-// TODO: remove me when the below TODOs are implemented
-#[allow(clippy::only_used_in_recursion)]
-pub(crate) fn choose_best_channel<'a, C: AbstractChannel>(
+/// Returns the best channel among `channels`, all expected to be allowed for the target.
+pub(crate) fn choose_best_allowed_channel<'a, C: AbstractChannel>(
     channels: impl IntoIterator<Item = &'a ChannelState<C>>,
-    target: &impl HasRelayIds,
 ) -> Option<&'a ChannelState<C>> {
-    use std::cmp::Ordering;
     use ChannelState::*;
+    use std::cmp::Ordering;
 
     let channels = channels.into_iter();
 
-    /// Compare two channels to determine the better channel for `target`.
-    fn choose_channel<C: AbstractChannel>(
-        a: &&ChannelState<C>,
-        b: &&ChannelState<C>,
-        target: &impl HasRelayIds,
-    ) -> Choice {
+    /// Compare two channels to determine the better channel.
+    fn choose_channel<C: AbstractChannel>(a: &&ChannelState<C>, b: &&ChannelState<C>) -> Choice {
         // TODO: follow `channel_is_better` in C tor
         match (a, b) {
             // if the open channel is not usable, prefer the pending channel
@@ -126,7 +130,7 @@ pub(crate) fn choose_best_channel<'a, C: AbstractChannel>(
             (Open(_a), Building(_b)) => Choice::First,
 
             // the logic above, but reversed
-            (Building(_), Open(_)) => choose_channel(b, a, target).reverse(),
+            (Building(_), Open(_)) => choose_channel(b, a).reverse(),
 
             // not much info to help choose when both channels are pending, but this should be rare
             (Building(_a), Building(_b)) => Choice::Either,
@@ -149,13 +153,34 @@ pub(crate) fn choose_best_channel<'a, C: AbstractChannel>(
                     return Choice::First;
                 }
 
-                // TODO: prefer canonical channels
+                // Prefer a channel that we see as canonical.
+                let a_is_canonical = a.channel.is_canonical();
+                let b_is_canonical = b.channel.is_canonical();
 
-                // TODO: prefer a channel where the address matches the target
+                if a_is_canonical && !b_is_canonical {
+                    return Choice::First;
+                }
+                if !a_is_canonical && b_is_canonical {
+                    return Choice::Second;
+                }
 
-                // TODO: prefer the one we think the peer will think is canonical
+                // Prefer a channel that the peer sees as canonical.
+                let a_is_canonical_to_peer = a.channel.is_canonical_to_peer();
+                let b_is_canonical_to_peer = b.channel.is_canonical_to_peer();
 
-                // TODO: prefer older channels
+                if a_is_canonical_to_peer && !b_is_canonical_to_peer {
+                    return Choice::First;
+                }
+                if !a_is_canonical_to_peer && b_is_canonical_to_peer {
+                    return Choice::Second;
+                }
+
+                // Prefer the older channel.
+                match a.channel.age().cmp(&b.channel.age()) {
+                    Ordering::Greater => return Choice::First,
+                    Ordering::Less => return Choice::Second,
+                    Ordering::Equal => {}
+                }
 
                 // TODO: use number of circuits as tie-breaker?
 
@@ -165,7 +190,7 @@ pub(crate) fn choose_best_channel<'a, C: AbstractChannel>(
     }
 
     // preferred channels will be ordered higher, and we choose the max
-    channels.max_by(|a, b| match choose_channel(a, b, target) {
+    channels.max_by(|a, b| match choose_channel(a, b) {
         Choice::First => Ordering::Greater,
         Choice::Second => Ordering::Less,
         Choice::Either => Ordering::Equal,
@@ -211,20 +236,26 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;
 
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::sync::Arc;
     use std::time::Duration;
 
-    use tor_linkspec::RelayIds;
+    use tor_linkspec::ChannelMethod;
     use tor_llcrypto::pk::ed25519::Ed25519Identity;
     use tor_llcrypto::pk::rsa::RsaIdentity;
     use tor_proto::channel::ChannelPaddingInstructionsUpdates;
+    use tor_proto::channel::kist::KistParams;
+
+    // Address we can use in tests.
+    const ADDR_A: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443));
 
     #[derive(Debug)]
     struct FakeChannel {
@@ -233,6 +264,18 @@ mod test {
     }
 
     impl AbstractChannel for FakeChannel {
+        fn is_canonical(&self) -> bool {
+            true
+        }
+        fn is_canonical_to_peer(&self) -> bool {
+            unimplemented!()
+        }
+        fn peer_matches_chan_method(&self, _method: &tor_linkspec::ChannelMethod) -> bool {
+            unimplemented!()
+        }
+        fn age(&self) -> Duration {
+            unimplemented!()
+        }
         fn is_usable(&self) -> bool {
             self.usable
         }
@@ -243,6 +286,9 @@ mod test {
             &self,
             _updates: Arc<ChannelPaddingInstructionsUpdates>,
         ) -> tor_proto::Result<()> {
+            Ok(())
+        }
+        fn reparameterize_kist(&self, _kist_params: KistParams) -> tor_proto::Result<()> {
             Ok(())
         }
         fn engage_padding_activities(&self) {}
@@ -260,11 +306,12 @@ mod test {
     #[derive(Clone, Debug)]
     struct FakeBuildSpec {
         ids: RelayIds,
+        addrs: Vec<SocketAddr>,
     }
 
     impl FakeBuildSpec {
-        fn new(ids: RelayIds) -> Self {
-            Self { ids }
+        fn new(ids: RelayIds, addrs: Vec<SocketAddr>) -> Self {
+            Self { ids, addrs }
         }
     }
 
@@ -274,6 +321,12 @@ mod test {
             key_type: tor_linkspec::RelayIdType,
         ) -> Option<tor_linkspec::RelayIdRef<'_>> {
             self.ids.identity(key_type)
+        }
+    }
+
+    impl HasChanMethod for FakeBuildSpec {
+        fn chan_method(&self) -> ChannelMethod {
+            ChannelMethod::Direct(self.addrs.clone())
         }
     }
 
@@ -332,7 +385,8 @@ mod test {
         }
     }
 
-    /// Create a pending channel entry with the given IDs.
+    /// Create a pending channel entry with the given IDs and a channel method that
+    /// always use `ADDR_A`.
     fn pending_channel(ids: RelayIds) -> PendingEntry {
         use crate::mgr::state::UniqPendingChanId;
         use futures::FutureExt;
@@ -340,6 +394,7 @@ mod test {
 
         PendingEntry {
             ids,
+            method: ChannelMethod::Direct(vec![ADDR_A]),
             pending: oneshot::channel().1.shared(),
             unique_id: UniqPendingChanId::new(),
         }
@@ -360,9 +415,8 @@ mod test {
         ];
 
         // should return the usable channel
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
         with_permutations(&channels, |x| {
-            assert_opt_ptr_eq!(choose_best_channel(x, &target), Some(&channels[0]));
+            assert_opt_ptr_eq!(choose_best_allowed_channel(x), Some(&channels[0]));
         });
     }
 
@@ -378,9 +432,8 @@ mod test {
         ];
 
         // should return the open channel
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
         with_permutations(&channels, |x| {
-            assert_opt_ptr_eq!(choose_best_channel(x, &target), Some(&channels[0]));
+            assert_opt_ptr_eq!(choose_best_allowed_channel(x), Some(&channels[0]));
         });
 
         // an unusable open channel and a pending channel
@@ -393,16 +446,15 @@ mod test {
         ];
 
         // should return the pending channel
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
         with_permutations(&channels, |x| {
-            assert_opt_ptr_eq!(choose_best_channel(x, &target), Some(&channels[1]));
+            assert_opt_ptr_eq!(choose_best_allowed_channel(x), Some(&channels[1]));
         });
     }
 
     #[test]
     fn best_channel_many() {
-        // some misc channels (as we make `choose_best_channel` more complex, hopefull we can add
-        // more channels here)
+        // some misc channels (as we make `choose_best_allowed_channel` more complex, hopeful we
+        // can add more channels here)
         let channels = [
             ChannelState::Open(open_channel(FakeChannel {
                 usable: false,
@@ -417,16 +469,15 @@ mod test {
         ];
 
         // should return the open+usable channel
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
         with_permutations(&channels, |x| {
-            assert_opt_ptr_eq!(choose_best_channel(x, &target), Some(&channels[1]));
+            assert_opt_ptr_eq!(choose_best_allowed_channel(x), Some(&channels[1]));
         });
     }
 
     #[test]
     fn test_open_channel_is_allowed() {
         // target with an ed relay id
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
+        let target = FakeBuildSpec::new(ids(None, ed(b"A")), vec![ADDR_A]);
 
         // not allowed: unusable channel
         assert!(!open_channel_is_allowed(
@@ -483,7 +534,7 @@ mod test {
         ));
 
         // target with no relay id
-        let target = FakeBuildSpec::new(ids(None, None));
+        let target = FakeBuildSpec::new(ids(None, None), vec![ADDR_A]);
 
         // not allowed: unusable channel
         assert!(!open_channel_is_allowed(
@@ -504,7 +555,7 @@ mod test {
         ));
 
         // target with multiple relay ids
-        let target = FakeBuildSpec::new(ids(rsa(b"X"), ed(b"A")));
+        let target = FakeBuildSpec::new(ids(rsa(b"X"), ed(b"A")), vec![ADDR_A]);
 
         // not allowed: unusable channel
         assert!(!open_channel_is_allowed(
@@ -560,7 +611,7 @@ mod test {
     #[test]
     fn test_pending_channel_maybe_allowed() {
         // target with an ed relay id
-        let target = FakeBuildSpec::new(ids(None, ed(b"A")));
+        let target = FakeBuildSpec::new(ids(None, ed(b"A")), vec![ADDR_A]);
 
         // allowed: channel with same relay id
         assert!(pending_channel_maybe_allowed(
@@ -575,7 +626,7 @@ mod test {
         ));
 
         // target with multiple relay ids
-        let target = FakeBuildSpec::new(ids(rsa(b"X"), ed(b"A")));
+        let target = FakeBuildSpec::new(ids(rsa(b"X"), ed(b"A")), vec![ADDR_A]);
 
         // allowed: channel with same relay ids
         assert!(pending_channel_maybe_allowed(
@@ -600,7 +651,7 @@ mod test {
         ));
 
         // target with no relay ids
-        let target = FakeBuildSpec::new(ids(None, None));
+        let target = FakeBuildSpec::new(ids(None, None), vec![ADDR_A]);
 
         // not allowed: channel with a relay id
         assert!(!pending_channel_maybe_allowed(

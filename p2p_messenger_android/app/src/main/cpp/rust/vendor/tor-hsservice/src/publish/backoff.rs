@@ -100,7 +100,7 @@ impl<B: BackoffSchedule, R: Runtime> Runner<B, R> {
                                 "failed to {}: {e}", self.doing
                             );
 
-                            errors.push(e.clone());
+                            errors.push_timed(e.clone(), self.runtime.now(), None);
                             (e.should_retry(), self.schedule.next_delay(&e))
                         }
                         Err(e) => {
@@ -235,9 +235,10 @@ mod tests {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;
@@ -247,7 +248,7 @@ mod tests {
     use std::sync::RwLock;
 
     use oneshot_fused_workaround as oneshot;
-    use tor_rtcompat::{BlockOn, SleepProvider};
+    use tor_rtcompat::{SleepProvider, ToplevelBlockOn};
     use tor_rtmock::MockRuntime;
 
     const SHORT_DELAY: Duration = Duration::from_millis(10);
@@ -434,8 +435,7 @@ mod tests {
         run_test(
             None,
             BackoffWithMaxRetries,
-            iter::repeat(Transient)
-                .take(RETRIES_UNTIL_FATAL)
+            std::iter::repeat_n(Transient, RETRIES_UNTIL_FATAL)
                 .chain([Fatal])
                 .chain(iter::repeat(Transient)),
             EXPECTED_TOTAL_RUNS,

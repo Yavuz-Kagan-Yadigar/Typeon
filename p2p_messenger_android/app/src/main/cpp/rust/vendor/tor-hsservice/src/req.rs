@@ -6,6 +6,7 @@
 use crate::internal_prelude::*;
 
 use tor_cell::relaycell::msg::{Connected, End, Introduce2};
+use tor_circmgr::ServiceOnionServiceDataTunnel;
 use tor_hscrypto::Subcredential;
 use tor_keymgr::ArtiPath;
 use tor_proto::stream::{IncomingStream, IncomingStreamRequest};
@@ -40,6 +41,8 @@ pub struct RendRequest {
     ///
     /// TODO: This also contains `raw`, which is maybe not so great; it would be
     /// neat to implement more efficiently.
+    //
+    // TODO MSRV TBD: Replace with std OnceCell (#1996)
     expanded: once_cell::unsync::OnceCell<rend_handshake::IntroRequest>,
 }
 
@@ -57,7 +60,7 @@ pub struct StreamRequest {
     stream: IncomingStream,
 
     /// The circuit that made this request.
-    on_circuit: Arc<ClientCirc>,
+    on_tunnel: Arc<ServiceOnionServiceDataTunnel>,
 }
 
 /// Keys and objects needed to answer a RendRequest.
@@ -139,7 +142,7 @@ impl RendRequestContext {
         path: &ArtiPath,
         captures: &[ArtiPathRange],
     ) -> Result<TimePeriod, tor_keymgr::Error> {
-        use tor_keymgr::{KeyPathError, KeystoreCorruptionError as KCE};
+        use tor_keymgr::{ArtiPathError, KeyPathError, KeystoreCorruptionError as KCE};
 
         let [denotator] = captures else {
             return Err(internal!(
@@ -153,18 +156,22 @@ impl RendRequestContext {
             return Err(internal!("captured substring out of range?!").into());
         };
 
-        let slug = Slug::new(denotator.to_string()).map_err(|e| {
-            KCE::KeyPath(KeyPathError::InvalidArtiPath {
-                path: path.clone(),
-                error: e.into(),
+        let tp = (|| {
+            let slug = Slug::new(denotator.to_string())
+                .map_err(|e| ArtiPathError::InvalidArtiPath(e.into()))?;
+
+            TimePeriod::from_slug(&slug).map_err(|error| {
+                ArtiPathError::InvalidKeyPathComponentValue {
+                    key: "time_period".to_owned(),
+                    value: slug.clone(),
+                    error,
+                }
             })
-        })?;
-        let tp = TimePeriod::from_slug(&slug).map_err(|error| {
-            KCE::KeyPath(KeyPathError::InvalidKeyPathComponentValue {
-                key: "time_period".to_owned(),
+        })()
+        .map_err(|err| {
+            KCE::KeyPath(KeyPathError::Arti {
                 path: path.clone(),
-                value: slug,
-                error,
+                err,
             })
         })?;
 
@@ -189,7 +196,7 @@ impl RendRequest {
 
     /// Try to return a reference to the intro_request, creating it if it did
     /// not previously exist.
-    fn intro_request(
+    pub(crate) fn intro_request(
         &self,
     ) -> Result<&rend_handshake::IntroRequest, rend_handshake::IntroRequestError> {
         self.expanded.get_or_try_init(|| {
@@ -211,7 +218,7 @@ impl RendRequest {
             .expect("intro_request succeeded but did not fill 'expanded'.");
         let rend_handshake::OpenSession {
             stream_requests,
-            circuit,
+            tunnel,
         } = intro_request
             .establish_session(
                 self.context.filter.clone(),
@@ -221,6 +228,8 @@ impl RendRequest {
             .await
             .map_err(ClientError::EstablishSession)?;
 
+        let tunnel = Arc::new(tunnel);
+
         // Note that we move circuit (which is an Arc<ClientCirc>) into this
         // closure, which lives for as long as the stream of StreamRequest, and
         // for as long as each individual StreamRequest.  This is how we keep
@@ -228,11 +237,12 @@ impl RendRequest {
         // the Stream we return is dropped.
         Ok(stream_requests.map(move |stream| StreamRequest {
             stream,
-            on_circuit: circuit.clone(),
+            on_tunnel: tunnel.clone(),
         }))
     }
 
     /// Reject this request.  (The client will receive no notification.)
+    #[allow(clippy::unused_async)] // we might need this to be async at some point
     pub async fn reject(self) -> Result<(), Bug> {
         // nothing to do.
         Ok(())
@@ -276,7 +286,7 @@ impl StreamRequest {
     /// Reject this request and close the rendezvous circuit entirely,
     /// along with all other streams attached to the circuit.
     pub fn shutdown_circuit(self) -> Result<(), Bug> {
-        self.on_circuit.terminate();
+        self.on_tunnel.terminate();
         Ok(())
     }
 

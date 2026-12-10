@@ -3,26 +3,27 @@
 use std::time::Duration;
 
 use super::AbstractChannelFactory;
-use super::{select, AbstractChannel, Pending, Sending};
+use super::{AbstractChannel, Pending, Sending, select};
 use crate::{ChannelConfig, Dormancy, Error, Result};
 
 use futures::FutureExt;
 use std::result::Result as StdResult;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tor_async_utils::oneshot;
 use tor_basic_utils::RngExt as _;
 use tor_cell::chancell::msg::PaddingNegotiate;
 use tor_config::PaddingLevel;
 use tor_error::{error_report, internal, into_internal};
-use tor_linkspec::{HasRelayIds, ListByRelayIds, RelayIds};
-use tor_netdir::{params::NetParameters, params::CHANNEL_PADDING_TIMEOUT_UPPER_BOUND};
+use tor_linkspec::{ChannelMethod, HasChanMethod, HasRelayIds, ListByRelayIds, RelayIds};
+use tor_netdir::{params::CHANNEL_PADDING_TIMEOUT_UPPER_BOUND, params::NetParameters};
+use tor_proto::ChannelPaddingInstructions;
+use tor_proto::channel::ChannelPaddingInstructionsUpdates;
+use tor_proto::channel::kist::{KistMode, KistParams};
 use tor_proto::channel::padding::Parameters as PaddingParameters;
 use tor_proto::channel::padding::ParametersBuilder as PaddingParametersBuilder;
-use tor_proto::channel::ChannelPaddingInstructionsUpdates;
-use tor_proto::ChannelPaddingInstructions;
 use tor_units::{BoundedInt32, IntegerMilliseconds};
-use tracing::info;
+use tracing::{info, instrument};
 use void::{ResultVoidExt as _, Void};
 
 #[cfg(test)]
@@ -42,6 +43,15 @@ pub(crate) struct MgrState<C: AbstractChannelFactory> {
     inner: std::sync::Mutex<Inner<C>>,
 }
 
+/// Parameters for channels that we create, and that all existing channels are using
+struct ChannelParams {
+    /// Channel padding instructions
+    padding: ChannelPaddingInstructions,
+
+    /// KIST parameters
+    kist: KistParams,
+}
+
 /// A map from channel id to channel state, plus necessary auxiliary state - inside lock
 struct Inner<C: AbstractChannelFactory> {
     /// The channel factory type that we store.
@@ -53,6 +63,16 @@ struct Inner<C: AbstractChannelFactory> {
     /// A map from identity to channels, or to pending channel statuses.
     channels: ListByRelayIds<ChannelState<C::Channel>>,
 
+    /// A list of unauthenticated channels meaning they are client/bridge -> relay. We populate
+    /// this list as a relay responder accepting incoming connections.
+    ///
+    /// Notice here that [`ChannelState`] is NOT used because we don't need a pending state of
+    /// unauthenticated channels (inbound client/bridge) because multiple channel from the same
+    /// peer can coexist. Furthermore, these channels are never looked up for normal relay
+    /// operations and so a pending state is not needed.
+    #[cfg(feature = "relay")]
+    unauth_channels: Vec<Arc<C::Channel>>,
+
     /// Parameters for channels that we create, and that all existing channels are using
     ///
     /// Will be updated by a background task, which also notifies all existing
@@ -60,7 +80,7 @@ struct Inner<C: AbstractChannelFactory> {
     ///
     /// (Must be protected by the same lock as `channels`, or a channel might be
     /// created using being-replaced parameters, but not get an update.)
-    channels_params: ChannelPaddingInstructions,
+    channels_params: ChannelParams,
 
     /// The configuration (from the config file or API caller)
     config: ChannelConfig,
@@ -133,6 +153,9 @@ pub(crate) struct PendingEntry {
     /// The keys of the relay to which we're trying to open a channel.
     pub(crate) ids: RelayIds,
 
+    /// The method used to open this channel at launch.
+    pub(crate) method: ChannelMethod,
+
     /// A future we can clone and listen on to learn when this channel attempt
     /// is successful or failed.
     ///
@@ -183,7 +206,8 @@ type NfIto = IntegerMilliseconds<BoundedInt32<0, CHANNEL_PADDING_TIMEOUT_UPPER_B
 ///     before we obtain the lock on `inner` (which we need to actually handle the update,
 ///     because we need to combine information from the config with that from the netdir).
 ///
-///  2. Rather than four separate named fields, it has arrays, so that it is easy to
+///  2. Rather than four separate named fields for the padding options,
+///     it has arrays, so that it is easy to
 ///     select the values without error-prone recapitulation of field names.
 #[derive(Debug, Clone)]
 struct NetParamsExtract {
@@ -193,16 +217,52 @@ struct NetParamsExtract {
     /// are `nf_ito_{low,high}{,_reduced` from `NetParameters`.
     // TODO we could use some enum or IndexVec or something to make this less `0` and `1`
     nf_ito: [[NfIto; 2]; 2],
+
+    /// The KIST parameters.
+    kist: KistParams,
 }
 
 impl From<&NetParameters> for NetParamsExtract {
     fn from(p: &NetParameters) -> Self {
+        let kist_enabled = kist_mode_from_net_parameter(p.kist_enabled);
+        // NOTE: in theory, this cast shouldn't be needed
+        // (kist_tcp_notsent_lowat is supposed to be a u32, not an i32).
+        // In practice, however, the type conversion is needed
+        // because consensus params are i32s.
+        //
+        // See the `NetParameters::kist_tcp_notsent_lowat` docs for more details.
+        let tcp_notsent_lowat = u32::from(p.kist_tcp_notsent_lowat);
+        let kist = KistParams::new(kist_enabled, tcp_notsent_lowat);
+
         NetParamsExtract {
             nf_ito: [
                 [p.nf_ito_low, p.nf_ito_high],
                 [p.nf_ito_low_reduced, p.nf_ito_high_reduced],
             ],
+            kist,
         }
+    }
+}
+
+/// Build a `KistMode` from [`NetParameters`].
+///
+/// Used for converting [`kist_enabled`](NetParameters::kist_enabled)
+/// to a corresponding `KistMode`.
+fn kist_mode_from_net_parameter(val: BoundedInt32<0, 1>) -> KistMode {
+    caret::caret_int! {
+        /// KIST flavor, defined by a numerical value read from the consensus.
+        struct KistType(i32) {
+            /// KIST disabled
+            DISABLED = 0,
+            /// KIST using TCP_NOTSENT_LOWAT.
+            TCP_NOTSENT_LOWAT = 1,
+        }
+    }
+
+    match val.get().into() {
+        KistType::DISABLED => KistMode::Disabled,
+        KistType::TCP_NOTSENT_LOWAT => KistMode::TcpNotSentLowat,
+        _ => unreachable!("BoundedInt32 was not bounded?!"),
     }
 }
 
@@ -261,16 +321,24 @@ impl<C: AbstractChannelFactory> MgrState<C> {
         dormancy: Dormancy,
         netparams: &NetParameters,
     ) -> Self {
-        let mut channels_params = ChannelPaddingInstructions::default();
+        let mut padding_params = ChannelPaddingInstructions::default();
         let netparams = NetParamsExtract::from(netparams);
-        let update = parameterize(&mut channels_params, &config, dormancy, &netparams)
+        let kist_params = netparams.kist;
+        let update = parameterize(&mut padding_params, &config, dormancy, &netparams)
             .unwrap_or_else(|e: tor_error::Bug| panic!("bug detected on startup: {:?}", e));
         let _: Option<_> = update; // there are no channels yet, that would need to be told
+
+        let channels_params = ChannelParams {
+            padding: padding_params,
+            kist: kist_params,
+        };
 
         MgrState {
             inner: std::sync::Mutex::new(Inner {
                 builder,
                 channels: ListByRelayIds::new(),
+                #[cfg(feature = "relay")]
+                unauth_channels: Vec::new(),
                 config,
                 channels_params,
                 dormancy,
@@ -313,13 +381,32 @@ impl<C: AbstractChannelFactory> MgrState<C> {
     /// # Deadlock
     ///
     /// Calling a method on [`MgrState`] from within `func` may cause a deadlock.
-    #[allow(dead_code)]
+    #[allow(unused)]
     pub(crate) fn with_mut_builder<F>(&self, func: F)
     where
         F: FnOnce(&mut C),
     {
         let mut inner = self.inner.lock().expect("lock poisoned");
         func(&mut inner.builder);
+    }
+
+    /// Add an open channel into our list.
+    #[cfg(feature = "relay")]
+    pub(crate) fn add_open(&self, channel: Arc<C::Channel>) -> Result<()> {
+        let mut inner = self.inner.lock()?;
+        // Make sure this channel has verified relay identities. Else, put it in the
+        // unauthenticated channel list (ex: client channel as a relay responder).
+        if channel.has_any_identity() {
+            inner.channels.insert(ChannelState::Open(OpenEntry {
+                channel,
+                // TODO(relay): Relay need a different unused duration (if any). We can't use the
+                // client timeout value. Need to be figured out before production.
+                max_unused_duration: Self::random_max_unused_duration(),
+            }));
+        } else {
+            inner.unauth_channels.push(channel);
+        }
+        Ok(())
     }
 
     /// Remove every unusable state from the map in this state.
@@ -380,7 +467,7 @@ impl<C: AbstractChannelFactory> MgrState<C> {
                 Building(x) => select::pending_channel_maybe_allowed(x, target),
             });
 
-        match select::choose_best_channel(open_channels.chain(pending_channels), target) {
+        match select::choose_best_allowed_channel(open_channels.chain(pending_channels)) {
             Some(Open(OpenEntry { channel, .. })) => {
                 // This entry is a perfect match for the target keys: we'll return the open
                 // entry.
@@ -424,9 +511,9 @@ impl<C: AbstractChannelFactory> MgrState<C> {
         let any_relay_id = target
             .identities()
             .next()
-            .ok_or(internal!("relay target had no id"))?
+            .ok_or_else(|| internal!("relay target had no id"))?
             .to_owned();
-        let (new_state, send, unique_id) = setup_launch(RelayIds::from_relay_ids(target));
+        let (new_state, send, unique_id) = setup_launch(target);
         inner
             .channels
             .try_insert(ChannelState::Building(new_state))?;
@@ -443,6 +530,7 @@ impl<C: AbstractChannelFactory> MgrState<C> {
 
     /// Upgrade the pending channel identified by its `handle` by replacing it with a new open
     /// `channel`.
+    #[instrument(skip_all, level = "trace")]
     pub(crate) fn upgrade_pending_channel_to_open(
         &self,
         handle: PendingChannelHandle,
@@ -461,7 +549,7 @@ impl<C: AbstractChannelFactory> MgrState<C> {
         // manager lock acquisition span as the one where we insert the
         // channel into the table so it will receive updates.  I.e.,
         // here.
-        let update = inner.channels_params.initial_update();
+        let update = inner.channels_params.padding.initial_update();
         if let Some(update) = update {
             channel
                 .reparameterize(update.into())
@@ -469,11 +557,7 @@ impl<C: AbstractChannelFactory> MgrState<C> {
         }
         let new_entry = ChannelState::Open(OpenEntry {
             channel,
-            max_unused_duration: Duration::from_secs(
-                rand::thread_rng()
-                    .gen_range_checked(180..270)
-                    .expect("not 180 < 270 !"),
-            ),
+            max_unused_duration: Self::random_max_unused_duration(),
         });
         inner.channels.insert(new_entry);
 
@@ -489,6 +573,9 @@ impl<C: AbstractChannelFactory> MgrState<C> {
     ///   - dormancy
     ///
     /// For `new_config` and `new_dormancy`, `None` means "no change to previous info".
+    ///
+    /// **Note:** As described in `ChanMgr::set_create_request_handler()`,
+    /// this doesn't update the parameters for any `CreateRequestHandler` if one exists.
     pub(super) fn reconfigure_general(
         &self,
         new_config: Option<&ChannelConfig>,
@@ -519,27 +606,50 @@ impl<C: AbstractChannelFactory> MgrState<C> {
         }
 
         let update = parameterize(
-            &mut inner.channels_params,
+            &mut inner.channels_params.padding,
             &inner.config,
             inner.dormancy,
             &netdir,
         )?;
 
-        let update = if let Some(u) = update {
-            u
-        } else {
-            return Ok(());
-        };
-        let update = Arc::new(update);
+        let update = update.map(Arc::new);
 
-        for channel in inner.channels.values() {
-            let channel = match channel {
-                CS::Open(OpenEntry { channel, .. }) => channel,
-                CS::Building(_) => continue,
-            };
-            // Ignore error (which simply means the channel is closed or gone)
-            let _ = channel.reparameterize(update.clone());
+        let new_kist_params = netdir.kist;
+        let kist_params = if new_kist_params != inner.channels_params.kist {
+            // The KIST params have changed: remember their value,
+            // and reparameterize_kist()
+            inner.channels_params.kist = new_kist_params;
+            Some(new_kist_params)
+        } else {
+            // If the new KIST params are identical to the previous ones,
+            // we don't need to call reparameterize_kist()
+            None
+        };
+
+        if update.is_none() && kist_params.is_none() {
+            // Return early, nothing to reconfigure
+            return Ok(());
         }
+
+        let channels = inner.channels.values().filter_map(|chan| match chan {
+            CS::Open(OpenEntry { channel, .. }) => Some(channel),
+            CS::Building(_) => None,
+        });
+        #[cfg(feature = "relay")]
+        let channels = channels.chain(inner.unauth_channels.iter());
+
+        for channel in channels {
+            if let Some(ref update) = update {
+                // Ignore error (which simply means the channel is closed or gone)
+                let _ = channel.reparameterize(Arc::clone(update));
+            }
+
+            if let Some(kist) = kist_params {
+                // Ignore error (which simply means the channel is closed or gone)
+                let _ = channel.reparameterize_kist(kist);
+            }
+        }
+
         Ok(())
     }
 
@@ -548,6 +658,22 @@ impl<C: AbstractChannelFactory> MgrState<C> {
     /// Return a Duration until the next time at which
     /// a channel _could_ expire.
     pub(crate) fn expire_channels(&self) -> Duration {
+        // TODO(relay): First, I don't think dropping the ChannelState<> from the channel list
+        // actually closes a channel reactor. Because it holds a Arc<Channel>, the ref counter is
+        // simply decremented but the reactor still goes on. We can't have guarantees on an object
+        // in an `Arc<>` to be cleaned up when we drop it as it defeats the purpose of using an Arc
+        // as we don't know if other reference are held elsewhere.
+        //
+        // Second, Unauthenticated channels are relay only as in client/bridge connecting inbound.
+        // We need to expire any unused as well.
+        //
+        // Taking both points above, maybe it could be better to move the expiry logic into the
+        // channel reactor itself and make this function simply retain any channel that are
+        // `is_usable()`. This would remove the convoluted needs for ChannelDetails shared between
+        // a `Channel` (reactor handle) and the channel `Reactor`.
+        //
+        // We'll address all this in https://gitlab.torproject.org/tpo/core/arti/-/work_items/1600
+
         let mut ret = Duration::from_secs(180);
         self.inner
             .lock()
@@ -555,6 +681,15 @@ impl<C: AbstractChannelFactory> MgrState<C> {
             .channels
             .retain(|chan| !chan.ready_to_expire(&mut ret));
         ret
+    }
+
+    /// Helper: Return the default max unused duration for a channel.
+    fn random_max_unused_duration() -> Duration {
+        Duration::from_secs(
+            rand::rng()
+                .gen_range_checked(180..270)
+                .expect("not 180 < 270 !"),
+        )
     }
 }
 
@@ -605,26 +740,26 @@ impl PendingChannelHandle {
 impl std::ops::Drop for PendingChannelHandle {
     fn drop(&mut self) {
         if !self.chan_has_been_removed {
-            // log, and also panic in debug builds
             #[allow(clippy::missing_docs_in_private_items)]
             const MSG: &str = "Dropped the 'PendingChannelHandle' without removing the channel";
             error_report!(
                 internal!("{MSG}"),
                 "'PendingChannelHandle' dropped unexpectedly",
             );
-            #[cfg(debug_assertions)]
-            panic!("{MSG}");
         }
     }
 }
 
 /// Helper: return the objects used to inform pending tasks about a newly open or failed channel.
-fn setup_launch(ids: RelayIds) -> (PendingEntry, Sending, UniqPendingChanId) {
+fn setup_launch(
+    target: &(impl HasRelayIds + HasChanMethod),
+) -> (PendingEntry, Sending, UniqPendingChanId) {
     let (snd, rcv) = oneshot::channel();
     let pending = rcv.shared();
     let unique_id = UniqPendingChanId::new();
     let entry = PendingEntry {
-        ids,
+        ids: RelayIds::from_relay_ids(target),
+        method: target.chan_method(),
         pending,
         unique_id,
     };
@@ -792,14 +927,17 @@ mod test {
     #![allow(clippy::print_stdout)]
     #![allow(clippy::single_char_pattern)]
     #![allow(clippy::unwrap_used)]
-    #![allow(clippy::unchecked_duration_subtraction)]
+    #![allow(clippy::unchecked_time_subtraction)]
     #![allow(clippy::useless_vec)]
     #![allow(clippy::needless_pass_by_value)]
+    #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
 
     use super::*;
     use crate::factory::BootstrapReporter;
     use async_trait::async_trait;
+    #[cfg(feature = "relay")]
+    use safelog::Sensitive;
     use std::sync::{Arc, Mutex};
     use tor_llcrypto::pk::ed25519::Ed25519Identity;
     use tor_proto::channel::params::ChannelPaddingInstructionsUpdates;
@@ -838,7 +976,7 @@ mod test {
         #[cfg(feature = "relay")]
         async fn build_channel_using_incoming(
             &self,
-            _peer: std::net::SocketAddr,
+            _peer: Sensitive<std::net::SocketAddr>,
             _stream: Self::Stream,
             _memquota: ChannelAccount,
         ) -> Result<Arc<Self::Channel>> {
@@ -854,6 +992,18 @@ mod test {
         params_update: Arc<Mutex<Option<Arc<ChannelPaddingInstructionsUpdates>>>>,
     }
     impl AbstractChannel for FakeChannel {
+        fn is_canonical(&self) -> bool {
+            true
+        }
+        fn is_canonical_to_peer(&self) -> bool {
+            unimplemented!()
+        }
+        fn peer_matches_chan_method(&self, _method: &tor_linkspec::ChannelMethod) -> bool {
+            unimplemented!()
+        }
+        fn age(&self) -> Duration {
+            unimplemented!()
+        }
         fn is_usable(&self) -> bool {
             self.usable
         }
@@ -865,6 +1015,9 @@ mod test {
             update: Arc<ChannelPaddingInstructionsUpdates>,
         ) -> tor_proto::Result<()> {
             *self.params_update.lock().unwrap() = Some(update);
+            Ok(())
+        }
+        fn reparameterize_kist(&self, _kist_params: KistParams) -> tor_proto::Result<()> {
             Ok(())
         }
         fn engage_padding_activities(&self) {}
@@ -961,6 +1114,7 @@ mod test {
             .lock()
             .unwrap()
             .channels_params
+            .padding
             .start_update()
             .padding_parameters(
                 PaddingParametersBuilder::default()
