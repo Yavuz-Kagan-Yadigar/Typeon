@@ -103,6 +103,10 @@ class P2PService : Service() {
 
         fun onDozeAlarm() { dozeWake?.invoke() }
 
+        /** The due time the scheduled-send alarm is set for, 0 = none (this process). Reset when it fires. */
+        @Volatile
+        var scheduledAlarmAt = 0L
+
         fun addMessageListener(listener: (String) -> Unit) {
             listeners.add(listener)
             // A chat screen opened: leave power-save mode and run a turn at once, so the user does not feel a delay.
@@ -507,9 +511,6 @@ class P2PService : Service() {
         }
     }
 
-    /** The due time the scheduled-send alarm is set for, 0 = none (this process). */
-    private var scheduledAlarmAt = 0L
-
     /**
      * A scheduled message this device sends itself (the recipient has no server; core scheduled.rs) needs the core
      * awake at its due time: an alarm for the earliest one, checked after every turn, so a new, sent or cancelled one
@@ -527,11 +528,14 @@ class P2PService : Service() {
                 this, 1, intent,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
             )
+            // A row already past due and still unsent: retry in a minute, not in a tight fire/re-arm loop.
+            val now = System.currentTimeMillis()
+            val wakeAt = if (at > now) at else now + 60_000
             when {
                 at == 0L -> am.cancel(pending)
                 Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms() ->
-                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pending)
-                else -> am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, at, pending)
+                    am.setExactAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, wakeAt, pending)
+                else -> am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, wakeAt, pending)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Scheduled send alarm could not be set: ${e.message}")
@@ -620,12 +624,14 @@ class P2PService : Service() {
                                 // Wipes every Keystore-wrapped key too: the history key, the skipped-key key, and the ARK that decrypts the archive on the server.
                                 // Not only `identity_secret.enc`. The point of this branch is 'my device was stolen, I am revoking it remotely', so the keys must go as well.
                                 // Shared with the other wipe path: see `util.LocalWipe`.
+                try { com.p2p.messenger.util.LocalWipe.deleteRecoveryExports(applicationContext) } catch (e: Throwable) { }
                 com.p2p.messenger.util.LocalWipe.wipe(applicationContext)
                 NotificationHelper.showDeviceRevokedNotification(applicationContext)
                 com.p2p.messenger.util.AppRestarter.restart(applicationContext)
             }
             // Panic wipe from my primary device: erase at once, no notice left behind.
             "remote_wipe" -> {
+                try { com.p2p.messenger.util.LocalWipe.deleteRecoveryExports(applicationContext) } catch (e: Throwable) { }
                 com.p2p.messenger.util.LocalWipe.wipe(applicationContext)
                 com.p2p.messenger.util.AppRestarter.restart(applicationContext)
             }
@@ -1133,6 +1139,8 @@ class DozeWakeReceiver : android.content.BroadcastReceiver() {
             }
             return
         }
+        // Fired: the next turn arms it again, even for a row still due at the same time.
+        if (intent.action == P2PService.ACTION_SCHEDULED_SEND) P2PService.scheduledAlarmAt = 0L
         P2PService.onDozeAlarm()
     }
 }

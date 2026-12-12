@@ -385,10 +385,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     /** At [at], shows the row of [messageId] and lets its neighbours regroup with it. */
     private fun showWhenDue(messageId: String, at: Long) {
+        // Token = message id: a rebind replaces the pending runnable instead of adding one. The queue compares tokens
+        // by identity, so one interned String per id.
+        val token = messageId.intern()
+        dueHandler.removeCallbacksAndMessages(token)
         dueHandler.postDelayed({
             val i = indexOfMessageId(messageId)
             if (i >= 0) notifyItemRangeChanged((i - 1).coerceAtLeast(0), if (i > 0) 3 else 2)
-        }, (at - System.currentTimeMillis()).coerceAtLeast(0) + 500)
+        }, token, (at - System.currentTimeMillis()).coerceAtLeast(0) + 500)
+    }
+
+    override fun onDetachedFromRecyclerView(rv: RecyclerView) {
+        super.onDetachedFromRecyclerView(rv)
+        dueHandler.removeCallbacksAndMessages(null)
     }
 
     /** Drawn as a sticker: no frame. Until it is downloaded it is a normal attachment bubble. */

@@ -46,7 +46,11 @@ for f in "$T"/*.apk; do
 done
 if [ "$signed" = 1 ]; then
     (cd "$T" && sha256sum $(ls | grep -vx 'SHA256SUMS') > SHA256SUMS)
-    gh release upload "$TAG" --clobber "$T"/*.apk "$T/SHA256SUMS"
+    # One upload per file: a failure names the file, and the check below catches any that did not land.
+    for f in "$T"/*.apk; do
+        gh release upload "$TAG" --clobber "$f" || die "upload of $(basename "$f") to $TAG failed"
+    done
+    gh release upload "$TAG" --clobber "$T/SHA256SUMS" || die "upload of SHA256SUMS to $TAG failed"
 fi
 for f in "$T"/*; do
     name=$(basename "$f")
@@ -60,7 +64,14 @@ for f in "$T"/*; do
     cp "$f" "dist/$name"
 done
 
-tools/sign-update.sh "$TAG"
+# Every SHA256SUMS line must be a release asset with the same digest. Refuse before signing otherwise.
+gh release view "$TAG" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$T/assets"
+while read -r h name; do
+    grep -qxF "$h  $name" "$T/assets" || die "release $TAG lacks $name with hash $h (re-upload it, then run again)"
+done < "$T/SHA256SUMS"
+
+# The hashes were just checked against the release above: answer sign-update.sh's [y/N] prompt.
+echo y | tools/sign-update.sh "$TAG"
 
 if [ -f dist/SHA256SUMS ] && ! cmp -s dist/SHA256SUMS "$T/SHA256SUMS"; then
     old=$(sed -n 's/.*typeon-client-\(.*\)\.apk$/\1/p' dist/SHA256SUMS | head -n1)

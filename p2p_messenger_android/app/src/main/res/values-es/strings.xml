@@ -735,7 +735,7 @@
     <string name="msg_saved_to_saved">Guardado en Mensajes guardados</string>
     <string name="lbl_draft_prefix">Borrador:</string>
     <string name="title_search_messages">Buscar en todos los mensajes</string>
-    <string name="search_syntax_help">Filtros: from:NOMBRE  has:file|image|video|voice|link  in:CHAT  before:AAAA-MM-DD  after:AAAA-MM-DD</string>
+    <string name="search_syntax_help">Filtros: from:NOMBRE  has:file|image|video|voice|link  in:CHAT  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
     <string name="msg_search_target_missing">Este mensaje ya no está en el chat</string>
     <string name="outbox_title">Pendientes de envío</string>
     <string name="outbox_row_scheduled">Programado para %1$s: %2$s</string>

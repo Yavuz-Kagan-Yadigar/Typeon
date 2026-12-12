@@ -301,13 +301,17 @@ impl CallMedia {
     /// A participant left: free its decoders. Pipeline teardown can wait on
     /// streaming threads, so it runs on its own thread.
     pub fn drop_slot(&self, slot: u8) {
+        // Out of the maps now: a slot reused before the thread runs must keep its new lanes.
+        let audio = self.shared.audio.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
+        let video = self.shared.video.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
+        if audio.is_none() && video.is_none() {
+            return;
+        }
         let shared = self.shared.clone();
         let _ = std::thread::Builder::new().name("call-drop-slot".into()).spawn(move || {
-            let audio = shared.audio.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
             if let Some(lane) = audio {
                 remove_audio_lane(&shared, lane);
             }
-            let video = shared.video.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
             if let Some(mut lane) = video {
                 lane.teardown();
             }

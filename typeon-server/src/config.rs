@@ -55,12 +55,15 @@ pub fn public_join_token(store: &Store, rotate: bool) -> Result<String, String> 
     }
     // Every public invite row, not only the one `meta` names: a crash before `meta_set` below, or two processes
     // rotating at once, leaves rows no stored token points at.
-    store.delete_invites_labeled(PUBLIC_JOIN_LABEL)?;
+    // One transaction: two callers rotating at once (server and JNI/CLI) cannot leave two public rows.
     let mut raw = [0u8; 20];
     rand::rngs::OsRng.fill_bytes(&mut raw);
-    store.create_invite(Sha256::digest(raw).as_slice(), PUBLIC_JOIN_LABEL, 0, now + PUBLIC_CODE_TTL_MS, now)?;
     let token = hex::encode(raw);
-    store.meta_set(PUBLIC_JOIN_TOKEN_KEY, token.as_bytes())?;
+    store.in_transaction(|| {
+        store.delete_invites_labeled(PUBLIC_JOIN_LABEL)?;
+        store.create_invite(Sha256::digest(raw).as_slice(), PUBLIC_JOIN_LABEL, 0, now + PUBLIC_CODE_TTL_MS, now)?;
+        store.meta_set(PUBLIC_JOIN_TOKEN_KEY, token.as_bytes())
+    })?;
     Ok(token)
 }
 

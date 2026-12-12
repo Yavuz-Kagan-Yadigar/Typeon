@@ -1278,8 +1278,17 @@ impl P2PCore {
                     Err(e) => {
                         error!("DeviceAddNotice rejected: {}", e);
                         // Only a signer not known yet can be cured by a later packet; every other error is final.
+                        // Once an hour per packet at most: each resend is a new encryption, and the request and answer
+                        // would ping-pong until the packet's 7-day limit.
                         if e == "Signing (actor) device unknown" {
-                            self.ask_resend(&peer_fp, &message_id);
+                            let now = mono_ms();
+                            if self.resend_asked.get(&message_id).map_or(true, |at| now.saturating_sub(*at) >= 3_600_000) {
+                                if self.resend_asked.len() >= 256 {
+                                    self.resend_asked.retain(|_, at| now.saturating_sub(*at) < 3_600_000);
+                                }
+                                self.resend_asked.insert(message_id.clone(), now);
+                                self.ask_resend(&peer_fp, &message_id);
+                            }
                         } else {
                             self.send_ack(&peer_fp, &message_id);
                         }

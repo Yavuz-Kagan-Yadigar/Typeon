@@ -466,6 +466,13 @@ impl P2PCore {
         true
     }
 
+    /// Whether a server archive revision of this record is known here (it was downloaded or uploaded before).
+    pub(crate) fn archive_rev_known(&self, conv_key: &str, record_id: &str) -> bool {
+        self.db.as_ref().is_some_and(|conn| conn
+            .query_row("SELECT 1 FROM server_archive_revs WHERE conv_key = ?1 AND record_id = ?2", params![conv_key, record_id], |_| Ok(()))
+            .is_ok())
+    }
+
     /// The revision for the next upload of a record: one above any revision seen for it, and at least the current hour.
     /// The server sees it in clear, so it carries no finer time than the hour-floored `sent_at_ms`. Every device of the
     /// identity that applies an edit or delete uploads the row again one above its own last revision, so the edited copy
@@ -878,9 +885,8 @@ impl P2PCore {
                 continue;
             }
             // Already on the server: written here without queuing a bare copy back (`archive_merging`).
-            self.archive_merging = true;
-            let result = if group {
-                self.archive_group_message(
+            let result = self.while_merging(|c| if group {
+                c.archive_group_message(
                     conv_key,
                     archived.sender_identity_id.as_deref().unwrap_or(""),
                     &archived.direction,
@@ -896,8 +902,8 @@ impl P2PCore {
                 // The server archive is keyed by IDENTITY (`conv_key` = identity_id), but the local archive is keyed by DEVICE
                 // fingerprint. We write to the other side's current active device. The chat key, as elsewhere
                 // (`canonical_device_for_identity`): under another device the rows would be stored where the chat never looks.
-                match self.canonical_device_for_identity(conv_key) {
-                    Some(fp) => self.archive_message(
+                match c.canonical_device_for_identity(conv_key) {
+                    Some(fp) => c.archive_message(
                         &fp,
                         &archived.direction,
                         archived.text.as_bytes(),
@@ -909,8 +915,7 @@ impl P2PCore {
                     ),
                     None => Err("Could not resolve active device for this identity: unknown peer device".to_string()),
                 }
-            };
-            self.archive_merging = false;
+            });
             match result {
                 Ok(()) => {
                     // The record's deleted/edited marks (a delete re-uploads the row as a tombstone).

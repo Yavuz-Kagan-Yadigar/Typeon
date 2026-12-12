@@ -1060,6 +1060,8 @@ impl P2PCore {
                     tx.execute(sql, params![fp]).map_err(|e| e.to_string())?;
                 }
             }
+            // Its read boundary (`rsr:<identity>`, see `dispatch_received_content_inner`).
+            tx.execute("DELETE FROM app_meta WHERE k = 'rsr:' || ?1", params![contact.trusted_identity_id]).map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM contacts WHERE contact_id = ?1", params![contact_id]).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }

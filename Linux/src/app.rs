@@ -330,6 +330,7 @@ impl App {
                 // thread may still be asleep for up to 1 s.
                 let data_dir = self.data_dir.clone();
                 let app_quit = self.application.clone();
+                let purge_servers = event.kind == "remote_wipe";
                 let erase_and_quit = move || {
                     // Recursive delete is unbounded blocking: off the GTK thread.
                     run_in_background(
@@ -341,6 +342,10 @@ impl App {
                             }
                             // Close the DB and stop the swarm first, so no
                             // file is written while the tree is removed.
+                            // A panic wipe also purges my server archive and mailboxes first.
+                            if purge_servers {
+                                crate::core::panic_prepare();
+                            }
                             crate::core::shutdown();
                             // Plaintext copies first, file by file: one open
                             // file (Windows) must not keep the rest on disk.

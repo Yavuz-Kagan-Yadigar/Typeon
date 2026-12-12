@@ -350,6 +350,28 @@ impl P2PCore {
         r.max(0) as u64
     }
 
+    /// The local `timestamp` of a new row: never below the chat's newest row, but at most an hour ahead of our clock, so a
+    /// clock set back does not stamp every later row in the future for good. While a bulk merge runs (`archive_merging`)
+    /// the last value per chat is reused instead of querying again for every row.
+    fn next_row_ms(&mut self, peer_fp: &str, group_id: &str, now: u64) -> u64 {
+        let chat = (peer_fp.to_string(), group_id.to_string());
+        let newest = match &self.merge_newest {
+            Some((c, ms)) if self.archive_merging && *c == chat => *ms,
+            _ => self.conversation_newest_ms(peer_fp, group_id),
+        };
+        let local_ms = now.max(newest + 1).min(now + 3600 * 1000);
+        self.merge_newest = self.archive_merging.then(|| (chat, newest.max(local_ms)));
+        local_ms
+    }
+
+    /// Runs `f` with `archive_merging` set (rows already on the server, no upload queued); reset even when `f` panics.
+    pub(crate) fn while_merging<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.archive_merging = true;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *self)));
+        self.archive_merging = false;
+        r.unwrap_or_else(|p| std::panic::resume_unwind(p))
+    }
+
     pub(crate) fn archive_message(&mut self, peer_device_fingerprint: &str, direction: &str, plaintext: &[u8], message_id: Option<&str>, status: Option<&str>, reply_to_message_id: Option<&str>, reply_to_preview: Option<&str>, sent_at_ms: u64) -> Result<(), String> {
         self.archive_message_exp(peer_device_fingerprint, direction, plaintext, message_id, status, reply_to_message_id, reply_to_preview, sent_at_ms, None)
     }
@@ -362,8 +384,7 @@ impl P2PCore {
         let sent_at_ms = sent_at_ms.min(now);
         // Never below the chat's newest row: with our clock behind (or set
         // back), a new row would sort under older ones and never count as unread.
-        let local_ms = now.max(self.conversation_newest_ms(peer_device_fingerprint, "") + 1);
-        let sent_at_ms = if sent_at_ms >= now { local_ms } else { sent_at_ms };
+        let local_ms = self.next_row_ms(peer_device_fingerprint, "", now);
         let key = match &self.history_key {
             Some(k) => *k,
             None => {
@@ -681,8 +702,7 @@ impl P2PCore {
         let now = current_time_ms();
         let sent_at_ms = sent_at_ms.min(now);
         // See `archive_message_exp`.
-        let local_ms = now.max(self.conversation_newest_ms("", group_id) + 1);
-        let sent_at_ms = if sent_at_ms >= now { local_ms } else { sent_at_ms };
+        let local_ms = self.next_row_ms("", group_id, now);
         let key = match &self.history_key {
             Some(k) => *k,
             None => return Err("history key not loaded".to_string()),

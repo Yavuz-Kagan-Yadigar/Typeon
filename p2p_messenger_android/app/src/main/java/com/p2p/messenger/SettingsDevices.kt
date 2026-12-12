@@ -152,6 +152,12 @@ internal fun SettingsFragment.withAppPassword(action: () -> Unit) {
                 override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
                     if (isAdded) action()
                 }
+                // Lockout, no enrolled biometric, hardware error: the password still works. Back/cancel stays a cancel.
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    if (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                        errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED) return
+                    if (isAdded) askAppPassword(action)
+                }
             })
         return
     }

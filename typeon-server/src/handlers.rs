@@ -206,6 +206,7 @@ impl ServerCore {
         match self.store.enroll_with_invite(hash.as_slice(), now, &e) {
             Ok(true) => {}
             Ok(false) => return ServerResponse::Err(ServerErrorCode::BadInvite),
+            Err(msg) if msg == store::KEY_BLOCKED => return ServerResponse::Err(ServerErrorCode::Revoked),
             Err(msg) => {
                 error!("Registration could not be written: {msg}");
                 return ServerResponse::Err(ServerErrorCode::Internal);
@@ -579,6 +580,10 @@ impl ServerCore {
                 // Last, right before the write: a request refused by any check above costs no token, so a holder of
                 // one valid secret cannot drain the budget with deposits its full box refuses.
                 if !self.take_anon_budget(mono) {
+                    // Refused: the owner's window does not pay for it.
+                    if let Some(win) = self.owner_deposit_window.get_mut(&owner) {
+                        win.1 = win.1.saturating_sub(1);
+                    }
                     return ServerResponse::Err(ServerErrorCode::RateLimited);
                 }
                 if scheduled {

@@ -887,10 +887,20 @@ mod tests {
 
 /// Is `addr` an onion address? A server address is nothing else. Any other kind (an
 /// IP, or a DNS name that may resolve to a private address) is refused in invites and
-/// server records. It must start `/dns*/<host>.onion/tcp/<port>`, the only form the dial transport takes.
+/// server records. It must be `/dns*/<host>.onion/tcp/<port>`, optionally followed by `/p2p/<peer id>` and nothing
+/// else: the only form the dial transport takes.
 pub fn is_onion_server_addr(addr: &str) -> bool {
     let mut parts = addr.split('/').skip(1);
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+    let head = (parts.next(), parts.next(), parts.next(), parts.next());
+    let tail_ok = match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => true,
+        (Some("p2p"), Some(id), None) => !id.is_empty(),
+        _ => false,
+    };
+    if !tail_ok {
+        return false;
+    }
+    match head {
         (Some("dns" | "dns4" | "dns6"), Some(host), Some("tcp"), Some(port)) => {
             host.len() > ".onion".len() && host.ends_with(".onion") && port.parse::<u16>().is_ok_and(|p| p != 0)
         }
@@ -987,6 +997,9 @@ mod onion_addr_tests {
             "/dns/abcdef.onion/tcp/x",
             "/dns/abcdef.onion/tcp/0",
             "/ip4/10.0.0.1/tcp/1/dns/abcdef.onion",
+            "/dns/abcdef.onion/tcp/1/junk",
+            "/dns/abcdef.onion/tcp/1/p2p/12D3KooW/p2p-circuit",
+            "/dns/abcdef.onion/tcp/1/p2p/",
             "abcdef.onion",
             "",
         ] {

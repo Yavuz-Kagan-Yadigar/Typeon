@@ -156,6 +156,13 @@
         <item name="android:fontFamily">?attr/appFontFamily</item>
         <item name="fontFamily">?attr/appFontFamily</item>
     </style>
+    <!-- High contrast bold text: a theme-level android:textStyle never reaches a TextView, its default style does. -->
+    <style name="Widget.P2PMessenger.TextView.Bold">
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Widget.P2PMessenger.EditText.Bold">
+        <item name="android:textStyle">bold</item>
+    </style>
 
         <!-- See item_message_bubble.xml imgAttachmentThumbnail: the corner radius of image and
          video previews in the chat. -->
@@ -227,7 +234,8 @@
         <item name="pillStrokeWidth">2dp</item>
         <!-- Bold text: the theme default for every TextView that sets no style itself. A font without a bold face is
              drawn fake-bold by TextView. -->
-        <item name="android:textStyle">bold</item>
+        <item name="android:textViewStyle">@style/Widget.P2PMessenger.TextView.Bold</item>
+        <item name="android:editTextStyle">@style/Widget.P2PMessenger.EditText.Bold</item>
         <item name="hcFabIconTint">@color/hc_bg</item>
         <item name="elevationOverlayEnabled">false</item>
         <item name="materialCardViewStyle">@style/Widget.P2PMessenger.Card.HighContrast</item>

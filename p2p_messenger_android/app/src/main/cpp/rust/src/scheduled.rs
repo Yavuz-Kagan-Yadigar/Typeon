@@ -319,7 +319,7 @@ impl P2PCore {
         // A message none of whose copies reached a server is never sent: its bubble fails before its rows go.
         let lost: Vec<(String, Option<String>, String)> = self.db.as_ref().and_then(|conn| {
             let mut st = conn.prepare(
-                "SELECT bubble_id, group_id, chat_fp FROM scheduled_out WHERE deliver_at < ?1
+                "SELECT bubble_id, group_id, chat_fp FROM scheduled_out WHERE deliver_at < ?1 AND superseded = 0
                  GROUP BY bubble_id HAVING MAX(deposited) = 0",
             ).ok()?;
             let rows = st.query_map(params![cutoff], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
@@ -578,18 +578,46 @@ impl P2PCore {
             return;
         }
         let Some(enc_key) = self.skipped_key_encryption_key else { return };
-        let rows: Vec<(String, String, String, Vec<u8>, Vec<u8>, String)> = self.db.as_ref().and_then(|c| {
+        let rows: Vec<(String, String, String, Vec<u8>, Vec<u8>, String, i64, Option<String>, String)> = self.db.as_ref().and_then(|c| {
             let mut st = c.prepare(
-                "SELECT capsule_id, target_fp, copy_id, envelope, nonce, bubble_id FROM scheduled_out
+                "SELECT capsule_id, target_fp, copy_id, envelope, nonce, bubble_id, deliver_at, group_id, chat_fp FROM scheduled_out
                  WHERE local = 1 AND deposited = 0 AND superseded = 0 AND deliver_at <= ?1",
             ).ok()?;
-            let rows = st.query_map(params![current_time_ms() as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).ok()?;
+            let rows = st.query_map(params![current_time_ms() as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?))).ok()?;
             Some(rows.flatten().collect())
         }).unwrap_or_default();
-        for (row_id, target_fp, copy_id, sealed, nonce, bubble_id) in rows {
-            // Marked first: a copy that fails for good (device gone) is not tried every turn.
+        let now = current_time_ms() as i64;
+        for (row_id, target_fp, copy_id, sealed, nonce, bubble_id, deliver_at, group_id, chat_fp) in rows {
+            let content = open_with(&enc_key, &sealed, &nonce).map(zeroize::Zeroizing::new).and_then(|raw| MessageContent::from_cbor(&raw).ok());
+            let unreadable = content.is_none();
+            let sent = match content {
+                None => {
+                    warn!("Local scheduled message unreadable, dropped");
+                    Err(())
+                }
+                Some(content) => self.send_message_content_inner(target_fp.clone(), &content, None, Some(copy_id), None, None)
+                    .map(|_| ())
+                    .map_err(|e| warn!("Local scheduled message could not be sent ({}): {}", crate::log_id(&target_fp), e)),
+            };
+            // Marked only once sent; a copy that keeps failing is retried for an hour, then its bubble fails.
+            let give_up = sent.is_err() && (unreadable || deliver_at < now - 3600 * 1000);
+            if sent.is_err() && !give_up {
+                continue;
+            }
             if let Some(conn) = &self.db {
                 let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![row_id]);
+                if give_up {
+                    let changed = conn.execute("UPDATE messages SET status = 'error' WHERE message_id = ?1 AND direction = 'sent' AND status = 'scheduled'", params![bubble_id]).unwrap_or(0)
+                        + conn.execute("UPDATE files SET send_status = 'error' WHERE file_id = ?1 AND direction = 'sent' AND send_status = 'scheduled'", params![bubble_id]).unwrap_or(0);
+                    if changed > 0 {
+                        let mut ev = serde_json::json!({"type": "status", "peer": self.canonical_peer_key(&chat_fp), "message_id": bubble_id, "status": "error"});
+                        if let Some(gid) = group_id {
+                            ev["group_id"] = serde_json::Value::String(gid);
+                        }
+                        self.attachment_events.push(ev.to_string());
+                    }
+                    continue;
+                }
                 // Once out, the bubble sits (and shows its time) at the due time, as `scheduled_acked` does.
                 let _ = conn.execute(
                     "UPDATE messages SET timestamp = COALESCE(sent_at_ms, timestamp) WHERE message_id = ?1 AND direction = 'sent' AND status = 'scheduled'",
@@ -599,14 +627,6 @@ impl P2PCore {
                     "UPDATE files SET created_at = COALESCE(NULLIF(sent_at_ms, 0), created_at) WHERE file_id = ?1 AND direction = 'sent' AND send_status = 'scheduled'",
                     params![bubble_id],
                 );
-            }
-            let content = open_with(&enc_key, &sealed, &nonce).map(zeroize::Zeroizing::new).and_then(|raw| MessageContent::from_cbor(&raw).ok());
-            let Some(content) = content else {
-                warn!("Local scheduled message unreadable, dropped");
-                continue;
-            };
-            if let Err(e) = self.send_message_content_inner(target_fp.clone(), &content, None, Some(copy_id), None, None) {
-                warn!("Local scheduled message could not be sent ({}): {}", crate::log_id(&target_fp), e);
             }
         }
     }

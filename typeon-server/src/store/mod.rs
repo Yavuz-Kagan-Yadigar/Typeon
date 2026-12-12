@@ -25,6 +25,9 @@ use std::path::Path;
 use p2p_messenger::server_proto::{self, ArchiveRecord, BucketStat, MailItem};
 
 mod enrollments;
+
+/// `enroll_with_invite` error for a blocked key: final, not a storage fault.
+pub const KEY_BLOCKED: &str = "Enrollment key is blocked";
 mod mail;
 mod archive;
 mod blobs;
@@ -178,9 +181,14 @@ fn open_keyed(path: &Path, key: &str) -> Result<Connection, String> {
 /// the old one. No-op when the file is absent or already opens with the key. On any failure the plain database stays
 /// in place, and the next open retries.
 fn migrate_plain_to_keyed(path: &Path, key: &str) -> Result<(), String> {
-    if !path.exists() || open_keyed(path, key).is_ok() {
+    if !path.exists() {
         return Ok(());
     }
+    // Kept for the lock message below: a wrong key or a corrupt file must not read as "a server is running".
+    let keyed_err = match open_keyed(path, key) {
+        Ok(_) => return Ok(()),
+        Err(e) => e,
+    };
     // A running server holds `server.lock` (`ServerCore::new`) and keeps writing to the plain file: renaming the copy
     // over it would lose those writes. Held until this function returns.
     let lock = std::fs::OpenOptions::new()
@@ -190,7 +198,7 @@ fn migrate_plain_to_keyed(path: &Path, key: &str) -> Result<(), String> {
         .open(path.with_file_name("server.lock"))
         .map_err(|e| format!("DB encryption migration: lock file: {e}"))?;
     if lock.try_lock().is_err() {
-        return Err("DB encryption migration: a server process is using this data directory; stop it first".into());
+        return Err(format!("{keyed_err}; or, if the database is still plain, a server process is using this data directory: stop it first"));
     }
     let err = |e: rusqlite::Error| format!("DB encryption migration: {e}");
     let objects = |c: &Connection| c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0));
@@ -536,6 +544,14 @@ impl Store {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// Runs `f` (calls on this store) as one transaction: committed on `Ok`, rolled back on `Err`. Not nested.
+    pub fn in_transaction<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let r = f()?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(r)
     }
 
     pub fn meta_set(&self, key: &str, value: &[u8]) -> Result<(), String> {

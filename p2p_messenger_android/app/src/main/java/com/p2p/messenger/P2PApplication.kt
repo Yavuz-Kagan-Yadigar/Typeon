@@ -196,6 +196,7 @@ class P2PApplication : Application() {
             // the views here (`applyTextColorLegacy`); on 12+ the theme carries it (`applyAccentColor`).
             override fun onActivityPostCreated(activity: Activity, savedInstanceState: Bundle?) {
                 ThemePrefs.applyTextColorLegacy(activity)
+                if (savedInstanceState != null) com.p2p.messenger.util.ScheduleMessage.dropRestored(activity)
             }
 
             /**

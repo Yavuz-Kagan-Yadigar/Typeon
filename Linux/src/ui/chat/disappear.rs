@@ -87,11 +87,16 @@ pub(super) fn load_disappear_mode(view: &Rc<ChatView>) {
 pub(super) fn burn_icon(button: &impl IsA<gtk::Widget>) -> &'static str {
     const NAME: &str = "typeon-mail-burn-symbolic";
     thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-    if !DONE.with(|d| d.replace(true)) {
+    if !DONE.with(|d| d.get()) {
         let dir = glib::user_cache_dir().join("typeon").join("icons");
-        let _ = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(dir.join(format!("{NAME}.svg")), include_str!("../../../data/typeon-mail-burn-symbolic.svg")));
-        gtk::IconTheme::for_display(&button.display()).add_search_path(&dir);
+        // Done only once written: a failed write is tried again on the next call.
+        if std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join(format!("{NAME}.svg")), include_str!("../../../data/typeon-mail-burn-symbolic.svg")))
+            .is_ok()
+        {
+            DONE.with(|d| d.set(true));
+            gtk::IconTheme::for_display(&button.display()).add_search_path(&dir);
+        }
     }
     NAME
 }

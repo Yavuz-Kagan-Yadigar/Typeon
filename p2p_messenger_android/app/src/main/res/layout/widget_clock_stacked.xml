@@ -24,7 +24,7 @@
             android:id="@+id/clock_time"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:format12Hour="hh"
+            android:format12Hour="hh a"
             android:format24Hour="HH"
             android:includeFontPadding="false"
             android:textColor="#FFFFFFFF"

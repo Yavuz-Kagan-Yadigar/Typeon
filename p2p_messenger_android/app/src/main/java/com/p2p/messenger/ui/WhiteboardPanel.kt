@@ -161,6 +161,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     fun bind(peer: String, groupId: String) {
         this.peer = peer
         this.groupId = groupId
+        // A pending slide-in from the previous chat must not run for this one.
+        openPreDraw?.removeListener()
+        openPreDraw = null
         host.animate().cancel()
         animating = false
         settle(0f)
@@ -175,6 +178,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         setUnread(0)
         refreshInfo()
     }
+
+    /** The open slide's one-shot pre-draw listener, until it runs. */
+    private var openPreDraw: androidx.core.view.OneShotPreDrawListener? = null
 
     /** True while the board slides; taps on the tab are ignored until it stops. */
     private var animating = false
@@ -204,7 +210,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         }
         if (!built) build()
         host.visibility = View.VISIBLE
-        host.doOnPreDraw {
+        openPreDraw?.removeListener()
+        openPreDraw = host.doOnPreDraw {
+            openPreDraw = null
             settle(-host.height.toFloat())
             host.animate().translationY(0f).setDuration(250)
                 .setInterpolator(DecelerateInterpolator())

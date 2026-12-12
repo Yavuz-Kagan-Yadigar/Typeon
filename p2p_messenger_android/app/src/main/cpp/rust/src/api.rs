@@ -1236,7 +1236,7 @@ pub fn announce_leaving() {
 
 /// Panic wipe, before the caller erases this device (Android `LocalWipe`, desktop data dir): the primary device tells
 /// its linked devices to wipe themselves (`RemoteWipe`), then asks every server to drop my archive and mailboxes.
-/// Best effort and bounded: returns within about 3 s. The poll loop must keep running meanwhile (it drives the swarm).
+/// Best effort and bounded: returns within about 6 s. The poll loop must keep running meanwhile (it drives the swarm).
 pub fn panic_prepare() {
     let start = std::time::Instant::now();
     let budget = |ms: u64| start + std::time::Duration::from_millis(ms);
@@ -1244,9 +1244,14 @@ pub fn panic_prepare() {
         let _guard = RUNTIME.enter();
         core_lock().send_remote_wipe()
     }).unwrap_or_default();
-    // Until every linked device acked (or 2 s): a server purge first would drop wipe copies still on their way to a mailbox.
-    while std::time::Instant::now() < budget(2000)
-        && ids.iter().any(|id| crate::core_lock_read().awaiting_confirmation.contains_key(id))
+    // Until every wipe is acked by its device or stored in its mailbox on a server (or 5 s): the server removal below
+    // cancels deposits still in flight. The purge only unregisters THIS device's mailboxes, so a stored copy stays and an
+    // offline device gets it later.
+    while std::time::Instant::now() < budget(5000)
+        && ids.iter().any(|id| {
+            let core = crate::core_lock_read();
+            core.awaiting_confirmation.contains_key(id) && !core.has_server_deposit(id)
+        })
     {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -1254,8 +1259,8 @@ pub fn panic_prepare() {
         let _guard = RUNTIME.enter();
         core_lock().purge_servers_for_wipe()
     });
-    // ponytail: no answer is tracked for the purge requests; they get a fixed second on the wire (until 3 s total).
-    let rest = budget(3000).saturating_duration_since(std::time::Instant::now()).min(std::time::Duration::from_millis(1000));
+    // ponytail: no answer is tracked for the purge requests; they get a fixed second on the wire (until 6 s total).
+    let rest = budget(6000).saturating_duration_since(std::time::Instant::now()).min(std::time::Duration::from_millis(1000));
     std::thread::sleep(rest);
 }
 

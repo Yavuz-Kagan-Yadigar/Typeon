@@ -88,7 +88,7 @@ object NotificationHelper {
         // With the "show messages in notifications" switch off (see NotificationPrefs), the body carries ONLY the sender.
         // The message text is never written.
         val body = if (NotificationPrefs.showMessageText(context)) "$displayName: $text" else context.getString(R.string.notif_new_message)
-        if (messageId.isNotEmpty()) shownMessageId[peerDeviceFingerprint.hashCode()] = messageId
+        if (messageId.isNotEmpty()) shownMessageId[peerDeviceFingerprint.hashCode()] = messageId else shownMessageId.remove(peerDeviceFingerprint.hashCode())
         show(context, peerDeviceFingerprint.hashCode(), context.getString(R.string.app_name), body, intent, alert)
     }
 
@@ -174,14 +174,14 @@ object NotificationHelper {
             // Its own slot (see `slotIds`), so a later plain message does not replace it. Opening or reading the group clears
             // both. Hidden text hides who and where too, like the plain group notification.
             val id = ("mention:$groupId").hashCode()
-            if (messageId.isNotEmpty()) shownMessageId[id] = messageId
+            if (messageId.isNotEmpty()) shownMessageId[id] = messageId else shownMessageId.remove(id)
             val shown = NotificationPrefs.showMessageText(context)
             val title = if (shown) context.getString(R.string.notif_mention_title, senderName, groupName) else context.getString(R.string.app_name)
             val mentionBody = if (shown) text else context.getString(R.string.notif_mention_hidden)
             show(context, id, title, mentionBody, intent, channel = MENTION_CHANNEL_ID)
             return
         }
-        if (messageId.isNotEmpty()) shownMessageId[("group:$groupId").hashCode()] = messageId
+        if (messageId.isNotEmpty()) shownMessageId[("group:$groupId").hashCode()] = messageId else shownMessageId.remove(("group:$groupId").hashCode())
         show(context, ("group:$groupId").hashCode(), context.getString(R.string.app_name), body, intent)
     }
 

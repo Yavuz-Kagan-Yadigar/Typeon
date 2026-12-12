@@ -64,6 +64,14 @@ object ScheduleMessage {
         dates.show(fm, "schedule_date")
     }
 
+    /** After a rotation the restored pickers have lost their listeners (OK would do nothing): close them, the user picks
+     *  again from "+". Called for every recreated activity (P2PApplication). */
+    fun dropRestored(activity: android.app.Activity) {
+        val fm = (activity as? FragmentActivity)?.supportFragmentManager ?: return
+        for (tag in listOf("schedule_date", "schedule_time")) {
+            (fm.findFragmentByTag(tag) as? androidx.fragment.app.DialogFragment)?.dismissAllowingStateLoss()
+        }
+    }
 
     /** A failed send: the scheduling reason when the chat is armed, otherwise the plain failure. */
     fun sendErrorText(context: Context, coreError: String): String = when {

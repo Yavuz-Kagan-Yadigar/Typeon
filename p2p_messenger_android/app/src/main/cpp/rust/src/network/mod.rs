@@ -109,7 +109,7 @@ impl P2PCore {
         // arti on the same state dir and listen twice on the same port.
         if let Some(swarm) = &self.swarm {
             // Node mode and Tor take effect on the next process start.
-            if node_mode != self.node_mode_enabled || tor_enabled != self.tor_enabled {
+            if node_mode != self.node_mode_enabled || (tor_enabled && !self.lan_only_mode()) != self.tor_enabled {
                 warn!("start_network: network already running, new settings (node={}, tor={}) take effect on restart", node_mode, tor_enabled);
             }
             return Ok(swarm.local_peer_id().to_string());
@@ -337,6 +337,12 @@ impl P2PCore {
         // The onion inbound listener. Its address is a loopback label with no socket behind
         // it (see `tor::OnionListen`); peers drop loopback addresses.
         swarm.listen_on(listen_addr).map_err(|e| e.to_string())?;
+        // LAN-only: IPv6 too (ULA / link-local, see `is_lan_multiaddr`). A host without IPv6 just has no such listener.
+        if lan {
+            if let Err(e) = "/ip6/::/tcp/0".parse::<Multiaddr>().map_err(|e| e.to_string()).and_then(|a| swarm.listen_on(a).map_err(|e| e.to_string())) {
+                warn!("LAN-only: no IPv6 listener: {}", e);
+            }
+        }
 
         // No identity yet. `ensure_own_mailbox_subscription` sets it later.
         if let Ok(active_fp) = self.get_active_own_device_fingerprint() {
@@ -348,7 +354,8 @@ impl P2PCore {
         self.stream_control = Some(stream_control);
         // Set only now. An error return above would leave them changed.
         self.node_mode_enabled = node_mode;
-        self.tor_enabled = tor_enabled;
+        // LAN-only runs without Tor, whatever the caller asked.
+        self.tor_enabled = tor_enabled && !lan;
         self.own_listen_addrs.clear();
         self.advertised_onion = None; // new swarm: announce again
         // See `tor_was_ready`. A fresh Tor client and session start, so the "ready"

@@ -110,6 +110,13 @@ impl Store {
     /// Stamps `last_served_at` with `now` unless it is younger than `min_gap_ms`: a per-chunk call writes at most once
     /// per gap.
     pub fn blob_touch(&self, blob_id: &str, now: i64, min_gap_ms: i64) {
+        // Read first: an UPDATE takes the write lock even when it matches no row, and this runs for every chunk served.
+        let due = self.conn
+            .query_row("SELECT 1 FROM blobs WHERE blob_id = ?1 AND last_served_at <= ?2 - ?3", params![blob_id, now, min_gap_ms], |_| Ok(()))
+            .is_ok();
+        if !due {
+            return;
+        }
         let _ = self.conn.execute(
             "UPDATE blobs SET last_served_at = ?2 WHERE blob_id = ?1 AND last_served_at <= ?2 - ?3",
             params![blob_id, now, min_gap_ms],

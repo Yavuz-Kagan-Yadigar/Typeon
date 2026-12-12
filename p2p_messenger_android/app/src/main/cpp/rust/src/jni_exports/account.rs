@@ -303,7 +303,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_announceLeaving<'local>(_en
 }
 
 /// Panic wipe, before `LocalWipe` (see `api::panic_prepare`): linked devices are told to wipe themselves, servers to drop my
-/// archive and mailboxes. Blocks up to about 3 s; not on the main thread.
+/// archive and mailboxes. Blocks up to about 6 s; not on the main thread.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_panicPrepare<'local>(_env: JNIEnv<'local>, _class: JClass<'local>) {
     crate::api::panic_prepare();

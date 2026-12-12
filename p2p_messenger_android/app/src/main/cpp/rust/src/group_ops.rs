@@ -645,7 +645,7 @@ impl P2PCore {
         if let Some(conn) = &self.db {
             let _ = conn.execute(
                 "DELETE FROM app_meta WHERE k IN ('gvd:' || ?1, 'gvh:' || ?1, 'gav:' || ?1, 'gsr:' || ?1, 'hfetch:' || ?1) \
-                 OR k LIKE 'gsq:' || ?1 || ':%' OR k LIKE 'gf:%:' || ?1 OR k LIKE 'gfs:%:' || ?1",
+                 OR k LIKE 'gsq:' || ?1 || ':%' OR k LIKE 'rsr:' || ?1 || ':%' OR k LIKE 'gf:%:' || ?1 OR k LIKE 'gfs:%:' || ?1",
                 params![group_id],
             );
         }

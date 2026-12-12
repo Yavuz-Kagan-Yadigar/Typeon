@@ -422,6 +422,11 @@ impl P2PCore {
         self.radio_saver() && mono_ms().saturating_sub(first) < crate::LAZY_DEPOSIT_HOLD_MS
     }
 
+    /// Whether a server answered that it stored packet `message_id` (in some target mailbox).
+    pub(crate) fn has_server_deposit(&self, message_id: &str) -> bool {
+        self.server_deposit_locations.keys().any(|(_, key)| location_message_id(key) == message_id)
+    }
+
     /// See `P2PCore.server_deposited`. Records a successful deposit and bounds the map.
     pub(crate) fn note_server_deposit(&mut self, server_id: &str, dedup_key: &str) {
         let now = current_time_ms();

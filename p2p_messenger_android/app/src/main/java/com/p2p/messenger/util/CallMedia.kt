@@ -342,10 +342,15 @@ object CallMedia {
                     if (!running || generation != gen) return
                     var sink: AudioSink? = null
                     try {
-                        sink = audioSinks.getOrPut(slot) { AudioSink() }
-                        // stop() ran between the check above and the put: the sink is not this call's.
+                        var created = false
+                        sink = audioSinks[slot] ?: AudioSink().let { fresh ->
+                            val prev = audioSinks.putIfAbsent(slot, fresh)
+                            if (prev != null) { fresh.release(); prev } else { created = true; fresh }
+                        }
+                        // stop() ran between the check above and the put: only a sink this lane put is not this call's;
+                        // one found in the map may already be the next call's.
                         if (!running || generation != gen) {
-                            if (audioSinks.remove(slot, sink)) sink.release()
+                            if (created && audioSinks.remove(slot, sink)) sink.release()
                             return
                         }
                         sink.feed(f, 2)

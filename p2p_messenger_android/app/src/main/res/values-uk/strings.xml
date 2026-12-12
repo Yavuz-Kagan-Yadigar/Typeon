@@ -742,7 +742,7 @@
     <string name="msg_saved_to_saved">Збережено в Збережене</string>
     <string name="lbl_draft_prefix">Чернетка:</string>
     <string name="title_search_messages">Пошук у всіх повідомленнях</string>
-    <string name="search_syntax_help">Фільтри: from:ІМ’Я  has:file|image|video|voice|link  in:ЧАТ  before:РРРР-ММ-ДД  after:РРРР-ММ-ДД</string>
+    <string name="search_syntax_help">Фільтри: from:ІМ’Я  has:file|image|video|voice|link  in:ЧАТ  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
     <string name="msg_search_target_missing">Цього повідомлення вже немає в чаті</string>
     <string name="outbox_title">Очікують надсилання</string>
     <string name="outbox_row_scheduled">Заплановано на %1$s: %2$s</string>

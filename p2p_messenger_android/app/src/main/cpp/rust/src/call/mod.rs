@@ -146,6 +146,8 @@ const KEYFRAME_MIN_MS: u64 = 1_000;
 /// sends audio every 60-120 ms; a muted one only video and the 1 s state packet.
 const STALL_MS: u64 = 800;
 const STALL_MUTED_MS: u64 = 1_500;
+/// A direct link silent for longer is unused: video stops going over it (`Target::direct_silent`).
+const STALL_MAX_MS: u64 = 30_000;
 
 /// How often the one-way delay base is re-measured, see `Remote::delay_min`.
 const BASE_WINDOW: Duration = Duration::from_secs(30);
@@ -445,6 +447,8 @@ struct Target {
     relay_via: Option<(PeerId, u64)>,
     /// The direct link looks stalled: frames go over the relay as well, see [`STALL_MS`].
     dup: bool,
+    /// The direct link has been silent for `STALL_MAX_MS`: video goes over the relay only.
+    direct_silent: bool,
 }
 
 struct Link {

@@ -483,6 +483,10 @@ struct P2PCore {
     /// Set while rows fetched back from the server archive are written: the server already holds them, and a re-upload
     /// would replace the record (flags, reactions, seen) with a bare copy at a newer revision.
     archive_merging: bool,
+    /// `next_row_ms` during a bulk merge: the chat (peer, group) and its newest row time.
+    merge_newest: Option<((String, String), u64)>,
+    /// `DeviceAddNotice` packets with an unknown signer we asked to be resent, and when (`mono_ms`); bounded.
+    resend_asked: HashMap<String, u64>,
     /// `mono_ms` before which refused capsules are not deposited again (`retry_scheduled_deposits`).
     capsule_retry_at: u64,
     /// Key for saving the skipped-message-key cache (see `skipped_keys` in ratchet.rs)

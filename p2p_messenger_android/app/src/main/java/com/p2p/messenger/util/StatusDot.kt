@@ -21,7 +21,7 @@ class PulsingStatusDot(private val dot: View) {
         // Polled every 2 s: an unchanged state must not restart the pulse
         // or re-tint the view (that kept the screen from ever going idle).
         val running = pulseAnimator?.isRunning == true
-        if (colorRes == lastColorRes && pulsing == lastPulsing && (!pulsing || running)) return
+        if (colorRes == lastColorRes && pulsing == lastPulsing && (!pulsing || running || !ValueAnimator.areAnimatorsEnabled())) return
         lastColorRes = colorRes
         lastPulsing = pulsing
         pulseAnimator?.cancel()

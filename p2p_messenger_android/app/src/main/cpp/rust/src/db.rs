@@ -91,6 +91,8 @@ impl P2PCore {
             blob_rtt_count: 0,
             archive_root_key: None,
             archive_merging: false,
+            merge_newest: None,
+            resend_asked: HashMap::new(),
             capsule_retry_at: 0,
             skipped_key_encryption_key: None,
             app_files_dir: None,
@@ -903,11 +905,6 @@ impl P2PCore {
         }
     }
 
-    /// Updates a device's most recently working address in memory and on disk (see `device_last_addr`). The address must end with `/p2p/<peer_id>`,
-    /// because `reconnect_sweep` takes the PeerId from there. Addresses without it are ignored (they cannot be used to reconnect).
-    /// Loopback addresses (127.0.0.1 / ::1) are ignored for the same reason (see `is_loopback_multiaddr`). Two devices on the same machine (for example two
-    /// emulators with ADB port forwarding during development) can produce such an address, but it never works between real devices. It is not saved as a
-    /// reconnect hint: it would be dialed on every periodic sweep (`try_reconnect_device`), and a real address would never be learned.
     /// An address someone else vouched for (a group founder, a sibling's `DeviceSync`): a dial hint only (`vah:`), never
     /// `device_last_addr`/`device_onion_addr`, whose PeerIds bind a connection to the device. Bound only by a verified packet.
     pub(crate) fn remember_dial_hint(&self, device_fingerprint: &str, multiaddr: &str) {
@@ -916,6 +913,11 @@ impl P2PCore {
         }
     }
 
+    /// Updates a device's most recently working address in memory and on disk (see `device_last_addr`). The address must end with `/p2p/<peer_id>`,
+    /// because `reconnect_sweep` takes the PeerId from there. Addresses without it are ignored (they cannot be used to reconnect).
+    /// Loopback addresses (127.0.0.1 / ::1) are ignored for the same reason (see `is_loopback_multiaddr`). Two devices on the same machine (for example two
+    /// emulators with ADB port forwarding during development) can produce such an address, but it never works between real devices. It is not saved as a
+    /// reconnect hint: it would be dialed on every periodic sweep (`try_reconnect_device`), and a real address would never be learned.
     pub(crate) fn remember_device_addr(&mut self, device_fingerprint: &str, multiaddr: &str) {
         let parsed = match multiaddr.parse::<Multiaddr>() {
             Ok(p) => p,

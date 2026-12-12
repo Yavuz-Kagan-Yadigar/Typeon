@@ -141,7 +141,7 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Consumes one invite use and writes the enrollment: both or neither. `Ok(false)`: the invite is spent, expired
+    /// Consumes one invite use and writes the enrollment: both or neither. `Err(KEY_BLOCKED)`: a revoke or block won the race. `Ok(false)`: the invite is spent, expired
     /// or gone.
     pub fn enroll_with_invite(&self, token_hash: &[u8], now: i64, e: &Enrollment) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -158,7 +158,7 @@ impl Store {
             )
             .map_err(|e| e.to_string())?;
         if blocked {
-            return Err("Enrollment key is blocked".to_string());
+            return Err(KEY_BLOCKED.to_string());
         }
         if !self.consume_invite(token_hash, now)? {
             return Ok(false);

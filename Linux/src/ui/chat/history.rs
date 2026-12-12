@@ -89,12 +89,22 @@ impl ChatView {
                 }
                 view.follow_bottom.set(false);
                 view.show_page(page);
-                view.trimmed_bottom.set(cut_below);
                 // After the new bubbles had a layout pass.
                 let view = Rc::downgrade(&view);
                 glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
                     if let Some(view) = view.upgrade() {
+                        if view.load_gen.get() != generation {
+                            return;
+                        }
                         view.scroll_to_message(&message_id);
+                        // Only after the scroll (itself an idle, queued first): set earlier, the bottom position
+                        // reloaded the newest page at once and threw the jump away.
+                        let view = Rc::downgrade(&view);
+                        glib::idle_add_local_once(move || {
+                            if let Some(view) = view.upgrade().filter(|v| v.load_gen.get() == generation) {
+                                view.trimmed_bottom.set(cut_below);
+                            }
+                        });
                     }
                 });
             },

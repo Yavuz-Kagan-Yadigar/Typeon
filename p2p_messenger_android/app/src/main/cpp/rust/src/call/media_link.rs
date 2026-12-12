@@ -95,7 +95,7 @@ pub(super) fn media_add_remote(fp: &str, key: &[u8], sid: &[u8]) {
     }
     m.remotes.insert(fp.to_string(), remote);
     let send_key = pair_key(&m.key, fp);
-    m.targets.insert(fp.to_string(), Target { peer: None, servers: None, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None, dup: false });
+    m.targets.insert(fp.to_string(), Target { peer: None, servers: None, key: send_key, audio_hold: false, hold_at: 0, hold_disarmed: false, relay_via: None, dup: false, direct_silent: false });
 }
 
 /// The keys the call's remotes seal our media with. Each gives, per server, the relay address its sender writes
@@ -212,6 +212,10 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
         let now = current_time_ms();
         let Media { targets, remotes, keyframe_asked, keyframe_at, .. } = &mut *m;
         for (fp, t) in targets.iter_mut() {
+            // Silent far longer than a stall: the direct link is unused, so only audio (always on both, it keeps probing
+            // the link) still takes it; everything else goes over the relay once instead of twice.
+            t.direct_silent = t.peer.is_some()
+                && remotes.get(fp).map_or(false, |r| r.last_direct_ms > 0 && mono.saturating_sub(r.last_direct_ms) >= STALL_MAX_MS);
             let stalled = t.peer.is_some()
                 && remotes.get(fp).map_or(false, |r| {
                     let age = mono.saturating_sub(r.last_direct_ms);
@@ -245,7 +249,8 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
                 Some((s, _)) => vec![s],
                 None => m.relays.keys().copied().filter(|s| allowed(s)).collect(),
             };
-            (t.peer, servers, t.key.clone(), seal_packet(&t.key, &sid, seq, kind, payload), t.dup || kind == KIND_AUDIO)
+            let peer = if t.direct_silent && kind != KIND_AUDIO { None } else { t.peer };
+            (peer, servers, t.key.clone(), seal_packet(&t.key, &sid, seq, kind, payload), t.dup || kind == KIND_AUDIO)
         })
         .collect();
     let mut any = false;

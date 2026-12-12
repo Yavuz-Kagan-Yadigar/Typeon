@@ -695,16 +695,17 @@ impl P2PCore {
             read_floors.iter().find(|(id, _)| id == sender).map(|(_, f)| *f)
         };
         // (sender, sent_at_ms, local timestamp) of the received rows in the chat, newest arrival first.
-        // ponytail: walks back until the first covered row; a chat with none covered is scanned whole. Bound it by count if that shows up.
+        // Walks back (on `idx_messages_group` / `idx_messages_peer`) until the first covered row, over the newest 2000 received rows at most:
+        // it runs on the poll thread under the core lock. A floor older than that counts as nothing covered.
         let mut stmt = match group_id {
             Some(_) => conn.prepare(
                 "SELECT sender_identity_id, sent_at_ms, timestamp FROM messages
-                 WHERE group_id = ?1 AND direction = 'received' ORDER BY timestamp DESC",
+                 WHERE group_id = ?1 AND direction = 'received' ORDER BY timestamp DESC LIMIT 2000",
             ),
             None => conn.prepare(
                 "SELECT NULL, sent_at_ms, timestamp FROM messages
                  WHERE peer_device_fingerprint = ?1 AND (group_id IS NULL OR group_id = '') AND direction = 'received'
-                 ORDER BY timestamp DESC",
+                 ORDER BY timestamp DESC LIMIT 2000",
             ),
         }.ok()?;
         let key = group_id.unwrap_or(peer_key);
@@ -1641,10 +1642,8 @@ impl P2PCore {
                 } else if e.text.is_empty() && !e.is_deleted {
                     (false, false) // reactions of a row this device lacks
                 } else {
-                    self.archive_merging = true;
-                    let w = self.archive_group_message(&gid, &sender, &e.direction, e.text.as_bytes(), Some(&e.message_id),
-                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.reply_to_sender_identity_id.as_deref(), e.sent_at_ms, e.relayed_by.as_deref()).is_ok();
-                    self.archive_merging = false;
+                    let w = self.while_merging(|c| c.archive_group_message(&gid, &sender, &e.direction, e.text.as_bytes(), Some(&e.message_id),
+                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.reply_to_sender_identity_id.as_deref(), e.sent_at_ms, e.relayed_by.as_deref())).is_ok();
                     if w {
                         text_row = Some((Some(gid.clone()), String::new()));
                     }
@@ -1669,10 +1668,8 @@ impl P2PCore {
                     (false, false) // reactions of a row this device lacks
                 } else {
                     let status = if e.direction == "sent" { Some(MessageSendStatus::Sent.as_str()) } else { None };
-                    self.archive_merging = true;
-                    let w = self.archive_message(&ck, &e.direction, e.text.as_bytes(), Some(&e.message_id), status,
-                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.sent_at_ms).is_ok();
-                    self.archive_merging = false;
+                    let w = self.while_merging(|c| c.archive_message(&ck, &e.direction, e.text.as_bytes(), Some(&e.message_id), status,
+                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.sent_at_ms)).is_ok();
                     if w {
                         text_row = Some((None, ck.clone()));
                     }
@@ -1692,8 +1689,12 @@ impl P2PCore {
                     }
                 }
             }
+            // Not a row this device already saw on the server archive (a full restore would re-upload them all).
             if let Some((gid, ck)) = &text_row {
-                self.requeue_archive_row(gid.as_deref(), ck, &e.message_id);
+                let conv = gid.as_deref().or(e.conversation_identity_id.as_deref());
+                if !conv.is_some_and(|c| self.archive_rev_known(c, &e.message_id)) {
+                    self.requeue_archive_row(gid.as_deref(), ck, &e.message_id);
+                }
             }
             if written {
                 oldest_written = Some(oldest_written.map_or(e.sent_at_ms, |o| o.min(e.sent_at_ms)));

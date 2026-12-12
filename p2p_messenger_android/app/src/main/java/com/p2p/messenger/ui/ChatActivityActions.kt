@@ -123,16 +123,20 @@ internal fun ChatActivity.showContactInfoDialog() {
             lanSwitch.isChecked = on
             lanSwitch.visibility = View.VISIBLE
             lanDesc.visibility = View.VISIBLE
-            lanSwitch.setOnCheckedChangeListener { button, checked ->
+            lateinit var listener: android.widget.CompoundButton.OnCheckedChangeListener
+            listener = android.widget.CompoundButton.OnCheckedChangeListener { button, checked ->
                 lifecycleScope.launch(Dispatchers.IO) {
                     val result = try { P2PLib.setContactLanDirect(identityId, checked) } catch (e: Exception) { "Error: ${e.message}" }
                     if (result.startsWith("Error:")) withContext(Dispatchers.Main) {
+                        // Revert without re-triggering, keep the dialog, say why.
                         button.setOnCheckedChangeListener(null)
                         button.isChecked = !checked
-                        dialog.dismiss()
+                        button.setOnCheckedChangeListener(listener)
+                        android.widget.Toast.makeText(this@showContactInfoDialog, result.removePrefix("Error:").trim(), android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
             }
+            lanSwitch.setOnCheckedChangeListener(listener)
         }
     }
     dialog.show()
