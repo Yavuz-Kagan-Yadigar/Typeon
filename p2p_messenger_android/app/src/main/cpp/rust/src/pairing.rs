@@ -7,6 +7,8 @@ use super::*;
 pub(crate) const INTRO_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 /// Max introductions received per introducer per day.
 pub(crate) const INTRO_MAX_PER_DAY: u64 = 3;
+/// Max introduction requests A sends to one contact (C) per day.
+pub(crate) const INTRO_OUT_MAX_PER_DAY: u64 = 5;
 
 /// CBOR meta records for introductions (stored hex in app_meta). Local
 /// only; the wire shapes are the `MessageContent::Introduction*` variants.
@@ -83,10 +85,14 @@ pub(crate) struct IntroDropRecord {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct IntroOutRecord {
     pub(crate) intro_id: String,
+    #[serde(default)]
+    pub(crate) b_name: String,
     pub(crate) b_identity_id: String,
     pub(crate) c_identity_id: String,
     pub(crate) expires_at_ms: u64,
     pub(crate) created_at_ms: u64,
+    #[serde(default)]
+    pub(crate) declined_at_ms: u64,
 }
 
 
@@ -337,13 +343,19 @@ impl P2PCore {
         let now = current_time_ms();
         let intro_id = format!("intro-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
         let expires_at_ms = now.saturating_add(INTRO_TTL_MS);
+        let day = now / (24 * 60 * 60 * 1000);
+        let rate_key = format!("intro_out_rate:{}:{}", c_identity_id, day);
+        let rate_count = self.meta_str(&rate_key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if rate_count >= INTRO_OUT_MAX_PER_DAY {
+            return Err("introduction request rate limited for this contact today".to_string());
+        }
         let b_name = sanitize_display_name(b_name).unwrap_or_default();
         let input = packet::intro_request_signing_input(&intro_id, b_identity_id, &b_name, b_reach, expires_at_ms as i64);
         let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
         let content = MessageContent::IntroductionRequest {
             intro_id: intro_id.clone(),
             b_identity_id: b_identity_id.to_string(),
-            b_name,
+            b_name: b_name.clone(),
             b_reach: b_reach.to_vec(),
             expires_at_ms: expires_at_ms as i64,
             sig_ed,
@@ -353,11 +365,14 @@ impl P2PCore {
             .map_err(|e| format!("IntroductionRequest could not be sent: {}", e))?;
         self.intro_meta_put(&format!("intro_out:{}", intro_id), &IntroOutRecord {
             intro_id: intro_id.clone(),
+            b_name,
             b_identity_id: b_identity_id.to_string(),
             c_identity_id,
             expires_at_ms,
             created_at_ms: now,
+            declined_at_ms: 0,
         });
+        self.meta_put(&rate_key, &(rate_count + 1).to_string());
         Ok(intro_id)
     }
 
@@ -455,6 +470,21 @@ impl P2PCore {
                 "avatar_hex": if r.verified { r.c_avatar.as_ref().map(|a| hex::encode(a)) } else { None },
                 "expires_at_ms": r.expires_at_ms, "accepted": r.accepted_at_ms > 0,
                 "verified": r.verified,
+            }).to_string())
+        }).collect()
+    }
+
+    /// Sent introductions for UI listing (JSON strings).
+    pub(crate) fn list_introduction_outgoing(&self) -> Vec<String> {
+        self.prune_intro_states();
+        self.intro_meta_keys("intro_out:").iter().filter_map(|k| {
+            let r = self.intro_meta_get::<IntroOutRecord>(k)?;
+            Some(serde_json::json!({
+                "type": "introduction_outgoing", "intro_id": r.intro_id,
+                "b_name": r.b_name, "b_identity_id": r.b_identity_id,
+                "c_identity_id": r.c_identity_id,
+                "declined": r.declined_at_ms > 0, "declined_at_ms": r.declined_at_ms,
+                "expires_at_ms": r.expires_at_ms, "created_at_ms": r.created_at_ms,
             }).to_string())
         }).collect()
     }

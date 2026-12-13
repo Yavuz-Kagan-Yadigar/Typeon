@@ -321,6 +321,7 @@ class ContactsFragment : Fragment() {
         items += getString(R.string.lbl_safety_number) to { showSafetyCode(message) }
         items += getString(R.string.feature_callsign) to { showNicknameDialog(message) }
         items += getString(R.string.feature_introduce_contact) to { showIntroducePicker(message) }
+        items += getString(R.string.feature_revoke_introducer) to { confirmRevokeIntroducer(message) }
         if (message.addedViaGroup) {
             items += getString(R.string.action_trust_contact) to { confirmTrustContact(message) }
         }
@@ -507,6 +508,28 @@ class ContactsFragment : Fragment() {
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+    }
+
+    /** Revoke this contact's device as a trusted introducer (per-device-fingerprint core API, primary device). */
+    private fun confirmRevokeIntroducer(message: ChatAdapter.ChatMessage) {
+        val fp = message.contactId
+        if (fp.isEmpty()) return
+        MaterialAlertDialogBuilder(requireContext())
+            .setMessage(getString(R.string.feature_revoke_introducer_confirm, message.displayName))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                offMain({
+                    try { P2PLib.revokeTrustedIntroducer(fp); true } catch (e: Throwable) { false }
+                }) { ok ->
+                    if (!isAdded || view == null) return@offMain
+                    Toast.makeText(
+                        requireContext(),
+                        if (ok) R.string.feature_introducer_revoked else R.string.feature_action_failed,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /**

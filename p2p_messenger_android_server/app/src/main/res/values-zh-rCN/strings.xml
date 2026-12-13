@@ -129,4 +129,11 @@
     <string name="feature_inbox_confirm_block">拉黑 %1$s？对方将无法再次联系你。</string>
     <string name="feature_inbox_confirm_decline">拒绝与 %1$s 结识？</string>
     <string name="feature_inbox_introduced_by">介绍人：%1$s</string>
+    <string name="feature_share_contact">分享联系人</string>
+    <string name="feature_introductions_sent">已发送的介绍</string>
+    <string name="feature_introduction_declined">已拒绝</string>
+    <string name="feature_introduction_requests">介绍请求</string>
+    <string name="feature_revoke_introducer">撤销受信任的介绍人</string>
+    <string name="feature_revoke_introducer_confirm">撤销对 %1$s 作为受信任介绍人的信任？</string>
+    <string name="feature_introducer_revoked">已撤销介绍人信任</string>
 </resources>

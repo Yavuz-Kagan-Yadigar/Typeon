@@ -430,8 +430,15 @@ class ChatsFragment : Fragment() {
                 val shareJson = try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" }
                 val requestJson = try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" }
                 val contactsJson = try { P2PLib.listContacts() } catch (e: Throwable) { "" }
-                Triple(shareJson, requestJson, contactsJson)
-            }) { (shareJson, requestJson, contactsJson) ->
+                val outgoingJson = try { P2PLib.listIntroductionOutgoing() } catch (e: Throwable) { "" }
+                val introRequestJson = try { P2PLib.listIntroductionRequests() } catch (e: Throwable) { "" }
+                listOf(shareJson, requestJson, contactsJson, outgoingJson, introRequestJson)
+            }) { parts ->
+                val shareJson = parts[0]
+                val requestJson = parts[1]
+                val contactsJson = parts[2]
+                val outgoingJson = parts[3]
+                val introRequestJson = parts[4]
                 if (gen != inboxRebuildGen) return@offMain
                 if (!isAdded || view == null) return@offMain
                 container.removeAllViews()
@@ -441,7 +448,13 @@ class ChatsFragment : Fragment() {
                 val requestArr = try { JSONArray(requestJson) } catch (e: Exception) { JSONArray() }
                 val requestRows = (0 until requestArr.length()).mapNotNull { requestArr.optJSONObject(it) }
                     .filter { it.optString("identity_id").isNotEmpty() }
-                if (shareRows.isEmpty() && requestRows.isEmpty()) {
+                val outgoingArr = try { JSONArray(outgoingJson) } catch (e: Exception) { JSONArray() }
+                val outgoingRows = (0 until outgoingArr.length()).mapNotNull { outgoingArr.optJSONObject(it) }
+                    .filter { it.optString("intro_id").isNotEmpty() }
+                val introRequestArr = try { JSONArray(introRequestJson) } catch (e: Exception) { JSONArray() }
+                val introRequestRows = (0 until introRequestArr.length()).mapNotNull { introRequestArr.optJSONObject(it) }
+                    .filter { it.optString("intro_id").isNotEmpty() }
+                if (shareRows.isEmpty() && requestRows.isEmpty() && outgoingRows.isEmpty() && introRequestRows.isEmpty()) {
                     // The inbox always opens, even when there is nothing in it.
                     container.addView(TextView(ctx).apply {
                         text = getString(R.string.feature_message_requests_none)
@@ -480,6 +493,32 @@ class ChatsFragment : Fragment() {
                         )))
                     }
                 }
+                // C-side consent requests: A asked us (C) to consent to meet B; we decide here.
+                if (introRequestRows.isNotEmpty()) {
+                    container.addView(inboxSectionHeader(ctx, R.string.feature_introduction_requests))
+                    for (obj in introRequestRows) {
+                        val introId = obj.optString("intro_id")
+                        val name = com.p2p.messenger.util.ContactNames.cleanPeerName(obj.optString("b_name"))
+                            .ifEmpty { obj.optString("b_identity_id").take(8) }
+                        val fromId = obj.optString("from_identity_id")
+                        val subline = introducerNames[fromId]
+                            ?.let { com.p2p.messenger.util.ContactNames.cleanPeerName(it) }
+                            ?.ifEmpty { null }
+                            ?: fromId.take(8).ifEmpty { null }
+                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
+                            R.string.feature_request_accept to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
+                                    try { P2PLib.acceptIntroduction(introId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            },
+                            R.string.feature_introduction_decline to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_decline, name), R.string.feature_introduction_decline, {
+                                    try { P2PLib.declineIntroduction(introId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            }
+                        )))
+                    }
+                }
                 if (requestRows.isNotEmpty()) {
                     container.addView(inboxSectionHeader(ctx, R.string.feature_message_requests))
                     for (obj in requestRows) {
@@ -507,6 +546,21 @@ class ChatsFragment : Fragment() {
                                 }) { rebuild() }
                             }
                         )))
+                    }
+                }
+                // Introductions we sent (A side): informational only, no actions.
+                if (outgoingRows.isNotEmpty()) {
+                    container.addView(inboxSectionHeader(ctx, R.string.feature_introductions_sent))
+                    for (obj in outgoingRows) {
+                        val name = if (obj.optBoolean("declined")) getString(R.string.feature_introduction_declined)
+                            else com.p2p.messenger.util.ContactNames.cleanPeerName(obj.optString("b_name"))
+                                .ifEmpty { obj.optString("b_identity_id").take(8) }
+                        val cId = obj.optString("c_identity_id")
+                        val subline = introducerNames[cId]
+                            ?.let { com.p2p.messenger.util.ContactNames.cleanPeerName(it) }
+                            ?.ifEmpty { null }
+                            ?: cId.take(8).ifEmpty { null }
+                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, subline, emptyList()))
                     }
                 }
             }

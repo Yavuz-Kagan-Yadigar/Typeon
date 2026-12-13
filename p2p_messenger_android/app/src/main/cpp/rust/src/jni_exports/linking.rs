@@ -334,6 +334,14 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_listIntroductionIncoming<'l
     safe_new_jstring(&mut env, json)
 }
 
+/// Sent introductions (A side) as a JSON array of objects.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listIntroductionOutgoing<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let result = catch_panic(|| format!("[{}]", core_lock_read().list_introduction_outgoing().join(",")));
+    let json = result.unwrap_or_else(|e| { error!("listIntroductionOutgoing panicked: {}", e); "[]".to_string() });
+    safe_new_jstring(&mut env, json)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_setTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>, trusted: jboolean) {
     let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();

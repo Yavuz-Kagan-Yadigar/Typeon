@@ -129,4 +129,11 @@
     <string name="feature_inbox_confirm_block">%1$s engellensin mi? Bir daha sana ulaşamayacak.</string>
     <string name="feature_inbox_confirm_decline">%1$s ile tanışma reddedilsin mi?</string>
     <string name="feature_inbox_introduced_by">Tanıştıran: %1$s</string>
+    <string name="feature_share_contact">Kişiyi paylaş</string>
+    <string name="feature_introductions_sent">Gönderilen tanıştırmalar</string>
+    <string name="feature_introduction_declined">Reddedildi</string>
+    <string name="feature_introduction_requests">Tanıştırma istekleri</string>
+    <string name="feature_revoke_introducer">Güvenilen tanıştıranı kaldır</string>
+    <string name="feature_revoke_introducer_confirm">%1$s, güvenilen tanıştıran olmaktan çıkarılsın mı?</string>
+    <string name="feature_introducer_revoked">Güvenilen tanıştıranın yetkisi kaldırıldı</string>
 </resources>

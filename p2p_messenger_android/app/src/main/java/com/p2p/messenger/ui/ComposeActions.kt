@@ -40,10 +40,11 @@ import org.json.JSONObject
 
 /** Opens the "+" menu. File and camera click the hidden input bar buttons, whose handlers already exist. */
 /** `chatTools` false (Saved messages): only file and camera, no disappearing or scheduled sends. */
-internal fun AppCompatActivity.showComposeMenu(disappearSecs: Int, scheduled: Boolean, chatTools: Boolean = true, onDisappear: () -> Unit, onSchedule: () -> Unit) {
+internal fun AppCompatActivity.showComposeMenu(disappearSecs: Int, scheduled: Boolean, chatTools: Boolean = true, onShareContact: (() -> Unit)? = null, onDisappear: () -> Unit, onSchedule: () -> Unit) {
     val items = listOfNotNull(
         ComposeMenu.Item(R.drawable.ic_attach, getString(R.string.compose_file)) { findViewById<View>(R.id.btnAttach).performClick() },
         ComposeMenu.Item(R.drawable.ic_camera, getString(R.string.compose_camera)) { findViewById<View>(R.id.btnCamera).performClick() },
+        if (onShareContact != null) ComposeMenu.Item(R.drawable.ic_contacts, getString(R.string.feature_share_contact), onShareContact) else null,
         if (chatTools) ComposeMenu.Item(R.drawable.ic_send_timer, getString(if (disappearSecs > 0) R.string.compose_disappear_off else R.string.disappear_title), onDisappear) else null,
         if (chatTools) ComposeMenu.Item(R.drawable.ic_schedule, getString(if (scheduled) R.string.schedule_off else R.string.schedule_title), onSchedule) else null,
     )

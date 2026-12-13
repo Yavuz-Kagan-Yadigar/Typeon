@@ -88,6 +88,13 @@
     <string name="feature_introduce_contact">介绍此联系人</string>
     <string name="feature_introduce_to">介绍给谁？</string>
     <string name="feature_introduction_sent">介绍请求已发送</string>
+    <string name="feature_share_contact">分享联系人</string>
+    <string name="feature_introductions_sent">已发送的介绍</string>
+    <string name="feature_introduction_declined">已拒绝</string>
+    <string name="feature_introduction_requests">介绍请求</string>
+    <string name="feature_revoke_introducer">撤销受信任的介绍人</string>
+    <string name="feature_revoke_introducer_confirm">撤销对 %1$s 作为受信任介绍人的信任？</string>
+    <string name="feature_introducer_revoked">已撤销介绍人信任</string>
     <string name="feature_mute_all">全员静音</string>
     <string name="feature_unmute_all">取消全员静音</string>
     <string name="feature_you">你</string>

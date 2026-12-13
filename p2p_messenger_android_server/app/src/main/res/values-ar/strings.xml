@@ -129,4 +129,11 @@
     <string name="feature_inbox_confirm_block">حجب %1$s؟ لن يتمكن من التواصل معك مجددًا.</string>
     <string name="feature_inbox_confirm_decline">رفض التعريف بـ %1$s؟</string>
     <string name="feature_inbox_introduced_by">قدّمه: %1$s</string>
+    <string name="feature_share_contact">مشاركة جهة الاتصال</string>
+    <string name="feature_introductions_sent">التعريفات المرسلة</string>
+    <string name="feature_introduction_declined">رُفض</string>
+    <string name="feature_introduction_requests">طلبات التعريف</string>
+    <string name="feature_revoke_introducer">إلغاء الثقة بالمُعرِّف الموثوق</string>
+    <string name="feature_revoke_introducer_confirm">إلغاء اختيار %1$s كمُعرِّف موثوق؟</string>
+    <string name="feature_introducer_revoked">تم إلغاء الثقة بالمُعرِّف</string>
 </resources>

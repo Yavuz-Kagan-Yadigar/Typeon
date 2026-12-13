@@ -661,6 +661,8 @@ object P2PLib {
     external fun listIntroductionRequests(): String
     /** Pending incoming introductions (B side) as a JSON array of objects. */
     external fun listIntroductionIncoming(): String
+    /** Outgoing introductions we sent (A side) as a JSON array of objects. */
+    external fun listIntroductionOutgoing(): String
     /** Number of pending incoming introductions (cheap count for the inbox pill). */
     external fun introductionIncomingCount(): Int
     /** Trust ([trusted] true) or revoke (false) a device fingerprint as an introducer. */

@@ -88,6 +88,13 @@
     <string name="feature_introduce_contact">Познакомить этот контакт</string>
     <string name="feature_introduce_to">С кем познакомить?</string>
     <string name="feature_introduction_sent">Запрос знакомства отправлен</string>
+    <string name="feature_share_contact">Поделиться контактом</string>
+    <string name="feature_introductions_sent">Отправленные знакомства</string>
+    <string name="feature_introduction_declined">Отклонено</string>
+    <string name="feature_introduction_requests">Запросы знакомства</string>
+    <string name="feature_revoke_introducer">Отозвать доверенного представителя</string>
+    <string name="feature_revoke_introducer_confirm">Отозвать доверие к %1$s как к представителю?</string>
+    <string name="feature_introducer_revoked">Доверие к представителю отозвано</string>
     <string name="feature_mute_all">Заглушить всех</string>
     <string name="feature_unmute_all">Включить звук всем</string>
     <string name="feature_you">Вы</string>

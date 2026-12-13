@@ -129,4 +129,11 @@
     <string name="feature_inbox_confirm_block">¿Bloquear a %1$s? No podrá contactarte de nuevo.</string>
     <string name="feature_inbox_confirm_decline">¿Rechazar la presentación con %1$s?</string>
     <string name="feature_inbox_introduced_by">Presentado por %1$s</string>
+    <string name="feature_share_contact">Compartir contacto</string>
+    <string name="feature_introductions_sent">Presentaciones enviadas</string>
+    <string name="feature_introduction_declined">Rechazada</string>
+    <string name="feature_introduction_requests">Solicitudes de presentación</string>
+    <string name="feature_revoke_introducer">Revocar presentador de confianza</string>
+    <string name="feature_revoke_introducer_confirm">¿Revocar a %1$s como presentador de confianza?</string>
+    <string name="feature_introducer_revoked">Se revocó la confianza en el presentador</string>
 </resources>

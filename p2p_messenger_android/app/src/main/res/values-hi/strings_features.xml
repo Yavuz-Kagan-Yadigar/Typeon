@@ -88,6 +88,13 @@
     <string name="feature_introduce_contact">इस संपर्क का परिचय कराएँ</string>
     <string name="feature_introduce_to">किससे परिचय कराएँ?</string>
     <string name="feature_introduction_sent">परिचय अनुरोध भेजा गया</string>
+    <string name="feature_share_contact">संपर्क साझा करें</string>
+    <string name="feature_introductions_sent">भेजे गए परिचय</string>
+    <string name="feature_introduction_declined">अस्वीकृत</string>
+    <string name="feature_introduction_requests">परिचय अनुरोध</string>
+    <string name="feature_revoke_introducer">विश्वसनीय परिचय देने वाले का विश्वास रद्द करें</string>
+    <string name="feature_revoke_introducer_confirm">क्या %1$s को विश्वसनीय परिचय देने वाले के रूप में रद्द करें?</string>
+    <string name="feature_introducer_revoked">परिचय देने वाले का विश्वास रद्द किया गया</string>
     <string name="feature_mute_all">सभी को म्यूट करें</string>
     <string name="feature_unmute_all">सभी की ध्वनि चालू करें</string>
     <string name="feature_you">आप</string>

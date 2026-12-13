@@ -612,7 +612,10 @@ impl P2PCore {
             return noop();
         }
         self.meta_put(&format!("intro_declined:{}", intro_id), &current_time_ms().to_string());
-        self.meta_del(&format!("intro_out:{}", intro_id));
+        if let Some(mut rec) = self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id)) {
+            rec.declined_at_ms = current_time_ms();
+            self.intro_meta_put(&format!("intro_out:{}", intro_id), &rec);
+        }
         serde_json::json!({"type": "introduction_declined", "intro_id": intro_id})
     }
 

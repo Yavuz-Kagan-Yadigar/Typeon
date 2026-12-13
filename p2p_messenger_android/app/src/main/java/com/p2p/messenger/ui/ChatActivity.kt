@@ -655,6 +655,7 @@ class ChatActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnPlus).setOnClickListener {
             if (!ensureHandshakeReadyOrWarn()) return@setOnClickListener
             showComposeMenu(disappearSecs, adapter.armedAt != null, chatTools = !isSaved,
+                onShareContact = if (isSaved) null else ({ showShareContactPicker() }),
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
                 onSchedule = { toggleSchedule(peerDeviceFingerprint, "", adapter) })
         }
@@ -889,6 +890,61 @@ class ChatActivity : AppCompatActivity() {
         if (secs > 0 && text.isNotBlank() && ensureHandshakeReadyOrWarn()) {
             input.text.clear()
             sendNewMessage(text)
+        }
+    }
+
+    /** "+" > Share contact: ask the chat peer (C) to consent to meet a picked contact (B). B's reach
+     *  addresses are not in listContacts, so [] is sent — same limitation as the ContactsFragment picker. */
+    private fun showShareContactPicker() {
+        if (!::peerDeviceFingerprint.isInitialized || isSaved) return
+        val peerFp = peerDeviceFingerprint
+        lifecycleScope.launch {
+            val json = withContext(Dispatchers.IO) { try { P2PLib.listContacts() } catch (e: Throwable) { "[]" } }
+            if (isFinishing || isDestroyed) return@launch
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val entries = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("identity_id").isNotEmpty() }
+            // The peer's identity: the entry whose contact_id (or device fingerprint / devices list, if
+            // present) is this chat's peer fingerprint. That entry is C, never a B candidate.
+            val peerIdentity = entries.firstOrNull { e ->
+                e.optString("contact_id") == peerFp || e.optString("device_fingerprint") == peerFp ||
+                    (e.optJSONArray("devices")?.let { devs ->
+                        (0 until devs.length()).any { i ->
+                            devs.optString(i) == peerFp ||
+                                devs.optJSONObject(i)?.optString("fp") == peerFp ||
+                                devs.optJSONObject(i)?.optString("device_fingerprint") == peerFp
+                        }
+                    } == true)
+            }?.optString("identity_id").orEmpty()
+            val targets = entries.filter {
+                it.optString("identity_id") != peerIdentity && it.optString("contact_id") != peerFp
+            }
+            if (targets.isEmpty()) {
+                Toast.makeText(this@ChatActivity, R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val names = targets.map {
+                com.p2p.messenger.util.ContactNames.cleanPeerName(it.optString("display_name"))
+                    .ifEmpty { it.optString("identity_id").take(8) }
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(this@ChatActivity)
+                .setTitle(R.string.feature_share_contact)
+                .setItems(names) { _, which ->
+                    val b = targets[which]
+                    lifecycleScope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            try { P2PLib.sendIntroductionRequest(peerFp, b.optString("identity_id"), b.optString("display_name"), "[]") } catch (e: Throwable) { false }
+                        }
+                        if (isFinishing || isDestroyed) return@launch
+                        Toast.makeText(
+                            this@ChatActivity,
+                            if (ok) R.string.feature_introduction_sent else R.string.feature_action_failed,
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
     }
 

@@ -88,6 +88,13 @@
     <string name="feature_introduce_contact">تقديم جهة الاتصال هذه</string>
     <string name="feature_introduce_to">تقديم إلى من؟</string>
     <string name="feature_introduction_sent">تم إرسال طلب التعريف</string>
+    <string name="feature_share_contact">مشاركة جهة الاتصال</string>
+    <string name="feature_introductions_sent">التعريفات المرسلة</string>
+    <string name="feature_introduction_declined">رُفض</string>
+    <string name="feature_introduction_requests">طلبات التعريف</string>
+    <string name="feature_revoke_introducer">إلغاء الثقة بالمُعرِّف الموثوق</string>
+    <string name="feature_revoke_introducer_confirm">إلغاء اختيار %1$s كمُعرِّف موثوق؟</string>
+    <string name="feature_introducer_revoked">تم إلغاء الثقة بالمُعرِّف</string>
     <string name="feature_mute_all">كتم الجميع</string>
     <string name="feature_unmute_all">إلغاء كتم الجميع</string>
     <string name="feature_you">أنت</string>

@@ -88,6 +88,13 @@
     <string name="feature_introduce_contact">Introduce this contact</string>
     <string name="feature_introduce_to">Introduce to whom?</string>
     <string name="feature_introduction_sent">Introduction request sent</string>
+    <string name="feature_share_contact">Share contact</string>
+    <string name="feature_introductions_sent">Sent introductions</string>
+    <string name="feature_introduction_declined">Declined</string>
+    <string name="feature_introduction_requests">Introduction requests</string>
+    <string name="feature_revoke_introducer">Revoke trusted introducer</string>
+    <string name="feature_revoke_introducer_confirm">Revoke %1$s as a trusted introducer?</string>
+    <string name="feature_introducer_revoked">Trusted introducer revoked</string>
     <string name="feature_mute_all">Mute all</string>
     <string name="feature_unmute_all">Unmute all</string>
     <string name="feature_you">You</string>

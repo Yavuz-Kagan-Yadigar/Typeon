@@ -129,4 +129,11 @@
     <string name="feature_inbox_confirm_block">Заблокувати %1$s? Ця людина більше не зможе вам написати.</string>
     <string name="feature_inbox_confirm_decline">Відхилити знайомство з %1$s?</string>
     <string name="feature_inbox_introduced_by">Представив: %1$s</string>
+    <string name="feature_share_contact">Поділитися контактом</string>
+    <string name="feature_introductions_sent">Надіслані знайомства</string>
+    <string name="feature_introduction_declined">Відхилено</string>
+    <string name="feature_introduction_requests">Запити знайомства</string>
+    <string name="feature_revoke_introducer">Відкликати довіреного представника</string>
+    <string name="feature_revoke_introducer_confirm">Відкликати довіру до %1$s як до представника?</string>
+    <string name="feature_introducer_revoked">Довіру до представника відкликано</string>
 </resources>
