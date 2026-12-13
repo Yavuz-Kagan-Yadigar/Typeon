@@ -411,6 +411,8 @@ impl App {
                 // `notify_if_away` uses the conversation id as the
                 // notification id precisely so it can be addressed later.
                 withdraw_notification(&self.application, &conversation);
+                self.note_read(&conversation);
+                self.post_summary();
             }
             "message" => {
                 let peer = event.string("peer");
@@ -615,8 +617,8 @@ impl App {
 
     /// Notifications shown even while the chat is open. Security alerts (see `device_alert`) must be visible no matter where the user is.
     fn notify_always(self: &Rc<Self>, id: &str, title: &str, body: &str) {
-        // Same setting as message notifications: no names on a lock screen.
-        let hide = self.prefs.borrow().hide_notification_content;
+        // Notification content is always hidden (owner decision): no names or text.
+        let hide = true;
         let (title, body) = if hide {
             ("Typeon", t("Security notice"))
         } else {
@@ -667,6 +669,46 @@ impl App {
         );
     }
 
+    fn summary_counts(&self) -> (u64, u64) {
+        thread_local! {
+            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        COUNTS.with(|c| {
+            let m = c.borrow();
+            (m.values().sum(), m.len() as u64)
+        })
+    }
+
+    fn note_arrival(&self, conversation_id: &str) {
+        thread_local! {
+            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        COUNTS.with(|c| *c.borrow_mut().entry(conversation_id.to_string()).or_insert(0) += 1);
+    }
+
+    fn note_read(&self, conversation_id: &str) {
+        thread_local! {
+            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        COUNTS.with(|c| { c.borrow_mut().remove(conversation_id); });
+    }
+
+    fn post_summary(&self) {
+        let (total, chats) = self.summary_counts();
+        if total == 0 {
+            withdraw_notification(&self.application, "summary-all");
+            return;
+        }
+        let body = crate::i18n::fill(
+            crate::i18n::plural("{} new message from {} chat", "{} new messages from {} chats", total),
+            &[&total as &dyn std::fmt::Display, &chats as &dyn std::fmt::Display],
+        );
+        post_notification(&self.application, "summary-all", "Typeon", &body, gio::NotificationPriority::Normal);
+    }
+
     /// `conversation_id` decides "already looking at it"; `notification_id` is the replace slot.
     fn notify_if_away_text(
         self: &Rc<Self>,
@@ -690,14 +732,14 @@ impl App {
         // A locked window is not: the content is hidden behind the lock
         // page, so a message that arrives then must still be announced.
         if is_open && is_focused && !self.locked.get() {
+            self.note_read(conversation_id);
+            self.post_summary();
             return;
         }
-        let (title, body) = if self.prefs.borrow().hide_notification_content {
-            ("Typeon", hidden_body)
-        } else {
-            (title, body)
-        };
+        let (title, body) = ("Typeon", hidden_body);
         post_notification(&self.application, notification_id, title, body, priority);
+        self.note_arrival(conversation_id);
+        self.post_summary();
     }
 
     // --- name resolution ---

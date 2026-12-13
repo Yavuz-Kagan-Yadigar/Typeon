@@ -1507,22 +1507,6 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
         devices.connect_activated(move |_| dialogs::linked_devices(&app));
     }
     identity.add(&devices);
-    let hide_content = adw::SwitchRow::builder()
-        .title(t("Hide message content in notifications"))
-        .subtitle(t(
-            "Notifications say \"New message\" without the sender or the text.",
-        ))
-        .active(app.prefs.borrow().hide_notification_content)
-        .build();
-    {
-        let app = app.clone();
-        hide_content.connect_active_notify(move |row| {
-            let mut prefs = app.prefs.borrow_mut();
-            prefs.hide_notification_content = row.is_active();
-            prefs.save();
-        });
-    }
-    identity.add(&hide_content);
     page.add(&identity);
 
     let profile = adw::PreferencesGroup::builder().title(t("Profile")).build();

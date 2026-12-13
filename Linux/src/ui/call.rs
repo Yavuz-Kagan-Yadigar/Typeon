@@ -153,8 +153,8 @@ pub fn on_event(app: &Rc<App>, event: &Event) {
     } else {
         t("Incoming voice call")
     });
-    // Same setting as message notifications: no caller name on a lock screen.
-    let hide = app.prefs.borrow().hide_notification_content || app.locked.get();
+    // Notification content is always hidden (owner decision): no caller name.
+    let hide = true;
     crate::app::post_notification(
         &app.application,
         "call",

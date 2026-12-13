@@ -743,5 +743,12 @@
   "A server sees the size of a message, the time, and which device reads which mailbox.": "يرى الخادم حجم الرسالة ووقتها وأي جهاز يقرأ أي صندوق بريد.",
   "A server can delay or drop a message, but it cannot forge one.": "يمكن للخادم تأخير رسالة أو إسقاطها، لكنه لا يستطيع تزويرها.",
   "Stored messages that are never delivered are dropped after 14 days.": "تُحذف الرسائل المخزنة التي لم تُسلَّم أبدًا بعد 14 يومًا.",
-  "Keeping your history on a server is off unless you turn it on.": "الاحتفاظ بسجلك على خادم متوقف ما لم تشغّله."
+  "Keeping your history on a server is off unless you turn it on.": "الاحتفاظ بسجلك على خادم متوقف ما لم تشغّله.",
+  "no usable vault key entry": "لا يوجد إدخال صالح لمفتاح الخزنة",
+  "could not create a recording file": "تعذّر إنشاء ملف التسجيل",
+  "{} is not available on this device: Typeon desktop is a secondary device — use your phone (the primary device).": "{} غير متاح على هذا الجهاز: Typeon لسطح المكتب جهاز ثانوي — استخدم هاتفك (الجهاز الرئيسي).",
+  "Update available: {}": "يتوفر تحديث: {}",
+  "refusing to store secrets in a directory other users can read": "يرفض تخزين الأسرار في مجلد يمكن للمستخدمين الآخرين قراءته",
+  "{} new message from {} chat": "{} رسالة جديدة من {} محادثات",
+  "{} new messages from {} chats": "{} رسائل جديدة من {} محادثات"
 }

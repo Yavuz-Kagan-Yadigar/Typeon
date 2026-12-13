@@ -90,8 +90,6 @@ pub struct Prefs {
     /// Id of the custom font currently selected by the user; `None` means a
     /// built-in font or the system default is active.
     pub active_custom_font_id: Option<String>,
-    /// Message notifications say "New message" instead of the sender's text.
-    pub hide_notification_content: bool,
     /// Settings → Appearance → Accessibility: no animations (`gtk-enable-animations` off).
     pub disable_animations: bool,
     /// Settings → Appearance → Accessibility: pure black/white palette.
@@ -136,7 +134,6 @@ impl Default for Prefs {
             font_family: None,
             custom_fonts: HashMap::new(),
             active_custom_font_id: None,
-            hide_notification_content: true,
             disable_animations: false,
             high_contrast: false,
             path: PathBuf::new(),
