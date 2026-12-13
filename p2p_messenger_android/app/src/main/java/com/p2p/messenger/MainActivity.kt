@@ -37,7 +37,6 @@ class MainActivity : AppCompatActivity() {
         const val STATE_IMPORT_DEVICE_NAME = "import_device_name"
     }
 
-    private lateinit var statusText: TextView
     private val alertPollHandler = android.os.Handler(android.os.Looper.getMainLooper())
     /** `checkPendingDeviceAlerts` runs every 5 seconds. A security alert that the user does not
      *  answer right away (for example, the user walks away from the phone) is shown once. The same
@@ -131,7 +130,6 @@ class MainActivity : AppCompatActivity() {
         // the middle, and `pollNetwork` no longer runs. The exemption is the direct fix for that restriction.
         ensureBatteryOptimizationExemption()
 
-        statusText = findViewById(R.id.statusText)
         val navView: BottomNavigationView = findViewById(R.id.nav_view)
         // The NavController is read from the NavHostFragment in FragmentManager, not with
         // `Activity.findNavController(viewId)`. The latter depends on NavHostFragment moving its
@@ -436,7 +434,6 @@ class MainActivity : AppCompatActivity() {
             // memory. After a restart it would be lost, and a new random key would split the server archive.
             com.p2p.messenger.util.ArchiveKeyManager.persistIfNew(applicationContext)
             withContext(Dispatchers.Main) {
-                statusText.text = getString(R.string.lbl_id_short, ltr(identityId.take(8)))
                 startNetworkService()
                 ensureBatteryOptimizationExemption()
                 Toast.makeText(this@MainActivity, R.string.msg_recovery_import_success, Toast.LENGTH_LONG).show()
@@ -484,7 +481,6 @@ class MainActivity : AppCompatActivity() {
                 com.p2p.messenger.util.AppRestarter.restart(applicationContext)
                 return@launch
             }
-            statusText.text = getString(R.string.lbl_id_short, ltr(identityId.take(8)))
             startNetworkService()
             ensureBatteryOptimizationExemption()
             if (linkAsSecondary) {
@@ -615,14 +611,6 @@ class MainActivity : AppCompatActivity() {
             // API 31+: ForegroundServiceStartNotAllowedException when this runs after the user has left the
             // app (for example during a recovery import).
             com.p2p.messenger.util.Log.w("MainActivity", "Service not started: ${e.message}")
-        }
-        // Off the main thread: the call waits for the core lock, which a long poll turn holds. Every
-        // onResume comes through here.
-        lifecycleScope.launch {
-            val code = withContext(Dispatchers.IO) {
-                try { P2PLib.getIdentityShortCode() } catch (e: Exception) { null }
-            } ?: return@launch
-            statusText.text = getString(R.string.lbl_id_code, ltr(code))
         }
     }
 

@@ -115,6 +115,10 @@ internal object TextFormatting {
         if (count < 40 || start < 0 || start + count > editable.length) return false
         val inserted = editable.subSequence(start, start + count).toString()
         if (!inserted.contains('\n') || inserted.trim().startsWith("```")) return false
+        // A quote inserted by swipe-to-reply (Quote.insert) is a programmatic
+        // insert with the same shape (long, contains '\n'), not a paste.
+        // Fencing it left stray ``` lines above and below the quote box.
+        if (inserted.contains('\u2062')) return false
         editable.insert(start + count, "\n```")
         editable.insert(start, "```\n")
         android.text.Selection.setSelection(editable, start + count + 8)
@@ -1377,6 +1381,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                         if (linked.getSpans(start, end, com.p2p.messenger.util.Quote.Box::class.java)
                                 .any { linked.getSpanStart(it) < end && linked.getSpanEnd(it) > start }) continue
                         linked.setSpan(ConfirmUrlSpan(span.url), start, end, flags)
+                        // High contrast: the default link colour is the accent,
+                        // and my bubble's background is the accent too, so the
+                        // link vanished. On my bubbles use black (night) or the
+                        // bubble's own on-colour (day: black on black would vanish), underlined.
+                        val ctx = holder.itemView.context
+                        if (item.isMine && com.p2p.messenger.util.ThemePrefs.isHighContrast(ctx)) {
+                            val night = (ctx.resources.configuration.uiMode and
+                                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                                android.content.res.Configuration.UI_MODE_NIGHT_YES
+                            val linkColor = if (night) android.graphics.Color.BLACK else onColor
+                            linked.setSpan(android.text.style.ForegroundColorSpan(linkColor), start, end, flags)
+                            linked.setSpan(android.text.style.UnderlineSpan(), start, end, flags)
+                        }
                     }
                     holder.textView.text = linked
                     holder.textView.movementMethod = android.text.method.LinkMovementMethod.getInstance()

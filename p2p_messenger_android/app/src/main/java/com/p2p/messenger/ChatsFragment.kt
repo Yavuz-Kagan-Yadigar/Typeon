@@ -82,10 +82,8 @@ class ChatsFragment : Fragment() {
     /** Archived view (local only, see ChatListPrefs): false = active chats, true = archived. */
     private var showArchivedOnly = false
     private var pillInboxView: TextView? = null
-    private var pillShareApprovalsView: TextView? = null
     private var pillArchivedView: TextView? = null
     private var inboxPulse: android.animation.ValueAnimator? = null
-    private var sharePulse: android.animation.ValueAnimator? = null
 
     /** The core returns an error as an "Error: ..." string. The text shown to the user comes from resources,
      *  not a fixed English string. */
@@ -157,10 +155,9 @@ class ChatsFragment : Fragment() {
         val recycler = view.findViewById<RecyclerView>(R.id.recyclerChats)
         noContactsText = view.findViewById(R.id.txtNoContacts)
         pillInboxView = view.findViewById<TextView>(R.id.pillInbox)
-        pillShareApprovalsView = view.findViewById(R.id.pillShareApprovals)
         pillArchivedView = view.findViewById(R.id.btnArchivedChats)
-        pillInboxView?.setOnClickListener { showMessageRequestsDialog(); refreshPillCounts() }
-        pillShareApprovalsView?.setOnClickListener { showIntroductionsDialog(); refreshPillCounts() }
+        pillInboxView?.setOnClickListener { showInboxDialog(); refreshPillCounts() }
+        view.findViewById<TextView>(R.id.pillSearch).setOnClickListener { openMessageSearch("") }
         pillArchivedView?.setOnClickListener {
             if (!showArchivedOnly && allChatItems.none { ChatListPrefs.isArchived(requireContext(), chatKeyFor(it)) }) {
                 Toast.makeText(requireContext(), R.string.feature_no_archived_chats, Toast.LENGTH_SHORT).show()
@@ -170,9 +167,9 @@ class ChatsFragment : Fragment() {
             applyFilter()
         }
         // Initial pill styling (surface colour) until the first counts land.
-        pillInboxView?.let { stylePill(it, R.string.feature_inbox, 0, null) }
-        pillShareApprovalsView?.let { stylePill(it, R.string.feature_share_approvals, 0, null) }
+        pillInboxView?.let { stylePill(it, R.string.feature_inbox, 0) }
         pillArchivedView?.let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface)) }
+        view.findViewById<TextView>(R.id.pillSearch).let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface)) }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
         adapter = ChatAdapter { message ->
@@ -198,10 +195,6 @@ class ChatsFragment : Fragment() {
             override fun onChildViewDetachedFromWindow(child: View) {}
         })
 
-        view.findViewById<View>(R.id.btnSearchMessages).setOnClickListener {
-            openMessageSearch("")
-        }
-
         view.findViewById<FloatingActionButton>(R.id.btnCreateGroup).setOnClickListener {
             showCreateGroupDialog()
         }
@@ -215,7 +208,7 @@ class ChatsFragment : Fragment() {
             .putExtra(com.p2p.messenger.ui.MessageSearchActivity.EXTRA_QUERY, query))
     }
 
-    // --- Inbox / Share approvals pills ---
+    // --- Inbox pill (message requests + share approvals merged) ---
 
     private fun applyPillBackground(view: TextView, accent: Boolean) {
         val density = resources.displayMetrics.density
@@ -228,27 +221,25 @@ class ChatsFragment : Fragment() {
         }
     }
 
-    private fun stylePill(view: TextView, labelRes: Int, count: Int, @Suppress("UNUSED_PARAMETER") unused: android.animation.ValueAnimator?) {
-        val isInbox = view.id == R.id.pillInbox
+    private fun stylePill(view: TextView, labelRes: Int, count: Int) {
         view.text = if (count > 0) {
-            getString(if (isInbox) R.string.feature_inbox_count else R.string.feature_share_approvals_count, getString(labelRes), count)
+            getString(R.string.feature_inbox_count, getString(labelRes), count)
         } else getString(labelRes)
         if (count > 0) {
             applyPillBackground(view, true)
             view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary))
-            val existing = if (isInbox) inboxPulse else sharePulse
-            if (existing?.isRunning != true) {
+            if (inboxPulse?.isRunning != true) {
                 val animator = android.animation.ValueAnimator.ofFloat(1.0f, 0.45f, 1.0f).apply {
                     duration = 1200L
                     repeatMode = android.animation.ValueAnimator.RESTART
                     repeatCount = android.animation.ValueAnimator.INFINITE
                     addUpdateListener { view.alpha = it.animatedValue as Float }
                 }
-                if (isInbox) inboxPulse = animator else sharePulse = animator
+                inboxPulse = animator
                 animator.start()
             }
         } else {
-            if (isInbox) { inboxPulse?.cancel(); inboxPulse = null } else { sharePulse?.cancel(); sharePulse = null }
+            inboxPulse?.cancel(); inboxPulse = null
             view.alpha = 1.0f
             applyPillBackground(view, false)
             view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
@@ -259,10 +250,10 @@ class ChatsFragment : Fragment() {
         offMain({
             val inbox = try { JSONArray(P2PLib.listMessageRequests()).length() } catch (e: Throwable) { 0 }
             val share = try { JSONArray(P2PLib.listIntroductionIncoming()).length() } catch (e: Throwable) { 0 }
-            inbox to share
-        }) { (inbox, share) ->
-            pillInboxView?.let { stylePill(it, R.string.feature_inbox, inbox, null) }
-            pillShareApprovalsView?.let { stylePill(it, R.string.feature_share_approvals, share, null) }
+            // Share approvals are merged into the Inbox pill: one combined count.
+            inbox + share
+        }) { total ->
+            pillInboxView?.let { stylePill(it, R.string.feature_inbox, total) }
         }
     }
 
@@ -279,37 +270,60 @@ class ChatsFragment : Fragment() {
         view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
     }
 
-    // --- Message requests dialog (moved from ContactsFragment) ---
+    // --- Inbox dialog: share approvals on top, then message requests ---
 
-    private fun showMessageRequestsDialog() {
-        offMain({ try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" } }) { json ->
+    private fun showInboxDialog() {
+        offMain({
+            val shareJson = try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" }
+            val requestJson = try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" }
+            shareJson to requestJson
+        }) { (shareJson, requestJson) ->
             if (!isAdded || view == null) return@offMain
-            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
-            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            val shareArr = try { JSONArray(shareJson) } catch (e: Exception) { JSONArray() }
+            val shareRows = (0 until shareArr.length()).mapNotNull { shareArr.optJSONObject(it) }
+                .filter { it.optString("intro_id").isNotEmpty() }
+            val requestArr = try { JSONArray(requestJson) } catch (e: Exception) { JSONArray() }
+            val requestRows = (0 until requestArr.length()).mapNotNull { requestArr.optJSONObject(it) }
                 .filter { it.optString("identity_id").isNotEmpty() }
-            if (rows.isEmpty()) {
+            if (shareRows.isEmpty() && requestRows.isEmpty()) {
                 Toast.makeText(requireContext(), R.string.feature_message_requests_none, Toast.LENGTH_SHORT).show()
                 return@offMain
             }
-            val labels = rows.map { obj ->
+            val shareLabels = shareRows.map { obj ->
+                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
+                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
+            }
+            val requestLabels = requestRows.map { obj ->
                 val name = obj.optString("display_name").ifEmpty { obj.optString("name") }
                     .ifEmpty { obj.optString("identity_id") }
                 val preview = obj.optString("first_message_preview")
                 if (preview.isNotEmpty()) "$name — $preview" else name
-            }.toTypedArray()
+            }
+            // Share approvals sit on top of the merged list, prefixed so the
+            // two kinds stay tellable apart without a second pill.
+            val sharePrefix = getString(R.string.feature_share_approvals)
+            val labels = (shareLabels.map { "$sharePrefix: $it" } + requestLabels).toTypedArray()
             MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.feature_message_requests)
+                .setTitle(R.string.feature_inbox)
                 .setItems(labels) { _, which ->
-                    val identityId = rows[which].optString("identity_id")
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle(labels[which])
-                        .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .show()
+                    if (which < shareRows.size) {
+                        showIntroductionDetail(shareLabels[which], shareRows[which].optString("intro_id"))
+                    } else {
+                        val idx = which - shareRows.size
+                        showMessageRequestDetail(requestLabels[idx], requestRows[idx].optString("identity_id"))
+                    }
                 }
                 .show()
         }
+    }
+
+    private fun showMessageRequestDetail(label: String, identityId: String) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(label)
+            .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
+            .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
+            .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
+            .show()
     }
 
     private fun messageRequestAction(identityId: String, action: () -> Boolean) {
@@ -319,43 +333,21 @@ class ChatsFragment : Fragment() {
             } else {
                 refreshList()
                 refreshPillCounts()
-                showMessageRequestsDialog()
+                showInboxDialog()
             }
         }
     }
 
-    // --- Incoming introductions dialog (moved from ContactsFragment) ---
-
-    private fun showIntroductionsDialog() {
-        offMain({ try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" } }) { json ->
-            if (!isAdded || view == null) return@offMain
-            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
-            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { it.optString("intro_id").isNotEmpty() }
-            if (rows.isEmpty()) {
-                Toast.makeText(requireContext(), R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
-                return@offMain
+    private fun showIntroductionDetail(label: String, introId: String) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(label)
+            .setPositiveButton(R.string.feature_request_accept) { _, _ ->
+                introductionAction(introId, accept = true)
             }
-            val labels = rows.map { obj ->
-                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
-                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
-            }.toTypedArray()
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.feature_introductions)
-                .setItems(labels) { _, which ->
-                    val introId = rows[which].optString("intro_id")
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle(labels[which])
-                        .setPositiveButton(R.string.feature_request_accept) { _, _ ->
-                            introductionAction(introId, accept = true)
-                        }
-                        .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
-                            introductionAction(introId, accept = false)
-                        }
-                        .show()
-                }
-                .show()
-        }
+            .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
+                introductionAction(introId, accept = false)
+            }
+            .show()
     }
 
     private fun introductionAction(introId: String, accept: Boolean) {
@@ -368,7 +360,7 @@ class ChatsFragment : Fragment() {
             } else {
                 refreshList()
                 refreshPillCounts()
-                showIntroductionsDialog()
+                showInboxDialog()
             }
         }
     }
@@ -775,8 +767,7 @@ class ChatsFragment : Fragment() {
     override fun onDestroyView() {
         super.onDestroyView()
         inboxPulse?.cancel(); inboxPulse = null
-        sharePulse?.cancel(); sharePulse = null
-        pillInboxView = null; pillShareApprovalsView = null; pillArchivedView = null
+        pillInboxView = null; pillArchivedView = null
         refreshHandler.removeCallbacksAndMessages(null)
         allChatItems = emptyList()
         if (::adapter.isInitialized) adapter.submitList(emptyList())
