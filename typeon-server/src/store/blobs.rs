@@ -141,6 +141,12 @@ impl Store {
     /// 7 days for unfinished ones): a downloader asking for chunk 0
     /// every few weeks (or an uploader sending one chunk a day) would keep a blob, and its uploader's quota, for ever.
     pub fn blobs_to_gc(&self, now: i64, ttl_ms: i64) -> Vec<String> {
+        // ∞ retention (`ttl_ms == 0`, meta `blob_retention_ms`): never GC by age. Both hard caps (2×TTL for
+        // completed, 7 days for unfinished) and the last-served rule are lifted; the disk-budget soft cap in
+        // `BlobPut` is the remaining guard.
+        if ttl_ms == 0 {
+            return Vec::new();
+        }
         let mut stmt = match self.conn.prepare(
             "SELECT blob_id FROM blobs
              WHERE (complete = 1 AND (last_served_at + ?1 <= ?2 OR created_at + 2 * ?1 <= ?2))

@@ -19,7 +19,11 @@ impl ServerCore {
         }
         if now > expected {
             warn!("System clock moved {} s forward — timers shifted", (now - expected) / 1000);
-            self.store.shift_deadlines(now - expected, expected);
+            if let Err(msg) = self.store.shift_deadlines(now - expected, expected) {
+                // Rolled back as a whole (see `shift_deadlines`); the anchor still moves so the sweep
+                // resumes, with the old deadlines intact rather than half-shifted.
+                error!("Clock-shift of deadlines failed and was rolled back: {msg}");
+            }
         }
         self.clock_anchor = Some((now, mono));
         self.clock_off_since = None;
@@ -35,10 +39,25 @@ impl ServerCore {
         for peer in gone {
             self.live_interest.remove(&peer);
             self.relay_links.remove(&peer);
+            relay_forget_peer(peer);
+        }
+    }
+
+    /// Forgets registry peers (see `relay_streams`) whose enrollment is gone/revoked, including peers that
+    /// never opened a relay link this session. One DB read per registered peer, once a sweep.
+    fn prune_relay_registry(&self) {
+        for peer in relay_peers_snapshot() {
+            if self.active(peer).is_none() {
+                relay_forget_peer(peer);
+            }
         }
     }
 
     pub(super) fn maybe_sweep(&mut self) {
+        // Operator settings changed from the UI/CLI (meta): pick them up without a restart.
+        self.config.blob_retention_ms = blob_retention_ms(&self.store, self.config.limits.blob_ttl_ms as i64);
+        self.config.archive_idle_days = archive_idle_days(&self.store);
+        self.config.disk_budget_bytes = disk_budget_bytes(&self.store);
         // Another connection (the CLI) committed since the last scan, or this is the first tick.
         let version = self.store.data_version();
         if version != self.revoke_scan_version {
@@ -96,28 +115,79 @@ impl ServerCore {
             warn!("System clock invalid — TTL sweep skipped");
             return;
         }
-        let slept = self.store.sleep_idle_enrollments(now - ENROLLMENT_IDLE_MS);
+        // Due scheduled items stay on the loop: they are capped (256) and their readers must be notified here.
         for item in self.store.release_scheduled(now, self.config.limits.mailbox_ttl_ms as i64) {
             // Already in the disk total since it was held (`total_stored_bytes`).
             self.stats.deposits += 1;
             let mailbox = item.mailbox_id.clone();
             self.notify_owner_of(&mailbox, item);
         }
-        let removed = self.store.sweep_expired_mail(now) + slept;
-        let archived = self.store.sweep_expired_archive(now);
-        if archived > 0 {
-            info!("Sweep deleted {archived} archive records (13 months)");
+        relay_prune_budgets(mono);
+        self.prune_relay_registry();
+        // The rest is unbounded DB/file work (expiry deletes, recounts, unlinks, vacuum, pruning): run it on
+        // the blocking pool over a SECOND connection to the same DB (the JNI/CLI pattern; WAL + busy_timeout
+        // make it safe), with a per-tick unlink budget. One maintenance run at a time.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static MAINT_RUNNING: AtomicBool = AtomicBool::new(false);
+        if MAINT_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
         }
-        if removed > 0 {
-            info!("Sweep deleted {removed} delivery items");
-            self.store.recount_mail_bytes();
-        }
-        for blob_id in self.store.blobs_to_gc(now, self.config.limits.blob_ttl_ms as i64) {
-            self.drop_blob(&blob_id);
-        }
-        self.store.recount_blob_bytes();
-        // Enrollments idle this long own nothing any more in the normal case (the archive TTL is the longest).
-        self.store.prune_dead_rows(now - store::ARCHIVE_TTL_MS);
-        self.store.incremental_vacuum();
+        let db_path = self.config.data_dir.join("typeon_server.db");
+        let blob_dir = self.config.blob_dir.clone();
+        // Configured retention (meta; 0 = ∞, lifts every age cap in `blobs_to_gc`).
+        let blob_ttl_ms = self.config.blob_retention_ms;
+        let archive_idle_days = self.config.archive_idle_days;
+        tokio::task::spawn_blocking(move || {
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    MAINT_RUNNING.store(false, Ordering::SeqCst);
+                }
+            }
+            let _reset = Reset;
+            let Ok(store) = Store::open(&db_path) else {
+                error!("Sweep maintenance connection could not be opened");
+                return;
+            };
+            let slept = store.sleep_idle_enrollments(now - ENROLLMENT_IDLE_MS);
+            let removed = store.sweep_expired_mail(now) + slept;
+            let archived = store.sweep_expired_archive(now);
+            // Idle enrollments' archives go after `archive_idle_days` (0 = never), but only once the
+            // operator confirmed deletion at this exact value; a changed-unconfirmed value skips.
+            if archive_idle_days > 0 && crate::archive_idle_confirmed(&store) {
+                let purged = store.purge_idle_archive(now - archive_idle_days * DAY_MS);
+                if purged > 0 {
+                    info!("Sweep deleted {purged} archive records of idle enrollments ({archive_idle_days}d)");
+                }
+            }
+            if archived > 0 {
+                info!("Sweep deleted {archived} archive records (13 months)");
+            }
+            if removed > 0 {
+                info!("Sweep deleted {removed} delivery items");
+                store.recount_mail_bytes();
+            }
+            // Per-tick budget: at most this many unlinks per sweep; the rest waits for the next one.
+            let mut unlinked = 0usize;
+            for blob_id in store.blobs_to_gc(now, blob_ttl_ms) {
+                if unlinked >= 64 {
+                    break;
+                }
+                unlinked += 1;
+                match std::fs::remove_file(blob_dir.join(format!("{}.enc", sanitize_id(&blob_id)))) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        warn!("Blob file could not be deleted: {err}");
+                    }
+                    _ => store.blob_forget(&blob_id),
+                }
+            }
+            store.recount_blob_bytes();
+            // Enrollments idle this long own nothing any more in the normal case (the archive TTL is the longest).
+            store.prune_dead_rows(now - store::ARCHIVE_TTL_MS);
+            store.incremental_vacuum();
+        });
     }
 }

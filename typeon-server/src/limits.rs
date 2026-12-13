@@ -30,6 +30,23 @@ impl ServerCore {
         total.saturating_add(incoming as u64) > total_budget
     }
 
+    /// Effective disk-budget check for a new blob chunk. An explicit meta `disk_budget_bytes` (> 0) is a hard
+    /// soft cap on the stored total (no mail reserve); `0` = auto, i.e. the existing total budget with its
+    /// mail reserve. This is the guard that stays when blob retention is ∞ (no age GC).
+    pub(super) fn disk_budget_exceeded(&self, incoming: usize) -> bool {
+        if self.config.disk_budget_bytes > 0 {
+            let mono = mono_ms();
+            let (mut at, mut total) = self.total_cache.get();
+            if at == 0 || mono.saturating_sub(at) > TOTAL_CACHE_MS {
+                total = self.store.total_stored_bytes().max(0) as u64;
+                at = mono.max(1);
+                self.total_cache.set((at, total));
+            }
+            return total.saturating_add(incoming as u64) >= self.config.disk_budget_bytes;
+        }
+        self.total_budget_exceeded(incoming, false)
+    }
+
     /// Adds bytes that were actually written to the cached total. Only written bytes count. A refused or no-op
     /// request would otherwise charge the cache, and one device could block everyone else's writes.
     pub(super) fn note_total_written(&self, bytes: usize) {
@@ -92,6 +109,11 @@ pub(super) fn verify_hybrid(pk: &[u8], pk_pq: &[u8], message: &[u8], sig: &[u8],
     };
     vk.verify(message, &parsed).is_ok()
 }
+
+/// Most buckets one `ArchiveProbe` may name. Each bucket costs a full rate unit (see `request_cost`) and an
+/// index scan, so the cap sits well below the mailbox-list cap; a real probe names one conversation's
+/// monthly buckets.
+pub(super) const MAX_ARCHIVE_PROBE_BUCKETS: usize = 128;
 
 /// Cost of a request against `ServerLimits.requests_per_minute`: one, plus one per 8 list elements (each is a query
 /// on the event loop). An `ArchivePut` also pays one per 64 KiB of record bytes, an `ArchiveProbe` one per bucket. A

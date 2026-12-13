@@ -44,7 +44,7 @@ impl ServerCore {
 
     pub(super) fn handle_hello(&mut self, peer: PeerId, version: u16) -> ServerResponse {
         if !protocol_supported(version) {
-            return ServerResponse::Err(ServerErrorCode::Unsupported);
+            return unsupported_response();
         }
         let mut challenge = vec![0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut challenge);
@@ -61,6 +61,9 @@ impl ServerCore {
             .filter(|e| e.state == EnrollmentState::Active)
             .map(|e| e.enrollment_id);
         let enrolled = enrollment_id.is_some();
+        if enrolled {
+            relay_note_peer(peer);
+        }
         if let Some(c) = self.conns.get_mut(&peer) {
             c.challenge = Some(challenge.clone());
         }
@@ -88,7 +91,7 @@ impl ServerCore {
         sig_pq: Vec<u8>,
     ) -> ServerResponse {
         if !protocol_supported(version) {
-            return ServerResponse::Err(ServerErrorCode::Unsupported);
+            return unsupported_response();
         }
         let now = now_ms();
         if (now as u64).abs_diff(ts_ms) > server_proto::ENROLL_MAX_SKEW_MS {
@@ -213,7 +216,8 @@ impl ServerCore {
             }
         }
         self.stats.enrollments += 1;
-        debug!("New registration: {}", hex::encode(&enrollment_id));
+        relay_note_peer(peer);
+        debug!("New registration: {}", hex::encode(&Sha256::digest(&enrollment_id)[..4]));
         ServerResponse::Enrolled { enrollment_id, limits: self.config.limits.clone() }
     }
 
@@ -273,7 +277,13 @@ impl ServerCore {
     /// Resolves the enrollment from the `PeerId` that Noise PROVED. No field the packet CLAIMS is trusted. This
     /// is the same reason the core rate-limits by `PeerId` rather than by `sender_device_fingerprint`.
     pub(super) fn authenticate(&self, peer: PeerId) -> Option<Enrollment> {
-        self.store.enrollment_by_peer(&peer.to_string())
+        let e = self.store.enrollment_by_peer(&peer.to_string());
+        // A peer proven enrolled by Noise may open relay streams (see `relay_streams`); revoked ones are
+        // forgotten by the sweep's revoke scan.
+        if e.as_ref().is_some_and(|e| e.state == EnrollmentState::Active) {
+            relay_note_peer(peer);
+        }
+        e
     }
 
     /// Like `authenticate`, but only for an enrollment the operator has not revoked. Read from the DB every time:
@@ -298,7 +308,9 @@ impl ServerCore {
             }
             ServerRequest::Fetch { cursors, .. } => cursors.len() > boxes,
             ServerRequest::Ack { acks } => acks.len() > boxes,
-            ServerRequest::ArchiveProbe { buckets } | ServerRequest::ArchivePurge { purge_secrets: buckets } => buckets.len() > boxes,
+            // A probe scans each bucket's index; the cap is lower than the mailbox list cap.
+            ServerRequest::ArchiveProbe { buckets } => buckets.len() > MAX_ARCHIVE_PROBE_BUCKETS,
+            ServerRequest::ArchivePurge { purge_secrets: buckets } => buckets.len() > boxes,
             ServerRequest::ArchivePut { records, .. } => records.len() > server_proto::MAX_ARCHIVE_PUT_RECORDS,
             _ => false,
         };
@@ -338,7 +350,9 @@ impl ServerCore {
                     .iter()
                     .filter(|p| add.contains(&p.mailbox))
                     .filter(|p| {
-                        let input = server_proto::register_signing_input(&p.mailbox, &e.enrollment_id, &me);
+                        // The signing input binds the presented `deposit_verifier` (typeon-crypto 4-arg
+                        // shape); the canonical-verifier rule in the store stays as the second line.
+                        let input = server_proto::register_signing_input(&p.mailbox, &e.enrollment_id, &me, &p.deposit_verifier);
                         verify_hybrid(&p.pk, &p.pk_pq, &input, &p.sig, &p.sig_pq)
                     })
                     .map(|p| {
@@ -440,12 +454,13 @@ impl ServerCore {
             }
 
             ServerRequest::ArchiveProbe { buckets } => {
-                ServerResponse::ArchiveProbed { present: self.store.archive_probe(&buckets) }
+                ServerResponse::ArchiveProbed { present: self.store.archive_probe(&buckets, &e.enrollment_id) }
             }
 
             ServerRequest::ArchiveFetch { bucket, before_ms, before_id, max_items, max_bytes } => {
                 let (records, more) = self.store.archive_fetch(
                     &bucket,
+                    &e.enrollment_id,
                     before_ms.map(|ms| (ms, before_id.as_deref().unwrap_or(""))),
                     max_items.clamp(1, MAX_FETCH_BATCH_ITEMS),
                     max_bytes.clamp(1, MAX_FETCH_BATCH_BYTES),
@@ -506,12 +521,10 @@ impl ServerCore {
     pub(super) fn handle_anonymous(&mut self, peer: PeerId, req: ServerRequest) -> ServerResponse {
         let now = now_ms();
         let mono = mono_ms();
-        // One global budget for the authorised work of every anonymous connection together: PeerIds are free, so a
-        // per-peer limit alone does not bound it. Taken only for a request about to be written (`take_anon_budget`):
-        // junk with unknown boxes, wrong secrets or refused deposits would otherwise use it up and refuse every real
-        // deposit on the server.
-        // ponytail: a refused request still costs one hash and one indexed lookup, bounded only per connection
-        // (`check_rate`) and by the connection limits; add a miss budget that drops connections if floods show up.
+        // One global budget for anonymous work of every connection together: PeerIds are free, so a per-peer
+        // limit alone does not bound it. Charged before the box lookup on `Deposit` and before the delete on
+        // `Cancel`, misses included (see the `Deposit` arm). Misses also count toward the per-connection
+        // disconnect (`note_anon_miss`, `MAX_ANON_MISSES`).
         let limits = self.config.limits.clone();
         match req {
             ServerRequest::Deposit { mailbox, deposit_secret, cancel_hash, sealed, not_before_ms } => {
@@ -521,29 +534,30 @@ impl ServerCore {
                 if sealed.len() > limits.max_item_bytes as usize || sealed.len() > MAX_DEPOSIT_BYTES {
                     return ServerResponse::Err(ServerErrorCode::TooLarge);
                 }
+                // One global anon token is charged BEFORE the lookup, misses included: otherwise a flood of
+                // unknown-box/wrong-secret probes costs only a hash and an index lookup each, unbounded by any
+                // global budget (PeerIds are free). Hits pay the same token (the late charge below is gone).
+                if !self.take_anon_budget(mono) {
+                    return ServerResponse::Err(ServerErrorCode::RateLimited);
+                }
                 // Unknown box and wrong secret: one query, one answer. The client reads it as "this recipient is not on my
                 // server" and pauses deposits to the box (its `UnknownMailbox` pause).
                 let Some(owner) = self.store.deposit_owner(&mailbox, &deposit_secret, limits.max_mail_bytes) else {
                     self.stats.rejected += 1;
+                    self.note_anon_miss(peer);
                     return ServerResponse::Err(ServerErrorCode::UnknownMailbox);
                 };
                 // Per box, repeats included: a client stuck re-depositing the same envelope (a handshake storm,
                 // about one a second) is stopped here, whatever PeerId it comes from.
                 // This connection's own share comes first, so one sender cannot use up the box for the others.
+                // The windows are admitted LAST, after every quota/budget/capacity check below: a sender that
+                // keeps hitting a full box must not burn its own or the box's rate budget on refusals it caused.
                 let row_bytes = store::mail_row_bytes(&mailbox, &sealed);
                 let Some(conn) = self.conns.get_mut(&peer) else {
                     return ServerResponse::Err(ServerErrorCode::RateLimited);
                 };
                 if !conn.anon_boxes.contains_key(&mailbox) && conn.anon_boxes.len() >= MAX_ANON_BOXES_PER_PEER {
                     return ServerResponse::Err(ServerErrorCode::RateLimited);
-                }
-                let peer_win = conn.anon_boxes.entry(mailbox.clone()).or_insert((mono, 0, 0));
-                if let Err(code) = box_window_admit(peer_win, mono, row_bytes as u64, PEER_SHARE_OF_BOX_WINDOW) {
-                    return ServerResponse::Err(code);
-                }
-                let win = self.deposit_window.entry(mailbox.clone()).or_insert((mono, 0, 0));
-                if let Err(code) = box_window_admit(win, mono, row_bytes as u64, 1) {
-                    return ServerResponse::Err(code);
                 }
                 // Charged to the box's owner. Only this counter: a full blob quota must not stop its mail.
                 // Held scheduled items are charged when released: count them now, or their release overruns the quota.
@@ -572,17 +586,41 @@ impl ServerCore {
                 {
                     return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
                 }
+                // Every other check passed: now admit against the per-connection, per-box and per-owner windows.
+                // A refusal at any of these steps rolls the counts taken in this request back, so a refused
+                // deposit burns none of them (the byte counts are only added once a row is really written).
+                {
+                    let Some(conn) = self.conns.get_mut(&peer) else {
+                        return ServerResponse::Err(ServerErrorCode::RateLimited);
+                    };
+                    let peer_win = conn.anon_boxes.entry(mailbox.clone()).or_insert((mono, 0, 0));
+                    if let Err(code) = box_window_admit(peer_win, mono, row_bytes as u64, PEER_SHARE_OF_BOX_WINDOW) {
+                        peer_win.2 = peer_win.2.saturating_sub(1);
+                        return ServerResponse::Err(code);
+                    }
+                }
+                let win = self.deposit_window.entry(mailbox.clone()).or_insert((mono, 0, 0));
+                if let Err(code) = box_window_admit(win, mono, row_bytes as u64, 1) {
+                    if let Some(c) = self.conns.get_mut(&peer) {
+                        if let Some(w) = c.anon_boxes.get_mut(&mailbox) {
+                            w.2 = w.2.saturating_sub(1);
+                        }
+                    }
+                    return ServerResponse::Err(code);
+                }
                 // All of the owner's boxes together, so one enrolled device cannot drain the global budget below
                 // with real deposits (acked at once) spread over its own boxes.
                 if !owner_window_admit(self.owner_deposit_window.entry(owner.clone()).or_insert((mono, 0)), mono) {
-                    return ServerResponse::Err(ServerErrorCode::RateLimited);
-                }
-                // Last, right before the write: a request refused by any check above costs no token, so a holder of
-                // one valid secret cannot drain the budget with deposits its full box refuses.
-                if !self.take_anon_budget(mono) {
-                    // Refused: the owner's window does not pay for it.
-                    if let Some(win) = self.owner_deposit_window.get_mut(&owner) {
-                        win.1 = win.1.saturating_sub(1);
+                    if let Some(w) = self.owner_deposit_window.get_mut(&owner) {
+                        w.1 = w.1.saturating_sub(1);
+                    }
+                    if let Some(w) = self.deposit_window.get_mut(&mailbox) {
+                        w.2 = w.2.saturating_sub(1);
+                    }
+                    if let Some(c) = self.conns.get_mut(&peer) {
+                        if let Some(w) = c.anon_boxes.get_mut(&mailbox) {
+                            w.2 = w.2.saturating_sub(1);
+                        }
                     }
                     return ServerResponse::Err(ServerErrorCode::RateLimited);
                 }
@@ -590,6 +628,8 @@ impl ServerCore {
                     // Held rows count toward the disk budget, the box and the owner quota from now (see the checks above).
                     return match self.store.deposit_scheduled(&mailbox, &sealed, &owner, &cancel_hash, not_before_ms as i64) {
                         Ok(()) => {
+                            // A deposit to the owner's box is owner activity (see archive idle deletion).
+                            self.store.touch_enrollment(&owner, now);
                             self.note_total_written(store::mail_row_bytes(&mailbox, &sealed));
                             self.note_anon_done(peer, mono);
                             if let Some(win) = self.deposit_window.get_mut(&mailbox) {
@@ -609,11 +649,16 @@ impl ServerCore {
                 }
                 match self.store.deposit_written(&mailbox, &sealed, &owner, &cancel_hash, now, limits.mailbox_ttl_ms as i64) {
                     // A repeat wrote nothing: no charge, no push.
-                    Ok((seq, false)) => {
+                    Ok((_, false)) => {
+                        self.store.touch_enrollment(&owner, now);
                         self.note_anon_done(peer, mono);
-                        ServerResponse::Deposited { seq }
+                        // The real seq is never handed to an anonymous depositor: it would leak the box's
+                        // item count. The client only logs it and stores it for `Cancel`, which matches by
+                        // cancel hash alone (the scheduled path already answered 0).
+                        ServerResponse::Deposited { seq: 0 }
                     }
                     Ok((seq, true)) => {
+                        self.store.touch_enrollment(&owner, now);
                         self.note_anon_done(peer, mono);
                         if let Some(win) = self.deposit_window.get_mut(&mailbox) {
                             win.1 += row_bytes as u64;
@@ -625,7 +670,7 @@ impl ServerCore {
                         self.stats.deposits += 1;
                         let item = MailItem { mailbox_id: mailbox.clone(), seq, deposited_at_ms: now as u64, sealed };
                         self.notify_owner_of(&mailbox, item);
-                        ServerResponse::Deposited { seq }
+                        ServerResponse::Deposited { seq: 0 }
                     }
                     Err(msg) => {
                         error!("Deposit could not be written: {msg}");
@@ -634,16 +679,25 @@ impl ServerCore {
                 }
             }
             // See `ServerRequest::Cancel`. The check is in the query: the cancel secret must hash to the stored hash.
-            ServerRequest::Cancel { mailbox, seq, cancel_secret } => {
+            // The request's `seq` is not used: a held scheduled item has none yet, so the cancel hash matches alone.
+            ServerRequest::Cancel { mailbox, seq: _, cancel_secret } => {
                 if !is_safe_id(&mailbox) || cancel_secret.len() != server_proto::DEPOSIT_SECRET_LEN {
                     return ServerResponse::Err(ServerErrorCode::BadDirection);
                 }
-                if self.store.cancel_deposit(&mailbox, seq, &cancel_secret) > 0 {
-                    // Done already (one DELETE): it only counts toward the budget of later requests.
-                    let _ = self.take_anon_budget(mono);
+                // Charged before the delete, hit or miss, like `Deposit`.
+                if !self.take_anon_budget(mono) {
+                    return ServerResponse::Err(ServerErrorCode::RateLimited);
+                }
+                if self.store.cancel_deposit(&mailbox, &cancel_secret) > 0 {
                     self.mail_recount_due = true;
                     self.note_anon_done(peer, mono);
+                    // Box activity counts for its readers (see archive idle deletion).
+                    for owner in self.store.mailbox_owners(&mailbox) {
+                        self.store.touch_enrollment(&owner, now);
+                    }
                     info!("Sender withdrew a packet");
+                } else {
+                    self.note_anon_miss(peer);
                 }
                 ServerResponse::Ok
             }
@@ -658,6 +712,23 @@ impl ServerCore {
             self.stats.rejected += 1;
         }
         ok
+    }
+
+    /// One anonymous miss on this connection (`Deposit` unknown box/wrong secret, `Cancel` miss, `BlobGet`
+    /// miss — the paths that already pay the global budget). At `MAX_ANON_MISSES` the connection is dropped;
+    /// a fresh PeerId only buys a fresh counter until that connection also misses out.
+    pub(super) fn note_anon_miss(&mut self, peer: PeerId) {
+        let drop_it = match self.conns.get_mut(&peer) {
+            Some(c) => {
+                c.anon_miss_count = c.anon_miss_count.saturating_add(1);
+                c.anon_miss_count >= MAX_ANON_MISSES
+            }
+            None => false,
+        };
+        if drop_it {
+            warn!("Disconnecting {peer}: too many anonymous misses");
+            let _ = self.swarm.disconnect_peer_id(peer);
+        }
     }
 
     /// See `UNENROLLED_GRACE_MS`: a connection whose deposit or cancel went through is not idle. A refused one (junk,
@@ -723,7 +794,14 @@ impl ServerCore {
 
 }
 
-/// Only the current wire version: an older client (another id scheme, its main PeerId as enrollment key) is refused.
+/// The version window: current (`SERVER_PROTOCOL_VERSION`, 12) and one back (`MIN_SERVER_PROTOCOL_VERSION`,
+/// 11) are accepted in `Hello` and `Enroll`. `Welcome.version` is always the current version.
 pub(crate) fn protocol_supported(version: u16) -> bool {
-    version == SERVER_PROTOCOL_VERSION
+    version == SERVER_PROTOCOL_VERSION || version == MIN_SERVER_PROTOCOL_VERSION
+}
+
+/// Unsupported-version answer: `ErrDetail { Unsupported, min_version: 11, message: "update the app" }`
+/// (the `typeon-crypto` constructor; every other error site keeps the plain `Err(code)`).
+pub(crate) fn unsupported_response() -> ServerResponse {
+    ServerResponse::unsupported(server_proto::MIN_SERVER_PROTOCOL_VERSION, "update the app")
 }

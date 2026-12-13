@@ -67,6 +67,10 @@ pub use config::advertised_addrs;
 pub use config::create_invite;
 pub use config::join_code;
 pub use config::public_join_token;
+pub use config::{
+    archive_idle_confirmed, archive_idle_days, blob_retention_ms, confirm_archive_idle, disk_budget_bytes,
+    set_archive_idle_days, set_blob_retention_ms, set_disk_budget_bytes,
+};
 use relay_streams::*;
 use limits::*;
 
@@ -222,7 +226,35 @@ const ADVERTISED_ADDRS_KEY: &str = "advertised_addrs";
 // ---------------------------------------------------------------------------
 
 /// `meta` key for the public join token (3-day lifetime). See `ServerCore::join_code`.
+///
+/// Legacy: the token used to be kept here in CLEAR so the code could be shown again. It is now hashed
+/// (`PUBLIC_JOIN_TOKEN_HASH_KEY`); `public_join_token` migrates a clear value in place once and drops it.
 const PUBLIC_JOIN_TOKEN_KEY: &str = "public_join_token";
+/// SHA-256 of the current public join token (raw hash bytes). The plaintext is never stored: showing the
+/// code mints a new token (see `public_join_token`).
+const PUBLIC_JOIN_TOKEN_HASH_KEY: &str = "public_join_token_hash";
+/// `meta` key: how long blobs are kept, in ms. `0` = never expire (∞). Absent = `ServerLimits.blob_ttl_ms`.
+const BLOB_RETENTION_MS_KEY: &str = "blob_retention_ms";
+/// `meta` key: delete an idle enrollment's archive after this many days without any request. `0` = never
+/// (∞) — the same sentinel as `BLOB_RETENTION_MS_KEY`. Absent = `DEFAULT_ARCHIVE_IDLE_DAYS`.
+const ARCHIVE_IDLE_DAYS_KEY: &str = "archive_idle_days";
+/// `meta` key: the `archive_idle_days` value the operator confirmed (decimal). The sweep deletes only when
+/// this equals the current value, so a changed value waits for an explicit confirmation in the UI/CLI.
+const ARCHIVE_IDLE_CONFIRMED_KEY: &str = "archive_idle_confirmed_for_value";
+/// `meta` key: explicit disk budget in bytes for new blob writes. `0`/absent = auto (the configured
+/// `total_storage_budget_bytes`).
+const DISK_BUDGET_BYTES_KEY: &str = "disk_budget_bytes";
+/// Default `archive_idle_days` when the meta key is absent.
+pub const DEFAULT_ARCHIVE_IDLE_DAYS: i64 = 30;
+/// Soft cap used at infinite blob retention: once the stored total reaches the effective disk budget, new
+/// `BlobPut` chunks are refused with `QuotaExceeded` (see `disk_budget_exceeded`).
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Cumulative anonymous misses (`Deposit` unknown box/wrong secret, `Cancel` miss, `BlobGet` miss) on one
+/// connection after which it is dropped (see `handlers::note_anon_miss`).
+const MAX_ANON_MISSES: u32 = 8;
+/// Oldest protocol version the server still accepts in `Hello`/`Enroll` (see `handlers::protocol_supported`;
+/// the canonical value lives in `server_proto::MIN_SERVER_PROTOCOL_VERSION`).
+pub(crate) const MIN_SERVER_PROTOCOL_VERSION: u16 = server_proto::MIN_SERVER_PROTOCOL_VERSION;
 /// Label of the invite row for this token (shown in `invite list`).
 const PUBLIC_JOIN_LABEL: &str = "herkese-acik";
 /// Maximum NEW enrollments per hour through the public code. See `handle_enroll`.
@@ -260,6 +292,14 @@ pub struct ServerConfig {
     pub total_storage_budget_bytes: Option<u64>,
     /// Maximum active enrollments. A new device is refused above it.
     pub max_enrollments: u32,
+    /// Blob retention in ms (`meta` `blob_retention_ms`): `0` = never expire (∞). Default:
+    /// `limits.blob_ttl_ms`.
+    pub blob_retention_ms: i64,
+    /// Idle days after which an enrollment's archive is deleted (meta `archive_idle_days`): `0` = never
+    /// (∞). Default `DEFAULT_ARCHIVE_IDLE_DAYS`.
+    pub archive_idle_days: i64,
+    /// Explicit disk budget in bytes (meta `disk_budget_bytes`): `0` = auto (`total_storage_budget_bytes`).
+    pub disk_budget_bytes: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +350,8 @@ struct ConnState {
     register_verifies: (u64, u32),
     /// This peer's own per-box deposit windows (see `PEER_SHARE_OF_BOX_WINDOW`).
     anon_boxes: HashMap<String, (u64, u64, u32)>,
+    /// Cumulative anonymous misses on this connection (see `MAX_ANON_MISSES`).
+    anon_miss_count: u32,
 }
 
 impl ConnState {
@@ -324,6 +366,7 @@ impl ConnState {
             enroll_verifies: (0, 0),
             register_verifies: (0, 0),
             anon_boxes: HashMap::new(),
+            anon_miss_count: 0,
         }
     }
 }
@@ -441,7 +484,7 @@ pub struct ServerStats {
 
 
 impl ServerCore {
-    pub fn new(config: ServerConfig) -> Result<ServerCore, String> {
+    pub fn new(mut config: ServerConfig) -> Result<ServerCore, String> {
         std::fs::create_dir_all(&config.data_dir).map_err(|e| format!("Veri dizini: {e}"))?;
         // The DB holds the libp2p key and the join token: owner only.
         #[cfg(unix)]
@@ -474,6 +517,11 @@ impl ServerCore {
             ));
         }
         let store = Store::open(&config.data_dir.join("typeon_server.db"))?;
+        // Operator retention/budget settings (meta) override the constructor defaults. The sweep refreshes
+        // them too, so a UI/CLI change needs no restart.
+        config.blob_retention_ms = blob_retention_ms(&store, config.limits.blob_ttl_ms as i64);
+        config.archive_idle_days = archive_idle_days(&store);
+        config.disk_budget_bytes = disk_budget_bytes(&store);
         // Rows dated by a wrong clock before a restart (see `clock_jumped` for the same check within one run).
         if now_ms() >= SANE_WALL_FLOOR_MS {
             store.restamp_before(SANE_WALL_FLOOR_MS, now_ms());
@@ -623,9 +671,15 @@ impl ServerCore {
 
     fn publish_shared(&self) {
         // For `create_invite` and `join_code`, which see only the store.
-        let addrs = self.invite_addrs().join("\n");
-        if self.store.meta_get(ADVERTISED_ADDRS_KEY).as_deref() != Some(addrs.as_bytes()) {
-            let _ = self.store.meta_set(ADVERTISED_ADDRS_KEY, addrs.as_bytes());
+        // An empty list (Tor not ready at attach, or a restart blip) must NOT overwrite the last good
+        // address: the CLI would then report "no address yet" for a server that had one. The in-memory
+        // snapshot below still goes empty, so the UI stays truthful.
+        let invite_addrs = self.invite_addrs();
+        if !invite_addrs.is_empty() {
+            let addrs = invite_addrs.join("\n");
+            if self.store.meta_get(ADVERTISED_ADDRS_KEY).as_deref() != Some(addrs.as_bytes()) {
+                let _ = self.store.meta_set(ADVERTISED_ADDRS_KEY, addrs.as_bytes());
+            }
         }
         let Some(shared) = &self.shared else { return };
         if let Ok(mut a) = shared.addrs.lock() {
@@ -784,7 +838,8 @@ impl ServerCore {
                 request_response::Event::OutboundFailure { peer, .. },
             )) => {
                 if self.live_interest.contains_key(&peer) {
-                    self.notified.entry(peer).or_insert((0, 0));
+                    // Reset the send time so `resend_notifies` retries at once (the try count/backoff stays).
+                    self.notified.entry(peer).and_modify(|e| e.0 = 0).or_insert((0, 0));
                 }
             }
             _ => {}
@@ -808,18 +863,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protocol_12_rejects_older_requests() {
+    fn protocol_window_accepts_11_and_12() {
         assert_eq!(SERVER_PROTOCOL_VERSION, 12);
+        assert_eq!(MIN_SERVER_PROTOCOL_VERSION, 11);
         assert!(handlers::protocol_supported(12));
-        assert!(!handlers::protocol_supported(11), "a client without scheduled deposits is refused");
+        assert!(handlers::protocol_supported(11));
+        assert!(!handlers::protocol_supported(10));
         assert!(!handlers::protocol_supported(13));
     }
 
     #[test]
     fn the_public_join_code_expires_and_renews() {
         let s = Store::open_in_memory().unwrap();
+        // Legacy clear token: migrated/dropped by the first mint.
+        s.meta_set(PUBLIC_JOIN_TOKEN_KEY, hex::encode([3u8; 20]).as_bytes()).unwrap();
         let t1 = public_join_token(&s, false).unwrap();
-        assert_eq!(public_join_token(&s, false).unwrap(), t1, "same code while valid");
+        assert!(s.meta_get(PUBLIC_JOIN_TOKEN_KEY).is_none(), "legacy clear token dropped");
+        // Hash-only storage: the plaintext is not kept, so showing the code again mints a NEW one
+        // (displaying rotates), even with rotate = false.
+        let t1b = public_join_token(&s, false).unwrap();
+        assert_ne!(t1b, t1, "mint-on-display: a second show mints a new token");
+        assert!(s.meta_get(PUBLIC_JOIN_TOKEN_KEY).is_none(), "no clear token stored");
+        assert_eq!(s.meta_get(PUBLIC_JOIN_TOKEN_HASH_KEY).unwrap().len(), 32, "only the hash is stored");
+        let t1 = t1b;
         let h1 = Sha256::digest(hex::decode(&t1).unwrap());
         // Age the code past its lifetime.
         s.create_invite(h1.as_slice(), PUBLIC_JOIN_LABEL, 0, 1, 0).unwrap();

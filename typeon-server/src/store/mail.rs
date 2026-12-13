@@ -75,8 +75,43 @@ impl Store {
                     refused.push(id.clone());
                     continue;
                 }
+                // A first-contact (`mb_`) id is NOT derived from the proof key, so any key could register as a
+                // reader and harvest the box. The box's deposit secret is shared only by the pairing ends,
+                // though: bind every later reader to the FIRST registered reader's deposit verifier. A new
+                // reader must present one, and it must equal that canonical verifier. (Residual race: a
+                // stranger who registers before the real recipient sets the canonical verifier; closing that
+                // needs the verifier inside the signed proof bytes — a proto change.)
+                if id.starts_with("mb_") {
+                    let canonical: Option<Vec<u8>> = self
+                        .conn
+                        .query_row(
+                            "SELECT deposit_verifier FROM mailbox_readers
+                              WHERE mailbox_id = ?1 AND deposit_verifier IS NOT NULL
+                              ORDER BY created_at LIMIT 1",
+                            params![id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    let mine = deposit_verifier.as_ref();
+                    if mine.is_none() || canonical.as_ref().is_some_and(|c| mine != Some(c)) {
+                        refused.push(id.clone());
+                        continue;
+                    }
+                }
                 reader_key = Some(key_hash);
                 verifier = deposit_verifier.as_ref();
+                // Total readers per box across all keys (see `MAX_READERS_PER_BOX`): proof keys are free,
+                // so the per-key cap below alone lets silent readers accumulate without bound.
+                let total_readers: i64 = self
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM mailbox_readers WHERE mailbox_id = ?1", params![id], |r| r.get(0))
+                    .unwrap_or(0);
+                if total_readers >= MAX_READERS_PER_BOX {
+                    refused.push(id.clone());
+                    continue;
+                }
                 let readers: i64 = self
                     .conn
                     .query_row(
@@ -169,6 +204,16 @@ impl Store {
             .flatten()
     }
 
+    /// Enrollments that read `mailbox_id` (for activity touch points of anonymous requests).
+    pub fn mailbox_owners(&self, mailbox_id: &str) -> Vec<Vec<u8>> {
+        let Ok(mut st) = self.conn.prepare("SELECT owner FROM mailbox_readers WHERE mailbox_id = ?1") else {
+            return Vec::new();
+        };
+        st.query_map(params![mailbox_id], |r| r.get::<_, Vec<u8>>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
     pub fn mailbox_is_registered(&self, mailbox_id: &str) -> bool {
         self.conn
             .query_row("SELECT 1 FROM mailbox_readers WHERE mailbox_id = ?1", params![mailbox_id], |_| Ok(true))
@@ -199,8 +244,9 @@ impl Store {
             .unwrap_or((i64::MAX, i64::MAX));
         let held: (i64, i64) = self.conn
             .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(sealed) + length(mailbox_id)), 0) FROM mail_scheduled WHERE mailbox_id = ?1",
-                params![mailbox_id],
+                // Same charge as `mail_row_bytes` / `total_stored_bytes`: sealed + mailbox id + row overhead.
+                "SELECT COUNT(*), COALESCE(SUM(length(sealed) + length(mailbox_id) + ?2), 0) FROM mail_scheduled WHERE mailbox_id = ?1",
+                params![mailbox_id, MAIL_ROW_OVERHEAD as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap_or((i64::MAX, i64::MAX));
@@ -211,8 +257,9 @@ impl Store {
     pub fn scheduled_owner_bytes(&self, owner: &[u8]) -> i64 {
         self.conn
             .query_row(
-                "SELECT COALESCE(SUM(length(sealed) + length(mailbox_id)), 0) FROM mail_scheduled WHERE owner = ?1",
-                params![owner],
+                // Same charge as `mail_row_bytes` (see `mailbox_usage`).
+                "SELECT COALESCE(SUM(length(sealed) + length(mailbox_id) + ?2), 0) FROM mail_scheduled WHERE owner = ?1",
+                params![owner, MAIL_ROW_OVERHEAD as i64],
                 |r| r.get(0),
             )
             .unwrap_or(i64::MAX)
@@ -296,12 +343,25 @@ impl Store {
         let mut total = 0usize;
         let mut more = false;
 
-        // Only a reader that REGISTERED the box can read it.
+        // Only a reader that REGISTERED the box can read it. For a first-contact (`mb_`) box the reader's
+        // deposit verifier must also be the box's canonical one (the first registered reader's; see
+        // `register_mailboxes_proved`), so a reader registered before this binding — or with a fabricated
+        // verifier — gets nothing. A box whose readers all have no verifier (legacy) keeps the old rule.
         let Ok(mut stmt) = self.conn.prepare(
             "SELECT m.seq, m.deposited_at_ms, m.sealed FROM mail m INDEXED BY idx_mail_box
              WHERE m.mailbox_id = ?1 AND m.seq > ?2
                AND EXISTS (SELECT 1 FROM mailbox_readers r
-                           WHERE r.mailbox_id = m.mailbox_id AND r.owner = ?3)
+                           WHERE r.mailbox_id = m.mailbox_id AND r.owner = ?3
+                             AND EXISTS (SELECT 1 FROM enrollments e
+                                         WHERE e.enrollment_id = r.owner AND e.state = 'active')
+                             AND (substr(m.mailbox_id, 1, 3) <> 'mb_'
+                                  OR r.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
+                                                            WHERE c.mailbox_id = m.mailbox_id
+                                                              AND c.deposit_verifier IS NOT NULL
+                                                            ORDER BY c.created_at LIMIT 1)
+                                  OR (r.deposit_verifier IS NULL AND NOT EXISTS
+                                       (SELECT 1 FROM mailbox_readers c
+                                         WHERE c.mailbox_id = m.mailbox_id AND c.deposit_verifier IS NOT NULL))))
              ORDER BY m.seq",
         ) else {
             return (items, false);
@@ -352,11 +412,22 @@ impl Store {
     /// Cumulative ack: moves `acker`'s cursor in the box, then deletes what every active registered reader has
     /// acknowledged (`delete_fully_acked`).
     pub fn ack(&self, mailbox_id: &str, through_seq: u64, acker: &[u8]) -> Result<usize, String> {
-        // Only a reader that REGISTERED the box can acknowledge.
+        // Only a reader that REGISTERED the box can acknowledge, and for `mb_` boxes only the canonical
+        // verifier's reader (same binding as `fetch`).
         let is_reader = self
             .conn
             .query_row(
-                "SELECT 1 FROM mailbox_readers WHERE mailbox_id = ?1 AND owner = ?2",
+                "SELECT 1 FROM mailbox_readers r WHERE r.mailbox_id = ?1 AND r.owner = ?2
+                   AND EXISTS (SELECT 1 FROM enrollments e
+                               WHERE e.enrollment_id = r.owner AND e.state = 'active')
+                   AND (substr(r.mailbox_id, 1, 3) <> 'mb_'
+                        OR r.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
+                                                  WHERE c.mailbox_id = r.mailbox_id
+                                                    AND c.deposit_verifier IS NOT NULL
+                                                  ORDER BY c.created_at LIMIT 1)
+                        OR (r.deposit_verifier IS NULL AND NOT EXISTS
+                             (SELECT 1 FROM mailbox_readers c
+                               WHERE c.mailbox_id = r.mailbox_id AND c.deposit_verifier IS NOT NULL)))",
                 params![mailbox_id, acker],
                 |_| Ok(true),
             )
@@ -403,13 +474,24 @@ impl Store {
 
     /// Deletes the rows that every active registered reader has acknowledged (and at least one really has). A reader
     /// that has not acknowledged (for example a stranger registered to a first-contact box) keeps the row until the TTL,
-    /// but cannot delete someone else's mail.
+    /// but cannot delete someone else's mail. For a first-contact box the acknowledging reader must also carry the
+    /// box's canonical deposit verifier (see `ack`): a foreign reader's stray/legacy ack row alone never deletes.
     pub(super) fn delete_fully_acked(&self, mailbox_id: &str) -> Result<usize, String> {
         self.conn
             .execute(
                 "DELETE FROM mail WHERE mailbox_id = ?1
                    AND EXISTS (SELECT 1 FROM mail_acks a
-                               WHERE a.mailbox_id = mail.mailbox_id AND a.through_seq >= mail.seq)
+                               WHERE a.mailbox_id = mail.mailbox_id AND a.through_seq >= mail.seq
+                                 AND EXISTS (SELECT 1 FROM mailbox_readers r2
+                                             WHERE r2.mailbox_id = a.mailbox_id AND r2.owner = a.owner
+                                               AND (substr(mail.mailbox_id, 1, 3) <> 'mb_'
+                                                    OR r2.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
+                                                                              WHERE c.mailbox_id = mail.mailbox_id
+                                                                                AND c.deposit_verifier IS NOT NULL
+                                                                              ORDER BY c.created_at LIMIT 1)
+                                                    OR (r2.deposit_verifier IS NULL AND NOT EXISTS
+                                                         (SELECT 1 FROM mailbox_readers c
+                                                          WHERE c.mailbox_id = mail.mailbox_id AND c.deposit_verifier IS NOT NULL)))))
                    AND NOT EXISTS (SELECT 1 FROM mailbox_readers r
                                    WHERE r.mailbox_id = mail.mailbox_id
                                      AND EXISTS (SELECT 1 FROM enrollments e
@@ -425,9 +507,9 @@ impl Store {
     /// `Deposit` carried, can do it. An item stored without a cancel hash cannot be withdrawn.
     /// A scheduled item has no seq until it is due (`release_scheduled`), so it is matched by its cancel hash alone, before
     /// and after release. The hash is per box and message, made from a secret only the depositor holds.
-    pub fn cancel_deposit(&self, mailbox_id: &str, seq: u64, cancel_secret: &[u8]) -> usize {
+    pub fn cancel_deposit(&self, mailbox_id: &str, cancel_secret: &[u8]) -> usize {
+        // No `seq`: a held scheduled item has none until due, so the per-message cancel hash is the match alone.
         let hash = server_proto::cancel_hash(cancel_secret);
-        let _ = seq;
         self.conn
             .execute("DELETE FROM mail WHERE mailbox_id = ?1 AND cancel_hash = ?2", params![mailbox_id, hash.as_slice()])
             .unwrap_or(0)
@@ -568,6 +650,7 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM mail WHERE mail.owner = enrollments.enrollment_id)
                AND NOT EXISTS (SELECT 1 FROM archive WHERE archive.owner = enrollments.enrollment_id)
                AND NOT EXISTS (SELECT 1 FROM blobs WHERE blobs.owner = enrollments.enrollment_id)
+               AND NOT EXISTS (SELECT 1 FROM mail_scheduled WHERE mail_scheduled.owner = enrollments.enrollment_id)
                AND NOT EXISTS (SELECT 1 FROM mailbox_readers WHERE mailbox_readers.owner = enrollments.enrollment_id)",
             params![idle_before],
         );

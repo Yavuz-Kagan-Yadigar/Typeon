@@ -104,6 +104,12 @@ pub struct Store {
 /// (`delete_fully_acked`).
 const MAX_READERS_PER_KEY: i64 = 2;
 
+/// Total readers one box may accumulate, across all proof keys. Keys are free, so the per-key cap alone
+/// let a first-contact box collect unbounded silent readers (each pinning rows until the TTL, and each
+/// able to block `delete_fully_acked`). 32 is far above a real identity's linked devices (the server
+/// itself caps active enrollments well below it by default); a key-bound box is already capped at 1.
+const MAX_READERS_PER_BOX: i64 = 32;
+
 /// A key's full reader slots give up a reader to a newcomer with that key (a restored device) only when that reader
 /// has not been seen for this long. The mailbox proof rests on classical X25519 alone, so a quantum attacker could
 /// otherwise displace a device still in use. Same horizon as the client's stale-device fan-out filter
@@ -134,7 +140,7 @@ pub fn test_secret(mailbox_id: &str) -> [u8; 32] {
 }
 
 /// Bump on every change to `init_schema`, or existing databases skip the migration.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 /// Bytes an archive record is charged against its quota and the server-wide budget.
 pub fn archive_row_bytes(rec: &ArchiveRecord) -> usize {
@@ -439,6 +445,12 @@ impl Store {
                 );
                 CREATE INDEX IF NOT EXISTS idx_archive_page ON archive(bucket, sent_at_ms DESC);
                 CREATE INDEX IF NOT EXISTS idx_archive_owner ON archive(owner, byte_len);
+                -- Who may read a bucket (recorded on put; see store::archive).
+                -- Created at init so fresh DBs have it; the lazy CREATE in
+                -- `archive_note_reader` remains the fallback for a DB whose
+                -- schema run was skipped.
+                CREATE TABLE IF NOT EXISTS archive_readers (
+                    bucket TEXT NOT NULL, owner BLOB NOT NULL, PRIMARY KEY (bucket, owner));
 
                 CREATE TABLE IF NOT EXISTS blobs (
                     blob_id         TEXT PRIMARY KEY,
@@ -561,6 +573,10 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    pub fn meta_delete(&self, key: &str) {
+        let _ = self.conn.execute("DELETE FROM meta WHERE k = ?1", params![key]);
+    }
+
     /// Fails if `key` already exists.
     pub fn meta_insert(&self, key: &str, value: &[u8]) -> Result<(), String> {
         self.conn
@@ -573,36 +589,50 @@ impl Store {
     /// every deadline stamped on the old clock (at or before `upto`) moves
     /// with it, so it keeps the time it had left. Without this a corrected
     /// clock expired all mail, blobs and idle enrollments in one sweep.
-    pub fn shift_deadlines(&self, shift: i64, upto: i64) {
-        let Ok(tx) = self.conn.unchecked_transaction() else { return };
-        let _ = self.conn.execute(
-            "UPDATE mail SET expires_at_ms = expires_at_ms + ?1 WHERE deposited_at_ms <= ?2",
-            params![shift, upto],
-        );
-        let _ = self.conn.execute(
-            "UPDATE blobs SET last_served_at = last_served_at + ?1 WHERE last_served_at <= ?2",
-            params![shift, upto],
-        );
-        let _ = self.conn.execute(
-            "UPDATE blobs SET created_at = created_at + ?1 WHERE created_at <= ?2",
-            params![shift, upto],
-        );
-        let _ = self.conn.execute(
-            "UPDATE enrollments SET last_seen_at = last_seen_at + ?1 WHERE last_seen_at <= ?2",
-            params![shift, upto],
-        );
-        let _ = self.conn.execute(
-            "UPDATE archive SET updated_at = updated_at + ?1 WHERE updated_at <= ?2",
-            params![shift, upto],
-        );
+    pub fn shift_deadlines(&self, shift: i64, upto: i64) -> Result<(), String> {
+        // Every UPDATE must succeed or none is kept: a partial shift leaves some tables on the old clock
+        // and others on the new one, expiring inconsistently. On `Err` the transaction drops and rolls back.
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE mail SET expires_at_ms = expires_at_ms + ?1 WHERE deposited_at_ms <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE blobs SET last_served_at = last_served_at + ?1 WHERE last_served_at <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE blobs SET created_at = created_at + ?1 WHERE created_at <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE enrollments SET last_seen_at = last_seen_at + ?1 WHERE last_seen_at <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE archive SET updated_at = updated_at + ?1 WHERE updated_at <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
         // `mail_scheduled.not_before_ms` is the sender's own time, not stamped by this clock: it stays.
-        let _ = self.conn.execute(
-            "UPDATE invites SET created_at = created_at + ?1,
-                    expires_at = CASE WHEN expires_at = 0 THEN 0 ELSE expires_at + ?1 END
-             WHERE created_at <= ?2",
-            params![shift, upto],
-        );
-        let _ = tx.commit();
+        self.conn
+            .execute(
+                "UPDATE invites SET created_at = created_at + ?1,
+                        expires_at = CASE WHEN expires_at = 0 THEN 0 ELSE expires_at + ?1 END
+                 WHERE created_at <= ?2",
+                params![shift, upto],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Rows stamped before `floor` were stamped by a clock that was wrong
@@ -633,9 +663,11 @@ impl Store {
         self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(-1)
     }
 
-    /// Returns freed pages to the filesystem (see `open`).
+    /// Returns freed pages to the filesystem (see `open`). Paced: at most 1024 pages per call, so a
+    /// multi-GB database never holds the (second, maintenance) connection's write lock for long — the
+    /// sweep runs this on a blocking thread, but the main loop shares the same WAL file.
     pub fn incremental_vacuum(&self) {
-        let _ = self.conn.execute_batch("PRAGMA incremental_vacuum;");
+        let _ = self.conn.execute_batch("PRAGMA incremental_vacuum(1024);");
     }
 }
 

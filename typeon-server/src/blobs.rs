@@ -60,9 +60,9 @@ impl ServerCore {
             return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
         }
         // The per-device quota alone is not enough: the shares together can exceed the disk. The total budget is
-        // checked here as well.
-        if self.total_budget_exceeded(growth as usize, false) {
-            warn!("Total disk budget full, blob chunk rejected");
+        // checked here as well. At infinite blob retention this soft cap is the only bound left.
+        if self.disk_budget_exceeded(growth as usize) {
+            warn!("Disk budget reached ({} bytes stored), blob chunk rejected", self.store.total_stored_bytes());
             return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
         }
         // Ownership: only the record that started a blob may write to it. A row is created only for an id nobody
@@ -204,13 +204,13 @@ impl ServerCore {
                 }
             },
             Some(_) => {
-                warn!("Blob hash mismatch, rejected: {}…", blob_id.get(..6).unwrap_or(""));
+                warn!("Blob hash mismatch, rejected");
                 self.drop_blob(&blob_id);
                 ServerResponse::Err(ServerErrorCode::BadHash)
             }
             // Unreadable file: the same finish fails the same way.
             None => {
-                warn!("Blob could not be read, rejected: {}…", blob_id.get(..6).unwrap_or(""));
+                warn!("Blob could not be read, rejected");
                 self.drop_blob(&blob_id);
                 ServerResponse::Err(ServerErrorCode::BadHash)
             }
@@ -225,7 +225,7 @@ impl ServerCore {
     pub(super) fn drop_blob(&self, blob_id: &str) {
         match std::fs::remove_file(self.blob_path(blob_id)) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                warn!("Blob file could not be deleted ({}…): {err}", blob_id.get(..6).unwrap_or(""));
+                warn!("Blob file could not be deleted: {err}");
             }
             _ => self.store.blob_forget(blob_id),
         }
@@ -239,8 +239,8 @@ impl ServerCore {
     /// server encrypts, decrypts and re-frames nothing.
     ///
     /// Limits: `CHUNKS_PER_MINUTE` per connection, and one global bucket for all chunk requests together
-    /// (`CHUNK_BUCKET_CAP`), since PeerIds are free. Both run before any disk read. The global bucket is taken only for
-    /// a file that exists: requests for unknown ids would otherwise use it up and stop every real download. Refusals
+    /// (`CHUNK_BUCKET_CAP`), since PeerIds are free. Both run before any disk read. The global bucket is
+    /// charged before the blob lookup, misses included, so an unknown-id flood is bounded too. Refusals
     /// log at debug only, so a request loop does not fill the journal.
     pub(super) fn serve_blob_get(&mut self, peer: PeerId, file_id: String, chunk_index: u32) -> ServerResponse {
         if !self.check_rate(peer, true, 1) {
@@ -249,18 +249,22 @@ impl ServerCore {
             return ServerResponse::Err(ServerErrorCode::RateLimited);
         }
         if !is_safe_id(&file_id) {
+            self.note_anon_miss(peer);
             return ServerResponse::Err(ServerErrorCode::NotFound);
         }
-        // A partial upload is never served. On `NotFound` the client switches to another source at once
-        // (see `handle_chunk_response` in the core).
-        let Some(state) = self.store.blob_state(&file_id).filter(|s| s.complete) else {
-            return ServerResponse::Err(ServerErrorCode::NotFound);
-        };
+        // The server-wide chunk token is charged BEFORE the file lookup, unknown ids included: otherwise
+        // misses cost only a DB probe each, unbounded (PeerIds are free). Hits pay the same token.
         if !anon_bucket_take_with(&mut self.chunk_bucket, mono_ms(), CHUNK_BUCKET_CAP, CHUNK_REFILL_PER_MS) {
             debug!("File chunk request rejected (server-wide chunk budget)");
             self.stats.rejected += 1;
             return ServerResponse::Err(ServerErrorCode::RateLimited);
         }
+        // A partial upload is never served. On `NotFound` the client switches to another source at once
+        // (see `handle_chunk_response` in the core).
+        let Some(state) = self.store.blob_state(&file_id).filter(|s| s.complete) else {
+            self.note_anon_miss(peer);
+            return ServerResponse::Err(ServerErrorCode::NotFound);
+        };
         // Any chunk keeps the file alive (a resumed download may never ask for chunk 0), but at most one DB write
         // an hour per file.
         self.store.blob_touch(&file_id, now_ms(), 60 * 60 * 1000);
@@ -269,13 +273,18 @@ impl ServerCore {
         match attachments::read_chunk_from_disk_with(&self.blob_path(&file_id), chunk_index, state.chunk_size as usize) {
             Ok(Some(data)) => {
                 self.stats.blob_chunks_served += 1;
+                // A served chunk is activity for the blob's owner (see archive idle deletion).
+                self.store.touch_enrollment(&state.owner, now_ms());
                 // A download in progress keeps its anonymous connection (see `UNENROLLED_GRACE_MS`).
                 if let Some(c) = self.conns.get_mut(&peer) {
                     c.last_anon_at = mono_ms();
                 }
                 ServerResponse::Chunk { data }
             }
-            _ => ServerResponse::Err(ServerErrorCode::NotFound),
+            _ => {
+                self.note_anon_miss(peer);
+                ServerResponse::Err(ServerErrorCode::NotFound)
+            }
         }
     }
 

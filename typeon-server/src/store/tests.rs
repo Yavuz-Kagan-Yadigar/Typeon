@@ -169,23 +169,26 @@ fn a_new_reader_needs_a_proof() {
 #[test]
 fn a_squatter_key_neither_locks_out_nor_deletes_for_the_real_reader() {
     // A co-member knows a first-contact id (not key-bound) and proves it with a key of its own, on two
-    // enrollments, before the device does.
+    // enrollments, before the device does. Without the box's deposit verifier it is refused outright, so it
+    // can neither take the box nor ack from it.
     let s = Store::open_in_memory().unwrap();
     let sq1 = enroll(&s, b"aaaa", "peerA");
     let sq2 = enroll(&s, b"bbbb", "peerB");
     let device = enroll(&s, b"cccc", "peerC");
     let sender = enroll(&s, b"dddd", "peerD");
     let id = vec!["mb_1".to_string()];
-    let proof = |key: &[u8]| vec![("mb_1".to_string(), key.to_vec(), None)];
+    let no_verifier = |key: &[u8]| vec![("mb_1".to_string(), key.to_vec(), None)];
     for sq in [&sq1, &sq2] {
-        assert_eq!(s.register_mailboxes_proved(sq, &id, &[], &proof(b"squat"), 0, 10).unwrap(), (vec![], vec![]));
+        assert_eq!(s.register_mailboxes_proved(sq, &id, &[], &no_verifier(b"squat"), 0, 10).unwrap(), (id.clone(), vec![]));
     }
-    assert_eq!(s.register_mailboxes_proved(&device, &id, &[], &proof(b"device"), 1, 10).unwrap(), (vec![], vec![]));
+    let mine = vec![("mb_1".to_string(), b"device".to_vec(), Some(server_proto::deposit_verifier(&test_secret("mb_1")).to_vec()))];
+    assert_eq!(s.register_mailboxes_proved(&device, &id, &[], &mine, 1, 10).unwrap(), (vec![], vec![]), "the real device is not locked out");
     let seq = s.deposit("mb_1", b"to-device", &sender, 2, 1000).unwrap();
-    s.ack("mb_1", seq, &sq1).unwrap();
-    s.ack("mb_1", seq, &sq2).unwrap();
+    assert_eq!(s.ack("mb_1", seq, &sq1).unwrap(), 0, "a squatter's ack deletes nothing");
+    assert_eq!(s.ack("mb_1", seq, &sq2).unwrap(), 0);
+    assert!(s.fetch(&sq1, &[("mb_1".into(), 0)], 10, 4096).0.is_empty(), "a squatter reads nothing");
     let (got, _) = s.fetch(&device, &[("mb_1".into(), 0)], 10, 4096);
-    assert_eq!(got.len(), 1, "the squatters' acks do not delete the device's copy");
+    assert_eq!(got.len(), 1, "the device's copy is intact");
     s.ack("mb_1", seq, &device).unwrap();
     assert!(s.fetch(&device, &[("mb_1".into(), 0)], 10, 4096).0.is_empty());
 }
@@ -202,7 +205,7 @@ fn a_key_takes_no_third_reader() {
     register(&s, &a, "mb_1");
     let id = vec!["mb_1".to_string()];
     // Another key takes its own slots, not the slots of "test-key".
-    let other = vec![("mb_1".to_string(), b"other-key".to_vec(), None)];
+    let other = vec![("mb_1".to_string(), b"other-key".to_vec(), Some(server_proto::deposit_verifier(&test_secret("mb_1")).to_vec()))];
     assert!(s.register_mailboxes_proved(&d, &id, &[], &other, 0, 100).unwrap().0.is_empty());
     // The same key from a new enrollment (restored device) takes the place of the reader seen longest ago, once
     // that one has been idle long enough.
@@ -306,7 +309,7 @@ fn a_lurking_reader_can_neither_delete_nor_fill_anothers_mail() {
     let seq2 = s.deposit("mb_fp", b"handshake-2", &sender, 2, 1000).unwrap();
     // A third reader of the same key is refused: two per key, both in use.
     let third = enroll(&s, b"sile", "peerQ");
-    let same_key = vec![("mb_fp".to_string(), b"test-key".to_vec(), None)];
+    let same_key = vec![("mb_fp".to_string(), b"test-key".to_vec(), Some(server_proto::deposit_verifier(&test_secret("mb_fp")).to_vec()))];
     assert_eq!(s.register_mailboxes_proved(&third, &["mb_fp".to_string()], &[], &same_key, 0, 100).unwrap().0.len(), 1);
     // The lurker is the silent reader here: it has not acked seq2.
     assert_eq!(s.ack("mb_fp", seq2, &victim).unwrap(), 0, "not deleted while a silent reader exists");
@@ -366,16 +369,16 @@ fn a_deposit_is_withdrawn_only_with_its_cancel_secret() {
     let m = s.deposit_written("mb_1", b"benim", &recipient, &server_proto::cancel_hash(&mine), 1, 1000).unwrap().0;
     let t = s.deposit_written("mb_1", b"baskasinin", &recipient, &server_proto::cancel_hash(&theirs), 2, 1000).unwrap().0;
     let _ = t;
-    assert_eq!(s.cancel_deposit("mb_1", m, &[3u8; 32]), 0, "only the item's own secret withdraws it, whatever seq is named");
-    assert_eq!(s.cancel_deposit("mb_2", m, &mine), 0, "the box is part of the match");
+    assert_eq!(s.cancel_deposit("mb_1", &[3u8; 32]), 0, "only the item's own secret withdraws it");
+    assert_eq!(s.cancel_deposit("mb_2", &mine), 0, "the box is part of the match");
     assert_eq!(s.mailbox_item_count("mb_1"), 2);
-    assert_eq!(s.cancel_deposit("mb_1", 0, &mine), 1, "matched by its secret, not its seq");
+    assert_eq!(s.cancel_deposit("mb_1", &mine), 1, "matched by its secret alone");
     let (left, _) = s.fetch(&recipient, &[("mb_1".into(), 0)], 10, 4096);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].sealed, b"baskasinin");
     // An item stored without a cancel hash cannot be withdrawn at all.
-    let bare = s.deposit("mb_1", b"bare", &recipient, 3, 1000).unwrap();
-    assert_eq!(s.cancel_deposit("mb_1", bare, &[]), 0);
+    let _bare = s.deposit("mb_1", b"bare", &recipient, 3, 1000).unwrap();
+    assert_eq!(s.cancel_deposit("mb_1", &[]), 0);
 }
 
 /// The anonymous path: the reader registers its inbound box with a deposit verifier; a depositor with the secret
@@ -438,7 +441,7 @@ fn archive_rows_expire_after_ttl() {
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"x")], &a, 1000).unwrap();
     assert_eq!(s.sweep_expired_archive(1000 + ARCHIVE_TTL_MS), 0);
     assert_eq!(s.sweep_expired_archive(1001 + ARCHIVE_TTL_MS), 1);
-    assert!(s.archive_fetch("ar_1", None, 10, 65536).0.is_empty());
+    assert!(s.archive_fetch("ar_1", &a, None, 10, 65536).0.is_empty());
 }
 
 #[test]
@@ -502,7 +505,9 @@ fn old_schema_gets_missing_column_or_stays_unstamped() {
 fn two_keys_on_one_box_each_take_two_readers() {
     let s = Store::open_in_memory().unwrap();
     let id = vec!["mb_1".to_string()];
-    let proof = |key: &[u8]| vec![("mb_1".to_string(), key.to_vec(), None)];
+    let proof = |key: &[u8]| {
+        vec![("mb_1".to_string(), key.to_vec(), Some(server_proto::deposit_verifier(&test_secret("mb_1")).to_vec()))]
+    };
     let owners: Vec<Vec<u8>> = (0..6u8).map(|i| enroll(&s, &[b'a' + i; 4], &format!("peer{i}"))).collect();
     for (i, key) in [&b"key-1"[..], &b"key-2"[..]].into_iter().enumerate() {
         for o in &owners[i * 3..i * 3 + 2] {
@@ -514,19 +519,40 @@ fn two_keys_on_one_box_each_take_two_readers() {
     assert_eq!(readers, 4);
 }
 
+/// Keys are free, so the per-key cap alone is unbounded: one box stops at `MAX_READERS_PER_BOX` readers total.
+#[test]
+fn one_box_takes_no_unbounded_readers() {
+    let s = Store::open_in_memory().unwrap();
+    let id = vec!["mb_many".to_string()];
+    let verifier = Some(server_proto::deposit_verifier(&test_secret("mb_many")).to_vec());
+    for i in 0..(MAX_READERS_PER_BOX as u32 + 4) {
+        let owner = enroll(&s, &format!("own{i}").into_bytes(), &format!("peer{i}"));
+        let key = format!("key{i}").into_bytes();
+        let proof = vec![("mb_many".to_string(), key, verifier.clone())];
+        let refused = s.register_mailboxes_proved(&owner, &id, &[], &proof, 0, 100).unwrap().0;
+        if i < MAX_READERS_PER_BOX as u32 {
+            assert!(refused.is_empty(), "reader {i} is within the total cap");
+        } else {
+            assert_eq!(refused, id, "reader {i} is over the total cap");
+        }
+    }
+    let readers = s.conn.query_row("SELECT COUNT(*) FROM mailbox_readers WHERE mailbox_id = 'mb_many'", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(readers, MAX_READERS_PER_BOX);
+}
+
 #[test]
 fn archive_higher_rev_supersedes_lower() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"ilk")], &a, 0).unwrap();
     s.archive_put("ar_1", &[rec("m1", 2, 100, b"duzeltilmis")], &a, 0).unwrap();
-    let (page, _) = s.archive_fetch("ar_1", None, 10, 65536);
+    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 65536);
     assert_eq!(page.len(), 1, "same record_id must be one row");
     assert_eq!(page[0].sealed, b"duzeltilmis");
 
     // A LOWER rev must not restore the old version (out-of-order delivery).
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"ilk")], &a, 0).unwrap();
-    let (page, _) = s.archive_fetch("ar_1", None, 10, 65536);
+    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 65536);
     assert_eq!(page[0].sealed, b"duzeltilmis");
 }
 
@@ -537,12 +563,12 @@ fn archive_pages_newest_first_and_reports_more() {
     let records: Vec<_> = (0..5).map(|i| rec(&format!("m{i}"), 1, 100 + i, b"x")).collect();
     s.archive_put("ar_1", &records, &a, 0).unwrap();
 
-    let (page, more) = s.archive_fetch("ar_1", None, 2, 65536);
+    let (page, more) = s.archive_fetch("ar_1", &a, None, 2, 65536);
     assert_eq!(page.len(), 2);
     assert!(more);
     assert_eq!(page[0].sent_at_ms, 104, "newest first");
     // Paging: from the newest seen to older.
-    let (older, _) = s.archive_fetch("ar_1", Some((page[1].sent_at_ms, page[1].record_id.as_str())), 10, 65536);
+    let (older, _) = s.archive_fetch("ar_1", &a, Some((page[1].sent_at_ms, page[1].record_id.as_str())), 10, 65536);
     assert_eq!(older.len(), 3);
     assert!(older.iter().all(|r| r.sent_at_ms < page[1].sent_at_ms));
 }
@@ -552,7 +578,8 @@ fn archive_probe_only_reports_non_empty_buckets() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     s.archive_put("ar_full", &[rec("m1", 1, 100, b"x")], &a, 0).unwrap();
-    let stats = s.archive_probe(&["ar_full".into(), "ar_empty".into()]);
+    let stats = s.archive_probe(&["ar_full".into(), "ar_empty".into()], &a);
+    assert!(s.archive_probe(&["ar_full".into()], &b"stranger".to_vec()).is_empty(), "a non-reader sees no buckets");
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].bucket, "ar_full");
 }
@@ -650,7 +677,7 @@ fn archive_paging_walks_shared_timestamps_and_never_stalls() {
     let mut seen = Vec::new();
     let mut before: Option<(u64, String)> = None;
     loop {
-        let (page, more) = s.archive_fetch("ar_1", before.as_ref().map(|(ms, id)| (*ms, id.as_str())), 2, 65536);
+        let (page, more) = s.archive_fetch("ar_1", &a, before.as_ref().map(|(ms, id)| (*ms, id.as_str())), 2, 65536);
         before = page.last().map(|r| (r.sent_at_ms, r.record_id.clone()));
         seen.extend(page.into_iter().map(|r| r.record_id));
         if !more {
@@ -660,20 +687,26 @@ fn archive_paging_walks_shared_timestamps_and_never_stalls() {
     seen.sort();
     assert_eq!(seen, ["m1", "m2", "m3", "m4", "m5"], "a page may end inside the ts=200 group");
     // A record over the byte cap is still returned.
-    let (page, _) = s.archive_fetch("ar_1", None, 10, 0);
+    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 0);
     assert_eq!(page.len(), 1);
 }
 
 #[test]
-fn archive_charges_the_last_writer_and_any_holder_can_purge() {
+fn archive_charges_the_owner_non_owner_overwrite_skipped_and_any_holder_can_purge() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     let b = enroll(&s, b"bbbb", "peerB");
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"small")], &a, 0).unwrap();
+    // Only the row's owner may overwrite it: b's higher-rev copy is skipped,
+    // b pays nothing, and a keeps the charge (and the row).
     s.archive_put("ar_1", &[rec("m1", 2, 100, &[0u8; 1000])], &b, 0).unwrap();
+    assert_eq!(s.enrollment_by_id(&a).unwrap().bytes_archive, (5 + 2 + ARCHIVE_ROW_OVERHEAD) as i64, "sealed + record_id + row");
+    assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, 0);
+    // b's put recorded it as a bucket reader, so it may fetch — a's row, not its own.
+    let (page, _) = s.archive_fetch("ar_1", &b, None, 10, 65536);
+    assert_eq!(page[0].sealed, b"small");
+    assert_eq!(s.archive_purge(&["ar_1".to_string()]), 1, "any holder's purge removes the row");
     assert_eq!(s.enrollment_by_id(&a).unwrap().bytes_archive, 0);
-    assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, 1002 + ARCHIVE_ROW_OVERHEAD as i64, "sealed + record_id + row");
-    assert_eq!(s.archive_purge(&["ar_1".to_string()]), 1, "a's purge removes b's row");
     assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, 0);
 }
 
@@ -690,8 +723,12 @@ fn archive_put_delta_matches_what_put_charges() {
     assert_eq!(s.archive_put_delta("ar_1", &first, &a), (0, 0));
     // A delete that shrinks a row refunds the writer: the quota check must let it through.
     assert_eq!(s.archive_put_delta("ar_1", &[rec("m1", 2, 100, b"x")], &a), (row(1) - row(100), row(1) - row(100)));
-    // Another enrollment overwriting a's row pays the whole row; the total grows only by the difference.
-    assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 2, 100, &[0u8; 20])], &b), (row(20), row(20) - row(10)));
+    // Another enrollment overwriting a's row is skipped entirely: the owner is
+    // never replaced by a non-owner, so neither charge nor total moves.
+    assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 2, 100, &[0u8; 20])], &b), (0, 0));
+    // An absurd rev jump by the owner is likewise refused (it would brick the
+    // record at a rev no later edit could pass).
+    assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 1 + 1_000_001, 100, &[0u8; 20])], &a), (0, 0));
     // In order within one batch: the second copy of m3 at a lower rev is skipped, a higher one replaces the first.
     let batch = [rec("m3", 2, 100, &[0u8; 30]), rec("m3", 1, 100, &[0u8; 50]), rec("m3", 3, 100, &[0u8; 40])];
     assert_eq!(s.archive_put_delta("ar_1", &batch, &a), (row(40), row(40)));
@@ -798,6 +835,34 @@ fn resent_blob_chunk_is_not_counted_twice() {
     assert_eq!(s.blob_state("bl_1").unwrap().byte_len, 100, "resent chunk must not be counted twice");
     s.blob_record_chunk("bl_1", 1, 100).unwrap();
     assert_eq!(s.blob_state("bl_1").unwrap().byte_len, 200);
+}
+
+#[test]
+fn infinite_blob_retention_never_gcs() {
+    let s = Store::open_in_memory().unwrap();
+    let a = enroll(&s, b"aaaa", "peerA");
+    s.blob_begin("bl_old", &a, 1, 0).unwrap();
+    s.blob_record_chunk("bl_old", 0, 10).unwrap();
+    s.blob_finish("bl_old", b"h", 0).unwrap();
+    s.blob_begin("bl_half", &a, 1, 0).unwrap();
+    // ttl = 0 (∞): no age GC at all — neither the 2xTTL nor the 7-day hard cap fires.
+    assert!(s.blobs_to_gc(i64::MAX / 2, 0).is_empty(), "infinity keeps completed and unfinished blobs");
+    assert_eq!(s.blobs_to_gc(i64::MAX / 2, 1000).len(), 2, "finite ttl still collects both");
+}
+
+#[test]
+fn idle_archive_purge_deletes_only_idle_owners_rows() {
+    let s = Store::open_in_memory().unwrap();
+    let idle = enroll(&s, b"idle", "peerIdle");
+    let live = enroll(&s, b"live", "peerLive");
+    s.archive_put("ar_shared", &[rec("m1", 1, 100, b"mine")], &idle, 0).unwrap();
+    s.archive_put("ar_shared", &[rec("m2", 1, 100, b"theirs")], &live, 0).unwrap();
+    s.touch_enrollment(&live, 10_000);
+    assert_eq!(s.purge_idle_archive(5_000), 1, "only the idle owner's record goes");
+    assert_eq!(s.enrollment_by_id(&idle).unwrap().bytes_archive, 0, "quota recounted");
+    assert!(s.enrollment_by_id(&live).unwrap().bytes_archive > 0, "the active owner's row stays");
+    let (page, _) = s.archive_fetch("ar_shared", &live, None, 10, 65536);
+    assert_eq!(page.len(), 1);
 }
 
 #[test]
@@ -943,10 +1008,10 @@ fn scheduled_mail_is_held_then_released_above_the_cursor() {
     assert_eq!(s.scheduled_count("mb_1"), 0);
     let (items, _) = s.fetch(&a, &[("mb_1".to_string(), now_seq)], 10, 1 << 20);
     assert_eq!(items.iter().map(|i| i.sealed.as_slice()).collect::<Vec<_>>(), vec![b"later".as_slice()]);
-    assert_eq!(s.cancel_deposit("mb_1", 0, &secret), 1, "withdrawn after release by its hash");
+    assert_eq!(s.cancel_deposit("mb_1", &secret), 1, "withdrawn after release by its hash");
 
     s.deposit_scheduled("mb_1", b"other", &a, &server_proto::cancel_hash(&[8u8; 32]), 9_000).unwrap();
-    assert_eq!(s.cancel_deposit("mb_1", 0, &[8u8; 32]), 1, "withdrawn while held");
+    assert_eq!(s.cancel_deposit("mb_1", &[8u8; 32]), 1, "withdrawn while held");
     assert!(s.release_scheduled(10_000, 1000).is_empty());
 }
 
@@ -958,8 +1023,8 @@ fn held_scheduled_mail_is_counted_everywhere() {
     register(&s, &a, "mb_1");
     s.deposit_scheduled("mb_1", &vec![b'x'; 100], &a, &[7u8; 32], i64::MAX).unwrap();
     assert_eq!(s.total_stored_bytes(), mail_row_bytes("mb_1", &vec![b'x'; 100]) as i64);
-    assert_eq!(s.mailbox_usage("mb_1"), (1, 100 + "mb_1".len() as i64));
-    assert_eq!(s.scheduled_owner_bytes(&a), 100 + "mb_1".len() as i64);
+    assert_eq!(s.mailbox_usage("mb_1"), (1, mail_row_bytes("mb_1", &vec![b'x'; 100]) as i64));
+    assert_eq!(s.scheduled_owner_bytes(&a), mail_row_bytes("mb_1", &vec![b'x'; 100]) as i64);
     assert_eq!(s.scheduled_owner_bytes(b"other"), 0);
 }
 

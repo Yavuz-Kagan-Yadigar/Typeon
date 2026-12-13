@@ -52,6 +52,117 @@ lazy_static::lazy_static! {
     static ref START_STOP: Mutex<()> = Mutex::new(());
     /// The loop task of the last started server. `stopServer` only signals it. The next `startServer` waits for it to end.
     static ref LAST_RUN: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
+    /// Last data dir passed to `startServer`: the retention settings must work while the server is stopped too.
+    static ref LAST_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+}
+
+/// Retention settings JSON for `ServerActivity` (declared there; `ServerActivity` is the JNI class for these):
+/// `{blob_days, archive_days, archive_unconfirmed, disk_budget_bytes}` — days are `-1` for ∞ (meta `0`).
+fn settings_store() -> Option<Store> {
+    if let Some(dir) = LAST_DIR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Store::open(&dir.join("typeon_server.db")).ok();
+    }
+    None
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_server_ServerActivity_retentionSettings<'local>(
+    mut env: JNIEnv<'local>,
+    _this: jni::objects::JObject<'local>,
+) -> jstring {
+    guarded(&mut env, |mut env| {
+        // Prefer the running control store (avoids a second open); fall back to opening the DB directly.
+        let read = |store: &Store| {
+            let blob_ms = crate::blob_retention_ms(store, 30 * 24 * 60 * 60 * 1000);
+            let blob_days = if blob_ms == 0 { -1 } else { blob_ms / (24 * 60 * 60 * 1000) };
+            let arch = crate::archive_idle_days(store);
+            serde_json::json!({
+                "blob_days": blob_days,
+                "archive_days": if arch == 0 { -1 } else { arch },
+                "archive_unconfirmed": arch > 0 && !crate::archive_idle_confirmed(store),
+                "disk_budget_bytes": crate::disk_budget_bytes(store),
+            })
+            .to_string()
+        };
+        {
+            let guard = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(c) = guard.as_ref() {
+                let text = read(&c.store);
+                drop(guard);
+                return out(&mut env, text);
+            }
+        }
+        match settings_store() {
+            Some(s) => out(&mut env, read(&s)),
+            None => out(&mut env, "{}".to_string()),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_server_ServerActivity_setBlobRetentionDays<'local>(
+    mut env: JNIEnv<'local>,
+    _this: jni::objects::JObject<'local>,
+    days: jni::sys::jlong,
+) -> jstring {
+    guarded(&mut env, |mut env| {
+        let respond = |store: &Store| {
+            // days < 0 = ∞ (meta sentinel 0).
+            let ms = if days < 0 { 0 } else { days * 24 * 60 * 60 * 1000 };
+            match crate::set_blob_retention_ms(store, ms) {
+                Ok(()) => "OK".to_string(),
+                Err(e) => format!("Error: {e}"),
+            }
+        };
+        with_settings_store(&mut env, respond)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_server_ServerActivity_setArchiveIdleDays<'local>(
+    mut env: JNIEnv<'local>,
+    _this: jni::objects::JObject<'local>,
+    days: jni::sys::jlong,
+) -> jstring {
+    guarded(&mut env, |mut env| {
+        let respond = |store: &Store| {
+            // days < 0 = ∞ (meta sentinel 0). A changed value clears the confirmation (see config).
+            match crate::set_archive_idle_days(store, if days < 0 { 0 } else { days }) {
+                Ok(()) => "OK".to_string(),
+                Err(e) => format!("Error: {e}"),
+            }
+        };
+        with_settings_store(&mut env, respond)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_server_ServerActivity_confirmArchiveIdle<'local>(
+    mut env: JNIEnv<'local>,
+    _this: jni::objects::JObject<'local>,
+) -> jstring {
+    guarded(&mut env, |mut env| {
+        let respond = |store: &Store| match crate::confirm_archive_idle(store) {
+            Ok(()) => "OK".to_string(),
+            Err(e) => format!("Error: {e}"),
+        };
+        with_settings_store(&mut env, respond)
+    })
+}
+
+fn with_settings_store(env: &mut JNIEnv, respond: impl FnOnce(&Store) -> String) -> jstring {
+    {
+        let guard = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(c) = guard.as_ref() {
+            let text = respond(&c.store);
+            drop(guard);
+            return out(env, text);
+        }
+    }
+    match settings_store() {
+        Some(s) => out(env, respond(&s)),
+        None => out(env, "Error: server has not been started yet".to_string()),
+    }
 }
 
 fn jstr(env: &mut JNIEnv, s: &JString) -> String {
@@ -137,6 +248,7 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_startServer<'loca
 ) -> jstring {
     guarded(&mut env, |mut env| {
         let dir = jstr(&mut env, &data_dir);
+        *LAST_DIR.lock().unwrap_or_else(|p| p.into_inner()) = Some(PathBuf::from(&dir));
         let server_name = jstr(&mut env, &name);
         let node = node_mode != 0;
 
@@ -179,6 +291,13 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_startServer<'loca
                 config.limits.max_archive_bytes / (1024 * 1024),
                 config.limits.max_mail_bytes / (1024 * 1024)
             );
+        } else {
+            // Unknown free space (the caller could not read it, or passed 0): never fall back to
+            // `ServerConfig::new`'s 84 GiB ceiling on a phone. 512 MiB is the Kotlin side's own fallback
+            // (`ServerService.storageBudgetBytes`), small enough to be safe and large enough to serve mail.
+            log::warn!("storage_budget_bytes={storage_budget_bytes} not positive, using a 512 MiB disk budget");
+            config.max_enrollments = crate::DEFAULT_MAX_ENROLLMENTS;
+            config.apply_storage_budget(512 * 1024 * 1024);
         }
         if !server_name.is_empty() {
             config.server_name = server_name;
@@ -536,8 +655,9 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_diskUsage<'local>
     })
 }
 
-/// Self-update (see `p2p_messenger::update`). Blocking, network: call off the main thread. Returns the verified
-/// APK path, `""` when up to date or checked within the day, or `"Error: ..."`.
+/// Self-update (see `p2p_messenger::update`). Blocking, network: call off the main thread. Returns
+/// `"<verified APK path>\t<verified SHA-256 hex>"` (tab-separated; the path contains no tab),
+/// `""` when up to date or checked within the day, or `"Error: ..."`.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_checkUpdate<'local>(
     mut env: JNIEnv<'local>,
@@ -559,7 +679,7 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_checkUpdate<'loca
             tokio::select! {
                 r = tokio::time::timeout(
                     std::time::Duration::from_secs(3600),
-                    p2p_messenger::update::check(&tor, std::path::Path::new(&dir), &current, "typeon-server-{v}.apk", force != 0, false),
+                    p2p_messenger::update::check_with_digest(&tor, std::path::Path::new(&dir), &current, "typeon-server-{v}.apk", force != 0, false),
                 ) => r.unwrap_or_else(|_| Err("update check timed out".to_string())),
                 // `stopServer` sent, or `Control` was dropped: either way the server is going away.
                 _ = cancel.changed() => Err("server stopped".to_string()),
@@ -567,7 +687,7 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerLib_checkUpdate<'loca
         });
         drop(tor);
         out(&mut env, match result {
-            Ok(Some((_, path))) => path.to_string_lossy().into_owned(),
+            Ok(Some((_, path, digest))) => format!("{}\t{}", path.to_string_lossy(), digest),
             Ok(None) => String::new(),
             Err(e) => format!("Error: {e}"),
         })

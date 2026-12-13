@@ -239,6 +239,7 @@ async fn main() {
         "invite" => invite(&args[1..]),
         "devices" => devices(&args[1..]),
         "address" => address(),
+        "settings" => settings(&args[1..]),
         "updates" => updates(&args[1..]),
         "install-staged" => install_staged(),
         "version" | "--version" | "-V" => println!("typeon-server {}", env!("CARGO_PKG_VERSION")),
@@ -262,6 +263,10 @@ fn usage() {
          devices list                        Enrolled devices\n\
          devices revoke <enrollment_id>      Revoke a device enrollment and block it\n\
          devices unblock <enrollment_id>     Remove the block (device can enroll again)\n\
+         settings                            Show retention settings (meta, 0 = never)\n\
+         settings blob-days <n|never>       Blob retention in days (never = keep forever)\n\
+         settings archive-idle <n|never>    Delete idle enrollments' archives after n days\n\
+         settings archive-idle-confirm      Confirm archive idle deletion at the current value\n\
          address                             Advertised addresses\n\
          updates beta on|off                 Also auto-install beta versions (default off)\n\
          install-staged                      Install the downloaded signed update (systemd ExecStartPre, root)\n\
@@ -324,8 +329,8 @@ async fn run() {
     }
 }
 
-/// One code shareable with everyone: this returns the SAME code until it expires (3 days). `invite new` creates a new
-/// code on every call, and an invite token cannot be shown again (only its hash is stored).
+/// One code shareable with everyone, valid 3 days. Only its hash is stored, so every `join-code` call MINTS a new
+/// one (displaying rotates; the previous code dies). `invite new` is the same for counted invites.
 fn join_code(args: &[String]) {
     let rotate = matches!(args.first().map(String::as_str), Some("rotate") | Some("yenile"));
     match typeon_server::join_code(&open_store(), rotate) {
@@ -348,8 +353,13 @@ fn invite(args: &[String]) {
     match args.first().map(String::as_str) {
         Some("new") | None => {
             let label = args.get(1).cloned().unwrap_or_else(|| "davet".to_string());
-            // 0 (or negative) means UNLIMITED. See `Store::create_invite`.
+            // 0 means UNLIMITED. See `Store::create_invite`. A negative count is a usage error, not
+            // unlimited: `invite new x -5` must not silently open an unlimited invite.
             let uses = arg_num(args, 2, 1);
+            if uses < 0 {
+                eprintln!("Number of uses must be at least 0 (0 = unlimited): {uses}");
+                std::process::exit(2);
+            }
             let days = arg_num(args, 3, 7);
             if days < 1 {
                 eprintln!("Number of days must be at least 1: {days}");
@@ -438,6 +448,76 @@ fn devices(args: &[String]) {
         }
         Some(other) => {
             eprintln!("Unknown devices subcommand: {other}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Retention settings (meta). `0` is the never/∞ sentinel for both day counts. An archive-idle change
+/// needs `archive-idle-confirm` before the sweep deletes anything at the new value.
+fn settings(args: &[String]) {
+    let store = open_store();
+    let day_ms = 24 * 60 * 60 * 1000i64;
+    let show = |store: &Store| {
+        let blob = typeon_server::blob_retention_ms(store, 30 * day_ms);
+        println!(
+            "blob retention: {}    archive idle deletion: {}    disk budget: {}",
+            if blob == 0 { "never".to_string() } else { format!("{}d", blob / day_ms) },
+            {
+                let d = typeon_server::archive_idle_days(store);
+                if d == 0 {
+                    "never".to_string()
+                } else {
+                    format!("{d}d{}", if typeon_server::archive_idle_confirmed(store) { "" } else { " (UNCONFIRMED — sweep skips)" })
+                }
+            },
+            {
+                let b = typeon_server::disk_budget_bytes(store);
+                if b == 0 { "auto".to_string() } else { format!("{b}B") }
+            }
+        );
+    };
+    let parse_days = |v: &str| -> i64 {
+        if v == "never" || v == "0" {
+            0
+        } else {
+            match v.parse::<i64>() {
+                Ok(n) if n > 0 => n,
+                _ => {
+                    eprintln!("days expected (a positive number or 'never'): {v}");
+                    std::process::exit(2);
+                }
+            }
+        }
+    };
+    match args.first().map(String::as_str) {
+        None => show(&store),
+        Some("blob-days") => {
+            let Some(v) = args.get(1) else { eprintln!("Usage: settings blob-days <days|never>"); std::process::exit(2) };
+            let ms = parse_days(v) * day_ms;
+            if let Err(e) = typeon_server::set_blob_retention_ms(&store, ms) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            show(&store);
+        }
+        Some("archive-idle") => {
+            let Some(v) = args.get(1) else { eprintln!("Usage: settings archive-idle <days|never>"); std::process::exit(2) };
+            if let Err(e) = typeon_server::set_archive_idle_days(&store, parse_days(v)) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            show(&store);
+        }
+        Some("archive-idle-confirm") => {
+            if let Err(e) = typeon_server::confirm_archive_idle(&store) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            show(&store);
+        }
+        Some(other) => {
+            eprintln!("Unknown settings subcommand: {other}");
             std::process::exit(2);
         }
     }
