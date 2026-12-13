@@ -213,5 +213,5 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_groupOnlineMembers<'local>(
         let core = core_lock_read();
         serde_json::to_string(&core.group_online_members(&gid)).unwrap_or_else(|_| "[]".to_string())
     });
-    safe_new_jstring(&mut env, result.unwrap_or_else(|_| "[]".to_string()))
+    safe_new_jstring(&mut env, result.unwrap_or_else(|e| { error!("groupOnlineMembers panicked: {}", e); "[]".to_string() }))
 }

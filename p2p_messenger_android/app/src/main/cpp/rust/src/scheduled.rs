@@ -14,7 +14,9 @@
 //! instead: this device keeps the content (`scheduled_out.local`) and sends it through the normal send path at the due
 //! time (`send_due_local_scheduled`, every poll turn; Android also sets an alarm for `next_local_scheduled_ms`). A local
 //! copy needs this device running at (or after) the due time.
-//! Before the due time, a delete withdraws the copies and an edit seals them again with the new text.
+//! Before the due time, a delete withdraws the copies and an edit withdraws the old
+//! copies first, then seals and deposits the new text (a failed new deposit leaves
+//! the message cancelled, never sending the stale text).
 //!
 //! Everything lives in the DB (`scheduled_out`, `scheduled_loc`, `scheduled_keys`), so a restart loses nothing: an
 //! undeposited capsule is deposited at the next server sweep and a cancel still finds where each copy sits.
@@ -37,8 +39,17 @@ const MAX_SCHEDULED_KEYS_KEPT_PER_PEER: i64 = 1024;
 /// Earliest due time accepted: a scheduled message due sooner is just a message.
 pub(crate) const MIN_SCHEDULE_AHEAD_MS: u64 = 60_000;
 
-/// An edit or delete this close to the due time could cross the server's release: refused.
-const LAST_CHANGE_MS: u64 = 10_000;
+/// Refusal window before the due time for an edit or cancel: inside it the
+/// server may already release (clock skew) and a cancel sent now may be
+/// processed after the release, so the change is refused outright.
+/// Withdraw-first (owner decision) made the old 120 s window unnecessary:
+/// an edit withdraws the old copies BEFORE depositing the new ones, so no
+/// deposit round-trip has to be spanned — only skew plus the cancel's own
+/// flight. A deposit still in flight is not a reason to refuse either:
+/// `cancel_server_deposit` flags it cancelled and the `ScheduledCancel`
+/// tombstones the key, so even a copy that lands after the withdraw never
+/// opens. 30 s covers skew and cancel flight with margin.
+const LAST_CHANGE_MS: u64 = 30_000;
 
 /// `(target device, copy id, content)`: one capsule.
 type Target = (String, String, MessageContent);
@@ -60,13 +71,24 @@ fn set_scheduled_text(content: &mut MessageContent, new_text: &str) -> bool {
 
 impl P2PCore {
     /// Sets (or with `at_ms` 0 clears) the time every message sent in this chat is scheduled for.
+    /// Persisted in `app_meta` (`sched_armed:<chat key>` = due time) so a restart keeps the arm; a
+    /// past-due entry is dropped on reload and never fires.
     pub(crate) fn arm_schedule(&mut self, peer_fp: &str, group_id: &str, at_ms: u64) -> Result<(), String> {
         let key = schedule_key(peer_fp, group_id);
         if at_ms == 0 {
+            if let Some(conn) = &self.db {
+                let _ = conn.execute("DELETE FROM app_meta WHERE k = ?1", params![format!("sched_armed:{key}")]);
+            }
             self.schedule_armed.remove(&key);
             return Ok(());
         }
         self.check_schedule_time(at_ms)?;
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO app_meta (k, v) VALUES (?1, ?2)",
+                params![format!("sched_armed:{key}"), at_ms.to_string()],
+            );
+        }
         self.schedule_armed.insert(key, at_ms);
         Ok(())
     }
@@ -76,8 +98,25 @@ impl P2PCore {
         self.peer_inbound_servers(fp).map_or(false, |s| !s.is_empty()) && self.ratchets.contains_key(fp)
     }
 
-    pub(crate) fn armed_schedule(&self, peer_fp: &str, group_id: &str) -> Option<u64> {
-        self.schedule_armed.get(&schedule_key(peer_fp, group_id)).copied()
+    pub(crate) fn armed_schedule(&mut self, peer_fp: &str, group_id: &str) -> Option<u64> {
+        let key = schedule_key(peer_fp, group_id);
+        if let Some(at) = self.schedule_armed.get(&key).copied() {
+            return Some(at);
+        }
+        // Reload at first use after a restart (the arm is persisted in
+        // `app_meta`): a past-due entry is dropped, never fired late.
+        let row: Option<String> = self.db.as_ref().and_then(|conn| {
+            conn.query_row("SELECT v FROM app_meta WHERE k = ?1", params![format!("sched_armed:{key}")], |r| r.get::<_, String>(0)).ok()
+        });
+        let at: u64 = row.and_then(|v| v.parse().ok())?;
+        if at <= current_time_ms() {
+            if let Some(conn) = &self.db {
+                let _ = conn.execute("DELETE FROM app_meta WHERE k = ?1", params![format!("sched_armed:{key}")]);
+            }
+            return None;
+        }
+        self.schedule_armed.insert(key, at);
+        Some(at)
     }
 
     /// Schedules a 1:1 text for `deliver_at_ms` (wall-clock ms). Returns the bubble id; the archive row has status
@@ -286,10 +325,14 @@ impl P2PCore {
                 }
             }
         }
-        for (_, fp, notice) in notices {
+        for (capsule_id, fp, notice) in notices {
             let Some(notice) = notice else { continue };
-            if let Err(e) = self.send_message_content(fp.clone(), &notice, None) {
-                warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&fp), e);
+            match self.send_message_content(fp.clone(), &notice, None) {
+                // Flagged so the deposit retry does not send it again; without
+                // the flag the retry re-sends the key BEFORE depositing, so a
+                // capsule never sits on a server its receiver cannot open.
+                Ok(_) => self.meta_put(&format!("skn:{capsule_id}"), "1"),
+                Err(e) => warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&fp), e),
             }
         }
         // A new message goes out now, refused ones with it.
@@ -338,24 +381,43 @@ impl P2PCore {
                 self.attachment_events.push(ev.to_string());
             }
         }
-        let rows: Vec<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = match &self.db {
+        let rows: Vec<(String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = match &self.db {
             Some(conn) => {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
-                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0 AND local = 0") else { return };
-                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0 AND local = 0") else { return };
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
                     .map(|rows| rows.flatten().collect())
                     .unwrap_or_default()
             }
             None => return,
         };
-        for (capsule_id, target_fp, envelope, enc, nonce, deliver_at) in rows {
+        for (capsule_id, target_fp, copy_id, envelope, enc, nonce, deliver_at) in rows {
             if self.capsule_in_flight(&capsule_id) {
                 continue;
             }
             let Ok(envelope) = NetworkEnvelope::from_cbor(&envelope) else { continue };
             let Some(mut key) = open_with(&enc_key, &enc, &nonce) else { continue };
+            // The key notice goes before the deposit (see `finish_schedule`):
+            // unqueued, the capsule stays undeposited and is retried next sweep.
+            let flag = format!("skn:{capsule_id}");
+            if self.meta_str(&flag).is_none() {
+                let notice = MessageContent::ScheduledKey {
+                    capsule_id: capsule_id.clone(),
+                    key: key.clone(),
+                    message_id: copy_id,
+                    deliver_at_ms: deliver_at.max(0) as u64,
+                };
+                match self.send_message_content(target_fp.clone(), &notice, None) {
+                    Ok(_) => self.meta_put(&flag, "1"),
+                    Err(e) => {
+                        warn!("Scheduled message key could not be sent ({}): {}", crate::log_id(&target_fp), e);
+                        key.zeroize();
+                        continue;
+                    }
+                }
+            }
             self.deposit_capsule(&target_fp, &key, &envelope, deliver_at.max(0) as u64);
             key.zeroize();
         }
@@ -372,6 +434,7 @@ impl P2PCore {
     /// down, so a cancel after a restart can still withdraw it.
     pub(crate) fn note_capsule_deposited(&mut self, capsule_id: &str, server_id: &str, mailbox: &str, seq: u64, cancel: &crate::server_client::CancelSecret) {
         let (Some(conn), Some(enc_key)) = (&self.db, self.skipped_key_encryption_key) else { return };
+        self.meta_del(&format!("skn:{capsule_id}"));
         let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![capsule_id]);
         if let Some((enc, nonce)) = seal_with(&enc_key, cancel.bytes()) {
             let _ = conn.execute(
@@ -385,8 +448,9 @@ impl P2PCore {
         }
     }
 
-    /// An edit's old copies, withdrawn per target device once that device's new copy is on a server: until then the old
-    /// text still goes out at the due time, even if this device is off by then.
+    /// Legacy superseded copies (edit used to withdraw per target device once that
+    /// device's new copy was on a server). Edits withdraw first now, so this only
+    /// drains rows an older build marked `superseded = 1`.
     pub(crate) fn withdraw_superseded(&mut self, bubble_id: &str) {
         let old: Vec<(String, String)> = self.db.as_ref().and_then(|c| {
             let mut st = c.prepare(
@@ -449,8 +513,10 @@ impl P2PCore {
         }
     }
 
-    /// Cancels a scheduled message not due yet: its copies are withdrawn and the bubble (text or attachment) goes.
-    /// `false` when there is nothing to cancel.
+    /// Cancels a scheduled message not due yet: its copies are withdrawn first
+    /// (same withdraw-first order as `edit_scheduled`) and the bubble (text or
+    /// attachment) goes. `false` when there is nothing to cancel (or the
+    /// refusal window already passed).
     pub(crate) fn cancel_scheduled(&mut self, bubble_id: &str) -> bool {
         if !self.scheduled_pending(bubble_id) {
             return false;
@@ -474,8 +540,12 @@ impl P2PCore {
         true
     }
 
-    /// Changes the text of a scheduled text not due yet: every copy is sealed again with the new text under a new
-    /// key, deposited, and only then are the old copies withdrawn.
+    /// Changes the text of a scheduled text not due yet, withdraw-first (owner
+    /// decision): every old server copy is withdrawn first (server cancel +
+    /// key tombstone), then every copy is sealed again with the new text under
+    /// a new key and deposited. If a new copy cannot be made, the message
+    /// stays cancelled — the old text is never sent stale at the due time.
+    /// A target unreachable for the new deposit simply gets no copy.
     pub(crate) fn edit_scheduled(&mut self, bubble_id: &str, new_text: &str) -> Result<(), String> {
         if !self.scheduled_pending(bubble_id) {
             return Err("Too late to change this message".to_string());
@@ -519,30 +589,26 @@ impl P2PCore {
             old.push((capsule_id, target_fp));
         }
         let deliver_at = deliver_at.max(0) as u64;
-        // The old copies go out only once the new ones are on a server (`withdraw_superseded`): a failure here, or a
-        // server that is busy now, leaves the old text scheduled.
-        // Marked first, so the deposit retry inside `finish_schedule` skips an old copy not on a server yet.
-        let mark = |core: &Self, v: i64| if let Some(conn) = &core.db {
-            for (capsule_id, _) in &old {
-                let _ = conn.execute("UPDATE scheduled_out SET superseded = ?1 WHERE capsule_id = ?2", params![v, capsule_id]);
-            }
-        };
+        // Withdraw-first (owner decision): the old copies come off the servers
+        // and lose their keys BEFORE the new ones are deposited, so the stale
+        // text can never go out at the due time — not even if this device is
+        // off afterwards. If the new deposit then fails, the message stays
+        // cancelled (below) instead of reverting to the old text.
         if !old.is_empty() {
-            mark(self, 1);
+            self.withdraw_capsules(&old);
             if let Err(e) = self.finish_schedule(bubble_id, group_id.as_deref(), &chat_fp, targets, siblings, deliver_at, false) {
-                mark(self, 0);
+                // No new copies could be made and the old ones are already
+                // withdrawn: cancel the bubble outright (remaining local rows
+                // go too), so it reads as cancelled, never as the old text
+                // resurrecting at the due time.
+                if let Some(conn) = &self.db {
+                    let _ = conn.execute("DELETE FROM scheduled_out WHERE bubble_id = ?1", params![bubble_id]);
+                }
+                self.purge_attachment_if_exists(bubble_id);
+                self.apply_delete_to_archive(group_id.as_deref(), &chat_fp, bubble_id);
+                self.drop_scheduled_row(bubble_id, group_id.as_deref());
                 return Err(e);
             }
-            // A target `finish_schedule` dropped (its server unreachable now) got no new copy: it keeps the old one rather
-            // than nothing.
-            if let Some(conn) = &self.db {
-                let _ = conn.execute(
-                    "UPDATE scheduled_out SET superseded = 0 WHERE bubble_id = ?1 AND superseded = 1 AND NOT EXISTS
-                     (SELECT 1 FROM scheduled_out n WHERE n.bubble_id = scheduled_out.bubble_id AND n.target_fp = scheduled_out.target_fp AND n.superseded = 0)",
-                    params![bubble_id],
-                );
-            }
-            self.withdraw_superseded(bubble_id);
         }
         if let Some(conn) = &self.db {
             for (row_id, sealed, nonce) in &locals {
@@ -637,7 +703,9 @@ impl P2PCore {
     pub(crate) fn store_capsule_key(&mut self, peer_fp: &str, capsule_id: &str, key: &[u8], message_id: &str, deliver_at_ms: u64) -> bool {
         let Some(enc_key) = self.skipped_key_encryption_key else { return false };
         let now = current_time_ms();
-        if key.len() != 32 || capsule_id.len() > 64 || message_id.is_empty() || message_id.len() > 128
+        if key.len() != 32 || capsule_id.is_empty() || capsule_id.len() > 64
+            || !capsule_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || message_id.is_empty() || message_id.len() > 128
             || deliver_at_ms > now + server_proto::MAX_SCHEDULE_AHEAD_MS + 24 * 3600 * 1000
         {
             warn!("Scheduled message key refused ({})", crate::log_id(peer_fp));
@@ -670,7 +738,9 @@ impl P2PCore {
     /// A `ScheduledCancel`: the key is replaced by an empty tombstone (kept `SCHEDULED_KEEP_MS`), so a copy the server
     /// releases anyway is dropped instead of waiting for a key, and a late repeat of the key notice cannot bring it back.
     pub(crate) fn drop_capsule_key(&mut self, peer_fp: &str, capsule_id: &str) {
-        if capsule_id.len() > 64 {
+        if capsule_id.is_empty() || capsule_id.len() > 64
+            || !capsule_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
             return;
         }
         if let Some(conn) = &self.db {
@@ -709,6 +779,12 @@ impl P2PCore {
         if enc.is_empty() {
             info!("Cancelled scheduled message dropped (from {})", crate::log_id(&peer_fp));
             return Ok(None);
+        }
+        // Not due yet: hold it (Err makes the caller fetch it again later)
+        // instead of delivering early — a server or relay that releases a
+        // capsule ahead of its `deliver_at` must not move the schedule.
+        if deliver_at > current_time_ms() as i64 {
+            return Err("Scheduled message not due yet".to_string());
         }
         let key = zeroize::Zeroizing::new(open_with(&enc_key, &enc, &nonce).ok_or("Scheduled message key unreadable")?);
         let raw = server_seal::open_capsule(&key, &capsule.capsule_id, &capsule.body)?;

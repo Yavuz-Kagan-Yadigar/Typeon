@@ -173,7 +173,11 @@ fn nonce_from_chunk_index(index: u32) -> Nonce {
 fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut total = 0;
     while total < buf.len() {
-        let n = r.read(&mut buf[total..])?;
+        let n = match r.read(&mut buf[total..]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if n == 0 {
             break;
         }
@@ -213,11 +217,17 @@ pub fn encrypt_file_to_disk_with(
         skip = patched.len() as u64;
         head = patched;
         (ranges, None)
+    } else if (got == 8 && magic[4..8] == *b"ftyp")
+        || (got >= 4 && (magic[..4] == *b"II*\0" || magic[..4] == *b"MM\0*"))
+        || (got >= 6 && (magic[..6] == *b"GIF87a" || magic[..6] == *b"GIF89a"))
+    {
+        // ISO-BMFF (HEIC/AVIF/MP4/MOV and every other `ftyp` brand), TIFF and
+        // GIF keep their metadata/comments here: it sits behind item offsets
+        // (`iloc`), IFD offsets or extension blocks that a byte cut would
+        // break, and sending it unstripped leaks EXIF/GPS. Refuse, not pass
+        // through: only a re-encode by the client may send these.
+        return Err(DOUBT.to_string());
     } else {
-        // HEIC/AVIF (ISO-BMFF) and TIFF keep their EXIF/XMP here: their
-        // metadata sits behind item offsets (`iloc`) or IFD offsets that a
-        // byte cut would break, and a broken photo is worse. Only a
-        // re-encode by the client removes it.
         (Vec::new(), None)
     };
     // The one tag that goes back in, right after the start-of-image marker.

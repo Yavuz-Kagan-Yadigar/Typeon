@@ -201,8 +201,18 @@ impl P2PCore {
             let event = match sealed {
                 Some(blob) => {
                     let Some(text) = self.open_local_blob(&blob).and_then(|p| String::from_utf8(p).ok()) else { continue };
-                    self.delete_pending_sibling_op(row_id);
-                    self.apply_edit_to_archive(group_id, chat_key, target_message_id, &text, edited_at_ms.max(0) as u64);
+                    // The row goes only once the edit is settled: applied now,
+                    // or stale (a newer edit is already in). `None` (no history
+                    // key/DB) keeps the row for a later retry, and no event is
+                    // emitted for an edit that never reached the archive.
+                    match self.apply_edit_to_archive(group_id, chat_key, target_message_id, &text, edited_at_ms.max(0) as u64) {
+                        None => continue,
+                        Some(false) => {
+                            self.delete_pending_sibling_op(row_id);
+                            continue;
+                        }
+                        Some(true) => self.delete_pending_sibling_op(row_id),
+                    }
                     match group_id {
                         Some(gid) => serde_json::json!({"type": "group_edit", "group_id": gid, "message_id": target_message_id, "text": text, "disappearing": self.message_disappears(target_message_id)}),
                         None => serde_json::json!({"type": "edit", "peer": chat_key, "message_id": target_message_id, "text": text, "disappearing": self.message_disappears(target_message_id)}),
@@ -255,6 +265,44 @@ impl P2PCore {
                 params![format!("gav:{}", group_id), version as i64],
             );
         }
+    }
+
+    /// Structured per-chat call history, kept in `app_meta` (no new table):
+    /// `call_hist:<chatkey>` = JSON list, newest last, bounded to 100 entries.
+    /// `<chatkey>` is the canonical 1:1 peer key, or `group:<group_id>` for a
+    /// group call. Entries: `{call_id, kind, at_ms, duration_ms, video}` with
+    /// `kind` one of `missed` (ring not answered / caller gave up),
+    /// `ended` (a connected call ended), `no_answer` (outgoing, never answered).
+    /// The missed-call `📞` archive row (`call::log_missed_call`) stays as the
+    /// in-chat trace; this list is the machine-readable record the UI renders
+    /// (formatting `duration_ms` as e.g. `02:31` is the UI's job). Not synced.
+    pub(crate) fn record_call_history(&mut self, chat_key: &str, call_id: &str, kind: &str, duration_ms: u64, video: bool) {
+        let key = format!("call_hist:{}", chat_key);
+        let mut list: Vec<serde_json::Value> = self.meta_str(&key)
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        list.push(serde_json::json!({
+            "call_id": call_id, "kind": kind, "at_ms": current_time_ms(),
+            "duration_ms": duration_ms, "video": video,
+        }));
+        if list.len() > 100 {
+            list.drain(..list.len() - 100);
+        }
+        self.meta_put(&key, &serde_json::to_string(&list).unwrap_or_default());
+        self.attachment_events.push(serde_json::json!({
+            "type": "call_history", "chat_key": chat_key, "call_id": call_id,
+            "kind": kind, "duration_ms": duration_ms, "video": video,
+        }).to_string());
+    }
+
+    /// What the UI renders for one chat's call history (see
+    /// `record_call_history` for the key/entry shape): `{"chat_key":…,"calls":[…]}`
+    /// oldest first; an unknown chatkey yields an empty list, never an error.
+    pub(crate) fn call_history_json(&self, chatkey: &str) -> String {
+        let calls: serde_json::Value = self.meta_str(&format!("call_hist:{}", chatkey))
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_else(|| serde_json::json!([]));
+        serde_json::json!({"chat_key": chatkey, "calls": calls}).to_string()
     }
 
     /// A row just archived from a peer's history answer: carry over its
@@ -568,8 +616,34 @@ impl P2PCore {
     /// Removes every disappearing row whose time is up, on this device only: nothing is sent, the peer's copy has its own timer. The row
     /// stays as a tombstone (`apply_delete_to_archive`), so a late duplicate or a history answer cannot bring it back, and the UI hides it
     /// (`expiry_filter`). Its reactions and seen marks go too. Cheap when nothing is due: an indexed lookup.
+    /// The mark tables are keyed by message id alone, but ids are only unique
+    /// per chat scope: a live row in another scope (a message, or a file) with
+    /// the same id must keep its reactions/seen/delivered marks when this
+    /// scope's row expires. `scope`: the group id, or "" for a 1:1 chat (then
+    /// `peer` is the chat's device fingerprint).
+    fn id_live_in_other_scope(&self, id: &str, scope: &str, peer: &str) -> bool {
+        let Some(conn) = &self.db else { return false };
+        let other_msg: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE message_id = ?1 AND is_deleted = 0
+               AND NOT (COALESCE(group_id, '') = ?2 AND (?2 <> '' OR peer_device_fingerprint = ?3)))",
+            params![id, scope, peer], |r| r.get(0),
+        ).unwrap_or(false);
+        other_msg || conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE file_id = ?1 AND status <> 'expired'
+               AND NOT (COALESCE(group_id, '') = ?2 AND (?2 <> '' OR peer_device_fingerprint = ?3)))",
+            params![id, scope, peer], |r| r.get(0),
+        ).unwrap_or(false)
+    }
+
     pub(crate) fn expire_due(&mut self) {
         let Some(conn) = &self.db else { return };
+        // Unverified relayed rows expire: 30 days without the author's own
+        // copy and the relayer's word is dropped (a late author copy then
+        // inserts fresh). Verified rows (`relayed_by` cleared) are unaffected.
+        let _ = conn.execute(
+            "DELETE FROM messages WHERE relayed_by IS NOT NULL AND timestamp < ?1",
+            params![current_time_ms().saturating_sub(30 * 24 * 3600 * 1000) as i64],
+        );
         // The text is wiped under the history key: without it a due row waits for a later sweep.
         let due: Vec<(Option<String>, String, String)> = if self.history_key.is_none() { Vec::new() } else { conn
             .prepare("SELECT group_id, peer_device_fingerprint, message_id FROM messages WHERE expire_at_ms <= ?1 AND message_id IS NOT NULL")
@@ -584,9 +658,11 @@ impl P2PCore {
                     "UPDATE messages SET expire_at_ms = NULL, is_deleted = 1 WHERE message_id = ?1 AND expire_secs IS NOT NULL AND COALESCE(group_id, '') = ?2",
                     params![mid, scope],
                 );
-                let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![mid]);
-                let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![mid]);
-                let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![mid]);
+                if !self.id_live_in_other_scope(&mid, &scope, &fp) {
+                    let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![mid]);
+                    let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![mid]);
+                    let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![mid]);
+                }
             }
         }
         self.expire_due_files();
@@ -599,11 +675,11 @@ impl P2PCore {
     fn expire_due_files(&mut self) {
         let Some(conn) = &self.db else { return };
         let now = current_time_ms() as i64;
-        let due: Vec<(String, String, String, i64, u32)> = conn
-            .prepare("SELECT file_id, direction, status, created_at, expire_secs FROM files WHERE expire_at_ms <= ?1 AND expire_secs IS NOT NULL")
-            .and_then(|mut st| st.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|rows| rows.flatten().collect()))
+        let due: Vec<(String, String, String, i64, u32, Option<String>, String)> = conn
+            .prepare("SELECT file_id, direction, status, created_at, expire_secs, group_id, peer_device_fingerprint FROM files WHERE expire_at_ms <= ?1 AND expire_secs IS NOT NULL")
+            .and_then(|mut st| st.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map(|rows| rows.flatten().collect()))
             .unwrap_or_default();
-        for (file_id, direction, status, created_at, secs) in due {
+        for (file_id, direction, status, created_at, secs, file_group, file_peer) in due {
             let cap_end = created_at + packet::DISAPPEAR_MAX_SECS as i64 * 1000;
             let keep_for_receivers = direction == "sent" && secs > 0 && status == "complete" && cap_end > now;
             if keep_for_receivers {
@@ -624,9 +700,11 @@ impl P2PCore {
                     params![file_id],
                 )
             };
-            let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![file_id]);
-            let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![file_id]);
-            let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![file_id]);
+            if !self.id_live_in_other_scope(&file_id, file_group.as_deref().unwrap_or(""), &file_peer) {
+                let _ = conn.execute("DELETE FROM message_reactions WHERE message_id = ?1", params![file_id]);
+                let _ = conn.execute("DELETE FROM message_seen WHERE message_id = ?1", params![file_id]);
+                let _ = conn.execute("DELETE FROM message_delivered WHERE message_id = ?1", params![file_id]);
+            }
         }
     }
 
@@ -727,7 +805,9 @@ impl P2PCore {
         }
 
         // See the same hook in `archive_message`. In a group, the chat key is directly the `group_id`.
-        if let Some(mid) = message_id.filter(|_| expire_secs.is_none() && !self.archive_merging) {
+        // A relayed row is unverified: it is not published to the server archive
+        // (and, below, not shown) until the author's own copy verifies it.
+        if let Some(mid) = message_id.filter(|_| expire_secs.is_none() && !self.archive_merging && relayed_by.is_none()) {
             let archived = ArchivedMessage {
                 direction: direction.to_string(),
                 text: String::from_utf8_lossy(plaintext).to_string(),
@@ -1685,11 +1765,17 @@ impl P2PCore {
         }
         let t = if sent_clock { "COALESCE(NULLIF(sent_at_ms,0), timestamp)" } else { "timestamp" };
         let e = expiry_filter(with_marks);
+        // Display path (`with_marks`): an unverified relayed row
+        // (`relayed_by` set) is quarantined — not shown as an ordinary group
+        // message until the author's own copy arrives and clears the marker
+        // (`verify_group_row`). Internal answers (`with_marks` false) keep
+        // relaying rows so history can still converge and be verified.
+        let r = if with_marks { " AND relayed_by IS NULL" } else { "" };
         let mut stmt = match conn.prepare(&format!(
             "SELECT direction, encrypted_blob, nonce, timestamp, message_id, sender_identity_id, reply_to_message_id, reply_to_preview, reply_to_sender_identity_id, is_deleted, is_edited, COALESCE(NULLIF(sent_at_ms,0), timestamp), mentions_me, status, expire_secs, expire_at_ms, relayed_by FROM messages
-             WHERE group_id = ?1 AND {t} < ?3 AND {t} > ?4 {e}
+             WHERE group_id = ?1 AND {t} < ?3 AND {t} > ?4 {e}{r}
                AND {t} >= COALESCE((SELECT {t} FROM messages
-                    WHERE group_id = ?1 AND {t} < ?3 AND {t} > ?4 {e}
+                    WHERE group_id = ?1 AND {t} < ?3 AND {t} > ?4 {e}{r}
                     ORDER BY {t} DESC, id DESC LIMIT 1 OFFSET ?2 - 1), 0)
              ORDER BY {t} DESC, id DESC"
         )) {

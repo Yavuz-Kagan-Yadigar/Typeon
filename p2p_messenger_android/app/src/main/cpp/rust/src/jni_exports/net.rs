@@ -171,10 +171,16 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_pollNetwork<'local>(mut env
     let mut texts = result.unwrap_or_else(|e| { error!("pollNetwork panicked: {}", e); Vec::new() });
     // events of a turn whose array could not be built (Java heap
     // pressure) go out with the next turn instead of being lost.
-    static UNDELIVERED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    // Stamped: events held through a transient JVM OOM must not be delivered
+    // minutes later (stale typing/status), only on the next turn or so.
+    static UNDELIVERED: std::sync::Mutex<Vec<(std::time::Instant, String)>> = std::sync::Mutex::new(Vec::new());
+    const UNDELIVERED_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60);
     let mut held = UNDELIVERED.lock().unwrap_or_else(|p| p.into_inner());
     if !held.is_empty() {
-        let mut all = std::mem::take(&mut *held);
+        let mut all: Vec<String> = std::mem::take(&mut *held).into_iter()
+            .filter(|(at, _)| at.elapsed() < UNDELIVERED_MAX_AGE)
+            .map(|(_, s)| s)
+            .collect();
         all.append(&mut texts);
         texts = all;
     }
@@ -183,7 +189,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_pollNetwork<'local>(mut env
         // ponytail: bounded at 4096 events; the oldest go first.
         let excess = texts.len().saturating_sub(4096);
         texts.drain(..excess);
-        *held = texts;
+        let now = std::time::Instant::now();
+        *held = texts.into_iter().map(|s| (now, s)).collect();
         // A pending OutOfMemoryError must not reach Kotlin as a non-null
         // return: an empty array when it can be made.
         let _ = env.exception_clear();
@@ -286,4 +293,11 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_torTransportAvailable<'loca
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_torBridgeInUse<'local>(_env: JNIEnv<'local>, _class: JClass<'local>) -> jboolean {
     crate::api::tor_bridge_in_use() as jboolean
+}
+
+/// Connection doctor JSON (see `P2PCore::connection_doctor_json`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_connectionDoctorJson<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let out = crate::api::connection_doctor_json();
+    safe_new_jstring(&mut env, out)
 }

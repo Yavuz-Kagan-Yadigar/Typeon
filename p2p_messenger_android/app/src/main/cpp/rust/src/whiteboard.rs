@@ -28,7 +28,7 @@ use rusqlite::params;
 use sha2::{Digest as _, Sha256};
 
 use crate::packet::{MessageContent, WbPageDigest, WbPageSig, WbStroke};
-use crate::{current_time_ms, P2PCore};
+use crate::{current_time_ms, mono_ms, P2PCore};
 
 /// Virtual canvas, 16:10. Every device scales this to its own screen.
 pub const WIDTH: u16 = 1600;
@@ -83,6 +83,8 @@ pub(crate) const SCHEMA: &str = "
         page INTEGER NOT NULL,
         stroke_id BLOB NOT NULL,
         seen INTEGER NOT NULL DEFAULT 1,
+        erase_author TEXT NOT NULL DEFAULT '',
+        erase_device BLOB NOT NULL DEFAULT x'',
         UNIQUE (board, stroke_id)
     );
     CREATE INDEX IF NOT EXISTS wb_tombstones_page ON wb_tombstones (board, page);
@@ -92,6 +94,7 @@ pub(crate) const SCHEMA: &str = "
         device BLOB NOT NULL,
         at INTEGER NOT NULL,
         hashes BLOB NOT NULL,
+        erased BLOB NOT NULL DEFAULT x'',
         sig BLOB NOT NULL,
         sig_pq BLOB NOT NULL,
         PRIMARY KEY (board, page, device)
@@ -137,12 +140,14 @@ pub fn stroke_ok(s: &WbStroke) -> bool {
 /// Most devices with a signature in one `WbPage`.
 const MAX_PAGE_SIGS: usize = 512;
 /// Signatures verified per packet at most, after one per (page, device): a
-/// board's known devices are far fewer.
-const MAX_SIG_VERIFIES: usize = 256;
+/// board's known devices are far fewer. Each verify is a hybrid (Ed25519 +
+/// ML-DSA-87) check under the core lock, so the cap is a small bound, not 256.
+const MAX_SIG_VERIFIES: usize = 32;
 
 /// The signed stroke hashes of a packet: (page, device) -> the identity that
-/// device belongs to, and the hashes its signature covers.
-type Signed = HashMap<(u8, Vec<u8>), (String, HashSet<[u8; 32]>)>;
+/// device belongs to, the hashes its signature covers, and the erased stroke
+/// ids (8 bytes each) its signature covers.
+type Signed = HashMap<(u8, Vec<u8>), (String, HashSet<[u8; 32]>, HashSet<Vec<u8>>)>;
 
 /// Length prefixes keep two field splits from giving the same bytes.
 fn length_prefixed(tag: &[u8], parts: &[&[u8]]) -> Vec<u8> {
@@ -159,11 +164,12 @@ fn wb_stroke_hash(s: &WbStroke) -> [u8; 32] {
     Sha256::digest(length_prefixed(b"typeon-wb-stroke-v2", &[s.id.as_slice(), &[s.page, s.shade, s.width], s.points.as_slice()])).into()
 }
 
-/// What a device signs (Ed25519 + ML-DSA-87) for its strokes of one page.
+/// What a device signs (Ed25519 + ML-DSA-87) for its strokes of one page and
+/// for the erases in `WbPageSig::erased`.
 /// `board` is `wb_signed_board`, `author` the identity of the device.
 fn wb_page_statement(board: &str, author: &str, sig: &WbPageSig) -> Vec<u8> {
-    length_prefixed(b"typeon-wb-page-sig-v1", &[
-        board.as_bytes(), author.as_bytes(), sig.device.as_slice(), &[sig.page], &sig.at.to_le_bytes(), sig.hashes.as_slice(),
+    length_prefixed(b"typeon-wb-page-sig-v2", &[
+        board.as_bytes(), author.as_bytes(), sig.device.as_slice(), &[sig.page], &sig.at.to_le_bytes(), sig.hashes.as_slice(), sig.erased.as_slice(),
     ])
 }
 
@@ -175,7 +181,39 @@ fn hash_set(hashes: &[u8]) -> HashSet<[u8; 32]> {
 /// stroke. `WbStroke.sig` names the device.
 fn wb_stroke_signed(signed: &Signed, stroke: &WbStroke, author: &str) -> bool {
     signed.get(&(stroke.page, stroke.sig.clone()))
-        .map_or(false, |(identity, hashes)| identity == author && hashes.contains(&wb_stroke_hash(stroke)))
+        .map_or(false, |(identity, hashes, _)| identity == author && hashes.contains(&wb_stroke_hash(stroke)))
+}
+
+/// (identity, device) of every verified signature of `page` whose erased set
+/// covers `id`. A cover counts only for its signer's own strokes: the caller
+/// matches the identity against the held stroke's author (`wb_erase_provenance`).
+fn wb_erase_signers(signed: &Signed, page: u8, id: &[u8]) -> Vec<(String, Vec<u8>)> {
+    signed.iter()
+        .filter(|((p, _), (_, _, erased))| *p == page && erased.contains(id))
+        .map(|((_, device), (identity, _, _))| (identity.clone(), device.clone()))
+        .collect()
+}
+
+/// Whether an erase may be applied, and the tombstone provenance to store with
+/// it. `dropped` is `wb_author_dropped` (`Some(author)` when the author's
+/// newest verified signature no longer covers the held stroke); the caller
+/// computes it only when the cheaper paths do not apply. Order: own device,
+/// a signed erase by the stroke's author, then the author-dropped fallback.
+/// A signed erase for a stroke not held here (`held_author` is `None`) is
+/// stored with the signer's identity as provenance, so it blocks only that
+/// author's strokes when one arrives later; a foreign signer's does not.
+fn wb_erase_provenance(signed: &Signed, page: u8, id: &[u8], held_author: Option<&str>, sender: &str, from_self: bool, dropped: Option<&str>) -> Option<(String, Vec<u8>)> {
+    if from_self {
+        return Some((held_author.unwrap_or(sender).to_string(), Vec::new()));
+    }
+    if let Some((identity, device)) = wb_erase_signers(signed, page, id)
+        .into_iter()
+        .find(|(identity, _)| held_author.map_or(true, |a| a == identity))
+    {
+        return Some((identity, device));
+    }
+    // Fallback: the author's own newest signature dropped the held stroke.
+    (dropped == Some(sender)).then(|| (sender.to_string(), Vec::new()))
 }
 
 /// One stroke's share of the page digest hash.
@@ -227,13 +265,49 @@ impl P2PCore {
         }
     }
 
-    /// Signs every stroke this device drew on `page`, with one hybrid
+    /// Adds the signed-erase columns to a database created before them. Fresh
+    /// databases get them from `SCHEMA`; `db.rs` is where a permanent
+    /// migration belongs, this only keeps an older install working until one
+    /// lands there (a duplicate-column error is the columns being present).
+    fn wb_ensure_erase_columns(&self) {
+        let Some(conn) = &self.db else { return };
+        // A cached prepare is the probe: present columns cost a cache lookup,
+        // missing ones (a database from before them) get the ALTERs. Probed
+        // per database, not once per process, so an account switch to an
+        // older database file is covered too.
+        if conn.prepare_cached("SELECT erase_author, erase_device FROM wb_tombstones LIMIT 0").is_ok()
+            && conn.prepare_cached("SELECT erased FROM wb_page_sigs LIMIT 0").is_ok()
+        {
+            return;
+        }
+        let _ = conn.execute("ALTER TABLE wb_tombstones ADD COLUMN erase_author TEXT NOT NULL DEFAULT ''", []);
+        let _ = conn.execute("ALTER TABLE wb_tombstones ADD COLUMN erase_device BLOB NOT NULL DEFAULT x''", []);
+        let _ = conn.execute("ALTER TABLE wb_page_sigs ADD COLUMN erased BLOB NOT NULL DEFAULT x''", []);
+    }
+
+    /// Erased stroke ids of one page whose tombstone provenance is `author`,
+    /// sorted (the signed bytes are canonical this way).
+    fn wb_page_erased_by(&self, board: &str, page: u8, author: &str) -> Vec<Vec<u8>> {
+        let Some(conn) = &self.db else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT stroke_id FROM wb_tombstones WHERE board = ?1 AND page = ?2 AND erase_author = ?3 ORDER BY stroke_id",
+        ) else { return Vec::new() };
+        stmt.query_map(params![board, page, author], |r| r.get::<_, Vec<u8>>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Signs every stroke this device drew on `page` and every stroke of this
+    /// identity erased on it (`wb_page_erased_by` in my name, cumulative: a
+    /// newer signature replaces the older at receivers, so an erase signed
+    /// once must stay in every later one or its cover is lost), with one hybrid
     /// signature (an ML-DSA-87 signature is 4.6 KB: one per stroke does not
     /// fit a page packet). Stored, and sent with the strokes.
     // ponytail: the whole hash list of the page goes out with every burst
     // (32 bytes per own stroke on it). A Merkle root with per-stroke proofs
     // if that shows on mobile data.
     fn wb_sign_page(&self, board: &Board, page: u8) -> Result<WbPageSig, String> {
+        self.wb_ensure_erase_columns();
         let own_fp = self.get_active_own_device_fingerprint()?;
         let me = self.my_identity_id().ok_or("No identity")?;
         let keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
@@ -242,9 +316,10 @@ impl P2PCore {
             .filter(|(s, _)| s.sig == device)
             .flat_map(|(s, _)| wb_stroke_hash(s))
             .collect();
+        let erased: Vec<u8> = self.wb_page_erased_by(&board.key, page, &me).into_iter().flat_map(|id| id).collect();
         // Rising even if the clock went back: receivers keep the newest.
         let last = self.wb_page_sigs(&board.key, page).iter().filter(|s| s.device == device).map(|s| s.at).max().unwrap_or(0);
-        let mut sig = WbPageSig { page, device, at: current_time_ms().max(last + 1), hashes, sig: Vec::new(), sig_pq: Vec::new() };
+        let mut sig = WbPageSig { page, device, at: current_time_ms().max(last + 1), hashes, erased, sig: Vec::new(), sig_pq: Vec::new() };
         let statement = wb_page_statement(&self.wb_signed_board(board), &me, &sig);
         let classical: ed25519_dalek::Signature = keys.sign_sk_ed25519.sign(&statement);
         let post_quantum: MlDsaSignature<MlDsa87> = keys.sign_sk_mldsa.sign(&statement);
@@ -256,12 +331,13 @@ impl P2PCore {
 
     /// Keeps the newest signature per board, page and device.
     fn wb_store_sig(&self, board: &str, sig: &WbPageSig) {
+        self.wb_ensure_erase_columns();
         if let Some(conn) = &self.db {
             if let Err(e) = conn.execute(
-                "INSERT INTO wb_page_sigs (board, page, device, at, hashes, sig, sig_pq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (board, page, device) DO UPDATE SET at = excluded.at, hashes = excluded.hashes, sig = excluded.sig, sig_pq = excluded.sig_pq
+                "INSERT INTO wb_page_sigs (board, page, device, at, hashes, erased, sig, sig_pq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (board, page, device) DO UPDATE SET at = excluded.at, hashes = excluded.hashes, erased = excluded.erased, sig = excluded.sig, sig_pq = excluded.sig_pq
                  WHERE excluded.at > wb_page_sigs.at",
-                params![board, sig.page, sig.device, sig.at as i64, sig.hashes, sig.sig, sig.sig_pq],
+                params![board, sig.page, sig.device, sig.at as i64, sig.hashes, sig.erased, sig.sig, sig.sig_pq],
             ) {
                 warn!("Whiteboard page signature not stored: {}", e);
             }
@@ -275,11 +351,12 @@ impl P2PCore {
     }
 
     fn wb_page_sigs(&self, board: &str, page: u8) -> Vec<WbPageSig> {
+        self.wb_ensure_erase_columns();
         let mut out = Vec::new();
         if let Some(conn) = &self.db {
-            if let Ok(mut stmt) = conn.prepare("SELECT device, at, hashes, sig, sig_pq FROM wb_page_sigs WHERE board = ?1 AND page = ?2") {
+            if let Ok(mut stmt) = conn.prepare("SELECT device, at, hashes, erased, sig, sig_pq FROM wb_page_sigs WHERE board = ?1 AND page = ?2") {
                 let rows = stmt.query_map(params![board, page], |r| {
-                    Ok(WbPageSig { page, device: r.get(0)?, at: r.get::<_, i64>(1)? as u64, hashes: r.get(2)?, sig: r.get(3)?, sig_pq: r.get(4)? })
+                    Ok(WbPageSig { page, device: r.get(0)?, at: r.get::<_, i64>(1)? as u64, hashes: r.get(2)?, erased: r.get(3)?, sig: r.get(4)?, sig_pq: r.get(5)? })
                 });
                 if let Ok(rows) = rows {
                     out.extend(rows.flatten());
@@ -307,7 +384,9 @@ impl P2PCore {
         }
         let mut verifies = 0;
         for sig in newest.into_values() {
-            if sig.page >= MAX_PAGES || sig.device.len() != 32 || sig.hashes.len() % 32 != 0 || sig.hashes.len() > (MAX_PAGE_BYTES + REMOTE_PAGE_SLACK) / 16 * 32 {
+            if sig.page >= MAX_PAGES || sig.device.len() != 32 || sig.hashes.len() % 32 != 0 || sig.hashes.len() > (MAX_PAGE_BYTES + REMOTE_PAGE_SLACK) / 16 * 32
+                || sig.erased.len() % 8 != 0 || sig.erased.len() > MAX_TOMBSTONES * 8
+            {
                 continue;
             }
             let fp = hex::encode(&sig.device);
@@ -323,10 +402,15 @@ impl P2PCore {
             self.wb_store_sig(&board.key, sig);
             // What counts is the newest signature held after the store, not
             // the one in the packet: an older one, replayed, named strokes
-            // its author had dropped since.
-            let newest = self.wb_device_sig_hashes(&board.key, sig.page, &sig.device);
-            let hashes = newest.as_ref().unwrap_or(&sig.hashes);
-            out.insert((sig.page, sig.device.clone()), (device.identity_id.clone(), hash_set(hashes)));
+            // its author had dropped since, and its erased set is likewise
+            // replaced by the newest signature's.
+            let held = self.wb_page_sigs(&board.key, sig.page).into_iter().find(|s| s.device == sig.device);
+            let (hashes, erased) = held.as_ref().map_or_else(
+                || (sig.hashes.clone(), sig.erased.clone()),
+                |s| (s.hashes.clone(), s.erased.clone()),
+            );
+            let erased: HashSet<Vec<u8>> = erased.chunks_exact(8).filter(|id| id.len() == 8).map(|id| id.to_vec()).collect();
+            out.insert((sig.page, sig.device.clone()), (device.identity_id.clone(), hash_set(&hashes), erased));
         }
         out
     }
@@ -337,6 +421,22 @@ impl P2PCore {
                 .and_then(|mut stmt| stmt.query_row(params![board, id], |_| Ok(())))
                 .is_ok()
         })
+    }
+
+    /// The provenance author of a tombstone: `Some("")` for one with no signed
+    /// provenance (local, own-device or author-dropped), `Some(author)` for a
+    /// signed erase by that author, `None` when there is no tombstone. A
+    /// signed tombstone blocks only its signer's strokes (see `wb_insert_counted`).
+    fn wb_tombstone_author(&self, board: &str, id: &[u8]) -> Option<String> {
+        self.wb_ensure_erase_columns();
+        self.db.as_ref()?.prepare_cached("SELECT erase_author FROM wb_tombstones WHERE board = ?1 AND stroke_id = ?2").ok()?
+            .query_row(params![board, id], |r| r.get::<_, String>(0)).ok()
+    }
+
+    /// The author of a held stroke, without opening its points.
+    fn wb_stroke_author(&self, board: &str, id: &[u8]) -> Option<String> {
+        self.db.as_ref()?.prepare_cached("SELECT author FROM wb_strokes WHERE board = ?1 AND stroke_id = ?2").ok()?
+            .query_row(params![board, id], |r| r.get::<_, String>(0)).ok()
     }
 
     /// Adds a stroke unless it is invalid, already here, erased, or the page
@@ -364,8 +464,19 @@ impl P2PCore {
     /// `wb_page_used`, kept current here, so a whole page costs one SUM.
     fn wb_insert_counted(&self, board: &str, stroke: &WbStroke, author: &str, used: &mut usize) -> bool {
         let Some(conn) = &self.db else { return false };
-        if !stroke_ok(stroke) || self.wb_is_tombstoned(board, &stroke.id) {
+        if !stroke_ok(stroke) {
             return false;
+        }
+        // A tombstone blocks the stroke regardless of any (pre-erase) page
+        // signature covering it. A signed tombstone blocks only its signer's
+        // strokes: its provenance was the best that could be checked for a
+        // stroke not held at erase time, and a stroke by another author
+        // proves the tombstone foreign, so it goes.
+        if let Some(erase_author) = self.wb_tombstone_author(board, &stroke.id) {
+            if erase_author.is_empty() || erase_author == author {
+                return false;
+            }
+            let _ = conn.execute("DELETE FROM wb_tombstones WHERE board = ?1 AND stroke_id = ?2", params![board, stroke.id]);
         }
         let Some(sealed) = self.wb_seal(&stroke.points) else { return false };
         let added = sealed.len();
@@ -424,9 +535,14 @@ impl P2PCore {
                 .map_or(false, |n| n > MAX_TOMBSTONES as i64)
         }).collect();
         for page in over {
+            // Never evict a tombstone for a stroke this device still holds:
+            // evicting it would let that stroke (or a copy of it) come back.
+            // Held tombstones do not count toward the cap, so a page may stay
+            // over it by at most the strokes it holds (bounded by the page cap).
             let _ = conn.execute(
                 "DELETE FROM wb_tombstones WHERE seq IN (
-                    SELECT seq FROM wb_tombstones WHERE board = ?1 AND page = ?2
+                    SELECT seq FROM wb_tombstones t WHERE board = ?1 AND page = ?2
+                    AND NOT EXISTS (SELECT 1 FROM wb_strokes s WHERE s.board = t.board AND s.stroke_id = t.stroke_id)
                     ORDER BY seen DESC, seq DESC LIMIT -1 OFFSET ?3)",
                 params![board, page, MAX_TOMBSTONES as i64],
             );
@@ -441,7 +557,9 @@ impl P2PCore {
 
     /// `wb_pull_allowed` with the cost in ms of budget (a fraction of a unit).
     fn wb_cost_allowed(&mut self, kind: &str, board: &str, peer_fp: &str, cost_ms: u64) -> bool {
-        let now = current_time_ms();
+        // Monotonic: this budget is in-memory only, a wall-clock jump must
+        // not reset or freeze it.
+        let now = mono_ms();
         let slot = (format!("{}#{}", board, kind), peer_fp.to_string());
         let due = self.wb_reply_at.get(&slot).copied().unwrap_or(0).max(now) + cost_ms;
         if due - now > MAX_PAGES as u64 * PULL_COST_MS {
@@ -454,8 +572,11 @@ impl P2PCore {
 
     /// Erases a stroke and remembers its id so a late copy cannot come back.
     /// Returns the page of the stroke if it was here. The caller runs
-    /// `wb_trim_tombstones` when it is done.
-    fn wb_erase(&self, board: &str, hint_page: u8, id: &[u8]) -> Option<u8> {
+    /// `wb_trim_tombstones` when it is done. `erase_author`/`erase_device` are
+    /// the provenance of the erase (`""` = none); a signed provenance upgrades
+    /// a previously unprovenanced tombstone of the same id, never downgrades one.
+    fn wb_erase_provenanced(&self, board: &str, hint_page: u8, id: &[u8], erase_author: &str, erase_device: &[u8]) -> Option<u8> {
+        self.wb_ensure_erase_columns();
         let conn = self.db.as_ref()?;
         if id.len() != 8 || hint_page >= MAX_PAGES {
             return None;
@@ -466,12 +587,45 @@ impl P2PCore {
             .prepare_cached("DELETE FROM wb_strokes WHERE board = ?1 AND stroke_id = ?2")
             .and_then(|mut stmt| stmt.execute(params![board, id]));
         let tombstoned = conn
-            .prepare_cached("INSERT OR IGNORE INTO wb_tombstones (board, page, stroke_id, seen) VALUES (?1, ?2, ?3, ?4)")
-            .and_then(|mut stmt| stmt.execute(params![board, page, id, live.is_some()]));
+            .prepare_cached(
+                "INSERT INTO wb_tombstones (board, page, stroke_id, seen, erase_author, erase_device) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (board, stroke_id) DO UPDATE SET erase_author = excluded.erase_author, erase_device = excluded.erase_device
+                 WHERE wb_tombstones.erase_author = '' AND excluded.erase_author <> ''",
+            )
+            .and_then(|mut stmt| stmt.execute(params![board, page, id, live.is_some(), erase_author, erase_device]));
         if let Err(e) = deleted.and(tombstoned) {
             warn!("Whiteboard erase not stored: {}", e);
         }
         live
+    }
+
+    #[cfg(test)]
+    fn wb_erase(&self, board: &str, hint_page: u8, id: &[u8]) -> Option<u8> {
+        self.wb_erase_provenanced(board, hint_page, id, "", &[])
+    }
+
+    /// `(page, author, signing device, stroke hash)` of a held stroke.
+    fn wb_held_stroke(&self, board: &str, id: &[u8]) -> Option<(u8, String, Vec<u8>, [u8; 32])> {
+        let conn = self.db.as_ref()?;
+        let (page, author, shade, points, width, sig): (u8, String, u8, Vec<u8>, u8, Vec<u8>) = conn
+            .prepare_cached("SELECT page, author, shade, points, width, sig FROM wb_strokes WHERE board = ?1 AND stroke_id = ?2").ok()?
+            .query_row(params![board, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).ok()?;
+        let points = self.wb_unseal(points)?;
+        let stroke = WbStroke { id: id.to_vec(), page, shade, author: 0, width, points, sig: sig.clone() };
+        Some((page, author, sig, wb_stroke_hash(&stroke)))
+    }
+
+    /// The author of a held stroke if that author's newest stored (verified)
+    /// page signature no longer covers it: the author dropped it, so an erase
+    /// of it is the author's own. `None` for a stroke not held here, held by
+    /// an author with no verified signature on file, or still covered by that
+    /// signature. This is the fallback authorization for an erase: the primary
+    /// one is the author's signature over its erased set (`wb_erase_provenance`),
+    /// which also covers strokes not held here.
+    fn wb_author_dropped(&self, board: &str, id: &[u8]) -> Option<String> {
+        let (page, author, sig_device, hash) = self.wb_held_stroke(board, id)?;
+        let hashes = self.wb_device_sig_hashes(board, page, &sig_device)?;
+        (!hash_set(&hashes).contains(&hash)).then_some(author)
     }
 
     /// Pages that hold strokes: stroke count and a SHA-256 over the sorted
@@ -698,8 +852,12 @@ impl P2PCore {
             conversation_identity_id: outbox.conversation_identity_id.clone(),
         };
         let (strokes, erased) = (std::mem::take(&mut outbox.strokes), std::mem::take(&mut outbox.erased));
-        // One signature per page of the burst, not one per stroke.
-        let pages: BTreeSet<u8> = strokes.iter().map(|s| s.page).collect();
+        // One signature per page of the burst, not one per stroke. Erase-only
+        // pages are signed too: the fresh signature no longer lists the erased
+        // strokes as hashes, and its `erased` set signs this identity's erases
+        // of the page, which is what authorizes receivers to apply them.
+        let mut pages: BTreeSet<u8> = strokes.iter().map(|s| s.page).collect();
+        pages.extend(erased.chunks_exact(9).map(|r| r[0]).filter(|p| *p < MAX_PAGES));
         let sigs: Vec<WbPageSig> = pages.into_iter()
             .filter_map(|page| self.wb_sign_page(&board, page).map_err(|e| warn!("Whiteboard page not signed: {}", e)).ok())
             .collect();
@@ -831,11 +989,26 @@ impl P2PCore {
         if used + segments.iter().map(|s| s.points.len() + sealing).sum::<usize>() > MAX_PAGE_BYTES {
             return Err("Page full".to_string());
         }
+        // Insert every segment first: if one fails, the ones already stored
+        // are deleted again and nothing was queued or sent, so the caller
+        // never believes a partial stroke is whole (and undoable).
+        let mut inserted: Vec<Vec<u8>> = Vec::new();
+        for stroke in &segments {
+            if !self.wb_insert_counted(&board.key, stroke, &me, &mut used) {
+                if let Some(conn) = &self.db {
+                    for id in &inserted {
+                        let _ = conn.execute(
+                            "DELETE FROM wb_strokes WHERE board = ?1 AND stroke_id = ?2",
+                            params![board.key, id],
+                        );
+                    }
+                }
+                return Err("Stroke not stored".to_string());
+            }
+            inserted.push(stroke.id.clone());
+        }
         let mut ids = String::new();
         for stroke in segments {
-            if !self.wb_insert_counted(&board.key, &stroke, &me, &mut used) {
-                continue; // database error only: the checks above passed
-            }
             ids.push_str(&hex::encode(&stroke.id));
             // The receiver drops a whole packet over `MAX_OPS_STROKES`.
             if self.wb_outbox.get(&board.key).map_or(false, |o| o.strokes.len() >= MAX_OPS_STROKES) {
@@ -863,7 +1036,11 @@ impl P2PCore {
         for id in ids.chunks_exact(8) {
             // Not here: no tombstone on a guessed page that nobody hears of.
             let Some(live) = self.wb_stroke_page(&board.key, id) else { continue };
-            if let Some(page) = self.wb_erase(&board.key, live, id) {
+            // Provenance by the stroke's author, captured before it goes: it is
+            // what `wb_sign_page` signs at flush when the author is me. Erasing
+            // another's stroke stays unprovenanced here and unsigned at flush.
+            let author = self.wb_stroke_author(&board.key, id).unwrap_or_default();
+            if let Some(page) = self.wb_erase_provenanced(&board.key, live, id, &author, &[]) {
                 erased.push((page, id));
             }
         }
@@ -973,7 +1150,7 @@ impl P2PCore {
         let sender = self.known_remote_devices.get(peer_fp)?.identity_id.clone();
         let from_self = sender == me;
         if let Some(gid) = group_id {
-            if !self.groups.get(gid)?.is_member(&sender) {
+            if !self.groups.get(gid)?.is_member(&sender) || (!from_self && self.is_blocked(&sender)) {
                 warn!("Whiteboard packet rejected: sender is not a member (group={})", gid);
                 return None;
             }
@@ -1044,8 +1221,21 @@ impl P2PCore {
         }
         let mut touched = BTreeSet::new();
         for record in erased.chunks_exact(9) {
+            // Apply an erase only from an own device, under a verified
+            // signature of the stroke's author covering this id, or for a held
+            // stroke of the sender's own that the sender's newest verified
+            // signature no longer covers (the author dropped it). Anything
+            // else — unsigned, or signed by someone else — is dropped,
+            // tombstone and all.
+            let held_author = self.wb_stroke_author(&board.key, &record[1..]);
+            let signed_cover = wb_erase_signers(&signed, record[0], &record[1..])
+                .iter().any(|(identity, _)| held_author.as_deref().map_or(true, |a| a == identity));
+            let dropped = if from_self || signed_cover { None } else { self.wb_author_dropped(&board.key, &record[1..]) };
+            let Some((erase_author, erase_device)) = wb_erase_provenance(&signed, record[0], &record[1..], held_author.as_deref(), &sender, from_self, dropped.as_deref()) else {
+                continue;
+            };
             touched.insert(record[0]);
-            if let Some(page) = self.wb_erase(&board.key, record[0], &record[1..]) {
+            if let Some(page) = self.wb_erase_provenanced(&board.key, record[0], &record[1..], &erase_author, &erase_device) {
                 pages.insert(page);
                 touched.insert(page);
             }
@@ -1114,10 +1304,31 @@ impl P2PCore {
             // closed before the burst was sent): sign the page now.
             let mut sigs = self.wb_page_sigs(&board.key, page);
             let covered = sigs.iter().find(|s| s.device == own_device).map(|s| hash_set(&s.hashes)).unwrap_or_default();
-            if stored.iter().any(|(s, _)| s.sig == own_device && !covered.contains(&wb_stroke_hash(s))) && self.wb_sign_page(&board, page).is_ok() {
+            let covered_erased: HashSet<Vec<u8>> = sigs.iter().find(|s| s.device == own_device)
+                .map(|s| s.erased.chunks_exact(8).map(|id| id.to_vec()).collect())
+                .unwrap_or_default();
+            // Sign when own strokes are uncovered, when the stored signature
+            // still covers a stroke erased since (a receiver must see the
+            // author dropped it to accept the page's tombstones), or when an
+            // erase of mine on this page is not yet in its erased set.
+            let current: HashSet<[u8; 32]> = stored.iter().filter(|(s, _)| s.sig == own_device).map(|(s, _)| wb_stroke_hash(s)).collect();
+            let stale = covered.iter().any(|h| !current.contains(h));
+            let erase_stale = self.my_identity_id()
+                .map_or(false, |me| self.wb_page_erased_by(&board.key, page, &me).iter().any(|id| !covered_erased.contains(id)));
+            if (stored.iter().any(|(s, _)| s.sig == own_device && !covered.contains(&wb_stroke_hash(s))) || stale || erase_stale) && self.wb_sign_page(&board, page).is_ok() {
                 sigs = self.wb_page_sigs(&board.key, page);
             }
-            sigs.retain(|sig| stored.iter().any(|(s, _)| s.sig == sig.device));
+            // A device's signature goes out when it has strokes here, or when
+            // its erased set covers a tombstone of this page (the signed cover
+            // a receiver needs to accept that tombstone for a stroke it does
+            // not hold).
+            let tombstone_ids: HashSet<Vec<u8>> = self.wb_page_tombstones(&board.key, page).chunks_exact(8).map(|id| id.to_vec()).collect();
+            sigs.retain(|sig| stored.iter().any(|(s, _)| s.sig == sig.device)
+                || sig.erased.chunks_exact(8).any(|id| tombstone_ids.contains(id)));
+            // The receiver drops a packet with more than `MAX_PAGE_SIGS`:
+            // keep a deterministic subset instead of an untransferable page.
+            sigs.sort_by(|a, b| a.device.cmp(&b.device));
+            sigs.truncate(MAX_PAGE_SIGS);
             let mut authors: Vec<String> = Vec::new();
             let strokes: Vec<WbStroke> = stored.into_iter().filter_map(|(mut stroke, author)| {
                 let index = match authors.iter().position(|a| *a == author) {
@@ -1150,7 +1361,7 @@ impl P2PCore {
     /// board only the two of us can be authors.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn wb_on_page(&mut self, peer_fp: &str, group_id: Option<String>, conversation_identity_id: Option<String>, page: u8, authors: Vec<String>, strokes: Vec<WbStroke>, tombstones: Vec<u8>, sigs: Vec<WbPageSig>) -> serde_json::Value {
-        let Some((board, _, _)) = self.wb_incoming_board(peer_fp, &group_id, &conversation_identity_id) else { return noop() };
+        let Some((board, sender, from_self)) = self.wb_incoming_board(peer_fp, &group_id, &conversation_identity_id) else { return noop() };
         if page >= MAX_PAGES
             || authors.len() > 256
             // A stored stroke is at least 4 bytes of points plus the seal (28).
@@ -1173,9 +1384,36 @@ impl P2PCore {
         let mut changed = BTreeSet::new();
         let mut foreign = false;
         let tx = self.wb_tx();
+        // Verify the page signatures first (this also stores the newest): a
+        // relayed tombstone counts only from an own device, under a verified
+        // signature of the stroke's author covering it (`WbPageSig::erased` —
+        // this is what a malicious relay cannot strip and resurrect the stroke
+        // with a pre-erase page signature: the tombstone is stored with the
+        // signer's provenance and blocks that author's strokes in
+        // `wb_insert_counted` whatever signature they later arrive under), or
+        // for a held stroke its author's newest verified signature no longer
+        // covers. A signed tombstone for a stroke not held here is kept with
+        // its signer's provenance; any other is dropped.
+        // a page answer speaks for this page only.
+        let sigs: Vec<WbPageSig> = sigs.into_iter().filter(|s| s.page == page).collect();
+        let signed = self.wb_verified_sigs(&board, &sigs);
         for id in tombstones.chunks_exact(8) {
+            let held_author = self.wb_stroke_author(&board.key, id);
+            let signed_cover = wb_erase_signers(&signed, page, id)
+                .iter().any(|(identity, _)| held_author.as_deref().map_or(true, |a| a == identity));
+            // In a page the fallback author is the held stroke's author, not
+            // the relaying sender, so it is passed as `dropped` together with
+            // that author as the sender to match against.
+            let dropped = if from_self || signed_cover { None } else { self.wb_author_dropped(&board.key, id) };
+            let (fallback_sender, dropped) = match &dropped {
+                Some(author) => (author.as_str(), dropped.as_deref()),
+                None => (sender.as_str(), None),
+            };
+            let Some((erase_author, erase_device)) = wb_erase_provenance(&signed, page, id, held_author.as_deref(), fallback_sender, from_self, dropped) else {
+                continue;
+            };
             // The stroke may live on another page here: that page changed.
-            if let Some(live_page) = self.wb_erase(&board.key, page, id) {
+            if let Some(live_page) = self.wb_erase_provenanced(&board.key, page, id, &erase_author, &erase_device) {
                 changed.insert(live_page);
             }
         }
@@ -1184,9 +1422,6 @@ impl P2PCore {
             touched.insert(page);
             self.wb_trim_tombstones(&board.key, &touched);
         }
-        // a page answer speaks for this page only.
-        let sigs: Vec<WbPageSig> = sigs.into_iter().filter(|s| s.page == page).collect();
-        let signed = self.wb_verified_sigs(&board, &sigs);
         let mut used = self.wb_page_used(&board.key, page);
         let mut they_lack = false;
         let mut theirs: HashSet<&[u8]> = HashSet::new();
@@ -1339,7 +1574,7 @@ mod tests {
         assert_ne!(hash, wb_stroke_hash(&stroke(2, 0)));
         assert_ne!(hash, wb_stroke_hash(&stroke(1, 1)));
         assert_ne!(hash, wb_stroke_hash(&WbStroke { points: vec![10, 0, 20, 0], ..stroke(1, 0) }));
-        let sig = WbPageSig { page: 0, device: vec![1; 32], at: 5, hashes: hash.to_vec(), sig: Vec::new(), sig_pq: Vec::new() };
+        let sig = WbPageSig { page: 0, device: vec![1; 32], at: 5, hashes: hash.to_vec(), erased: vec![9; 8], sig: Vec::new(), sig_pq: Vec::new() };
         let base = wb_page_statement("g:x", "alice", &sig);
         assert_ne!(base, wb_page_statement("g:y", "alice", &sig));
         assert_ne!(base, wb_page_statement("g:x", "bob", &sig));
@@ -1347,10 +1582,12 @@ mod tests {
         assert_ne!(base, wb_page_statement("g:x", "alice", &WbPageSig { device: vec![2; 32], ..sig.clone() }));
         assert_ne!(base, wb_page_statement("g:x", "alice", &WbPageSig { at: 6, ..sig.clone() }));
         assert_ne!(base, wb_page_statement("g:x", "alice", &WbPageSig { hashes: vec![0; 32], ..sig.clone() }));
+        assert_ne!(base, wb_page_statement("g:x", "alice", &WbPageSig { erased: Vec::new(), ..sig.clone() }));
+        assert_ne!(base, wb_page_statement("g:x", "alice", &WbPageSig { erased: vec![8; 8], ..sig.clone() }));
 
         // A stroke counts only as a member of a verified signature of a
         // device of its author.
-        let signed: Signed = HashMap::from([((0u8, vec![1u8; 32]), ("alice".to_string(), hash_set(&sig.hashes)))]);
+        let signed: Signed = HashMap::from([((0u8, vec![1u8; 32]), ("alice".to_string(), hash_set(&sig.hashes), HashSet::from([vec![9u8; 8]])))]);
         let drawn = WbStroke { sig: vec![1; 32], ..stroke(1, 0) };
         assert!(wb_stroke_signed(&signed, &drawn, "alice"));
         assert!(!wb_stroke_signed(&signed, &drawn, "bob"));
@@ -1369,6 +1606,68 @@ mod tests {
         assert_eq!(core.wb_page_sigs("g:x", 0), vec![sig.clone()]);
         core.wb_store_sig("g:x", &WbPageSig { at: 6, ..sig.clone() });
         assert_eq!(core.wb_page_sigs("g:x", 0)[0].at, 6);
+    }
+
+    #[test]
+    fn a_forged_erase_is_rejected_and_an_authors_signed_erase_applies() {
+        let id = vec![3u8; 8];
+        let alice_device = vec![1u8; 32];
+        let bob_device = vec![2u8; 32];
+        // Alice's verified signature covers erasing `id`; Bob's (foreign)
+        // signature claims to cover it too.
+        let signed: Signed = HashMap::from([
+            ((0u8, alice_device.clone()), ("alice".to_string(), HashSet::new(), HashSet::from([id.clone()]))),
+            ((0u8, bob_device.clone()), ("bob".to_string(), HashSet::new(), HashSet::from([id.clone()]))),
+        ]);
+        // Held stroke is Alice's: Bob's signed erase is foreign, rejected.
+        let bob_only: Signed = signed.iter().filter(|(_, (a, _, _))| a.as_str() == "bob").map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert_eq!(wb_erase_provenance(&bob_only, 0, &id, Some("alice"), "bob", false, None), None);
+        // Unsigned and not dropped by its author: rejected.
+        assert_eq!(wb_erase_provenance(&Signed::new(), 0, &id, Some("alice"), "alice", false, None), None);
+        // Signed by the author: applies, with her device as provenance.
+        assert_eq!(
+            wb_erase_provenance(&signed, 0, &id, Some("alice"), "bob", false, None),
+            Some(("alice".to_string(), alice_device.clone())),
+        );
+        // Not held here: Alice's signed erase still applies (provenance alice);
+        // Bob's alone applies too but only ever blocks Bob's own strokes.
+        assert_eq!(
+            wb_erase_provenance(&bob_only, 0, &id, None, "bob", false, None),
+            Some(("bob".to_string(), bob_device.clone())),
+        );
+        // Own-device erase applies regardless; author-dropped fallback applies.
+        assert_eq!(
+            wb_erase_provenance(&Signed::new(), 0, &id, Some("alice"), "alice", true, None),
+            Some(("alice".to_string(), Vec::new())),
+        );
+        assert_eq!(
+            wb_erase_provenance(&Signed::new(), 0, &id, Some("alice"), "alice", false, Some("alice")),
+            Some(("alice".to_string(), Vec::new())),
+        );
+        // A signature of another page, or not covering this id, does not count.
+        assert_eq!(wb_erase_provenance(&signed, 1, &id, Some("alice"), "alice", false, None), None);
+        assert_eq!(wb_erase_provenance(&signed, 0, &[4u8; 8], Some("alice"), "alice", false, None), None);
+    }
+
+    #[test]
+    fn a_signed_tombstone_drops_a_replayed_pre_erase_stroke() {
+        // The signed erase (by the author, for a stroke not held here) lands
+        // first; the author's pre-erase stroke arrives later, under a page
+        // signature that still covers it. The tombstone wins.
+        let tomb = core();
+        assert_eq!(tomb.wb_erase_provenanced("g:x", 0, &[1; 8], "alice", &[1; 32]), None);
+        assert!(!tomb.wb_insert("g:x", &stroke(1, 0), "alice"), "replayed pre-erase stroke must not come back");
+        // A foreign signed tombstone does not block another author's stroke:
+        // Bob signed an erase of id 2, Alice's stroke with that id arrives.
+        let other = core();
+        assert_eq!(other.wb_erase_provenanced("g:x", 0, &[2; 8], "bob", &[2; 32]), None);
+        assert!(other.wb_insert("g:x", &stroke(2, 0), "alice"));
+        assert!(!other.wb_is_tombstoned("g:x", &[2; 8]), "proven-foreign tombstone is gone");
+        // An unprovenanced tombstone still blocks every author.
+        let plain = core();
+        plain.wb_erase("g:x", 0, &[3; 8]);
+        assert!(!plain.wb_insert("g:x", &stroke(3, 0), "alice"));
+        assert!(!plain.wb_insert("g:x", &stroke(3, 0), "bob"));
     }
 
     #[test]

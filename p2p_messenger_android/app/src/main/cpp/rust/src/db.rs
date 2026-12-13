@@ -209,7 +209,11 @@ impl P2PCore {
         // (ratchet state, transfer progress, skipped keys) a separate fsync-heavy transaction, which costs battery on a phone. busy_timeout
         // turns a lock conflict with a second connection into a wait instead of an immediate SQLITE_BUSY error.
         // secure_delete: deleted rows (acked queue entries, removed contacts) are zeroed instead of lingering in free pages.
-        for (k, v) in [("journal_mode", "WAL"), ("synchronous", "NORMAL"), ("secure_delete", "ON")] {
+        // synchronous=FULL globally: with NORMAL, a WAL commit that returned can still be lost on power loss, rolling back security-critical
+        // writes (ratchet send chain, skipped keys) and reusing keys/nonces. FULL syncs the WAL at every commit. Tradeoff: one fsync per
+        // write transaction (more flash wear / latency / battery than NORMAL, which batches syncs across commits) — accepted here for
+        // correctness; `persist.rs` re-verifies FULL for durable writes and restores FULL (not NORMAL) afterwards.
+        for (k, v) in [("journal_mode", "WAL"), ("synchronous", "FULL"), ("secure_delete", "ON")] {
             if let Err(e) = conn.pragma_update(None, k, v) {
                 warn!("SQLite PRAGMA {} = {} could not be applied: {}", k, v, e);
             }
@@ -414,10 +418,14 @@ impl P2PCore {
             match conn.execute(sql, []) {
                 Err(e) if !e.to_string().contains("duplicate column name") => {
                     error!("DB migration failed ({}): {}", sql, e);
-                    // Only a missing column breaks later writes. An index or
-                    // backfill that fails on data (e.g. duplicate rows) would
-                    // fail every start, so it stays best-effort.
-                    if sql.starts_with("ALTER TABLE") { Err(e) } else { Ok(()) }
+                    // Only a missing column breaks later writes, and a failed
+                    // UNIQUE index silently drops the one-row-per-key invariant
+                    // callers rely on, so both propagate. Other statements (a
+                    // plain index or a backfill failing on data, e.g. duplicate
+                    // rows) stay best-effort so they cannot fail every start.
+                    // The duplicate-column case above is the only swallowed
+                    // failure: the column is already there.
+                    if sql.starts_with("ALTER TABLE") || sql.starts_with("CREATE UNIQUE INDEX") { Err(e) } else { Ok(()) }
                 }
                 _ => Ok(()),
             }
@@ -448,9 +456,8 @@ impl P2PCore {
         migrate("ALTER TABLE contacts ADD COLUMN avatar_jpeg BLOB")?;
         // Whether a contact was added through a group (with the founder's vouch). See Contact.added_via_group.
         migrate("ALTER TABLE contacts ADD COLUMN added_via_group INTEGER")?;
-        if let Err(e) = conn.execute_batch(CONTACTS_ONE_ROW_PER_IDENTITY_SQL) {
-            error!("contacts unique index could not be created: {}", e);
-        }
+        conn.execute_batch(CONTACTS_ONE_ROW_PER_IDENTITY_SQL)
+            .map_err(|e| { error!("contacts unique index could not be created: {}", e); e })?;
         migrate("ALTER TABLE groups ADD COLUMN avatar_jpeg BLOB")?;
         // See `packet::FounderTransfer`. The founder transfer chain prevents a missed transfer from permanently removing a member from the group.
         migrate("ALTER TABLE groups ADD COLUMN founder_chain_json TEXT")?;
@@ -543,7 +550,9 @@ impl P2PCore {
         migrate("CREATE TABLE IF NOT EXISTS scheduled_keys (capsule_id TEXT PRIMARY KEY, peer_fp TEXT NOT NULL, message_id TEXT NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL)")?;
         migrate("CREATE TABLE IF NOT EXISTS scheduled_loc (capsule_id TEXT NOT NULL, server_id TEXT NOT NULL, mailbox TEXT NOT NULL, seq INTEGER NOT NULL, cancel_enc BLOB NOT NULL, nonce BLOB NOT NULL, PRIMARY KEY (capsule_id, server_id))")?;
         migrate("CREATE TABLE IF NOT EXISTS scheduled_out (capsule_id TEXT PRIMARY KEY, bubble_id TEXT NOT NULL, group_id TEXT, chat_fp TEXT NOT NULL, target_fp TEXT NOT NULL, copy_id TEXT NOT NULL, envelope BLOB NOT NULL, enc_key BLOB NOT NULL, nonce BLOB NOT NULL, deliver_at INTEGER NOT NULL, deposited INTEGER NOT NULL DEFAULT 0)")?;
-        // An edited capsule's old copies: kept (and not deposited again) until the new ones are on a server.
+        // Superseded copies of an edit. Edits withdraw the old copies first
+        // now (see scheduled.rs), so this only remains for rows an old build
+        // marked before the withdraw-first change; kept for those.
         migrate("ALTER TABLE scheduled_out ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")?;
         // A target device with no server: this device keeps the content (`envelope` = content sealed with the storage key,
         // `enc_key` empty) and sends it itself at the due time (`send_due_local_scheduled`).
@@ -627,6 +636,71 @@ impl P2PCore {
         self.load_device_onion_addrs_from_db();
         self.load_own_device_add_from_db();
         self.load_blocked_from_db();
+        Ok(())
+    }
+
+    /// One-time migration of a legacy database (owner decision): the DB was
+    /// opened with the legacy raw master key (which Batch 1 used for BOTH the
+    /// SQLCipher key and the skipped-cache key). Moves it to the derived keys:
+    /// `PRAGMA rekey` to `new_db_key` (through `db_key_pragma`, exactly as
+    /// `init_db` derives the open key), then re-seals every local blob from
+    /// `old_master` to `new_skipped_key` in ONE transaction
+    /// (`collect_reseal_ops`, persist.rs) and stamps `db_key_derived=1` in
+    /// `app_meta` inside that same transaction. SQLCipher rekey is atomic;
+    /// if applying the re-seal fails, the transaction rolls back and the DB
+    /// is rekeyed back to the legacy pragma, so a failure at any step leaves
+    /// the database openable by the legacy key. Must run after `init_db`
+    /// (legacy key) and BEFORE `install_skipped_key` (the derived skipped
+    /// key is installed afterwards, by the normal `ensureLoaded` path).
+    /// Already-migrated (`db_key_derived=1`) is a no-op success.
+    pub(crate) fn rekey_with(&mut self, old_master: &[u8; 32], new_db_key: &[u8; 32], new_skipped_key: &[u8; 32]) -> Result<(), String> {
+        let conn = self.db.as_ref().ok_or("No database")?;
+        let already = conn.query_row("SELECT v FROM app_meta WHERE k = 'db_key_derived'", [], |r| r.get::<_, String>(0))
+            .map(|v| v == "1").unwrap_or(false);
+        if already {
+            return Ok(());
+        }
+        if self.skipped_key_encryption_key.is_some() {
+            return Err("Skipped key already installed: rekey must run before it".to_string());
+        }
+        let old_pragma = db_key_pragma(old_master);
+        let new_pragma = db_key_pragma(new_db_key);
+        // Verify the legacy-opened connection reads before touching anything.
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok::<(), rusqlite::Error>(())).map_err(|e| e.to_string())?;
+        // Read-only collection: an unusable old key aborts here, DB untouched.
+        let ops = self.collect_reseal_ops(old_master, new_skipped_key)?;
+        rekey_database(conn, &new_pragma).map_err(|e| format!("PRAGMA rekey failed: {e}"))?;
+        // From here the DB is on the new key: any failure rolls the re-seal
+        // transaction back and rekeys back to the legacy pragma.
+        let apply = (|ops: Vec<(String, Vec<rusqlite::types::Value>)>| -> Result<(), String> {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            for (sql, vals) in ops {
+                tx.execute(&sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+            }
+            tx.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES ('db_key_derived', '1')", []).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
+        })(ops);
+        if let Err(e) = apply {
+            error!("Rekey re-seal failed ({e}); rekeying back to the legacy key");
+            return match rekey_database(conn, &old_pragma) {
+                Ok(()) => Err(format!("rekey re-seal failed, database left on legacy key: {e}")),
+                Err(back) => {
+                    error!("CRITICAL: rekey-back to the legacy key failed: {back}");
+                    Err(format!("rekey re-seal failed ({e}) and rekey-back failed ({back}): database is on the derived key with legacy-sealed blobs"))
+                }
+            };
+        }
+        // Readable on the new key, flag stamped: the migration is complete.
+        let stamped = conn.query_row("SELECT v FROM app_meta WHERE k = 'db_key_derived'", [], |r| r.get::<_, String>(0))
+            .map(|v| v == "1").unwrap_or(false);
+        if !stamped {
+            error!("Rekey verify failed: db_key_derived flag missing; rekeying back to the legacy key");
+            return match rekey_database(conn, &old_pragma) {
+                Ok(()) => Err("rekey verify failed, database left on legacy key".to_string()),
+                Err(back) => Err(format!("rekey verify failed and rekey-back failed ({back})")),
+            };
+        }
+        info!("database rekeyed to the derived key (legacy migration complete)");
         Ok(())
     }
 
@@ -975,6 +1049,17 @@ pub(crate) fn db_key_pragma(storage_key: &[u8; 32]) -> zeroize::Zeroizing<String
     zeroize::Zeroizing::new(format!("\"x'{}'\"", hex_key.as_str()))
 }
 
+/// SQLCipher rekey of an open, correctly keyed connection to
+/// `new_key_pragma` (the `db_key_pragma` format, same as `PRAGMA key`):
+/// verifies readable before and after. The rekey itself is atomic in
+/// SQLCipher: a failure leaves the database on the previous key.
+pub(crate) fn rekey_database(conn: &Connection, new_key_pragma: &str) -> Result<(), rusqlite::Error> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+    conn.execute_batch(&zeroize::Zeroizing::new(format!("PRAGMA rekey = {};", new_key_pragma)))?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+    Ok(())
+}
+
 /// Overwrites a file with zeros, syncs it and removes it. Best effort: flash wear levelling may keep old copies.
 pub(crate) fn wipe_file(path: &str) {
     use std::io::Write;
@@ -1046,14 +1131,21 @@ pub(crate) fn encrypt_plain_db(path: &str, key_pragma: &str) -> Result<(), rusql
     // A second name for the plain file, so its blocks can be zeroed after the swap (the rename alone only frees them).
     let old = format!("{}.plain-old", path);
     let _ = std::fs::remove_file(&old);
-    let linked = std::fs::hard_link(path, &old).is_ok();
+    // Without the second name the plain blocks cannot be wiped after the
+    // rename-over: renaming anyway would free them unwiped. Abort instead,
+    // leaving the plaintext database at `path` intact (the encrypted temp
+    // copy is removed by the next run) so migration can be retried.
+    if let Err(e) = std::fs::hard_link(path, &old) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            Some(format!("plain database could not be linked for wiping, migration aborted (plaintext intact): {}", e)),
+        ));
+    }
     std::fs::rename(&tmp, path).map_err(io)?;
     if let Some(dir) = std::path::Path::new(path).parent() {
         let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
     }
-    if linked {
-        wipe_file(&old);
-    }
+    wipe_file(&old);
     info!("database encrypted (one-time migration)");
     Ok(())
 }
@@ -1088,6 +1180,38 @@ mod db_encryption_tests {
         let wrong = Connection::open(&path).unwrap();
         wrong.execute_batch(&format!("PRAGMA key = {};", db_key_pragma(&[1u8; 32]).as_str())).unwrap();
         assert!(wrong.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rekey_database_moves_to_new_key() {
+        let dir = std::env::temp_dir().join(format!("typeon-rekey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db").to_string_lossy().to_string();
+        {
+            let plain = Connection::open(&path).unwrap();
+            plain.execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('secret-row');").unwrap();
+        }
+        let key_a = db_key_pragma(&[9u8; 32]);
+        encrypt_plain_db(&path, &key_a).unwrap();
+        let key_b = db_key_pragma(&[4u8; 32]);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("PRAGMA key = {};", key_a.as_str())).unwrap();
+            let v: String = conn.query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, "secret-row");
+            rekey_database(&conn, &key_b).unwrap();
+            let v: String = conn.query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, "secret-row");
+        }
+        let conn_b = Connection::open(&path).unwrap();
+        conn_b.execute_batch(&format!("PRAGMA key = {};", key_b.as_str())).unwrap();
+        let v: String = conn_b.query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "secret-row");
+        let conn_a = Connection::open(&path).unwrap();
+        conn_a.execute_batch(&format!("PRAGMA key = {};", key_a.as_str())).unwrap();
+        assert!(conn_a.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(())).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

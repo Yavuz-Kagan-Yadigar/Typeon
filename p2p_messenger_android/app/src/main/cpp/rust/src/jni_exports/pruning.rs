@@ -54,7 +54,12 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_pruneChatBefore<'local>(mut
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_removeLocalAttachments<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, file_ids_json: JString<'local>) -> jstring {
     let ids_json: String = jstr(&mut env, &file_ids_json).unwrap_or_default();
     let result = catch_panic(move || {
-        let ids: Vec<String> = serde_json::from_str(&ids_json).map_err(|e| e.to_string())?;
+        let mut ids: Vec<String> = serde_json::from_str(&ids_json).map_err(|e| e.to_string())?;
+        // Bound the work under the core lock (one statement + deletions per id).
+        if ids.len() > 4096 {
+            warn!("removeLocalAttachments: truncating {} ids to 4096", ids.len());
+            ids.truncate(4096);
+        }
         let mut core = core_lock();
         // One bad id does not stop the rest.
         let mut first_err = None;

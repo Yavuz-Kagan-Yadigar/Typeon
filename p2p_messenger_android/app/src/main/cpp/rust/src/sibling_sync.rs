@@ -267,6 +267,9 @@ impl P2PCore {
                     };
                     self.persist_remote_device(&rec);
                     self.known_remote_devices.insert(sd.device_fingerprint.clone(), rec);
+                    // Active again here: a queued `ContactDeviceRevoked`
+                    // echo for it is stale and must not replay over it.
+                    self.journal_delete(&format!("dr:{}", sd.device_fingerprint));
                 }
                 if self.known_remote_devices.get(&sd.device_fingerprint).map_or(false, |d| d.identity_id == sc.identity_id) {
                     self.import_mailbox_secrets(sd);
@@ -336,9 +339,84 @@ impl P2PCore {
                 // Left or deleted on this device (`remove_group_locally`): the
                 // sibling's copy must not bring it back.
                 if self.group_removed_locally(&g.group_id) { continue; }
-                if !trusted && my_id.as_deref() != Some(g.founder_identity_id.as_str()) { continue; }
+                if !trusted {
+                    // Untrusted (a secondary's payload on the root): the sync
+                    // group carries no founder signature, so only a copy that
+                    // is bound to this identity as founder, plausibly sized
+                    // and within the same version-jump bound as a signed
+                    // `GroupUpdate` (`validate_group_update`) is taken. A
+                    // secondary that did not found the group cannot plant or
+                    // rewrite it here.
+                    if my_id.as_deref() != Some(g.founder_identity_id.as_str()) { continue; }
+                    if !is_group_id(&g.group_id) { continue; }
+                    let nonce = g.group_id.get(6..22).unwrap_or_default();
+                    if nonce.is_empty() || Self::group_id_for_founder(&g.founder_identity_id, nonce) != g.group_id { continue; }
+                    if g.members.len() > MAX_GROUP_MEMBERS
+                        || g.members.iter().any(|m| !is_fingerprint_hex(&m.identity_id) || m.added_by != g.founder_identity_id)
+                        || !g.is_member(&g.founder_identity_id)
+                    { continue; }
+                    match self.groups.get(&g.group_id) {
+                        Some(local) if validate_group_update(local, &g.founder_identity_id, true, g.version).is_err() => continue,
+                        None if g.version > crate::group::MAX_VERSION_JUMP => continue,
+                        _ => {}
+                    }
+                    // The checks above are forgeable by anyone who knows this
+                    // identity (the tag is a public hash, and a stolen
+                    // secondary *is* this identity). The only signed evidence
+                    // a synced `Group` carries is `founder_chain`, so walk it
+                    // as the live `GroupUpdate` path does
+                    // (`heal_founder_chain`/`verify_founder_transfer`, same
+                    // `founder_transfer_signing_input`): starting at the
+                    // founder the group id names (here: us, per the tag
+                    // check), each entry must hand over from the previous
+                    // entry's recipient, versions strictly increasing and
+                    // not past the imported version, signature verifying
+                    // under an active device of the handing-over founder,
+                    // and the walk must end back at the imported founder.
+                    // An entry handing over FROM us must be signed by our
+                    // primary device (`signed_by_device == identity_id`):
+                    // a secondary's signature proves nothing here, because
+                    // a stolen secondary holds exactly those keys. A group
+                    // with no chain (never transferred) has no such evidence
+                    // and is not taken on this path; it still arrives via
+                    // the signed `GroupUpdate` path and trusted sync. A
+                    // chain truncated to the last `MAX_FOUNDER_CHAIN`
+                    // entries no longer starts at the founder the id names
+                    // and is likewise rejected here.
+                    let chain_ok = !g.founder_chain.is_empty()
+                        && g.founder_chain.len() <= crate::group::MAX_FOUNDER_CHAIN
+                        && {
+                            let mut current = g.founder_identity_id.clone();
+                            let mut prev_version = 0;
+                            let mut ok = true;
+                            for t in &g.founder_chain {
+                                if t.version <= prev_version || t.version > g.version
+                                    || t.from_identity != current
+                                    || !is_fingerprint_hex(&t.from_identity)
+                                    || !is_fingerprint_hex(&t.to_identity)
+                                    || (current == g.founder_identity_id && t.signed_by_device != g.founder_identity_id)
+                                    || !self.verify_founder_transfer(&g.group_id, &current, t)
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                prev_version = t.version;
+                                current = t.to_identity.clone();
+                            }
+                            ok && current == g.founder_identity_id
+                        };
+                    if !chain_ok {
+                        warn!("Untrusted sync group {} rejected: founder_chain does not verify back to its founder", crate::log_id(&g.group_id));
+                        continue;
+                    }
+                }
                 match self.groups.get(&g.group_id) {
-                    None => {}
+                    None => {
+                        // Same held-group caps as every other way a group is
+                        // taken in: a sync must not grow the map past them.
+                        if self.groups.len() >= crate::group::MAX_HELD_GROUPS { continue; }
+                        if self.groups.values().filter(|x| x.founder_identity_id == g.founder_identity_id).count() >= crate::group::MAX_GROUPS_PER_FOUNDER { continue; }
+                    }
                     // A newer version from the sibling replaces a stale copy:
                     // a founder that does not know this device never sends it
                     // the GroupUpdate. An older or equal one never rolls it back.
@@ -350,7 +428,16 @@ impl P2PCore {
                     }
                     Some(_) => continue,
                 }
-                self.persist_group(&g);
+                // Disk first: held in memory only once persisted, so a failed
+                // write does not leave a group that vanishes on restart (and
+                // a stale copy stays replaced only by a stored newer one).
+                if let Err(e) = self.persist_group(&g) {
+                    warn!("Could not persist synced group {}: {}", crate::log_id(&g.group_id), e);
+                    continue;
+                }
+                // Holding the group again supersedes a queued `GroupLeft`
+                // echo for it: replaying it to a sibling would undo the join.
+                self.journal_delete(&format!("gl:{}", g.group_id));
                 self.groups.insert(g.group_id.clone(), g);
             }
         }
@@ -420,6 +507,8 @@ impl P2PCore {
                 };
                 self.persist_remote_device(&rec);
                 self.known_remote_devices.insert(sd.device_fingerprint.clone(), rec);
+                // Re-linked here: a queued device-revoke echo is superseded.
+                self.journal_delete(&format!("dr:{}", sd.device_fingerprint));
                 self.import_mailbox_secrets(sd);
                 if let Some(addr) = &sd.last_addr { self.remember_dial_hint(&sd.device_fingerprint, addr); }
             }
@@ -613,7 +702,9 @@ impl P2PCore {
         if floor == 0 || floor <= self.meta_u64(&sent_key) {
             return;
         }
-        self.meta_put(&sent_key, &floor.to_string());
+        // The watermark (`sent_key`) is written only after at least one send
+        // below was queued (see the end of this function): writing it here
+        // lost the boundary for good when every send failed.
         // Per sender, on the sender's clock: a sibling maps these to its own receive times (see receive.rs).
         let read_floors: Vec<(String, u64)> = match (&gid_owned, &conv_id_owned) {
             (Some(gid), _) => self.db.as_ref().and_then(|conn| {
@@ -650,10 +741,9 @@ impl P2PCore {
             ))
             .map(|(id, _)| id.clone())
             .collect();
-        for id in stale {
-            self.awaiting_confirmation.remove(&id);
-            self.remove_durable_retry(&id);
-        }
+        // The older retries are dropped only after a send below was queued
+        // (same rule as the watermark): dropping them first lost the boundary
+        // when every send failed.
 
         // Collect the targets first (borrow checker: before sending).
         let mut targets: Vec<String> = self.sibling_active_devices();
@@ -677,8 +767,18 @@ impl P2PCore {
         targets.sort();
         targets.dedup();
 
+        let mut queued = false;
         for fp in targets {
-            let _ = self.send_message_content(fp, &content, None);
+            if self.send_message_content(fp, &content, None).is_ok() {
+                queued = true;
+            }
+        }
+        if queued {
+            self.meta_put(&sent_key, &floor.to_string());
+            for id in stale {
+                self.awaiting_confirmation.remove(&id);
+                self.remove_durable_retry(&id);
+            }
         }
     }
 
@@ -882,9 +982,12 @@ impl P2PCore {
         let siblings: Vec<String> = self.sibling_active_devices().into_iter()
             .filter(|fp| self.is_connected_to_device(fp)).collect();
         if siblings.is_empty() { return; }
-        self.last_sibling_backfill_at = now;
+        let mut sent_any = false;
         for fp in siblings {
-            self.send_sibling_backfill_request(&fp);
+            sent_any |= self.send_sibling_backfill_request(&fp);
+        }
+        if sent_any {
+            self.last_sibling_backfill_at = now;
         }
     }
 
@@ -957,13 +1060,12 @@ impl P2PCore {
     /// One unscoped backfill request to `fp`: only what it archived since its last answer (`sibling_backfill_since`,
     /// on disk as `sbw:<fp>`, so a restart does not start over with the newest rows), and its journal operations
     /// after the last position it reported (`sjw:<fp>`).
-    pub(crate) fn send_sibling_backfill_request(&mut self, fp: &str) {
+    pub(crate) fn send_sibling_backfill_request(&mut self, fp: &str) -> bool {
         let now = current_time_ms();
         let saved = self.meta_u64(&format!("sbw:{}", fp));
         let ops_since = self.meta_str(&format!("sjw:{}", fp)).and_then(|v| v.parse::<u64>().ok());
         let state = self.sibling_backfill_since.entry(fp.to_string()).or_insert((0, saved));
         let since = (state.1 > 0).then(|| state.1.min(i64::MAX as u64) as i64);
-        state.0 = now;
         let content = MessageContent::SiblingHistoryRequest {
             per_conversation_limit: SIBLING_BACKFILL_PER_CONVERSATION,
             conversation_identity_id: None,
@@ -973,7 +1075,15 @@ impl P2PCore {
             after_timestamp: None,
             ops_since,
         };
-        let _ = self.send_message_content(fp.to_string(), &content, None);
+        // The request time is stamped only once the send was queued: a failed
+        // send must not delay the next try by the full interval.
+        let sent = self.send_message_content(fp.to_string(), &content, None).is_ok();
+        if sent {
+            if let Some(state) = self.sibling_backfill_since.get_mut(fp) {
+                state.0 = now;
+            }
+        }
+        sent
     }
 
     /// A backfill answer from `fp`: moves its watermark and journal position, and asks for the rest at once when the
@@ -1220,7 +1330,7 @@ impl P2PCore {
             let peers: Vec<String> = if let Some(scope_id) = scope_identity_id {
                 self.chat_keys_of(scope_id)
             } else if let Some(conn) = &self.db {
-                let mut stmt = match conn.prepare("SELECT DISTINCT peer_device_fingerprint FROM messages WHERE group_id IS NULL") {
+                let mut stmt = match conn.prepare("SELECT DISTINCT peer_device_fingerprint FROM messages WHERE group_id IS NULL UNION SELECT DISTINCT peer_device_fingerprint FROM files WHERE group_id IS NULL") {
                     Ok(s) => s,
                     Err(_) => return (entries, false),
                 };
@@ -1360,7 +1470,7 @@ impl P2PCore {
                 let mut extra = self.sibling_file_entries(&fps, gid.as_deref(), identity_id.as_deref(), lo, i64::MAX, limit, &mut text_budget);
                 extra.extend(self.sibling_reaction_entries(&fps, gid.as_deref(), identity_id.as_deref(), lo, limit, &mut text_budget));
                 for e in extra {
-                    if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, more); }
+                    if entries.len() >= SIBLING_BACKFILL_MAX_ENTRIES { return (entries, true); }
                     entries.push(e);
                 }
             }
@@ -1629,10 +1739,30 @@ impl P2PCore {
                 // Cleared by the user (`clear_group_history`).
                 if !user_fetch && e.sent_at_ms < self.history_floor(&gid) { continue; }
                 let sender = e.sender_identity_id.clone().unwrap_or_else(|| own_id.clone());
+                // Direction and author must agree: a `sent` group row is ours,
+                // a `received` one is another member's. A sibling asserting
+                // the opposite is asserting a row it cannot own.
+                if (e.direction == "sent") != (sender == own_id) { continue; }
+                // The peer is our sibling device, never the author's: its
+                // `relayed_by: None` claim is not the author's own copy. Only
+                // a row whose author is this identity (the sibling is an own
+                // device) may be archived unverified-by-relay; every other
+                // member's row is archived as relayed by this peer, so a
+                // later copy from the author itself verifies it
+                // (`verify_group_row`) and a forged one stays marked.
+                let peer_is_author = self.known_remote_devices.get(peer_fp)
+                    .map_or(false, |d| d.identity_id == sender);
+                let relayed_by: Option<String> = match &e.relayed_by {
+                    Some(r) => Some(r.clone()),
+                    None if peer_is_author => None,
+                    None => Some(peer_fp.to_string()),
+                };
                 if file_present(self) || (file.is_none() && self.message_exists_in_chat(&e.message_id, Some(gid.as_str()), "")) {
-                    // Our sibling holds the author's own copy: a relayed row here is verified too.
+                    // The author's own copy verifies a relayed row here — but
+                    // only from the author's device, not from a sibling
+                    // re-asserting `relayed_by: None` for its own forgery.
                     // An empty text tells nothing (no text known), so the marker stays.
-                    if file.is_none() && e.relayed_by.is_none() && !e.text.is_empty() {
+                    if file.is_none() && peer_is_author && e.relayed_by.is_none() && !e.text.is_empty() {
                         self.verify_group_row(&gid, &e.message_id, Some((e.text.as_str(), e.is_edited)));
                     }
                     (true, false)
@@ -1643,7 +1773,7 @@ impl P2PCore {
                     (false, false) // reactions of a row this device lacks
                 } else {
                     let w = self.while_merging(|c| c.archive_group_message(&gid, &sender, &e.direction, e.text.as_bytes(), Some(&e.message_id),
-                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.reply_to_sender_identity_id.as_deref(), e.sent_at_ms, e.relayed_by.as_deref())).is_ok();
+                        e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.reply_to_sender_identity_id.as_deref(), e.sent_at_ms, relayed_by.as_deref())).is_ok();
                     if w {
                         text_row = Some((Some(gid.clone()), String::new()));
                     }
@@ -1671,6 +1801,12 @@ impl P2PCore {
                     let w = self.while_merging(|c| c.archive_message(&ck, &e.direction, e.text.as_bytes(), Some(&e.message_id), status,
                         e.reply_to_message_id.as_deref(), e.reply_to_preview.as_deref(), e.sent_at_ms)).is_ok();
                     if w {
+                        // A sibling's backfill carries no author proof for a
+                        // 1:1 row (no `relayed_by` field): the direction and
+                        // past are this sibling's word only, so the row is
+                        // flagged as such instead of standing as a copy this
+                        // device received from the counterparty directly.
+                        self.mark_synced(&ck, Some(&e.message_id));
                         text_row = Some((None, ck.clone()));
                     }
                     (w, w)
@@ -1756,6 +1892,15 @@ impl P2PCore {
         self.known_remote_devices.values().any(|d| d.identity_id == my_id && d.is_active && !self.own_devices.contains_key(&d.device_fingerprint))
     }
 
+    /// Drops the queued journal row for `dkey` (`gl:<group>` / `dr:<device>`):
+    /// the state it asserts no longer holds here (the group was rejoined, the
+    /// device accepted again), so replaying it would undo that.
+    pub(crate) fn journal_delete(&self, dkey: &str) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("DELETE FROM sibling_journal WHERE dkey = ?1", params![dkey]);
+        }
+    }
+
     /// Keeps a non-additive operation sent to my siblings (edit, delete, reaction, contact or sticker removal, group
     /// left, block, contact device revoke, read state). A sibling whose copy was never queued (left out of
     /// `sibling_active_devices` as stale) or given up after the 7-day retry limit gets it again with its next backfill
@@ -1818,18 +1963,21 @@ impl P2PCore {
     /// Sends `fp` again the journal operations after position `since` that it never got: its live copy was not
     /// queued for it, or was queued before the retry limit. Returns the position to answer with, and whether
     /// operations are left after it. `None`: a first request; nothing is sent, only the position.
-    // ponytail: an old `GroupLeft` or `ContactDeviceRevoked` replayed after the user joined the group again or
-    // accepted the device again on that sibling undoes it there. Stamp them with a generation if that shows.
+    // A stale `gl:`/`dr:` row (the group rejoined, the device accepted
+    // again since it was journaled) is dropped here, not replayed: the
+    // current local state is the generation check. Rejoin/re-accept paths
+    // also delete their row (`journal_delete`), this covers rows journaled
+    // before those paths existed.
     pub(crate) fn replay_sibling_journal(&mut self, fp: &str, since: Option<u64>) -> (u64, bool) {
         let (top, rows) = {
             let Some(conn) = &self.db else { return (since.unwrap_or(0), false) };
             let top = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM sibling_journal", [], |r| r.get::<_, i64>(0))
                 .map_or(0, |v| v.max(0) as u64);
             let Some(since) = since else { return (top, false) };
-            let rows: Vec<(i64, i64, String, Vec<u8>)> = conn.prepare(
-                "SELECT seq, at, targets, content FROM sibling_journal WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            let rows: Vec<(i64, i64, String, String, Vec<u8>)> = conn.prepare(
+                "SELECT seq, at, dkey, targets, content FROM sibling_journal WHERE seq > ?1 ORDER BY seq LIMIT ?2",
             ).and_then(|mut st| st.query_map(params![since.min(i64::MAX as u64) as i64, SIBLING_JOURNAL_REPLAY_MAX as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?.collect::<rusqlite::Result<Vec<_>>>()).unwrap_or_default();
             (top, rows)
         };
@@ -1837,7 +1985,20 @@ impl P2PCore {
         let cut = rows.len() >= SIBLING_JOURNAL_REPLAY_MAX;
         let given_up_before = current_time_ms().saturating_sub(TEXT_RETRY_GIVE_UP_MS).min(i64::MAX as u64) as i64;
         let mut last = since;
-        for (seq, at, targets, bytes) in rows {
+        for (seq, at, dkey, targets, bytes) in rows {
+            // Generation check: a `GroupLeft` for a group held here again, or
+            // a device revoke for a device active again, is stale — drop the
+            // row instead of replaying it over the rejoin/re-accept.
+            let stale = dkey.strip_prefix("gl:").map_or(false, |gid| self.groups.contains_key(gid))
+                || dkey.strip_prefix("dr:").map_or(false, |dev| {
+                    self.known_remote_devices.get(dev).map_or(false, |d| d.is_active)
+                        || self.own_devices.get(dev).map_or(false, |d| d.is_active)
+                });
+            if stale {
+                self.journal_delete(&dkey);
+                last = seq.max(0) as u64;
+                continue;
+            }
             let got_live = at > given_up_before && targets.split(',').any(|t| t == fp);
             if !got_live {
                 match MessageContent::from_cbor(&bytes) {
@@ -1863,6 +2024,8 @@ impl P2PCore {
             return;
         }
         info!("Linked device adopted the identity: {}", crate::log_id(fp));
+        // Accepted again: a queued device-revoke echo for it is stale.
+        self.journal_delete(&format!("dr:{}", fp));
         self.meta_del(&format!("rsh:{}", fp));
         // Announce the new device to all contacts.
         self.broadcast_device_add_to_contacts(device_add);

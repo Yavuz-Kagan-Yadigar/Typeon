@@ -194,18 +194,59 @@ impl P2PCore {
         self.archive_root_key.map(|k| k.to_vec())
     }
 
-    // The archive key state that the core keeps in `app_meta` (hex strings):
+    // The archive key state that the core keeps in `app_meta`:
     //   ark          the key in force, when the core changed it itself. It wins over the client's key file until the client
     //                loads the same key, which proves the file was written.
     //   ark_retired  SHA-256 of every replaced key (64 hex chars each). Never taken again.
     //   ark_todo     a rotation whose sync to siblings and backfill are not done yet.
     //   ark_purge    replaced keys (comma list) whose buckets are still on the server.
+    //
+    // `ark`, `ark_retired`, `ark_purge` and the `ark_purged:<server>` /
+    // `ark_moved:<server>` markers are stored SEALED (`seal_local_blob`, hex-encoded so they stay TEXT):
+    // a database copy must not be enough to recover the archive key. A legacy raw-hex row does not
+    // open and is deleted on read (migration), never used as plaintext.
+
+    /// The opened plaintext of a sealed `app_meta` row (`ark`/`ark_retired`). `None` when the row is
+    /// absent, does not open, or the sealing key is not loaded yet. When the key IS loaded, a row that
+    /// does not open (a legacy raw-hex row, or a corrupt one) is deleted, so raw key material never
+    /// survives migration and is never read back as a key.
+    pub(super) fn sealed_meta_bytes(&self, k: &str) -> Option<Vec<u8>> {
+        let stored = self.meta_str(k)?;
+        let raw = hex::decode(&stored).ok()?;
+        if let Some(plain) = self.open_local_blob(&raw) {
+            return Some(plain);
+        }
+        if self.skipped_key_encryption_key.is_some() {
+            warn!("Stored archive key material did not open, deleting row: {}", k.split(':').next().unwrap_or(""));
+            self.meta_del(k);
+        }
+        None
+    }
+
+    /// `sealed_meta_bytes` as text (the `ark_purge`/`ark_purged:`/`ark_moved:` rows hold
+    /// comma-joined hex keys and progress strings). `None` until the sealing key is loaded:
+    /// the purge sweep then simply runs later, and a marker that does not open reads as
+    /// absent, so the sweep redoes that step (probe/purge are idempotent) instead of
+    /// trusting raw bytes.
+    pub(super) fn sealed_meta_string(&self, k: &str) -> Option<String> {
+        self.sealed_meta_bytes(k).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// Stores `v` sealed (hex-encoded), like `ark`/`ark_retired`. With no sealing key
+    /// nothing is written raw and the caller just retries on a later sweep.
+    pub(super) fn put_sealed_meta_string(&self, k: &str, v: &str) {
+        match self.seal_local_blob(v.as_bytes()) {
+            Some(sealed) => self.meta_put(k, &hex::encode(sealed)),
+            None => error!("Could not write sealed archive row {}: no local key to seal it", k.split(':').next().unwrap_or("")),
+        }
+    }
 
     /// The key the core changed itself (rotation, sibling sync) wins over the one the client loaded. The client stores it on an
     /// event that can be lost.
     pub(super) fn reconcile_archive_key(&mut self, from_client: bool) {
-        let Some(stored) =
-            self.meta_str("ark").and_then(|h| hex::decode(h).ok()).and_then(|b| <[u8; 32]>::try_from(b).ok())
+        let Some(stored) = self
+            .sealed_meta_bytes("ark")
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
         else {
             return;
         };
@@ -222,15 +263,19 @@ impl P2PCore {
 
     pub(super) fn archive_key_retired(&self, key: &[u8; 32]) -> bool {
         let hash = hex::encode(Sha256::digest(key));
-        self.meta_str("ark_retired").map_or(false, |r| r.as_bytes().chunks(64).any(|c| c == hash.as_bytes()))
+        self.sealed_meta_bytes("ark_retired")
+            .map_or(false, |r| r.chunks(64).any(|c| c == hash.as_bytes()))
     }
 
     /// Stores a key change in one statement, so a crash leaves all of it or none. `rotation`: this device made the new key. It
     /// also syncs and backfills.
     pub(super) fn persist_archive_key_change(&self, new: &[u8; 32], old: Option<&[u8; 32]>, rotation: bool) {
         let Some(conn) = &self.db else { return };
-        let mut retired = self.meta_str("ark_retired").unwrap_or_default();
-        let mut purge = self.meta_str("ark_purge").unwrap_or_default();
+        let mut retired = self
+            .sealed_meta_bytes("ark_retired")
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let mut purge = self.sealed_meta_string("ark_purge").unwrap_or_default();
         if let Some(old) = old {
             retired.push_str(&hex::encode(Sha256::digest(old)));
             if !purge.is_empty() {
@@ -238,13 +283,35 @@ impl P2PCore {
             }
             purge.push_str(&hex::encode(old));
         }
+        // `ark`, `ark_retired` and `ark_purge` are sealed before they touch disk (`seal_local_blob`, hex-encoded).
+        // With no sealing key nothing is written raw; the in-memory key still changes, and the client
+        // key file remains the durable copy.
+        let (Some(sealed_new), Some(sealed_retired)) =
+            (self.seal_local_blob(new), self.seal_local_blob(retired.as_bytes()))
+        else {
+            error!("Could not write archive key change: no local key to seal it");
+            return;
+        };
+        let sealed_purge = if purge.is_empty() {
+            None
+        } else {
+            match self.seal_local_blob(purge.as_bytes()) {
+                Some(s) => Some(s),
+                None => {
+                    error!("Could not write archive key change: no local key to seal it");
+                    return;
+                }
+            }
+        };
         // The old buckets are purged by every device that replaces a key. Only the device that rotated syncs and backfills (`ark_todo`).
         let todo = if rotation { ", ('ark_todo', '1')" } else { "" };
         let head = "INSERT OR REPLACE INTO app_meta (k, v) VALUES ('ark', ?1), ('ark_retired', ?2)";
-        let result = if purge.is_empty() {
-            conn.execute(&format!("{head}{todo}"), params![hex::encode(new), retired])
-        } else {
-            conn.execute(&format!("{head}, ('ark_purge', ?3){todo}"), params![hex::encode(new), retired, purge])
+        let result = match &sealed_purge {
+            None => conn.execute(&format!("{head}{todo}"), params![hex::encode(sealed_new), hex::encode(sealed_retired)]),
+            Some(sealed_purge) => conn.execute(
+                &format!("{head}, ('ark_purge', ?3){todo}"),
+                params![hex::encode(sealed_new), hex::encode(sealed_retired), hex::encode(sealed_purge)],
+            ),
         };
         if let Err(e) = result {
             error!("Could not write archive key change: {}", e);
@@ -279,14 +346,14 @@ impl P2PCore {
     /// Step 3 of a rotation: deletes what the server holds under replaced keys. Runs each sweep until the server has confirmed every bucket.
     // ponytail: the buckets of the last 36 months, as `purge_server_archive`.
     pub(super) fn purge_retired_archive(&mut self, server_id: &str, peer_id: PeerId) {
-        let Some(keys) = self.meta_str("ark_purge") else { return };
+        let Some(keys) = self.sealed_meta_string("ark_purge") else { return };
         // Only the primary carries and deletes old-key history. A secondary that adopted a new key just forgets the list.
         if self.own_device_add.is_some() {
             self.meta_del("ark_purge");
             return;
         }
         // This server is done; the others still purge (`send_archive_purge`).
-        if self.meta_str(&format!("ark_purged:{server_id}")).as_deref() == Some(keys.as_str()) {
+        if self.sealed_meta_string(&format!("ark_purged:{server_id}")).as_deref() == Some(keys.as_str()) {
             return;
         }
         let now = current_time_ms();
@@ -311,7 +378,7 @@ impl P2PCore {
         // First the old-key records go under the new key (`carry_old_archive`), so pruned history the phone no longer
         // holds is not lost. Resumes after the last finished conversation (`ark_moved:<server>` = "<key index>|<conv>").
         let progress = format!("ark_moved:{server_id}");
-        let done = self.meta_str(&progress).and_then(|p| {
+        let done = self.sealed_meta_string(&progress).and_then(|p| {
             let (keys_done, at) = p.split_once('#')?;
             (keys_done == keys).then(|| at.to_string())
         });
@@ -343,7 +410,7 @@ impl P2PCore {
     /// One conversation of the old-key carry at a time: probe its buckets under the old key. With none left, the carry is done.
     pub(super) fn move_next_conversation(&mut self, peer_id: PeerId, server_id: String, keys: String, mut todo: Vec<(usize, [u8; 32], String)>) {
         if todo.is_empty() {
-            self.meta_put(&format!("ark_moved:{server_id}"), &format!("{keys}#all"));
+            self.put_sealed_meta_string(&format!("ark_moved:{server_id}"), &format!("{keys}#all"));
             self.server_sweep_at = 0;
             return;
         }
@@ -369,7 +436,7 @@ impl P2PCore {
             _ => None,
         };
         let Some((bucket, before)) = next else {
-            self.meta_put(&format!("ark_moved:{server_id}"), &format!("{keys}#{index}|{conv_key}"));
+            self.put_sealed_meta_string(&format!("ark_moved:{server_id}"), &format!("{keys}#{index}|{conv_key}"));
             self.move_next_conversation(peer_id, server_id, keys, todo);
             return;
         };
@@ -411,9 +478,9 @@ impl P2PCore {
         if rest.is_empty() {
             // Every history server purges its own buckets: the list goes once all of them have. A rotation since this
             // run started added a key: the next sweep purges again.
-            self.meta_put(&format!("ark_purged:{server_id}"), &keys);
-            let all = self.purge_targets().iter().all(|s| self.meta_str(&format!("ark_purged:{s}")).as_deref() == Some(keys.as_str()));
-            if all && self.meta_str("ark_purge").as_deref() == Some(keys.as_str()) {
+            self.put_sealed_meta_string(&format!("ark_purged:{server_id}"), &keys);
+            let all = self.purge_targets().iter().all(|s| self.sealed_meta_string(&format!("ark_purged:{s}")).as_deref() == Some(keys.as_str()));
+            if all && self.sealed_meta_string("ark_purge").as_deref() == Some(keys.as_str()) {
                 self.meta_del("ark_purge");
             }
             return;
@@ -439,6 +506,18 @@ impl P2PCore {
         self.archive_root_key = Some(key);
         self.server_sweep_at = 0;  // // backfill runs in slices from the sweep
         true
+    }
+
+    /// The revision last seen for this record, or -1 when none was seen. Read BEFORE `note_archive_rev`
+    /// by the merge path, so a seen-rev is advanced only after the record was actually applied.
+    pub(super) fn known_archive_rev(&self, conv_key: &str, record_id: &str) -> i64 {
+        self.db.as_ref().and_then(|conn| conn
+            .query_row(
+                "SELECT rev FROM server_archive_revs WHERE conv_key = ?1 AND record_id = ?2",
+                params![conv_key, record_id],
+                |r| r.get(0),
+            ).ok())
+            .unwrap_or(-1)
     }
 
     /// Records `rev` as seen for this record. Returns false when a higher revision was seen before: the record is a rollback
@@ -485,7 +564,7 @@ impl P2PCore {
                 |r| r.get(0),
             ).ok())
             .unwrap_or(-1);
-        ((known + 1).max(0) as u64).max(archive_wire_ms(current_time_ms()))
+        (known.saturating_add(1).max(0) as u64).max(archive_wire_ms(current_time_ms()))
     }
 
     /// The archive key as `server_id` sees it (`server_seal::scoped`): its buckets, wire ids, purge secrets and
@@ -546,6 +625,14 @@ impl P2PCore {
             let _ = conn.execute("INSERT OR IGNORE INTO server_archived_convs (conv_key) VALUES (?1)", params![entry.conv_key]);
         }
         let stored = self.seal_local_blob(&entry.plaintext);
+        if stored.is_none() && self.db.is_some() {
+            // Not durable: the sealing key is not loaded yet, so this row will not survive a restart.
+            // Mark a backfill (as the no-ARK branch above) so the row is requeued from the local
+            // archive once the key loads, instead of being lost silently.
+            if self.meta_str("ark_backfill").is_none() {
+                self.meta_put("ark_backfill", "1");
+            }
+        }
         if let (Some(conn), Some(blob)) = (&self.db, stored) {
             let _ = conn.execute(
                 "INSERT OR REPLACE INTO server_archive_queue (record_id, conv_key, rev, sent_at_ms, plaintext, created_at)
@@ -865,8 +952,13 @@ impl P2PCore {
                 warn!("Server archive record identity mismatch, skipped");
                 continue;
             };
-            // Checked after the tag verification: an unauthenticated `rev` must not be stored.
-            if !self.note_archive_rev(conv_key, &record_id, rec.rev) {
+            // After the tag verification: an unauthenticated `rev` must not be stored. The previous
+            // seen revision is captured first, and the seen-rev is advanced ONLY after the record was
+            // actually applied below (`note_archive_rev` at the application sites), so a failed or
+            // skipped application does not swallow a later edit/delete.
+            let prev_rev = self.known_archive_rev(conv_key, &record_id);
+            let rev_i = rec.rev.min(i64::MAX as u64) as i64;
+            if prev_rev >= 0 && rev_i < prev_rev {
                 warn!("Server archive record rejected: older revision than seen");
                 continue;
             }
@@ -877,6 +969,33 @@ impl P2PCore {
                 self.message_exists_with_identity(&record_id, conv_key)
             };
             if exists {
+                // A higher revision of a row we already hold is an edit/delete made on another
+                // device: apply it to the local row instead of dropping it.
+                if rev_i <= prev_rev {
+                    continue;
+                }
+                let chat_key = if group { String::new() } else { self.canonical_device_for_identity(conv_key).unwrap_or_default() };
+                if !group && chat_key.is_empty() {
+                    warn!("Server archive edit not applied: no active device for this identity");
+                    continue;
+                }
+                let applied = self.while_merging(|c| {
+                    if archived.is_deleted {
+                        c.apply_delete_to_archive(group.then_some(conv_key), &chat_key, &record_id);
+                        true
+                    } else if archived.is_edited {
+                        c.apply_edit_to_archive(group.then_some(conv_key), &chat_key, &record_id, &archived.text, 0) == Some(true)
+                    } else {
+                        c.mark_restored_flags(group.then_some(conv_key), &chat_key, &record_id, archived.is_deleted, archived.is_edited);
+                        true
+                    }
+                });
+                if applied {
+                    self.note_archive_rev(conv_key, &record_id, rec.rev);
+                    merged += 1;
+                } else {
+                    warn!("Server archive edit could not be applied to the existing row");
+                }
                 continue;
             }
             // Cleared or pruned by the user (`history_floor`). `conv_key` is the identity ID or group ID the floor is kept under.
@@ -921,6 +1040,8 @@ impl P2PCore {
                     // The record's deleted/edited marks (a delete re-uploads the row as a tombstone).
                     let chat_key = if group { String::new() } else { self.canonical_device_for_identity(conv_key).unwrap_or_default() };
                     self.mark_restored_flags(group.then_some(conv_key), &chat_key, &record_id, archived.is_deleted, archived.is_edited);
+                    // Applied: only now advance the seen revision.
+                    self.note_archive_rev(conv_key, &record_id, rec.rev);
                     merged += 1;
                     oldest_written = Some(oldest_written.map_or(at, |o| o.min(at)));
                 }

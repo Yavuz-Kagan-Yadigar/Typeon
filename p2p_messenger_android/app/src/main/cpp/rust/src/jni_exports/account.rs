@@ -29,6 +29,29 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_initDatabaseKeyed<'local>(m
     }
 }
 
+/// Rekeys the open database from the legacy master key to the derived db and
+/// skipped keys (see `P2PCore::rekey_with`). Every key must be exactly 32 bytes.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_rekeyDatabase<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, old_master: JByteArray<'local>, new_db_key: JByteArray<'local>, new_skipped_key: JByteArray<'local>) -> jboolean {
+    let copy32 = |env: &mut JNIEnv<'local>, data: &JByteArray<'local>| -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        let raw = zeroize::Zeroizing::new(jbytearray_to_vec(env, data));
+        <[u8; 32]>::try_from(raw.as_slice()).ok().map(zeroize::Zeroizing::new)
+    };
+    let (Some(old), Some(db), Some(skipped)) = (copy32(&mut env, &old_master), copy32(&mut env, &new_db_key), copy32(&mut env, &new_skipped_key)) else {
+        return false as jboolean;
+    };
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.rekey_with(&old, &db, &skipped)
+    });
+    match result {
+        Ok(Ok(())) => true as jboolean,
+        Ok(Err(e)) => { error!("rekeyDatabase failed: {}", e); false as jboolean }
+        Err(e) => { error!("rekeyDatabase panicked: {}", e); false as jboolean }
+    }
+}
+
 /// Debug builds only: the SQLCipher raw key (64 hex characters) for reading
 /// an adb-pulled database. The Kotlin class `DebugDbKey` exists only in the
 /// debug source set; the symbol exists only with the `debug-hooks` feature.
@@ -317,7 +340,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_importRecovery<'local>(
     mut env: JNIEnv<'local>, _class: JClass<'local>,
     file_bytes: JByteArray<'local>, passphrase: JString<'local>, device_name: JString<'local>,
 ) -> jstring {
-    let raw = jbytearray_to_vec(&mut env, &file_bytes);
+    let raw = zeroize::Zeroizing::new(jbytearray_to_vec(&mut env, &file_bytes));
     let pass_str = zeroize::Zeroizing::new(jstr(&mut env, &passphrase).unwrap_or_default());
     let name: String = jstr(&mut env, &device_name).unwrap_or_else(|| "Device".to_string());
     let result = catch_panic(move || {
@@ -337,7 +360,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_importRecovery<'local>(
     }
 }
 
-/// Self-update (see update.rs). Blocking, network: call off the main thread. Returns the verified APK path,
+/// Self-update (see update.rs). Blocking, network: call off the main thread. Returns
+/// `"<verified APK path>\t<verified SHA-256 hex>"` (tab-separated; the path contains no tab),
 /// `""` when up to date or checked within the day, or `"Error: ..."`.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_checkUpdate<'local>(
@@ -351,8 +375,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_checkUpdate<'local>(
         return safe_new_jstring(&mut env, "Error: bad arguments");
     };
     // A panic on fetched data must not unwind into JNI (that aborts the process).
-    let out = match catch_panic(move || crate::update::check_blocking(&dir, &current, "typeon-client-{v}.apk", force != 0, false)) {
-        Ok(Ok(Some((_, path)))) => path.to_string_lossy().into_owned(),
+    let out = match catch_panic(move || crate::update::check_blocking_with_digest(&dir, &current, "typeon-client-{v}.apk", force != 0, false)) {
+        Ok(Ok(Some((_, path, digest)))) => format!("{}\t{}", path.to_string_lossy(), digest),
         Ok(Ok(None)) => String::new(),
         Ok(Err(e)) | Err(e) => format!("Error: {e}"),
     };

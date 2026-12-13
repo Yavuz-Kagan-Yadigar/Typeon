@@ -83,15 +83,17 @@ mod wipe_coverage_tests {
         let wend = wbody.find("\n    }\n").expect("wipe sonu bulunamadi");
         let wbody = &wbody[..wend];
 
+        // Cheap strengthening: a mention in a comment line is not a wipe.
+        let wcode: Vec<&str> = wbody.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
         let mut missing = Vec::new();
         for f in &fields {
             if EXEMPT.contains(&f.as_str()) {
                 continue;
             }
-            // The field must appear as `self.<field>`. The `self.` prefix is required so that it does not match
+            // The field must appear as `self.<field>` on a code line. The `self.` prefix is required so that it does not match
             // SQL table names. (This was hit once: `device_onion_addr` was thought wiped because it occurs inside
             // the SQL name `device_onion_addrs`.)
-            if !wbody.contains(&format!("self.{}", f)) {
+            if !wcode.iter().any(|l| l.contains(&format!("self.{}", f))) {
                 missing.push(f.clone());
             }
         }
@@ -110,6 +112,8 @@ mod wipe_coverage_tests {
         let needle = format!("    pub(crate) fn wipe_all_{}(&mut self)", "local_state");
         let wbody = &lib[lib.find(&needle).expect("wipe tanimi bulunamadi")..];
         let wbody = &wbody[..wbody.find("\n    }\n").expect("wipe sonu bulunamadi")];
+        // Cheap strengthening: table names in comment lines do not count.
+        let wcode: Vec<&str> = wbody.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
         // Built from parts: see the trap described in the test above.
         let marker = ["CREATE TABLE IF NOT", " EXISTS "].concat();
         let mut missing = Vec::new();
@@ -124,7 +128,7 @@ mod wipe_coverage_tests {
         ] {
             for part in src.split(marker.as_str()).skip(1) {
                 let table: String = part.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
-                if !table.is_empty() && !wbody.contains(&format!("\"{}\"", table)) {
+                if !table.is_empty() && !wcode.iter().any(|l| l.contains(&format!("\"{}\"", table))) {
                     missing.push(table);
                 }
             }
@@ -572,8 +576,15 @@ mod review_oct2026_tests {
         let u1 = cores[0].sign_group_change(&g, &GroupChange::Remove(ids[3].clone())).unwrap();
         let u2 = cores[0].sign_group_change(&g, &GroupChange::AvatarUpdate(None)).unwrap();
         assert_eq!(u1.member_devices.len(), 3, "first update: every device");
-        assert_eq!(u2.member_devices.len(), 1, "then only the one not sent yet");
-        assert!(cores[0].sign_group_change(&g, &GroupChange::AvatarUpdate(None)).unwrap().member_devices.is_empty());
+        // Signing no longer marks devices sent (`gvd:` is written at handoff,
+        // `note_vouched_sent`), so a second signed update re-offers them all.
+        // u2 is an Avatar update on the original 4-member group (u1 removed
+        // ids[3], hence 3 above), so all 4 devices are re-offered.
+        assert_eq!(u2.member_devices.len(), 4, "re-offered until a handoff records them sent");
+        cores[0].note_vouched_sent(&gid, &u1.member_devices);
+        // u1 recorded only its 3 post-removal devices as sent; the 4th
+        // (ids[3]'s, absent from u1) is the one not sent yet.
+        assert_eq!(cores[0].sign_group_change(&g, &GroupChange::AvatarUpdate(None)).unwrap().member_devices.len(), 1, "then only the one not sent yet");
         assert_eq!(cores[0].sign_group_resync(&g).unwrap().member_devices.len(), 4, "a resync carries all");
         for (i, order) in [(1, [&u1, &u2]), (2, [&u2, &u1])] {
             for u in order { cores[i].process_group_update(u).unwrap(); }
@@ -1454,13 +1465,22 @@ mod recovery_tests {
         core.meta_put(&format!("parked:{fp}"), &current_time_ms().to_string());
         assert!(!core.try_reconnect_device(&fp, false));
         assert!(!core.try_reconnect_device(&fp, true));
-        // Parked long ago: one dial, then parked again from now.
-        let old = current_time_ms() - RECONNECT_BACKOFF_MAX_MS;
+        // Parked long ago: one dial, then parked again from now. There is no
+        // swarm in this core, so the return ("a dial really started") stays
+        // false; the gate passing is observable instead: the park is
+        // refreshed to now and a backoff entry is recorded for the attempt.
+        let old = current_time_ms() - RECONNECT_BACKOFF_MAX_MS - 1_000;
         core.meta_put(&format!("parked:{fp}"), &old.to_string());
-        assert!(core.try_reconnect_device(&fp, true), "expired park: dialed once");
+        assert!(!core.try_reconnect_device(&fp, true), "no swarm: no dial started");
+        let reparks_at = core.meta_u64(&format!("parked:{fp}"));
+        assert!(reparks_at > old + RECONNECT_BACKOFF_MAX_MS / 2, "expired park: re-parked from now ({reparks_at} vs {old})");
+        assert!(core.reconnect_backoff.contains_key(&fp), "expired park: dial attempted once");
         assert!(!core.try_reconnect_device(&fp, true), "re-parked after the dial");
+        assert_eq!(core.meta_u64(&format!("parked:{fp}")), reparks_at, "fresh park is not refreshed again");
         core.meta_del(&format!("parked:{fp}"));
-        assert!(core.try_reconnect_device(&fp, true), "unparked: dialed again");
+        core.reconnect_backoff.remove(&fp);
+        assert!(!core.try_reconnect_device(&fp, true), "still no swarm to dial");
+        assert!(core.reconnect_backoff.contains_key(&fp), "unparked: dial attempted again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1735,6 +1755,71 @@ mod recovery_tests {
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
         core.wipe_all_local_state();
         assert!(!cache.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Behavioral complement to the `wipe_coverage_tests` source scans: after
+    /// a wipe on a core that actually holds an identity, keys, a contact, a
+    /// group and a message, none of them remain in memory or in the DB.
+    #[test]
+    fn wipe_leaves_no_identity_keys_contacts_groups_or_messages() {
+        let dir = std::env::temp_dir().join(format!("typeon-wipebeh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = core_on_disk(&dir);
+        let me = core.generate_identity("me".into()).unwrap().0;
+        assert!(!core.own_device_keys.is_empty() && core.identity.is_some());
+        let (peer_id, peer_fp) = ("a".repeat(64), "b".repeat(64));
+        core.register_contact_from_pairing(peer_id.clone(), peer_fp.clone(), "Bob".into()).unwrap();
+        core.known_remote_devices.insert(peer_fp.clone(), DeviceRecord {
+            device_fingerprint: peer_fp.clone(), identity_id: peer_id.clone(),
+            sign_pubkey_ed25519: vec![], sign_pubkey_mldsa: vec![], kem_pubkey_x25519: vec![], kem_pubkey_mlkem: vec![],
+            device_name: String::new(), is_active: true, last_seen: 0,
+        });
+        let gid = "group-0123456789abcdef".to_string();
+        core.groups.insert(gid.clone(), Group::new(gid.clone(), "g".into(), me.clone(), 1));
+        core.archive_message(&peer_fp, "received", b"hi", Some("m1"), None, None, None, 1).unwrap();
+        assert!(!core.contacts.is_empty() && !core.groups.is_empty());
+
+        core.wipe_all_local_state();
+
+        assert!(core.identity.is_none(), "identity gone");
+        assert!(core.own_device_keys.is_empty() && core.own_devices.is_empty(), "no own keys left");
+        assert!(core.contacts.is_empty() && core.identity_to_contact.is_empty(), "no contacts left");
+        assert!(core.known_remote_devices.is_empty() && core.groups.is_empty(), "no devices or groups left");
+        assert!(core.history_key.is_none() && core.skipped_key_encryption_key.is_none(), "storage keys gone");
+        assert!(core.pending_device_alerts.is_empty());
+        let counts: (i64, i64, i64) = core.db.as_ref().unwrap().query_row(
+            "SELECT (SELECT COUNT(*) FROM contacts), (SELECT COUNT(*) FROM groups), (SELECT COUNT(*) FROM messages)",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(counts, (0, 0, 0), "DB rows gone too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Accepting an unchained new device resets the identity-level verified
+    /// mark (`verified_<id>` in app_meta): the behavioral half of the
+    /// re-verify flow, on a DB-backed core.
+    #[test]
+    fn accepting_a_device_alert_resets_identity_verification() {
+        let dir = std::env::temp_dir().join(format!("typeon-verifyreset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = core_on_disk(&dir);
+        core.generate_identity("me".into()).unwrap();
+        let (id, fp, other) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        core.register_contact_from_pairing(id.clone(), fp.clone(), "Bob".into()).unwrap();
+        assert_eq!(core.evaluate_sender_device(&id, &other, false, "x", None), DeviceCheckOutcome::UnverifiedNewDeviceAlert);
+        core.mark_verified(&id).unwrap();
+        assert!(core.is_verified(&id), "verified before acceptance");
+
+        core.accept_pending_device_alert(&other).unwrap();
+
+        assert!(!core.is_verified(&id), "acceptance resets verified_<id>");
+        assert!(core.meta_str(&format!("verified_{id}")).is_none());
+        assert!(core.pending_device_alerts.is_empty());
+        let cid = core.identity_to_contact[&id].clone();
+        assert!(core.contacts[&cid].is_known_active(&other), "accepted device is active on the contact");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -2041,10 +2126,21 @@ mod at_rest_tests {
 
 #[cfg(test)]
 mod peer_mapping_tests {
-    fn body<'a>(src: &'a str, start: &str) -> &'a str {
+    fn body(src: &str, start: &str) -> String {
         let at = src.find(start).expect("fn not found");
         let body = &src[at..];
-        &body[..body[1..].find("\n    }\n").map_or(body.len(), |i| i + 1)]
+        let body = &body[..body[1..].find("\n    }\n").map_or(body.len(), |i| i + 1)];
+        // Cheap strengthening: a needle that appears only on a whole-line
+        // comment or on a line that is a pure string literal does not count
+        // as the call being made.
+        body.lines()
+            .filter(|l| {
+                let t = l.trim();
+                let t = t.trim_end_matches(',').trim_end();
+                !(t.starts_with("//") || (t.len() >= 2 && t.starts_with('"') && t.ends_with('"')))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// See `record_peer_id_if_known`'s callers: an unsigned IdentityExchange or
@@ -2053,10 +2149,10 @@ mod peer_mapping_tests {
     fn device_is_mapped_only_after_proof() {
         let src = crate::CORE_SRC;
         let call = ["self.record_peer_id_if_known", "(source"].concat();
-        assert!(!body(src, &["fn process_identity_", "exchange(&mut self"].concat()).contains(&call));
+        assert!(!body(src, &["fn process_identity_", "exchange(&mut self"].concat()).contains(call.as_str()));
         let recv = body(src, &["fn receive_", "message(&mut self, source"].concat());
         let decrypt = recv.find("state.decrypt(").expect("decrypt call");
-        assert!(recv.find(&call).expect("mapping call") > decrypt, "map only after the packet decrypted");
+        assert!(recv.find(call.as_str()).expect("mapping call") > decrypt, "map only after the packet decrypted");
     }
 }
 
@@ -2072,7 +2168,17 @@ mod repair_identity_exchange_tests {
             let at = src.find(&start.concat()).expect("pairing fn not found");
             let body = &src[at..src.floor_char_boundary((at + 20000).min(src.len()))];
             let body = &body[..body[1..].find("\n    }\n").map_or(body.len(), |i| i + 1)];
-            assert!(body.contains(&fresh_call), "{} must use send_identity_exchange_fresh", start[0]);
+            // Cheap strengthening: a needle that appears only on a whole-line
+            // comment or on a line that is a pure string literal does not count.
+            let body: String = body
+                .lines()
+                .filter(|l| {
+                    let t = l.trim().trim_end_matches(',').trim_end();
+                    !(t.starts_with("//") || (t.len() >= 2 && t.starts_with('"') && t.ends_with('"')))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(body.contains(fresh_call.as_str()), "{} must use send_identity_exchange_fresh", start[0]);
         }
     }
 }
@@ -2081,11 +2187,21 @@ mod repair_identity_exchange_tests {
 mod authz_coverage_tests {
     /// Each of the arms below leaked data or allowed identity takeover without an authority check.
     /// `P2PCore` cannot be built here, so the source is scanned (see `wipe_coverage_tests`).
-    fn body_of<'a>(src: &'a str, start_parts: &[&str], len: usize) -> &'a str {
+    fn body_of(src: &str, start_parts: &[&str], len: usize) -> String {
         let pat = start_parts.concat();
         let at = src.find(&pat).unwrap_or_else(|| panic!("not found: {pat}"));
         let end = (at + len).min(src.len());
-        &src[at..src.floor_char_boundary(end)]
+        // Cheap strengthening: drop whole-line comments and pure string
+        // literal lines so a guard named only in a comment or a string does
+        // not satisfy the scan.
+        src[at..src.floor_char_boundary(end)]
+            .lines()
+            .filter(|l| {
+                let t = l.trim().trim_end_matches(',').trim_end();
+                !(t.starts_with("//") || (t.len() >= 2 && t.starts_with('"') && t.ends_with('"')))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -2126,9 +2242,17 @@ mod authz_coverage_tests {
     fn receive_sends_nothing_before_the_ratchet_is_saved() {
         let src = crate::CORE_SRC;
         let body = body_of(src, &["fn receive_message", "(&mut self"], 40000);
-        let saved = body.find("drop(snapshot);").expect("drop(snapshot) not found");
+        // The clone snapshot became the cheap `RecvSnapshot` path: the
+        // rollback is dropped once the synced transaction commits the
+        // ratchet state (and the durable-inbox row).
+        let saved = body.find("drop(rollback);").expect("drop(rollback) not found");
+        let persist = body.find("self.in_synced_transaction(true,").expect("in_synced_transaction persist not found");
         let touch = body.find(&["self.touch_device_seen", "(&packet.header"].concat()).expect("touch_device_seen not found");
+        let dispatch = body.find("self.dispatch_received_content(source,").expect("dispatch_received_content call not found");
+        assert!(persist < saved, "ratchet persist does not precede the rollback drop");
         assert!(touch > saved, "touch_device_seen runs before the ratchet state is saved");
+        assert!(persist < dispatch, "dispatch runs before the ratchet state is saved");
+        assert!(saved < dispatch && touch < dispatch, "a send runs before the ratchet state is saved");
     }
 }
 
@@ -2354,9 +2478,9 @@ mod fable_review_tests {
         let mut g = Group::new(gid.clone(), "g".into(), other_id.clone(), 1);
         g.sync_members(&[other_id.clone(), my_id.clone()], 1);
         me.groups.insert(gid.clone(), g);
-        let call_id = "call-attend-1".to_string();
+        let call_id = "123e4567-e89b-12d3-a456-426614174001".to_string();
         let signal = |core: &mut P2PCore, fp: &str, id: &str, action| {
-            core.handle_call_signal(fp, id, call_id.clone(), action, Some(gid.clone()), true, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new())
+            core.handle_call_signal(fp, id, call_id.clone(), action, Some(gid.clone()), true, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false)
         };
 
         signal(&mut me, &other_fp, &other_id, CallAction::Invite);
@@ -2397,7 +2521,7 @@ mod fable_review_tests {
         g.sync_members(&[other_id.clone(), my_id.clone()], 1);
         me.groups.insert(own_gid.clone(), g);
         let own_call = me.start_group_call(own_gid.clone(), false).unwrap();
-        me.handle_call_signal(&other_fp, &other_id, own_call, CallAction::Accept, Some(own_gid.clone()), false, vec![3; 32], vec![4; 8], current_time_ms(), Vec::new());
+        me.handle_call_signal(&other_fp, &other_id, own_call, CallAction::Accept, Some(own_gid.clone()), false, vec![3; 32], vec![4; 8], current_time_ms(), Vec::new(), false);
         assert_eq!(me.group_call_offer(&own_gid), 0, "in the call");
         me.end_call();
         assert_eq!(me.group_call_offer(&own_gid), 1, "left, the call goes on");
@@ -2422,10 +2546,10 @@ mod fable_review_tests {
         assert_eq!(me.group_call_offer(&gid), 2);
 
         // Ended also stops a ring of that call.
-        let ring = "call-attend-2".to_string();
-        me.handle_call_signal(&other_fp, &other_id, ring.clone(), CallAction::Invite, Some(gid.clone()), true, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new());
+        let ring = "123e4567-e89b-12d3-a456-426614174002".to_string();
+        me.handle_call_signal(&other_fp, &other_id, ring.clone(), CallAction::Invite, Some(gid.clone()), true, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false);
         assert!(me.call.is_some(), "rings");
-        let ev = me.handle_call_signal(&other_fp, &other_id, ring, CallAction::Ended, Some(gid.clone()), true, Vec::new(), Vec::new(), current_time_ms(), Vec::new());
+        let ev = me.handle_call_signal(&other_fp, &other_id, ring, CallAction::Ended, Some(gid.clone()), true, Vec::new(), Vec::new(), current_time_ms(), Vec::new(), false);
         assert!(me.call.is_none());
         assert_eq!(ev["ended"], true);
         assert_eq!(me.group_call_offer(&gid), 0);
@@ -2447,17 +2571,17 @@ mod fable_review_tests {
         me.known_remote_devices.insert(b_fp.clone(), b.own_devices[&b_fp].clone());
 
         // 1:1 from someone who is not a contact: no ring.
-        me.handle_call_signal(&a_fp, &a_id, "one-to-one-1".into(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new());
+        me.handle_call_signal(&a_fp, &a_id, "123e4567-e89b-12d3-a456-426614174003".into(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false);
         assert!(me.call.is_none());
 
         let gid = "group-bound-0123456789".to_string();
         let mut g = Group::new(gid.clone(), "g".into(), a_id.clone(), 1);
         g.sync_members(&[a_id.clone(), b_id.clone(), my_id.clone()], 1);
         me.groups.insert(gid.clone(), g);
-        // A multi-byte character across byte 8 of the peer-chosen id.
-        let call_id = "abcdefg\u{20ac}-call".to_string();
+        // A peer-chosen id in the UUID shape `handle_call_signal` accepts.
+        let call_id = "123e4567-e89b-12d3-a456-426614174004".to_string();
         let signal = |core: &mut P2PCore, fp: &str, id: &str, action, key: u8| {
-            core.handle_call_signal(fp, id, call_id.clone(), action, Some(gid.clone()), false, vec![key; 32], vec![key; 8], current_time_ms(), Vec::new())
+            core.handle_call_signal(fp, id, call_id.clone(), action, Some(gid.clone()), false, vec![key; 32], vec![key; 8], current_time_ms(), Vec::new(), false)
         };
         signal(&mut me, &a_fp, &a_id, CallAction::Invite, 1);
         assert!(me.call.is_some(), "rings");
@@ -2465,7 +2589,7 @@ mod fable_review_tests {
         signal(&mut me, &b_fp, &b_id, CallAction::Ended, 2);
         assert!(me.call.is_some(), "Ended from a member outside the call is ignored");
         // An Accept from a device of no member does nothing.
-        me.handle_call_signal("stranger", "nobody", call_id.clone(), CallAction::Accept, Some(gid.clone()), false, vec![3; 32], vec![3; 8], current_time_ms(), Vec::new());
+        me.handle_call_signal("stranger", "nobody", call_id.clone(), CallAction::Accept, Some(gid.clone()), false, vec![3; 32], vec![3; 8], current_time_ms(), Vec::new(), false);
         assert!(!me.call_state_json().contains("stranger"));
 
         // Answered on my other device, then joined here from the offer.
@@ -2511,9 +2635,10 @@ mod sibling_roster_tests {
     }
 
     /// A contact that pairs with the root after a sibling was linked: the
-    /// root's roster goes to the sibling once the contact's keys are known
-    /// (the sync at scan time carries no keys yet), and the sibling learns
-    /// the contact from it.
+    /// peer-initiated exchange is held as a message request, acceptance
+    /// creates the contact, and the root's roster then goes to the sibling
+    /// once the contact's keys are known (the sync at scan time carries no
+    /// keys yet), and the sibling learns the contact from it.
     #[test]
     fn contact_paired_on_the_root_reaches_the_sibling() {
         let dir = std::env::temp_dir().join(format!("typeon-sibroster-{}", std::process::id()));
@@ -2528,7 +2653,19 @@ mod sibling_roster_tests {
             _ => None,
         }).expect("queued IdentityExchange");
         r.process_identity_exchange(None, &ix).unwrap();
+        // A peer-initiated exchange is held as a message request first (see
+        // `shown_code_exchange_is_held_as_a_message_request_until_accepted`);
+        // accepting it creates the contact and syncs the roster.
+        assert!(!r.identity_to_contact.contains_key(&n_id), "held as a message request, no contact yet");
+        assert!(r.list_message_requests().iter().any(|q| q.contains(&n_id)), "request held for acceptance");
+        r.accept_message_request(&n_id).unwrap();
         assert!(r.identity_to_contact.contains_key(&n_id));
+        // Acceptance creates a device-less contact; the peer's reply exchange
+        // (our fresh exchange prompts it) is what stores its keys on r, and
+        // only then can a sibling roster carry a usable device. Reprocessing
+        // the same exchange now that the contact exists is that reply.
+        r.process_identity_exchange(None, &ix).unwrap();
+        assert!(r.known_remote_devices.contains_key(&n_id), "reply stored the peer's keys");
         assert!(r.pending_envelopes.iter().any(|q| q.target == l_fp) || r.awaiting_confirmation.values().any(|p| p.peer_device_fingerprint == l_fp),
             "the roster with the new contact's keys goes to the sibling");
         let mut learned = Vec::new();
@@ -2643,6 +2780,118 @@ mod sibling_roster_tests {
         for p in r.build_sync_payloads() { l.import_sync_payload(&p); }
         assert_eq!(l.groups[&gid].version, 2);
         assert!(l.groups[&gid].is_member(&taba));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Untrusted sibling sync (`trusted == false`, a secondary's payload on
+    /// the root): a group naming us as founder is taken only with a
+    /// `founder_chain` that walks back to us, first entry signed by our
+    /// primary device. An empty chain, a secondary-signed entry and a
+    /// flipped signature byte are all rejected; a genuine me->X->me chain
+    /// is accepted.
+    #[test]
+    fn untrusted_sync_import_walks_the_founder_chain_back_to_us() {
+        fn setup(tag: &str) -> (P2PCore, P2PCore, P2PCore, String, String, String, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!("typeon-fchain-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mut r, l, n, root_id, l_fp, n_id) = trio(&dir);
+            r.known_remote_devices.insert(n_id.clone(), n.own_devices[&n_id].clone());
+            (r, l, n, root_id, l_fp, n_id, dir)
+        }
+        fn transfer(signer: &P2PCore, signer_fp: &str, gid: &str, version: u32, from: &str, to: &str) -> packet::FounderTransfer {
+            let input = packet::founder_transfer_signing_input(gid, version, from, to);
+            let keys = &signer.own_device_keys[signer_fp];
+            let sig: Ed25519Signature = keys.sign_sk_ed25519.sign(&input);
+            let sig_pq: MlDsaSignature<MlDsa87> = keys.sign_sk_mldsa.sign(&input);
+            packet::FounderTransfer {
+                group_id: gid.to_string(), version, from_identity: from.to_string(), to_identity: to.to_string(),
+                signed_by_device: signer_fp.to_string(), signature: sig.to_bytes().to_vec(), signature_pq: sig_pq.encode().to_vec(),
+            }
+        }
+        fn payload(g: &Group) -> SyncPayload {
+            SyncPayload {
+                contacts: Vec::new(), groups: vec![serde_json::to_value(g).unwrap()],
+                siblings: Vec::new(), sibling_proofs: Vec::new(), archive_root_key: None,
+                name_changed_at_ms: 0, own_revokes: Vec::new(), blocked: Vec::new(), removed_groups: Vec::new(),
+            }
+        }
+        fn base(gid: &str, root_id: &str, n_id: &str, version: u32, chain: Vec<packet::FounderTransfer>) -> Group {
+            let mut g = Group::new(gid.to_string(), "g".into(), root_id.to_string(), 1);
+            g.sync_members(&[root_id.to_string(), n_id.to_string()], 1);
+            g.version = version;
+            g.founder_chain = chain;
+            g
+        }
+        let gid_of = |root_id: &str| P2PCore::group_id_for_founder(root_id, "0123456789abcdef");
+
+        // Forged: valid tag, founder = us, empty chain.
+        let (mut r, _l, _n, root_id, _l_fp, n_id, dir) = setup("empty");
+        let gid = gid_of(&root_id);
+        r.import_sync_payload_from(&payload(&base(&gid, &root_id, &n_id, 1, Vec::new())), false);
+        assert!(!r.groups.contains_key(&gid), "empty founder_chain must not be imported untrusted");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Entry signed by a secondary device of ours (valid signature, wrong signer).
+        let (mut r, l, _n, root_id, l_fp, n_id, dir) = setup("secondary");
+        let gid = gid_of(&root_id);
+        let forged = base(&gid, &root_id, &n_id, 2, vec![transfer(&l, &l_fp, &gid, 2, &root_id, &n_id)]);
+        r.import_sync_payload_from(&payload(&forged), false);
+        assert!(!r.groups.contains_key(&gid), "a secondary-signed first entry must not be imported untrusted");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Genuine me -> X -> me, signed by each handing-over founder's primary device.
+        let (mut r, _l, n, root_id, _l_fp, n_id, dir) = setup("genuine");
+        let gid = gid_of(&root_id);
+        let genuine = base(&gid, &root_id, &n_id, 3, vec![
+            transfer(&r, &root_id.clone(), &gid, 2, &root_id, &n_id),
+            transfer(&n, &n_id.clone(), &gid, 3, &n_id, &root_id),
+        ]);
+        r.import_sync_payload_from(&payload(&genuine), false);
+        assert!(r.groups.contains_key(&gid), "a genuine chain back to us must be imported");
+        assert_eq!(r.groups[&gid].founder_identity_id, root_id);
+        assert_eq!(r.groups[&gid].version, 3);
+        assert_eq!(r.groups[&gid].founder_chain.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Genuine chain with one flipped signature byte.
+        let (mut r, _l, n, root_id, _l_fp, n_id, dir) = setup("flipped");
+        let gid = gid_of(&root_id);
+        let mut bad_first = transfer(&r, &root_id.clone(), &gid, 2, &root_id, &n_id);
+        bad_first.signature[0] ^= 1;
+        let flipped = base(&gid, &root_id, &n_id, 3, vec![
+            bad_first,
+            transfer(&n, &n_id.clone(), &gid, 3, &n_id, &root_id),
+        ]);
+        r.import_sync_payload_from(&payload(&flipped), false);
+        assert!(!r.groups.contains_key(&gid), "a flipped signature byte must be rejected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A peer-initiated IdentityExchange whose pairing proof reads a code we
+    /// show, from a sender who is not a contact, is HELD as a message request
+    /// (no contact, no device record); accepting the request creates the contact.
+    #[test]
+    fn shown_code_exchange_is_held_as_a_message_request_until_accepted() {
+        let dir = std::env::temp_dir().join(format!("typeon-msgrequest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut r, _l, mut n, root_id, _l_fp, n_id) = trio(&dir);
+        let nonce = r.issue_pairing_nonce().unwrap();
+        n.put_pairing_secret("pn", &root_id, &nonce);
+        let _ = n.send_identity_exchange_fresh(&root_id);
+        let ix = n.pending_envelopes.iter().find_map(|q| match &q.envelope {
+            NetworkEnvelope::IdentityExchange(ix) => Some(ix.clone()),
+            _ => None,
+        }).expect("queued IdentityExchange");
+        r.process_identity_exchange(None, &ix).unwrap();
+        let reqs = r.list_message_requests();
+        assert!(!reqs.is_empty() && reqs.iter().any(|q| q.contains(&n_id)), "held request listed: {reqs:?}");
+        assert!(!r.identity_to_contact.contains_key(&n_id), "no contact before acceptance");
+        assert!(r.contacts.is_empty(), "held, not auto-contact");
+        assert!(!r.known_remote_devices.contains_key(&n_id), "no device record before acceptance");
+        r.accept_message_request(&n_id).unwrap();
+        assert!(r.identity_to_contact.contains_key(&n_id), "acceptance creates the contact");
+        assert_eq!(r.contacts.len(), 1);
+        assert!(r.list_message_requests().is_empty(), "request consumed by acceptance");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -2765,6 +3014,14 @@ mod scheduled_tests {
         core.store_capsule_key("xa", "c1", &key, "conv1", current_time_ms() + 3_600_000);
         assert_eq!(core.capsule_keys_for("xa").len(), 1);
         assert!(core.capsule_keys_for("ya").is_empty());
+        // Not due yet: held (Err), so a server/relay releasing the capsule
+        // early cannot move the schedule. Simulate its time arriving.
+        assert_eq!(core.receive_capsule(capsule("c1")), Err("Scheduled message not due yet".to_string()));
+        assert!(!core.message_exists_with_id("conv1"), "held until due");
+        core.db.as_ref().unwrap().execute(
+            "UPDATE scheduled_keys SET deliver_at = ?1 WHERE capsule_id = 'c1'",
+            params![(current_time_ms() - 60_000) as i64],
+        ).unwrap();
         core.receive_capsule(capsule("c1")).unwrap();
         assert!(core.message_exists_with_id("conv1"), "taken under the key's id");
         assert!(!core.message_exists_with_id("claimed"));
@@ -2779,12 +3036,12 @@ mod scheduled_tests {
         assert_eq!(core.receive_capsule(capsule("c3")), Ok(None), "a cancel before its key still holds");
         assert!(!core.message_exists_with_id("conv2") && !core.message_exists_with_id("conv3"));
 
-        // Past-due keys (kept for repeats) do not count against the pending cap; "c1" above is still pending.
+        // Past-due keys (kept for repeats) do not count against the pending cap; "c1" above past due was made due.
         let cap = crate::scheduled::MAX_SCHEDULED_KEYS_PER_PEER;
         for i in 0..cap {
             assert!(core.store_capsule_key("xa", &format!("old{i}"), &key, &format!("o{i}"), current_time_ms() - 60_000));
         }
-        for i in 0..cap - 1 {
+        for i in 0..cap {
             assert!(core.store_capsule_key("xa", &format!("new{i}"), &key, &format!("n{i}"), current_time_ms() + 3_600_000));
         }
         assert!(!core.store_capsule_key("xa", "over", &key, "over", current_time_ms() + 3_600_000), "pending cap");

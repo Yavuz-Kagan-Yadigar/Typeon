@@ -420,9 +420,16 @@ impl P2PCore {
             return Err("This is already this device".to_string());
         }
         // Active device limit. Note: unlike `sibling_active_devices`, this does NOT leave out siblings that have not been seen for a week. They are still active.
-        let active_count = 1 + self.known_remote_devices.values()
+        // Deduplicated union of both maps: a sibling present in only one of them
+        // still counts (present in one, it was invisible to the old count).
+        let active_fps: std::collections::HashSet<&str> = self.known_remote_devices.values()
             .filter(|d| d.identity_id == my_id && d.is_active && d.device_fingerprint != own_fp)
-            .count();
+            .map(|d| d.device_fingerprint.as_str())
+            .chain(self.own_devices.values()
+                .filter(|d| d.identity_id == my_id && d.is_active && d.device_fingerprint != own_fp)
+                .map(|d| d.device_fingerprint.as_str()))
+            .collect();
+        let active_count = 1 + active_fps.len();
         if active_count >= identity::MAX_ACTIVE_DEVICES {
             return Err(format!("At most {} active devices allowed", identity::MAX_ACTIVE_DEVICES));
         }
@@ -516,6 +523,45 @@ impl P2PCore {
         self.own_devices.get(fp)
             .or_else(|| self.known_remote_devices.get(fp))
             .map(|r| self.synced_device_from_record(r))
+    }
+
+    /// This identity's active devices as JSON, for the devices screen:
+    /// `[{fp,name,platform,is_primary,is_this,revoked:false,last_seen_ms,version}]`.
+    /// Sources are the `own_devices` + `known_remote_devices` records of my
+    /// identity (deduped by fingerprint). `DeviceRecord` carries no platform or
+    /// app-version field, so those stay `"unknown"`/`""` rather than invented.
+    /// The UI fills platform/version from its own knowledge of this device.
+    pub(crate) fn own_devices_json(&self) -> String {
+        let Some(my_id) = self.my_identity_id() else { return "[]".to_string() };
+        let own_fp = self.get_active_own_device_fingerprint().ok();
+        let primary_fp = self.identity.as_ref().and_then(|i| i.primary_device.clone());
+        let mut by_fp: std::collections::BTreeMap<String, DeviceRecord> = std::collections::BTreeMap::new();
+        for rec in self.known_remote_devices.values().filter(|d| d.identity_id == my_id && d.is_active) {
+            by_fp.insert(rec.device_fingerprint.clone(), rec.clone());
+        }
+        for rec in self.own_devices.values().filter(|d| d.identity_id == my_id && d.is_active) {
+            by_fp.insert(rec.device_fingerprint.clone(), rec.clone());
+        }
+        let mut recs: Vec<DeviceRecord> = by_fp.into_values().collect();
+        // Primary first (fingerprint == identity id, or the stored primary), then fingerprint.
+        recs.sort_by(|a, b| {
+            let pa = a.device_fingerprint == my_id || primary_fp.as_deref() == Some(a.device_fingerprint.as_str());
+            let pb = b.device_fingerprint == my_id || primary_fp.as_deref() == Some(b.device_fingerprint.as_str());
+            pb.cmp(&pa).then_with(|| a.device_fingerprint.cmp(&b.device_fingerprint))
+        });
+        let arr: Vec<serde_json::Value> = recs.iter().map(|r| {
+            serde_json::json!({
+                "fp": r.device_fingerprint,
+                "name": r.device_name,
+                "platform": "unknown",
+                "is_primary": r.device_fingerprint == my_id || primary_fp.as_deref() == Some(r.device_fingerprint.as_str()),
+                "is_this": own_fp.as_deref() == Some(r.device_fingerprint.as_str()),
+                "revoked": false,
+                "last_seen_ms": r.last_seen,
+                "version": "",
+            })
+        }).collect();
+        serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
     }
 }
 
@@ -678,8 +724,10 @@ impl P2PCore {
                 sign_pubkey_mldsa: device.sign_pubkey_mldsa.clone(),
                 kem_pubkey_x25519: device.kem_pubkey_x25519.clone(),
                 kem_pubkey_mlkem: device.kem_pubkey_mlkem.clone(),
-                device_name: device.device_name.clone(),
-                is_active: device.is_active,
+                // `SyncedDevice` is unsigned: a signed add accepts the keys,
+                // not the carried name/active flag. Force active; sanitize name.
+                device_name: sanitize_display_name(&device.device_name).unwrap_or_default(),
+                is_active: true,
                 last_seen: now,
             };
             self.persist_remote_device(&rec);

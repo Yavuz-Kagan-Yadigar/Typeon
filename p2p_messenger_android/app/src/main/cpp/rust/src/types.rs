@@ -55,7 +55,7 @@ pub(crate) struct DeviceKeys {
 // the long-term identity keys would be written to Android logcat in plaintext. It is also zeroed on `Drop` when freed (see the "zeroize" feature note in
 // Cargo.toml: the typed `DeviceKeys`/`DeviceRatchetState` get that from the upstream crates' `ZeroizeOnDrop`, but this struct uses raw `Vec<u8>`, so it
 // has to be done by hand).
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct SecretKeyBundle {
     pub(crate) device_fingerprint: String,
     #[serde(with = "serde_bytes")]

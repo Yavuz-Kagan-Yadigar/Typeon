@@ -40,6 +40,13 @@ pub struct Group {
 /// transfers cannot repair itself and must be invited to the group again.
 pub const MAX_FOUNDER_CHAIN: usize = 8;
 
+/// Groups held on one device at most (created here or admitted via a
+/// founder-signed update; see `create_group`/`process_group_update`).
+pub const MAX_HELD_GROUPS: usize = 128;
+
+/// Groups held per founder at most (see `MAX_HELD_GROUPS`).
+pub const MAX_GROUPS_PER_FOUNDER: usize = 64;
+
 impl Group {
     pub fn new(group_id: String, name: String, founder_identity_id: String, now: u64) -> Self {
         Group {

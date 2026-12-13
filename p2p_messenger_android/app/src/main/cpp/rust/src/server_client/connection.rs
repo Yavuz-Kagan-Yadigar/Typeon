@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// Consecutive server-driven (`more`) immediate refetches allowed per server before falling back to
+/// `SERVER_FETCH_SWEEP_INTERVAL_MS` (see the `Batch` arm in `handle_server_response`).
+const MAX_CONSECUTIVE_MORE_REFETCHES: u32 = 8;
+
+// Per-server streak of consecutive `more`-driven immediate refetches. Process-local scratch state:
+// `ServerRuntime` lives in `server_client/mod.rs`, outside this file's owned scope.
+thread_local! {
+    static MORE_REFETCH_STREAK: std::cell::RefCell<HashMap<String, u32>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn bump_more_refetch_streak(server_id: &str) -> u32 {
+    MORE_REFETCH_STREAK.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry(server_id.to_string()).or_insert(0);
+        *e += 1;
+        *e
+    })
+}
+
+fn reset_more_refetch_streak(server_id: &str) {
+    MORE_REFETCH_STREAK.with(|m| {
+        m.borrow_mut().remove(server_id);
+    });
+}
+
+/// Server-advertised caps are untrusted input: clamp them to the local protocol caps before storing, so a
+/// hostile or buggy server cannot make us allocate or await more than the wire limits allow.
+fn clamped_server_limits(mut limits: ServerLimits) -> ServerLimits {
+    let d = ServerLimits::default();
+    limits.max_item_bytes = limits.max_item_bytes.min(MAX_DEPOSIT_BYTES as u32);
+    limits.max_mailboxes = limits.max_mailboxes.min(d.max_mailboxes);
+    limits.max_items_per_mailbox = limits.max_items_per_mailbox.min(d.max_items_per_mailbox);
+    limits.max_mail_bytes = limits.max_mail_bytes.min(d.max_mail_bytes);
+    limits.max_archive_bytes = limits.max_archive_bytes.min(d.max_archive_bytes);
+    limits.max_blob_bytes = limits.max_blob_bytes.min(d.max_blob_bytes);
+    limits
+}
+
 impl P2PCore {
     // -----------------------------------------------------------------
     // Periodic scan
@@ -421,7 +459,7 @@ impl P2PCore {
                     self.forget_server_cursors(&server_id);
                 }
                 if let Some(rt) = self.server_rt.get_mut(&server_id) {
-                    rt.limits = Some(limits);
+                    rt.limits = Some(clamped_server_limits(limits));
                     rt.enrolled = enrolled;
                     // Enrolled with no id here: the `Enrolled` answer was lost. Mailbox proofs need the id, so only a
                     // fresh invite helps.
@@ -475,7 +513,7 @@ impl P2PCore {
                 if let Some(rt) = self.server_rt.get_mut(&server_id) {
                     rt.enrolled = true;
                     rt.hello_attempts = 0;
-                    rt.limits = Some(limits);
+                    rt.limits = Some(clamped_server_limits(limits));
                     rt.registered.clear();
                     rt.last_error = None;
                 }
@@ -604,10 +642,14 @@ impl P2PCore {
                 // The cursor of a mailbox stops before its first item that does not open (`hold_server_item`). Its later
                 // items come with the next fetch. `seen`: mailboxes this batch reached. `blocked`: held in this batch.
                 let mut seen: HashSet<String> = HashSet::new();
+                // (mailbox, seq) already handled in this batch: a server repeating an item gets no second open.
+                let mut seen_items: HashSet<(String, u64)> = HashSet::new();
                 let mut blocked: HashSet<String> = HashSet::new();
                 let mut held_any = false;
                 // Mailboxes with an item that opened in this batch (see `ServerRuntime.refetch_now`).
                 let mut opened_in: HashSet<String> = HashSet::new();
+                // Decrypted once per peer per batch, not per unopenable item.
+                let mut capsule_cache: HashMap<String, Vec<zeroize::Zeroizing<Vec<u8>>>> = HashMap::new();
                 let now = mono_ms();
 
                 for item in items {
@@ -621,6 +663,9 @@ impl P2PCore {
                     }
                     // At or below the cursor: already taken. A server that sends it again gets no second open and no second processing.
                     if item.seq <= self.server_cursors.get(&(server_id.clone(), item.mailbox_id.clone())).copied().unwrap_or(0) {
+                        continue;
+                    }
+                    if !seen_items.insert((item.mailbox_id.clone(), item.seq)) {
                         continue;
                     }
                     let first = seen.insert(item.mailbox_id.clone());
@@ -646,7 +691,10 @@ impl P2PCore {
                             .iter()
                             .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok())
                             // A scheduled message (scheduled.rs) is sealed with its capsule key.
-                            .or_else(|| self.capsule_keys_for(peer_fp).iter()
+                            .or_else(|| capsule_cache
+                                .entry(peer_fp.clone())
+                                .or_insert_with(|| self.capsule_keys_for(peer_fp))
+                                .iter()
                                 .find_map(|k| server_seal::open_envelope(k, &item.mailbox_id, peer_fp, &scope, &item.sealed).ok())),
                         MailboxKey::FirstContact(secret) => self.own_mailbox_topic_fp.as_ref()
                             .and_then(|fp| self.own_device_keys.get(fp))
@@ -724,17 +772,30 @@ impl P2PCore {
                 }
                 // `more` with no progress would be the same `Fetch` again, immediately and for as long as the server says so.
                 // Nor when nothing opened: items passed over unopened would otherwise drive fetches at round-trip speed.
+                // Capped (`MAX_CONSECUTIVE_MORE_REFETCHES`): a server answering `more`+progress forever must not drive
+                // fetches at round-trip speed either; past the cap the next fetch waits a full sweep interval.
                 if more && advanced && count > 0 {
-                    if let Some(rt) = self.server_rt.get_mut(&server_id) {
-                        rt.fetch_due_at = 0;
-                    }
-                    self.server_sweep_at = 0;
-                } else if held_any && count > 0 {
-                    // What opened may bring the key of what did not.
-                    self.refetch_held(&server_id, now);
-                    if blocked.iter().any(|mb| opened_in.contains(mb)) {
+                    if bump_more_refetch_streak(&server_id) <= MAX_CONSECUTIVE_MORE_REFETCHES {
                         if let Some(rt) = self.server_rt.get_mut(&server_id) {
-                            rt.refetch_now = true;
+                            rt.fetch_due_at = 0;
+                        }
+                        self.server_sweep_at = 0;
+                    } else {
+                        reset_more_refetch_streak(&server_id);
+                        warn!("Server keeps saying more mail follows, pausing immediate refetches ({})", crate::log_id(&server_id));
+                        if let Some(rt) = self.server_rt.get_mut(&server_id) {
+                            rt.fetch_due_at = now + SERVER_FETCH_SWEEP_INTERVAL_MS;
+                        }
+                    }
+                } else {
+                    reset_more_refetch_streak(&server_id);
+                    if held_any && count > 0 {
+                        // What opened may bring the key of what did not.
+                        self.refetch_held(&server_id, now);
+                        if blocked.iter().any(|mb| opened_in.contains(mb)) {
+                            if let Some(rt) = self.server_rt.get_mut(&server_id) {
+                                rt.refetch_now = true;
+                            }
                         }
                     }
                 }
@@ -910,6 +971,27 @@ impl P2PCore {
 
             // --- Errors ---
             (inflight, ServerResponse::Err(code)) => self.handle_server_error(inflight, code),
+            (inflight, response @ ServerResponse::ErrDetail { .. }) => {
+                let code = response.error_code().unwrap_or(ServerErrorCode::Internal);
+                if let ServerResponse::ErrDetail { min_version, message, .. } = &response {
+                    warn!("Server error detail ({:?}, min_version {}): {}", code, min_version, message);
+                    if *min_version > 0 || !message.is_empty() {
+                        let detail: String = message.chars().filter(|c| !c.is_control()).take(120).collect();
+                        let text = if *min_version > 0 {
+                            format!("Server needs protocol version {}: {}", min_version, detail)
+                        } else {
+                            detail
+                        };
+                        if !text.is_empty() {
+                            let sid = inflight.server_id().to_string();
+                            if let Some(rt) = self.server_rt.get_mut(&sid) {
+                                rt.last_error = Some(text);
+                            }
+                        }
+                    }
+                }
+                self.handle_server_error(inflight, code)
+            }
 
             // An unexpected match means a protocol mismatch. It is treated as no answer, so the request's own clean-up runs
             // (a `Fetch` would otherwise leave `fetch_inflight` set for good, and an `Ack` would lose its positions).

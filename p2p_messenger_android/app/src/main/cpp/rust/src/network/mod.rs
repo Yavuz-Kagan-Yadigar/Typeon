@@ -298,7 +298,7 @@ impl P2PCore {
                         .with_request_timeout(std::time::Duration::from_secs(ACK_REQUEST_TIMEOUT_SECS))
                         .with_max_concurrent_streams(32),
                 );
-                let envelopes = request_response::cbor::Behaviour::new(
+                let envelopes: request_response::Behaviour<EnvelopeCodec> = request_response::Behaviour::new(
                     [(StreamProtocol::new(ENVELOPE_PROTOCOL), request_response::ProtocolSupport::Full)],
                     request_response::Config::default()
                         .with_request_timeout(std::time::Duration::from_secs(ACK_REQUEST_TIMEOUT_SECS)),
@@ -306,6 +306,10 @@ impl P2PCore {
                 let stream = libp2p_stream::Behaviour::new();
                 // LAN-only mode: the library's 5 min query interval (plus a probe on each new interface) is the only
                 // periodic wake it adds.
+                // Tradeoff (accepted): stock mDNS advertises our persistent PeerId continuously, so any LAN observer
+                // can track this device across joins and over time. It is built only in LAN-only mode (`lan`), so
+                // outside it there is no mDNS at all. A query-triggered-only responder would need a custom
+                // behaviour (the stock one always queries periodically); it is not a config toggle, so not done here.
                 let mdns: Toggle<libp2p::mdns::tokio::Behaviour> = if lan {
                     Some(libp2p::mdns::tokio::Behaviour::new(libp2p::mdns::Config::default(), peer_id)?).into()
                 } else {

@@ -3,6 +3,7 @@
 use super::*;
 
 mod account;
+mod lock;
 mod history;
 mod files;
 mod stickers;
@@ -13,7 +14,9 @@ mod contacts;
 mod servers;
 mod groups;
 mod pruning;
+mod calls;
 pub use account::*;
+pub use lock::*;
 pub use history::*;
 pub use files::*;
 pub use stickers::*;
@@ -24,6 +27,7 @@ pub use contacts::*;
 pub use servers::*;
 pub use groups::*;
 pub use pruning::*;
+pub use calls::*;
 
 
 #[cfg(test)]

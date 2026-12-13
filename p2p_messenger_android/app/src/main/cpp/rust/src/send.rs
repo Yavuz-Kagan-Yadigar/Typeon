@@ -91,6 +91,10 @@ impl P2PCore {
                 | MessageContent::LanDirect { .. }
                 | MessageContent::ScheduledKey { .. }
                 | MessageContent::ScheduledCancel { .. }
+                | MessageContent::IntroductionRequest { .. }
+                | MessageContent::IntroductionConsent { .. }
+                | MessageContent::Introduction { .. }
+                | MessageContent::IntroductionDecline { .. }
         );
 
         // A rotation is announced only on content that is retried until acknowledged. A lost announcement would otherwise break the session for good.
@@ -126,56 +130,70 @@ impl P2PCore {
         if !self.own_device_keys.contains_key(&own_fp) {
             return Err("Missing own keys".to_string());
         }
-        let state = self.ratchets.get_mut(&peer_device_fingerprint).ok_or("No ratchet session")?;
-        // Note: `own_ratchet_pubkeys()` is called AFTER rotation (`maybe_rotate_ratchet` has already run), so if a rotation happened, the NEW public
-        // keys are read here. They are sent only with a rotation announcement: the receiver reads them from no other packet, and they were 1.6 KB of
-        // every message, ack and typing indicator.
-        let ratchet_pubkey = match rotation_kyber_ciphertext {
-            Some(_) => state.own_ratchet_pubkeys().to_bytes()?,
-            None => Vec::new(),
-        };
-        let content_bytes = ciborium_bytes(content)?;
-        let message_id = message_id_override.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        // the header is built first; its raw bytes are the AEAD's
-        // associated data and what the signature covers.
-        let (message_number, prev_chain_length) = state.next_send_numbers();
-        let header = packet::SignedHeader::new(MessagePacketHeader {
-            sender_identity_id: own_identity_id,
-            sender_device_fingerprint: own_fp.clone(),
-            message_id: message_id.clone(),
-            ratchet_pubkey,
-            message_number,
-            prev_chain_length,
-            rotation_kyber_ciphertext,
-            sent_at_ms: current_time_ms(),
-        })?;
-        // Rollback copy: a state that cannot be saved must not burn the
-        // message number (nothing is published with it).
-        let snapshot = state.clone();
-        // A session that only sends still drops the old receive chain on time (the next persist writes it out).
-        state.expire_old_recv(current_time_ms());
-        let (ciphertext, used_number, used_prev) = state.encrypt_next(&content_bytes, header.raw())?;
-        if (used_number, used_prev) != (message_number, prev_chain_length) {
-            self.ratchets.insert(peer_device_fingerprint.clone(), snapshot);
-            return Err("Ratchet numbers moved under the header".to_string());
+        let header;
+        let content_bytes;
+        let message_id;
+        let (message_number, prev_chain_length);
+        // Send-side rollback copy: `encrypt_next` mutates only `ck_send` and
+        // `send_message_number`, so those two scalars are the whole rollback
+        // (a state that cannot be saved must not burn the message number;
+        // nothing is published with it). `expire_old_recv` at the encrypt
+        // site also drops an expired old receive chain; that drop is
+        // time-based and reapplied on the next send/receive, so it stays
+        // applied instead of being rolled back.
+        let rollback_ck_send;
+        let rollback_send_number;
+        {
+            let state = self.ratchets.get_mut(&peer_device_fingerprint).ok_or("No ratchet session")?;
+            // Note: `own_ratchet_pubkeys()` is called AFTER rotation (`maybe_rotate_ratchet` has already run), so if a rotation happened, the NEW public
+            // keys are read here. They are sent only with a rotation announcement: the receiver reads them from no other packet, and they were 1.6 KB of
+            // every message, ack and typing indicator.
+            let ratchet_pubkey = match rotation_kyber_ciphertext {
+                Some(_) => state.own_ratchet_pubkeys().to_bytes()?,
+                None => Vec::new(),
+            };
+            content_bytes = ciborium_bytes(content)?;
+            message_id = message_id_override.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            // the header is built first; its raw bytes are the AEAD's
+            // associated data and what the signature covers.
+            (message_number, prev_chain_length) = state.next_send_numbers();
+            header = packet::SignedHeader::new(MessagePacketHeader {
+                sender_identity_id: own_identity_id,
+                sender_device_fingerprint: own_fp.clone(),
+                message_id: message_id.clone(),
+                ratchet_pubkey,
+                message_number,
+                prev_chain_length,
+                rotation_kyber_ciphertext,
+                sent_at_ms: current_time_ms(),
+            })?;
+            rollback_ck_send = state.ck_send.clone();
+            rollback_send_number = state.send_message_number;
         }
-        // `encrypt_next` advances ck_send/send_message_number on every call. The state is persisted on every message so the disk copy does not go
-        // stale. (If a rotation happened, `maybe_rotate_ratchet` already wrote it above. This second write is harmless and idempotent.)
-        if !self.persist_ratchet_state(&peer_device_fingerprint, true) {
-            self.ratchets.insert(peer_device_fingerprint.clone(), snapshot);
-            return Err("Session state could not be written, packet not sent".to_string());
+        let is_history_request = matches!(content, MessageContent::HistorySyncRequest { .. });
+        // Pending archive row BEFORE `encrypt_next`: if encrypt or the ratchet
+        // persist below fails, the row is marked Failed instead of staying
+        // Pending forever. A refresh keeps its existing row (INSERT OR
+        // IGNORE), so it is never marked Failed here.
+        let mut archived_pending = false;
+        if let Some(plaintext) = archive_plaintext {
+            let (reply_to_id, reply_to_prev, sent_at, expire_secs) = match content {
+                MessageContent::Text { reply_to_message_id, reply_to_preview, sent_at_ms, expire_secs, .. } => {
+                    (reply_to_message_id.as_deref(), reply_to_preview.as_deref(), *sent_at_ms, *expire_secs)
+                }
+                _ => (None, None, 0, None),
+            };
+            if let Err(e) = self.archive_message_exp(&peer_device_fingerprint, "sent", plaintext, Some(&message_id), Some(MessageSendStatus::Pending.as_str()), reply_to_id, reply_to_prev, sent_at, expire_secs) {
+                error!("Sent message could not be written to archive, not sent: {}", e);
+                return Err(format!("Message could not be saved: {}", e));
+            }
+            archived_pending = !is_refresh;
         }
-        drop(snapshot);
-        if is_refresh {
-            // The new copy replaces the old one: withdraw the old server copy (the server keeps every distinct copy until its TTL, and the
-            // peer would fetch them all), and forget the "already deposited" mark so the new one is deposited.
-            self.cancel_server_deposit(&message_id);
-            self.forget_server_deposit(&message_id);
-        }
-
+        // HistorySyncRequest record also BEFORE `encrypt_next`: a failed
+        // `hsr:` write returns Err before the message number is spent, and
+        // the in-memory entry is removed with it.
         if let MessageContent::HistorySyncRequest { group_id, before_timestamp, after_timestamp, .. } = content {
             let now = current_time_ms();
-            // The reply arrives within the request's retry lifetime. Anything older is dropped.
             let stale: Vec<String> = self.outstanding_history_requests.iter()
                 .filter(|(_, (_, _, at, _))| now.saturating_sub(*at) >= TEXT_RETRY_GIVE_UP_MS)
                 .map(|(id, _)| id.clone())
@@ -189,40 +207,88 @@ impl P2PCore {
                 None
             };
             let entry = (target_identity, group_id.clone(), now, before_timestamp.zip(*after_timestamp));
-            // Also written to disk: if the process dies while the reply waits on the server mailbox, it must not be rejected as unsolicited at startup.
             if let Some(conn) = &self.db {
-                if let Ok(json) = serde_json::to_string(&entry) {
-                    let _ = conn.execute(
+                let stored = serde_json::to_string(&entry)
+                    .map_err(|e| e.to_string())
+                    .and_then(|json| conn.execute(
                         "INSERT OR REPLACE INTO app_meta (k, v) VALUES (?1, ?2)",
                         params![format!("hsr:{}", message_id), json],
-                    );
+                    ).map_err(|e| e.to_string()));
+                if let Err(e) = stored {
+                    error!("HistorySyncRequest could not be saved: {}", e);
+                    self.forget_history_request(&message_id);
+                    if archived_pending {
+                        self.set_message_status(&message_id, MessageSendStatus::Failed);
+                    }
+                    return Err(format!("HistorySyncRequest could not be saved: {}", e));
                 }
             }
             self.outstanding_history_requests.insert(message_id.clone(), entry);
         }
+        // A session that only sends still drops the old receive chain on time (the next persist writes it out).
+        let enc_result = {
+            let state = self.ratchets.get_mut(&peer_device_fingerprint).ok_or("No ratchet session")?;
+            state.expire_old_recv(current_time_ms());
+            state.encrypt_next(&content_bytes, header.raw())
+        };
+        let (ciphertext, used_number, used_prev) = match enc_result {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(state) = self.ratchets.get_mut(&peer_device_fingerprint) {
+                    state.ck_send = rollback_ck_send.clone();
+                    state.send_message_number = rollback_send_number;
+                }
+                if archived_pending {
+                    self.set_message_status(&message_id, MessageSendStatus::Failed);
+                }
+                if is_history_request {
+                    self.forget_history_request(&message_id);
+                }
+                return Err(e.to_string());
+            }
+        };
+        if (used_number, used_prev) != (message_number, prev_chain_length) {
+            if let Some(state) = self.ratchets.get_mut(&peer_device_fingerprint) {
+                state.ck_send = rollback_ck_send.clone();
+                state.send_message_number = rollback_send_number;
+            }
+            if archived_pending {
+                self.set_message_status(&message_id, MessageSendStatus::Failed);
+            }
+            if is_history_request {
+                self.forget_history_request(&message_id);
+            }
+            return Err("Ratchet numbers moved under the header".to_string());
+        }
+        // `encrypt_next` advances ck_send/send_message_number on every call. The state is persisted on every message so the disk copy does not go
+        // stale. (If a rotation happened, `maybe_rotate_ratchet` already wrote it above. This second write is harmless and idempotent.)
+        if !self.persist_ratchet_state(&peer_device_fingerprint, true) {
+            if let Some(state) = self.ratchets.get_mut(&peer_device_fingerprint) {
+                state.ck_send = rollback_ck_send.clone();
+                state.send_message_number = rollback_send_number;
+            }
+            if archived_pending {
+                self.set_message_status(&message_id, MessageSendStatus::Failed);
+            }
+            if is_history_request {
+                self.forget_history_request(&message_id);
+            }
+            return Err("Session state could not be written, packet not sent".to_string());
+        }
+        if is_refresh {
+            // The new copy replaces the old one: withdraw the old server copy (the server keeps every distinct copy until its TTL, and the
+            // peer would fetch them all), and forget the "already deposited" mark so the new one is deposited.
+            self.cancel_server_deposit(&message_id);
+            self.forget_server_deposit(&message_id);
+        }
+
         // No signature: the AEAD tag (header as associated data) authenticates the packet to the peer only (deniability).
         let packet = MessagePacket { header, ciphertext };
 
-        // Every device, node or not, keeps its own chat history, persisted and encrypted locally. Node mode only affects history-sync requests (see HistorySyncRequest) and the relay service.
-        // The network packet is already end-to-end encrypted. This is a separate encryption-at-rest layer (see archive_message: `history_key` is always loaded, regardless of node mode, see P2PService/MessageHistoryManager).
-        // `message_id` and the initial status are written together with the row. It starts as `Pending`, and the publish attempt (`publish_with_ack_tracking`/`publish_envelope`) then updates the same row to Sent/Failed via `set_message_status`, so a reload shows the real state.
-        // Group messages (`send_group_message`) pass `archive_plaintext: None` here. They archive themselves as one row with `archive_group_message`, before the fan-out loop.
-        if let Some(plaintext) = archive_plaintext {
-            // See packet.rs `MessageContent::Text.reply_to_message_id`. Our own sent message's archive row must also carry the reply info (if any).
-            // Otherwise, even on our own bubble, the "replying to whom" info would be lost after a reload.
-            let (reply_to_id, reply_to_prev, sent_at, expire_secs) = match content {
-                MessageContent::Text { reply_to_message_id, reply_to_preview, sent_at_ms, expire_secs, .. } => {
-                    (reply_to_message_id.as_deref(), reply_to_preview.as_deref(), *sent_at_ms, *expire_secs)
-                }
-                _ => (None, None, 0, None),
-            };
-            // Not sent when our own copy cannot be kept: the peer would hold
-            // a message our history never has. The skipped number is harmless.
-            if let Err(e) = self.archive_message_exp(&peer_device_fingerprint, "sent", plaintext, Some(&message_id), Some(MessageSendStatus::Pending.as_str()), reply_to_id, reply_to_prev, sent_at, expire_secs) {
-                error!("Sent message could not be written to archive, not sent: {}", e);
-                return Err(format!("Message could not be saved: {}", e));
-            }
-        }
+        // The Pending archive row was written above, before `encrypt_next`;
+        // the publish attempt below updates the same row to Sent/Failed via
+        // `set_message_status`, so a reload shows the real state. Group
+        // messages pass `archive_plaintext: None` here and archive themselves.
 
         // Retried indefinitely until the peer confirms (Ack or HistorySyncResponse): Text (outside groups), Edit, Delete and HistorySyncRequest. See the `awaiting_confirmation` docs. A successful local publish does not guarantee delivery.
         // Other content types get one-shot delivery with short retries. Ack is never acknowledged itself, which would loop endlessly.
@@ -286,6 +352,7 @@ impl P2PCore {
         } else if let Err(e) = self.publish_envelope(&peer_device_fingerprint, &NetworkEnvelope::Message(packet)) {
             error!("Message send temporarily failed (will retry): {}", e);
         }
+        self.touch_last_send_ms();
         let status = self.message_status.remove(&message_id).unwrap_or(MessageSendStatus::Pending);
         Ok((message_id, status.as_str().to_string()))
     }
@@ -760,10 +827,18 @@ impl P2PCore {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        for id in ids {
-            self.awaiting_confirmation.remove(&id);
-            self.remove_durable_retry(&id);
-            self.cancel_server_deposit(&id);
+        for id in &ids {
+            self.awaiting_confirmation.remove(id);
+            self.remove_durable_retry(id);
+            self.cancel_server_deposit(id);
+        }
+        // Queued (not yet published) and in-flight copies go too, as an Ack
+        // purge does: without this a still-queued envelope was published and
+        // delivered after the user deleted the message.
+        if !ids.is_empty() {
+            let withdrawn = |e: &NetworkEnvelope| matches!(e, NetworkEnvelope::Message(m) if ids.iter().any(|id| *id == m.header.message_id));
+            self.envelopes_inflight.retain(|_, (_, e, _, _)| !withdrawn(e));
+            self.pending_envelopes.retain(|q| !withdrawn(&q.envelope));
         }
         // Copies still waiting for an unresolved member device. Only the
         // Text or FileOffer row itself (`group_row_id`); queued Edit/Delete entries stay.

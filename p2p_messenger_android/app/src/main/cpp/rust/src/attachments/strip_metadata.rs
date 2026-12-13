@@ -61,7 +61,10 @@ pub(super) fn jpeg_metadata_ranges(file: &mut File) -> Option<(Vec<(u64, u64)>, 
                     // Only a JFIF APP0 without a thumbnail (length 16): the thumbnail can show the uncropped original.
                     0xE0 => tag.starts_with(b"JFIF\0") && size == 16,
                     0xE2 => tag.starts_with(b"ICC_PROFILE\0"),
-                    0xEE => tag.starts_with(b"Adobe"),
+                    // Only the standard Adobe APP14 (segment length 14:
+                    // 2 length bytes + "Adobe" + version/flags/transform);
+                    // a longer "Adobe…" segment is not the standard marker.
+                    0xEE => tag.starts_with(b"Adobe") && size == 14,
                     _ => false,
                 };
                 if !keep {
@@ -121,16 +124,22 @@ pub(super) fn jpeg_image_end(file: &mut File, sos: u64, ranges: &mut Vec<(u64, u
             continue;
         }
         let mut code = next(&mut reader, &mut at)?;
+        // Fill bytes: extra 0xFFs before the real code. Count them so the
+        // rewind below lands on the FIRST 0xFF of the run (the segment range
+        // then starts at the marker, not at its last fill byte).
+        let mut fills: i64 = 0;
         while code == 0xFF {
             code = next(&mut reader, &mut at)?;
+            fills += 1;
         }
         match code {
             0x00 | 0xD0..=0xD7 => {}
             0xD9 => return Some(at),
             _ => {
-                // Back over the code: the segment branch reads it again.
-                reader.seek_relative(-2).ok()?;
-                at -= 2;
+                // Back over the code and the fill run: the segment branch
+                // reads the first 0xFF again.
+                reader.seek_relative(-(fills + 2)).ok()?;
+                at -= (fills + 2) as u64;
                 next(&mut reader, &mut at)?;
                 marker_segment = true;
             }
@@ -185,6 +194,74 @@ pub(super) fn png_metadata_ranges(file: &mut File) -> Option<Vec<(u64, u64)>> {
     }
 }
 
+/// Whether the first `upto` bytes of a bare codestream are a complete image
+/// (decoder reached end-of-image). `None` on a decode error or an image over
+/// the pixel cap. Feeding is incremental, so a huge trailing blob is not held
+/// whole in memory by the caller.
+fn jxl_prefix_done(file: &mut File, upto: u64) -> Option<bool> {
+    use jxl_oxide::{InitializeResult, JxlImage};
+    const MAX_PIXELS: u64 = 24_000_000;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = upto;
+    let mut uninit = Some(JxlImage::builder().build_uninit());
+    let mut image: Option<JxlImage> = None;
+    while left > 0 {
+        let want = (left.min(buf.len() as u64)) as usize;
+        if read_full(file, &mut buf[..want]).ok()? != want {
+            return None;
+        }
+        left -= want as u64;
+        match &mut image {
+            Some(img) => {
+                img.feed_bytes(&buf[..want]).ok()?;
+            }
+            None => {
+                let mut u = uninit.take()?;
+                u.feed_bytes(&buf[..want]).ok()?;
+                match u.try_init() {
+                    Ok(InitializeResult::Initialized(img)) => {
+                        if img.width() as u64 * img.height() as u64 > MAX_PIXELS {
+                            return None;
+                        }
+                        image = Some(img);
+                    }
+                    Ok(InitializeResult::NeedMoreData(u)) => uninit = Some(u),
+                    Err(_) => return None,
+                }
+            }
+        }
+        // Done mid-feed: the rest of the prefix is trailing data. Stop here
+        // instead of feeding it to a finished decoder (which may refuse it),
+        // so `jxl_bare_codestream_end` still finds the true end past 64 KiB.
+        if image.as_ref().map_or(false, |img| img.is_loading_done()) {
+            return Some(true);
+        }
+    }
+    image.map(|img| img.is_loading_done())
+}
+
+/// The end of a bare JPEG XL codestream: the smallest prefix the decoder
+/// accepts as a complete image, found by binary search over prefix lengths.
+/// Anything past it is trailing data (the JPEG pattern: drop it). `None` when
+/// the codestream is truncated/invalid, over the pixel cap, or over 256 MiB:
+/// the caller then refuses to send (fail closed).
+fn jxl_bare_codestream_end(file: &mut File, len: u64) -> Option<u64> {
+    if len == 0 || len > 256 << 20 || !jxl_prefix_done(file, len)? {
+        return None;
+    }
+    let (mut lo, mut hi) = (0u64, len);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if jxl_prefix_done(file, mid)? {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi)
+}
+
 /// Every JPEG XL container box except the codestream and the frame/header
 /// boxes (`ftyp`, `jxll`, `jxlc`, `jxlp`, `jxli`): so EXIF, XMP, JUMBF and
 /// `brob` (Brotli-compressed) boxes go, and so does `jbrd`, the JPEG
@@ -199,7 +276,11 @@ pub(super) fn jxl_metadata_ranges(file: &mut File) -> Option<Vec<(u64, u64)>> {
         file.seek(SeekFrom::Start(0)).ok()?;
         let got = read_full(file, &mut head).ok()?;
         if got >= 2 && head[..2] == [0xFF, 0x0A] {
-            return Some(Vec::new());
+            // Bare codestream: no boxes to cut, but bytes after the codestream
+            // end can hide anything. Walk to the end and drop the trailing
+            // bytes; on any doubt refuse (None) instead of sending them.
+            let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jxl_bare_codestream_end(file, len))).ok().flatten()?;
+            return Some(if end < len { vec![(end, len)] } else { Vec::new() });
         }
         if got != 12 || head != *b"\0\0\0\x0CJXL \r\n\x87\n" {
             return None;

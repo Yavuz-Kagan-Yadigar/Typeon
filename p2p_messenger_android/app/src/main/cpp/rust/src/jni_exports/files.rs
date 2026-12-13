@@ -16,7 +16,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendFile<'local>(
     let preview_vec: Option<Vec<u8>> = if preview_jpeg.is_null() {
         None
     } else {
-        Some(jbytearray_to_vec(&mut env, &preview_jpeg))
+        // A failed copy yields an empty Vec: no preview, not an empty one.
+        Some(jbytearray_to_vec(&mut env, &preview_jpeg)).filter(|v| !v.is_empty())
     };
     // Kotlin passes -1 for `duration_ms` for types other than voice messages (a jint cannot carry null). It is converted to `Option<u32>` here.
     let duration_opt: Option<u32> = if duration_ms < 0 { None } else { Some(duration_ms as u32) };
@@ -113,7 +114,8 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_prepareAndSendGroupFile<'lo
     let preview_vec: Option<Vec<u8>> = if preview_jpeg.is_null() {
         None
     } else {
-        Some(jbytearray_to_vec(&mut env, &preview_jpeg))
+        // A failed copy yields an empty Vec: no preview, not an empty one.
+        Some(jbytearray_to_vec(&mut env, &preview_jpeg)).filter(|v| !v.is_empty())
     };
     let duration_opt: Option<u32> = if duration_ms < 0 { None } else { Some(duration_ms as u32) };
     // See the same note on prepareAndSendFile. An empty string means "none".

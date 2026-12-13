@@ -226,11 +226,13 @@ const CORE_SRC: &str = concat!(
     include_str!("jni_exports/groups.rs"),
     include_str!("jni_exports/history.rs"),
     include_str!("jni_exports/linking.rs"),
+    include_str!("jni_exports/lock.rs"),
     include_str!("jni_exports/messages.rs"),
     include_str!("jni_exports/net.rs"),
     include_str!("jni_exports/pruning.rs"),
     include_str!("jni_exports/servers.rs"),
     include_str!("jni_exports/stickers.rs"),
+    include_str!("jni_exports/calls.rs"),
 );
 
 struct P2PCore {

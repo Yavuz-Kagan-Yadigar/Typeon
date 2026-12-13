@@ -126,15 +126,16 @@ impl P2PCore {
                     .extend_addresses_through_behaviour()
                     .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
                     .build();
-                let _ = swarm.dial(opts);
+                return swarm.dial(opts).is_ok();
             }
-            return true;
+            return false;
         }
         // `dial_with_relay_fallback` already tries the `primary_addr` AND all known relay candidates. If there is an `.onion` candidate, it is ALSO tried
         // here directly (without going through the relay fallback logic), since it is already a network-independent "direct" address.
         // Per-contact LAN direct (`network/lan.rs`): the contact's LAN addresses go in the same dial, first. The
         // swarm dials them in parallel with the onion, and the first that answers wins.
         let lan_addrs = self.lan_dial_addrs(fp);
+        let mut dialed = false;
         if onion_addr.is_some() || !lan_addrs.is_empty() {
             if let Some(swarm) = &mut self.swarm {
                 // with the peer condition, a dial still in flight from
@@ -143,12 +144,13 @@ impl P2PCore {
                     .addresses(lan_addrs.into_iter().chain(onion_addr.clone()).collect())
                     .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
                     .build();
-                if let Err(e) = swarm.dial(opts) {
-                    error!("Reconnect to onion address failed: {}", e);
+                match swarm.dial(opts) {
+                    Ok(_) => dialed = true,
+                    Err(e) => error!("Reconnect to onion address failed: {}", e),
                 }
             }
         }
-        self.dial_with_relay_fallback(peer_id, primary_addr);
+        dialed |= self.dial_with_relay_fallback(peer_id, primary_addr);
         // Also every address the behaviours know for this peer. No direct (IP) addresses are added: the node is onion-only, and no
         // transport can dial a clearnet address anyway.
         if let Some(swarm) = &mut self.swarm {
@@ -157,9 +159,9 @@ impl P2PCore {
                 // was one more Tor circuit to the same onion on each attempt.
                 .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
                 .build();
-            let _ = swarm.dial(opts);
+            dialed |= swarm.dial(opts).is_ok();
         }
-        true
+        dialed
     }
 
     /// Tells every connected peer (not servers) that this device is shutting
@@ -279,6 +281,7 @@ impl P2PCore {
             }
         }
         let due = self.own_prekeys.last().map_or(true, |k| now.saturating_sub(k.signed.id) >= PREKEY_ROTATE_MS);
+        let mut rotation_failed = false;
         if due {
             let sk_x25519 = StaticSecret::random();
             let (sk_mlkem, ek_mlkem) = mlkem_generate();
@@ -300,13 +303,12 @@ impl P2PCore {
                 sk_x25519: sk_x25519.to_bytes().to_vec(),
                 sk_mlkem: mlkem_dk_to_bytes(&sk_mlkem),
             };
-            let mut plain = ciborium_bytes(&stored).ok();
+            // `ciborium_bytes_secret`: sized once (no reallocating copy of the
+            // secret bytes) and wiped on drop.
+            let plain = ciborium_bytes_secret(&stored).ok();
             stored.sk_x25519.zeroize();
             stored.sk_mlkem.zeroize();
             let sealed = plain.as_deref().and_then(|p| self.seal_local_blob(p));
-            if let Some(p) = plain.as_mut() {
-                p.zeroize();
-            }
             let written = match (&self.db, sealed) {
                 (Some(conn), Some(sealed)) => conn.execute(
                     "INSERT OR REPLACE INTO own_prekeys (id, sealed) VALUES (?1, ?2)", params![id as i64, sealed],
@@ -317,9 +319,14 @@ impl P2PCore {
                 info!("New prekey generated (id={})", id);
                 self.own_prekeys.push(OwnPrekey { signed, sk_x25519, sk_mlkem });
             } else {
-                // Not handed out: see the function note.
+                // Not handed out: see the function note. The old prekey is
+                // past its rotation age, so it is not handed out either.
                 warn!("Prekey could not be stored, not used this round");
+                rotation_failed = true;
             }
+        }
+        if rotation_failed {
+            return None;
         }
         self.own_prekeys.last().map(|k| k.signed.clone())
     }
@@ -344,7 +351,7 @@ impl P2PCore {
         }
         let signed = packet::prekey_signing_input(fp, prekey.id, &prekey.kem_pubkey_x25519, &prekey.kem_pubkey_mlkem);
         if let Err(e) = verify_hybrid_signature(&signed, &prekey.signature, &prekey.signature_pq, device) {
-            warn!("Prekey reddedildi (peer={}): {}", &fp[..fp.len().min(8)], e);
+            warn!("Prekey reddedildi (peer={}): {}", crate::log_id(fp), e);
             return;
         }
         if let (Some(conn), Ok(cbor)) = (&self.db, ciborium_bytes(prekey)) {
@@ -518,7 +525,7 @@ impl P2PCore {
         if self.last_handshake_redo.get(fp).map_or(false, |(t, _)| now.saturating_sub(*t) < UNDECRYPTABLE_REDO_MIN_INTERVAL_MS) {
             return;
         }
-        warn!("{} packets from peer could not be decrypted, sessions diverged — refreshing handshake: {}", UNDECRYPTABLE_BEFORE_REHANDSHAKE, &fp[..fp.len().min(8)]);
+        warn!("{} packets from peer could not be decrypted, sessions diverged — refreshing handshake: {}", UNDECRYPTABLE_BEFORE_REHANDSHAKE, crate::log_id(fp));
         let stale = self.ratchets.get(fp).map(|s| s.root_handle_now());
         self.last_handshake_redo.insert(fp.to_string(), (now, stale));
         if let Err(e) = self.initiate_handshake_with(fp) {
@@ -806,7 +813,7 @@ impl P2PCore {
                     // set up from this packet: start it from our side, which
                     // also hands the peer our current prekey.
                     let fp = handshake.sender_device_fingerprint.clone();
-                    warn!("HandshakeInit uses unknown prekey (peer={}, id={}) — handshake refreshed from our side", &fp[..fp.len().min(8)], handshake.recipient_prekey_id);
+                    warn!("HandshakeInit uses unknown prekey (peer={}, id={}) — handshake refreshed from our side", crate::log_id(&fp), handshake.recipient_prekey_id);
                     if self.last_handshake_redo.get(&fp).map_or(true, |(t, _)| now.saturating_sub(*t) >= UNDECRYPTABLE_REDO_MIN_INTERVAL_MS) {
                         let stale = self.ratchets.get(&fp).map(|s| s.root_handle_now());
                         self.last_handshake_redo.insert(fp.clone(), (now, stale));

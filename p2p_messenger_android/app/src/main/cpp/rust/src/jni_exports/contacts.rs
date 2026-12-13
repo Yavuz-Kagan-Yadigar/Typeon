@@ -142,3 +142,86 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_trustContact<'local>(mut en
         Err(e) => safe_new_jstring(&mut env, format!("Error: {}", e)),
     }
 }
+
+/// The safety number to compare for an identity (see `safety_number_for`).
+/// Empty on a bad identity id, like `contactSafetyCode`.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_safetyNumber<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jstring {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || core_lock_read().safety_number_for(&id).unwrap_or_default());
+    safe_new_jstring(&mut env, result.unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_isVerified<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || core_lock_read().is_verified(&id));
+    result.unwrap_or(false) as jboolean
+}
+
+/// Marks the identity verified (or clears it when `verified` is false).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_markVerified<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>, verified: jboolean) {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let mut core = core_lock();
+        if verified != 0 {
+            core.mark_verified(&id)
+        } else {
+            core.reset_verified(&id);
+            Ok(())
+        }
+    });
+    if let Err(e) = result.and_then(|r| r) {
+        error!("markVerified failed: {}", e);
+    }
+}
+
+/// "Re-verify and accept" for an unsigned new device (see `accept_alert_device`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptAlertDevice<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>, device_fingerprint: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.accept_alert_device(&id, &fp).map_err(|e| error!("accept_alert_device failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+/// Pending message requests as a JSON array of objects, oldest first.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listMessageRequests<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let result = catch_panic(|| format!("[{}]", core_lock_read().list_message_requests().join(",")));
+    let json = result.unwrap_or_else(|e| { error!("listMessageRequests panicked: {}", e); "[]".to_string() });
+    safe_new_jstring(&mut env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptMessageRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.accept_message_request(&id).map_err(|e| error!("accept_message_request failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_blockMessageRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let mut core = core_lock();
+        core.block_message_request(&id).map_err(|e| error!("block_message_request failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_ignoreMessageRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
+    let result = catch_panic(move || core_lock().ignore_message_request(&id));
+    result.unwrap_or(false) as jboolean
+}

@@ -213,6 +213,10 @@ pub(crate) fn open_recovery_file(file_bytes: &[u8], passphrase: &str) -> Result<
     if file.salt.len() != 16 {
         return Err("Corrupt recovery file (salt)".to_string());
     }
+    // Before the KDF: a malformed nonce must not cost an Argon2 run first.
+    if file.nonce.len() != 12 {
+        return Err("Corrupt recovery file (nonce)".to_string());
+    }
     let params = argon2::Params::new(file.argon2_m_cost, file.argon2_t_cost, file.argon2_p_cost, Some(32))
         .map_err(|e| format!("Argon2 params: {e}"))?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -221,9 +225,6 @@ pub(crate) fn open_recovery_file(file_bytes: &[u8], passphrase: &str) -> Result<
         .map_err(|e| format!("Argon2 hash: {e}"))?;
 
     let cipher = ChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| "Invalid key")?;
-    if file.nonce.len() != 12 {
-        return Err("Corrupt recovery file (nonce)".to_string());
-    }
     let nonce = Nonce::from_slice(&file.nonce);
     let plaintext = zeroize::Zeroizing::new(cipher.decrypt(nonce, file.ciphertext.as_slice())
         .map_err(|_| "Wrong password or corrupt file".to_string())?);
@@ -361,6 +362,16 @@ impl P2PCore {
                 last_seen: current_time_ms(),
             };
 
+            // Serialized BEFORE the identity row commits: a failure here must
+            // not leave a restored identity in the DB with no secret bundle.
+            let bundle_bytes = std::mem::take(&mut *ciborium_bytes_secret(&SecretKeyBundle {
+                device_fingerprint: computed_fp.clone(),
+                sign_sk_ed25519: dev.sign_sk_ed25519.clone(),
+                sign_sk_mldsa: dev.sign_sk_mldsa.clone(),
+                kem_sk_x25519: dev.kem_sk_x25519.clone(),
+                kem_sk_mlkem: dev.kem_sk_mlkem.clone(),
+            })?);
+
             if let Some(conn) = &self.db {
                 // One transaction: a failed insert left the other identity
                 // deleted and none in its place.
@@ -387,13 +398,6 @@ impl P2PCore {
                 tx.commit().map_err(|e| e.to_string())?;
             }
 
-            let bundle_bytes = std::mem::take(&mut *ciborium_bytes_secret(&SecretKeyBundle {
-                device_fingerprint: computed_fp.clone(),
-                sign_sk_ed25519: dev.sign_sk_ed25519.clone(),
-                sign_sk_mldsa: dev.sign_sk_mldsa.clone(),
-                kem_sk_x25519: dev.kem_sk_x25519.clone(),
-                kem_sk_mlkem: dev.kem_sk_mlkem.clone(),
-            })?);
             if own_bundle_bytes.is_none() {
                 own_bundle_bytes = Some(bundle_bytes);
                 primary_fp = Some(computed_fp.clone());
@@ -444,7 +448,9 @@ impl P2PCore {
             }
         }
         if let Some(data) = recovery_data {
-            self.apply_recovery_data(data);
+            // Never Ok after a rollback below: the caller must not report a
+            // successful restore while the chats are not on disk.
+            self.apply_recovery_data(data)?;
         }
         Ok((exported.identity_id.clone(), own_bundle_bytes.unwrap_or_default()))
     }
@@ -486,11 +492,12 @@ impl P2PCore {
         }
     }
 
-    pub(crate) fn apply_recovery_data(&mut self, data: RecoveryData) {
+    pub(crate) fn apply_recovery_data(&mut self, data: RecoveryData) -> Result<(), String> {
         self.import_sync_payload(&data.sync);
         let own_id = self.my_identity_id().unwrap_or_default();
         // The rows in one transaction: one commit (and fsync) per row made a big restore take minutes under the core lock.
         let in_tx = self.db.as_ref().map_or(false, |c| c.is_autocommit() && c.execute_batch("BEGIN").is_ok());
+        let mut row_errors = 0u32;
         // A panic below must not leave the connection inside this transaction: every later write would join it and never commit.
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| for (gid, key, rows) in data.chats {
             for m in rows {
@@ -510,6 +517,7 @@ impl P2PCore {
                 };
                 if let Err(e) = stored {
                     warn!("Recovery: message could not be written: {}", e);
+                    row_errors += 1;
                     continue;
                 }
                 self.backdate_archived(gid.as_deref(), &key, mid, m.timestamp);
@@ -520,8 +528,35 @@ impl P2PCore {
                     reactions: Vec::new(),
                 };
                 self.apply_synced_message_flags(gid.as_deref(), &key, &synced);
+                // Expiry and seen marks ride in the payload (`expire_secs`/
+                // `expire_at_ms`, the `seen_by` summary): restore them, or a
+                // restored device silently loses both. (Per-person reaction
+                // rows are not in the payload format: only the summary is.)
+                if let (Some(conn), Some(id)) = (&self.db, mid) {
+                    let expire_secs: Option<i64> = m.expire_secs.map(|s| s as i64);
+                    let expire_at: Option<i64> = m.expire_at_ms.map(|t| t.min(i64::MAX as u64) as i64);
+                    let _ = match &gid {
+                        Some(g) => conn.execute(
+                            "UPDATE messages SET expire_secs = ?1, expire_at_ms = ?2 WHERE group_id = ?3 AND message_id = ?4",
+                            params![expire_secs, expire_at, g, id]),
+                        None => conn.execute(
+                            "UPDATE messages SET expire_secs = ?1, expire_at_ms = ?2 WHERE peer_device_fingerprint = ?3 AND (group_id IS NULL OR group_id = '') AND message_id = ?4",
+                            params![expire_secs, expire_at, key, id]),
+                    };
+                    if let Ok(serde_json::Value::Array(seen)) = serde_json::from_str::<serde_json::Value>(&m.seen_by) {
+                        for e in &seen {
+                            if let Some(who) = e["identity_id"].as_str() {
+                                let at = e["seen_at_ms"].as_i64().unwrap_or(0);
+                                let _ = conn.execute(
+                                    "INSERT OR IGNORE INTO message_seen (message_id, viewer_identity_id, seen_at_ms) VALUES (?1, ?2, ?3)",
+                                    params![id, who, at]);
+                            }
+                        }
+                    }
+                }
             }
         }));
+        let mut commit_error: Option<String> = None;
         if in_tx {
             if let Some(c) = &self.db {
                 if run.is_err() {
@@ -529,12 +564,20 @@ impl P2PCore {
                 } else if let Err(e) = c.execute_batch("COMMIT") {
                     error!("Recovery: chat rows could not be committed: {}", e);
                     let _ = c.execute_batch("ROLLBACK");
+                    commit_error = Some(format!("Recovery chats could not be committed: {e}"));
                 }
             }
         }
         if let Err(panic) = run {
             std::panic::resume_unwind(panic);
         }
+        if let Some(e) = commit_error {
+            return Err(e);
+        }
+        if row_errors > 0 {
+            return Err(format!("Recovery incomplete: {row_errors} chat row(s) could not be written"));
+        }
+        Ok(())
     }
 }
 

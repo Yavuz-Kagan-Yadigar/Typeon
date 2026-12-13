@@ -16,6 +16,38 @@ impl P2PCore {
         Ok((encrypted, nonce_bytes.to_vec()))
     }
 
+    /// Stores the auto-download prefs in meta: `autodl_wifi_*` / `autodl_data_*`
+    /// ("1"/"0" per kind: media = image/video, voice = audio, file = the rest)
+    /// and `autodl_max_mb` (0 = unlimited). Unset keys allow downloads.
+    pub(crate) fn set_autodownload_prefs(&self, wifi_media: bool, wifi_voice: bool, wifi_file: bool, data_media: bool, data_voice: bool, data_file: bool, max_mb: u64) {
+        for (key, on) in [
+            ("autodl_wifi_media", wifi_media), ("autodl_wifi_voice", wifi_voice), ("autodl_wifi_file", wifi_file),
+            ("autodl_data_media", data_media), ("autodl_data_voice", data_voice), ("autodl_data_file", data_file),
+        ] {
+            self.meta_put(key, if on { "1" } else { "0" });
+        }
+        self.meta_put("autodl_max_mb", &max_mb.to_string());
+    }
+
+    /// The auto-download gate: size cap first, then the per-kind key for this
+    /// network kind (metered = mobile data). Only an explicit "0" blocks.
+    /// This only ever vetoes; starting a download still needs a sticker or node mode.
+    pub(crate) fn autodownload_allowed(&self, mime_type: &str, total_size: u64) -> bool {
+        let max_mb = self.meta_u64("autodl_max_mb");
+        if max_mb > 0 && total_size > max_mb.saturating_mul(1024 * 1024) {
+            return false;
+        }
+        let kind = if mime_type.starts_with("audio/") {
+            "voice"
+        } else if mime_type.starts_with("image/") || mime_type.starts_with("video/") {
+            "media"
+        } else {
+            "file"
+        };
+        let key = format!("autodl_{}_{}", if self.metered { "data" } else { "wifi" }, kind);
+        self.meta_str(&key).as_deref() != Some("0")
+    }
+
     pub(crate) fn unwrap_file_key(&self, encrypted: &[u8], nonce_bytes: &[u8]) -> Result<[u8; 32], String> {
         let enc_key = self.skipped_key_encryption_key.ok_or("File key not loaded yet")?;
         use chacha20poly1305::aead::{Aead, KeyInit};
@@ -311,7 +343,7 @@ impl P2PCore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ).ok()
         });
-        let mut existing_direction = existing.as_ref().map(|e| e.0.clone());
+        let existing_direction = existing.as_ref().map(|e| e.0.clone());
         // Any existing row is final. A repeated offer (lost Ack) reset a
         // finished download to 'offered'; an offer from another chat with a
         // known file_id replaced the row's key and made the file unreadable.
@@ -323,14 +355,12 @@ impl P2PCore {
             if row_sender.as_deref().map_or(true, |s| s == sender_identity_id) && *row_group == group_id {
                 return serde_json::json!({"type": "noop"});
             }
-            // A group file id carries its author's tag (`group_msg_tag`), a 1:1 id does not: a 1:1 row under such an id was taken by
-            // someone who copied it. The real group offer replaces it.
-            let author_bound = group_id.as_deref().map_or(false, |gid| group_msg_id_bound(gid, sender_identity_id, file_id));
-            if author_bound && row_group.is_none() {
-                warn!("FileOffer: 1:1 row under a group file id replaced by the author's offer (id: {})", file_id);
-                self.delete_attachment_file(file_id);
-                existing_direction = None;
-            }
+            // Never delete an existing received row for a colliding offer — not
+            // even when the incoming id is author-bound and the held row is a
+            // 1:1 row under a group id. Replacing it destroyed the held file
+            // (and could be forced by whoever first planted the 1:1 row); the
+            // collision is rejected below for every received row, and the held
+            // file stays downloadable under its own offer's key.
         }
         if existing_direction.is_some() && existing.as_ref().map_or(false, |e| e.0 == "received") {
             warn!("FileOffer REJECTED: file_id collides with another sender's file (sender: {}, id: {})", crate::log_id(&peer_fp), file_id);
@@ -389,7 +419,8 @@ impl P2PCore {
         // alone fitting the limit let 8 of them overshoot it together.
         // Failed partials stay on disk for resume: counted too, or offers that are never served to the end filled the disk past the limit.
         let in_flight = self.download_bytes_charged(file_id);
-        let auto_download_requested = (sticker
+        let auto_download_requested = self.autodownload_allowed(mime_type, total_size)
+            && (sticker
                 || self.node_mode_enabled && in_flight.saturating_add(total_size) <= self.history_storage_limit_bytes)
             && self.active_downloads.len() < 8
             && self.active_downloads.values().filter(|d| d.peer_device_fingerprint == peer_fp).count() < 4;
@@ -1174,6 +1205,13 @@ impl P2PCore {
             // A forged or broken chunk: nothing was written. Its source is not
             // asked again in this attempt; the chunk comes from the next one.
             Err(attachments::ChunkAppendError::Auth(e)) => {
+                // Free the pipeline slot first: `drop_bad_source` only
+                // re-requests, and a stale inflight entry would shrink the
+                // window by one for every such event.
+                if let Some(s) = self.active_downloads.get_mut(file_id) {
+                    s.inflight_chunks.remove(&chunk_index);
+                    s.chunk_sent_at.remove(&chunk_index);
+                }
                 self.drop_bad_source(file_id, peer, &e);
                 return;
             }
@@ -1344,25 +1382,63 @@ impl P2PCore {
         let budget = total.saturating_mul(CHUNK_SERVE_FILE_MULTIPLE).saturating_add(16 * 1024 * 1024);
         if self.chunk_bytes_served.len() > 4096 {
             self.chunk_bytes_served.retain(|_, (start, _)| now.saturating_sub(*start) < DAY_MS);
+            if let Some(conn) = &self.db {
+                let _ = conn.execute(
+                    "DELETE FROM app_meta WHERE k LIKE 'csb:%' AND CAST(substr(v, 1, instr(v, ':') - 1) AS INTEGER) < ?1",
+                    params![current_time_ms().saturating_sub(DAY_MS) as i64],
+                );
+            }
             if self.chunk_bytes_served.len() > 8192 {
                 self.chunk_bytes_served.clear();
             }
         }
         let key = (peer, request.file_id.clone());
-        let used = match self.chunk_bytes_served.get(&key) {
+        let mut used = match self.chunk_bytes_served.get(&key) {
             Some((start, used)) if now.saturating_sub(*start) < DAY_MS => *used,
             _ => 0,
         };
+        // The window is also persisted (wall-clock start) in `app_meta`, so a
+        // restart does not hand back a fresh day's budget: `csb:<peer>:<file>`
+        // = "<window start ms>:<bytes served>".
+        let app_key = format!("csb:{peer}:{}", request.file_id);
+        if used == 0 {
+            let persisted: Option<(u64, u64)> = self.db.as_ref().and_then(|conn| {
+                conn.query_row("SELECT v FROM app_meta WHERE k = ?1", params![app_key], |r| r.get::<_, String>(0)).ok()
+            }).and_then(|v| {
+                let (start, used) = v.split_once(':')?;
+                Some((start.parse().ok()?, used.parse().ok()?))
+            });
+            if let Some((start_wall, persisted_used)) = persisted {
+                let now_wall = current_time_ms();
+                if now_wall.saturating_sub(start_wall) < DAY_MS {
+                    used = persisted_used;
+                    let mono_start = now.saturating_sub(now_wall.saturating_sub(start_wall).min(now));
+                    self.chunk_bytes_served.insert(key.clone(), (mono_start, persisted_used));
+                } else if let Some(conn) = &self.db {
+                    let _ = conn.execute("DELETE FROM app_meta WHERE k = ?1", params![app_key]);
+                }
+            }
+        }
         if used >= budget {
             return FileChunkResponse::Busy;
         }
         let response = self.serve_chunk_request(peer, request);
         if let FileChunkResponse::Chunk { data } = &response {
-            let entry = self.chunk_bytes_served.entry(key).or_insert((now, 0));
-            if now.saturating_sub(entry.0) >= DAY_MS {
-                *entry = (now, 0);
+            let persisted_entry = {
+                let entry = self.chunk_bytes_served.entry(key.clone()).or_insert((now, 0));
+                if now.saturating_sub(entry.0) >= DAY_MS {
+                    *entry = (now, 0);
+                }
+                entry.1 = entry.1.saturating_add(data.len() as u64);
+                (entry.0, entry.1)
+            };
+            let wall_start = current_time_ms().saturating_sub(now.saturating_sub(persisted_entry.0));
+            if let Some(conn) = &self.db {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO app_meta (k, v) VALUES (?1, ?2)",
+                    params![app_key, format!("{}:{}", wall_start, persisted_entry.1)],
+                );
             }
-            entry.1 = entry.1.saturating_add(data.len() as u64);
         }
         response
     }
@@ -1381,7 +1457,7 @@ impl P2PCore {
             return FileChunkResponse::NotFound;
         };
         if status != "complete" {
-            error!("serve_chunk_request: file_id={} status is not 'complete' — returning NotFound", request.file_id);
+            debug!("serve_chunk_request: file_id={} status is not 'complete' — returning NotFound", request.file_id);
             return FileChunkResponse::NotFound;
         }
         // Authorization: the requester must resolve, via its Noise-authenticated `PeerId`, to a known device, and must be a legitimate counterpart of the file. Without this, anyone who knew or guessed a `file_id` could fetch the encrypted chunks. The `NotFound`/`Chunk` split also answered "do you have this file". The bytes are encrypted with `file_key`, but a group file's key is shared by all members (see `finish_outgoing_group_file`), so a removed member could still fetch with the old key.

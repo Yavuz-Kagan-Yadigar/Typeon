@@ -10,7 +10,29 @@ pub(super) static LAST_CALL_SIG: Mutex<String> = Mutex::new(String::new());
 
 /// `(device, call id, message id)` of the last Invite sent per device and call: a re-invite withdraws the
 /// previous server copy, so a device that was offline finds one Invite, not one per re-invite.
-static LAST_INVITES: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+pub(super) static LAST_INVITES: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+/// Call ids we mint are `Uuid::new_v4().to_string()` (36 chars, hyphenated).
+/// Anything else (empty included, which would always win a lexicographic
+/// glare tie-break) is not a call id we could have minted.
+fn valid_call_id(call_id: &str) -> bool {
+    call_id.len() == 36
+        && matches!((call_id.as_bytes().get(8), call_id.as_bytes().get(13), call_id.as_bytes().get(18), call_id.as_bytes().get(23)), (Some(b'-'), Some(b'-'), Some(b'-'), Some(b'-')))
+        && call_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        && uuid::Uuid::parse_str(call_id).is_ok()
+}
+
+/// Glare tie-break both sides compute identically: hash the sorted pair of
+/// call ids and the sorted pair of device fingerprints; the hash picks
+/// whether the lower or the higher call id wins. Deterministic, symmetric,
+/// and not steerable by minting an id like "" or "0000...".
+fn glare_ours_wins(ours: &str, theirs: &str, own_fp: &str, peer_fp: &str) -> bool {
+    use sha2::Digest as _;
+    let (lo, hi) = if ours <= theirs { (ours, theirs) } else { (theirs, ours) };
+    let (f1, f2) = if own_fp <= peer_fp { (own_fp, peer_fp) } else { (peer_fp, own_fp) };
+    let h = sha2::Sha256::new_with_prefix(lo.as_bytes()).chain_update(b"\0").chain_update(hi.as_bytes()).chain_update(b"\0").chain_update(f1.as_bytes()).chain_update(b"\0").chain_update(f2.as_bytes()).finalize();
+    if h[0] & 1 == 0 { ours == lo } else { ours == hi }
+}
 
 impl P2PCore {
     pub(crate) fn start_call(&mut self, peer_fp: String, video: bool) -> Result<String, String> {
@@ -46,6 +68,7 @@ impl P2PCore {
         if let Some(o) = offer {
             let invited = self.group_invited(&group_id, &o.peer_fp, o.participants.clone());
             let mut s = CallSession::new(o.call_id.clone(), Some(group_id.clone()), o.video, CallPhase::Incoming, o.peer_fp.clone(), invited);
+            s.screen_share = o.screen_share;
             s.keys.insert(o.peer_fp.clone(), (o.media_key.clone(), o.stream_id.clone()));
             s.joined.insert(o.peer_fp.clone());
             let id = o.call_id.clone();
@@ -72,6 +95,7 @@ impl P2PCore {
     }
 
     pub(crate) fn accept_call(&mut self) -> Result<(), String> {
+        let own = self.get_active_own_device_fingerprint().ok();
         let s = self.call.as_mut().ok_or("No call")?;
         if s.phase != CallPhase::Incoming {
             return Err("No call to answer".to_string());
@@ -79,6 +103,9 @@ impl P2PCore {
         s.phase = CallPhase::Active;
         s.connected_at = current_time_ms();
         s.connected = Some(Instant::now());
+        if let Some(own) = own {
+            s.raised_hands.remove(&own);
+        }
         media_start(&s.my_key, s.my_sid);
         for fp in &s.joined {
             if let Some((k, sid)) = s.keys.get(fp) {
@@ -97,10 +124,94 @@ impl P2PCore {
     /// Answered or rejected here: my other devices that ring for the same
     /// call stop (see the sibling check in the Reject/Busy/Hangup arm).
     fn silence_siblings(&mut self, action: CallAction) {
-        let Some((cid, gid, video)) = self.call.as_ref().map(|s| (s.call_id.clone(), s.group_id.clone(), s.video)) else { return };
+        let Some((cid, gid, video, ss)) = self.call.as_ref().map(|s| (s.call_id.clone(), s.group_id.clone(), s.video, s.my_screen_share)) else { return };
         for fp in self.sibling_active_devices() {
-            self.send_call_signal(&fp, &cid, gid.clone(), video, action, None, Vec::new());
+            self.send_call_signal(&fp, &cid, gid.clone(), video, action, None, Vec::new(), ss);
         }
+    }
+
+    /// This device's screen-share flag for `call_id`'s signals (false when we
+    /// hold no such session: a Busy/Hangup reply about a call we do not have).
+    fn my_screen_share_for(&self, call_id: &str) -> bool {
+        self.call.as_ref().filter(|s| s.call_id == call_id).map_or(false, |s| s.my_screen_share)
+    }
+
+    /// Chat key for `record_call_history`: the group id under a `group:` prefix
+    /// (a group id could collide with a peer key), else the canonical peer key.
+    fn call_history_chat_key(&self, s: &CallSession) -> String {
+        match &s.group_id {
+            Some(gid) => format!("group:{}", gid),
+            None => self.canonical_peer_key(&s.peer_fp),
+        }
+    }
+
+    /// Local screen-share toggle: records the flag on the session and tells
+    /// every joined device (invited ones while still ringing) with an `Accept`
+    /// signal, the only flag-carrying action that is idempotent for a peer
+    /// already in the call (same key ⇒ no Accept reply loop). The peer records
+    /// it as its `screen_share` view; `call_state_json` reports both flags.
+    pub(crate) fn set_call_screen_share(&mut self, sharing: bool) -> Result<(), String> {
+        let Some(mut s) = self.call.take() else { return Err("No call".to_string()) };
+        s.my_screen_share = sharing;
+        // Outgoing: `screen_share` mirrors my own flag; incoming it is the
+        // caller's, which only their signals may change.
+        if s.host_is_me {
+            s.screen_share = sharing;
+        }
+        media_set_source_kind(if sharing { SourceKind::Screen } else { SourceKind::Camera });
+        let mut to: Vec<String> = s.joined.iter().cloned().collect();
+        if to.is_empty() {
+            to = s.invited.clone();
+        }
+        // `call_signal` with Accept carries our pair key, so the peer's Accept
+        // arm accepts it (idempotent: same key, no reply) and records the flag.
+        for fp in &to {
+            self.call_signal(fp, &s, CallAction::Accept);
+        }
+        self.call = Some(s);
+        Ok(())
+    }
+
+    /// Raise/lower my hand (`CallAction::RaiseHand` toggles on the receiver, so
+    /// `raised` is applied to my own session state first to name the intended
+    /// end state). Cleared with the session on Hangup/end. JNI (parent batch):
+    /// `Java_com_p2p_messenger_P2PLib_callRaiseHand(callId, raised) -> boolean`.
+    pub(crate) fn send_raise_hand(&mut self, call_id: &str, raised: bool) -> Result<(), String> {
+        let own_fp = self.get_active_own_device_fingerprint().unwrap_or_default();
+        let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return Err("No such call".to_string()) };
+        if raised {
+            s.raised_hands.insert(own_fp.clone());
+        } else {
+            s.raised_hands.remove(&own_fp);
+        }
+        let (gid, video, ss, mut to) = (s.group_id.clone(), s.video, s.my_screen_share, s.joined.iter().cloned().collect::<Vec<String>>());
+        if to.is_empty() {
+            to = s.invited.clone();
+        }
+        for fp in &to {
+            self.send_call_signal(fp, call_id, gid.clone(), video, CallAction::RaiseHand, None, Vec::new(), ss);
+        }
+        Ok(())
+    }
+
+    /// Toggle host mute-all (`CallAction::MuteAll`). Only the host/initiator
+    /// may send it (see the handler); a non-host gets an error and nothing is
+    /// sent. JNI (parent batch):
+    /// `Java_com_p2p_messenger_P2PLib_callMuteAll(callId) -> boolean`.
+    pub(crate) fn send_mute_all(&mut self, call_id: &str) -> Result<(), String> {
+        let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return Err("No such call".to_string()) };
+        if !s.host_is_me {
+            return Err("Only the call host can mute all".to_string());
+        }
+        s.muted_all = !s.muted_all;
+        let (gid, video, ss, mut to) = (s.group_id.clone(), s.video, s.my_screen_share, s.joined.iter().cloned().collect::<Vec<String>>());
+        if to.is_empty() {
+            to = s.invited.clone();
+        }
+        for fp in &to {
+            self.send_call_signal(fp, call_id, gid.clone(), video, CallAction::MuteAll, None, Vec::new(), ss);
+        }
+        Ok(())
     }
 
     /// Reject while ringing, hang up otherwise.
@@ -117,6 +228,22 @@ impl P2PCore {
             _ => {}
         }
         let Some(s) = self.call.take() else { return };
+        // Structured call-history row (see `archive::record_call_history`):
+        // a connected call that ended here, or an outgoing call never answered.
+        // Missed *incoming* calls are recorded in `log_missed_call` instead.
+        {
+            let now = current_time_ms();
+            let hist = match (s.phase, reason) {
+                (CallPhase::Active, _) => Some(("ended", if s.connected_at > 0 { now.saturating_sub(s.connected_at) } else { now.saturating_sub(s.started_at) })),
+                (CallPhase::Outgoing, "no_answer") => Some(("no_answer", 0)),
+                (CallPhase::Outgoing, _) => Some(("ended", now.saturating_sub(s.started_at))),
+                _ => None,
+            };
+            if let Some((kind, dur)) = hist {
+                let chat_key = self.call_history_chat_key(&s);
+                self.record_call_history(&chat_key, &s.call_id, kind, dur, s.video);
+            }
+        }
         let (action, to) = if s.phase == CallPhase::Incoming {
             (CallAction::Reject, vec![s.peer_fp.clone()])
         } else {
@@ -133,7 +260,7 @@ impl P2PCore {
                 self.group_call_ended(&s);
             } else if let Some((fp, (key, sid))) = s.keys.iter().find(|(fp, _)| s.joined.contains(*fp)) {
                 group_offers().insert(gid.clone(), GroupOffer {
-                    call_id: s.call_id.clone(), video: s.video, peer_fp: fp.clone(),
+                    call_id: s.call_id.clone(), video: s.video, screen_share: s.screen_share, peer_fp: fp.clone(),
                     media_key: key.clone(), stream_id: sid.clone(),
                     participants: s.invited.clone(), at: Instant::now(),
                 });
@@ -160,7 +287,7 @@ impl P2PCore {
             }
         }
         for fp in to {
-            self.send_call_signal(&fp, &s.call_id, Some(gid.clone()), s.video, CallAction::Ended, None, Vec::new());
+            self.send_call_signal(&fp, &s.call_id, Some(gid.clone()), s.video, CallAction::Ended, None, Vec::new(), s.my_screen_share);
         }
         // Over for good: a late Accept of it gets a Hangup (see the Accept arm).
         remember_ended(&s.call_id, ENDED);
@@ -176,7 +303,7 @@ impl P2PCore {
         if self.call.as_ref().map_or(false, |s| s.call_id == o.call_id && s.phase != CallPhase::Incoming) {
             return 0;
         }
-        if sibling_calls().contains(&o.call_id) {
+        if sibling_in_call(&o.call_id) {
             return 0;
         }
         if o.video { 2 } else { 1 }
@@ -229,11 +356,11 @@ impl P2PCore {
         // a group invite names everyone rung, so callees connect to each
         // other even when each thinks the other is stale.
         let participants = if action == CallAction::Invite && s.group_id.is_some() { s.invited.clone() } else { Vec::new() };
-        self.send_call_signal(fp, &s.call_id, s.group_id.clone(), s.video, action, keys, participants);
+        self.send_call_signal(fp, &s.call_id, s.group_id.clone(), s.video, action, keys, participants, s.my_screen_share);
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn send_call_signal(&mut self, fp: &str, call_id: &str, group_id: Option<String>, video: bool, action: CallAction, keys: Option<(Vec<u8>, Vec<u8>)>, participants: Vec<String>) {
+    pub(super) fn send_call_signal(&mut self, fp: &str, call_id: &str, group_id: Option<String>, video: bool, action: CallAction, keys: Option<(Vec<u8>, Vec<u8>)>, participants: Vec<String>, screen_share: bool) {
         let (media_key, stream_id) = keys.unwrap_or_default();
         let content = MessageContent::Call {
             call_id: call_id.to_string(),
@@ -244,6 +371,7 @@ impl P2PCore {
             stream_id,
             sent_at_ms: current_time_ms(),
             participants,
+            screen_share,
         };
         self.call_signal_sending = true;
         let sent = self.send_message_content(fp.to_string(), &content, None);
@@ -282,15 +410,22 @@ impl P2PCore {
         stream_id: Vec<u8>,
         sent_at_ms: u64,
         participants: Vec<String>,
+        screen_share: bool,
     ) -> serde_json::Value {
         let now = current_time_ms();
         let keys_ok = media_key.len() == 32 && stream_id.len() == 8;
         let is_member = |core: &P2PCore, gid: &str| {
             core.groups.get(gid).map_or(false, |g| g.members.iter().any(|m| m.identity_id == sender_identity_id))
         };
-        // `call_id` is the peer's string: bound it, and never byte-slice it (a
-        // multi-byte char at the cut panics inside `poll_events`).
-        if call_id.len() > 64 {
+        // `call_id` is the peer's string: only the hyphenated UUID shape we
+        // mint is a call id (an empty one would win every glare tie-break).
+        // Never byte-slice it (a multi-byte char at the cut panics).
+        if !valid_call_id(&call_id) {
+            return noop();
+        }
+        // A blocked contact never rings, answers, or rejoins a call here --
+        // rechecked per signal, not only at packet level / call start.
+        if self.is_blocked(sender_identity_id) {
             return noop();
         }
         info!("Arama sinyali: {:?} arama={} kimden={}", action, call_id.chars().take(8).collect::<String>(), peer_fp.chars().take(8).collect::<String>());
@@ -320,7 +455,7 @@ impl P2PCore {
                     // Ended may have come from a participant that only lost sight of
                     // the others), but never rings: see the `early_hangup` check below.
                     let offer = GroupOffer {
-                        call_id: call_id.clone(), video, peer_fp: peer_fp.to_string(),
+                        call_id: call_id.clone(), video, screen_share, peer_fp: peer_fp.to_string(),
                         media_key: Zeroizing::new(media_key.clone()), stream_id: stream_id.clone(),
                         participants: participants.clone(), at: Instant::now(),
                     };
@@ -332,8 +467,11 @@ impl P2PCore {
                     if self.call.as_ref().map_or(false, |s| s.call_id == call_id && s.phase == CallPhase::Active && s.group_id.as_deref() == Some(gid.as_str())) {
                         return self.rejoin_group_peer(peer_fp, media_key, stream_id);
                     }
-                    // My other device is in it: never ring here.
-                    if sibling_calls().contains(&call_id) {
+                    // My other device is in it: never ring here. The re-Invite
+                    // refreshes the entry, so a long call stays suppressed
+                    // while the sibling is alive (and only then).
+                    if sibling_in_call(&call_id) {
+                        sibling_remember(&call_id);
                         return noop();
                     }
                 }
@@ -371,14 +509,17 @@ impl P2PCore {
                         self.call = None;
                         self.last_call_end = Some((ours, "remote".to_string()));
                     } else if !glare {
-                        self.send_call_signal(peer_fp, &call_id, group_id, video, CallAction::Busy, None, Vec::new());
+                        let ss = self.my_screen_share_for(&call_id);
+                        self.send_call_signal(peer_fp, &call_id, group_id, video, CallAction::Busy, None, Vec::new(), ss);
                         return noop();
                     } else {
                         // Both called each other at once. Busy from both ended
-                        // both calls; instead the lower call id wins on both
-                        // sides: its caller ignores the other Invite, the other
-                        // side drops its own call and rings for this one.
-                        if ours < call_id {
+                        // both calls; instead one call wins on both sides
+                        // (see `glare_ours_wins`): its caller ignores the
+                        // other Invite, the other side drops its own call
+                        // and rings for this one.
+                        let own_fp = self.get_active_own_device_fingerprint().unwrap_or_default();
+                        if glare_ours_wins(&ours, &call_id, &own_fp, peer_fp) {
                             return noop();
                         }
                         self.end_call();
@@ -389,6 +530,7 @@ impl P2PCore {
                     None => vec![peer_fp.to_string()],
                 };
                 let mut s = CallSession::new(call_id.clone(), group_id.clone(), video, CallPhase::Incoming, peer_fp.to_string(), invited);
+                s.screen_share = screen_share;
                 s.keys.insert(peer_fp.to_string(), (Zeroizing::new(media_key), stream_id));
                 s.joined.insert(peer_fp.to_string());
                 self.call = Some(s);
@@ -396,7 +538,7 @@ impl P2PCore {
                 serde_json::json!({
                     "type": "call", "action": "invite", "call_id": call_id,
                     "peer": self.canonical_peer_key(peer_fp), "group_id": group_id,
-                    "video": video, "name": name,
+                    "video": video, "name": name, "screen_share": screen_share,
                 })
             }
             CallAction::Accept => {
@@ -413,12 +555,18 @@ impl P2PCore {
                         Some(_) => call_known_over(&call_id),
                     };
                     if over {
-                        self.send_call_signal(peer_fp, &call_id, group_id, video, CallAction::Hangup, None, Vec::new());
+                        let ss = self.my_screen_share_for(&call_id);
+                        self.send_call_signal(peer_fp, &call_id, group_id, video, CallAction::Hangup, None, Vec::new(), ss);
                     }
                     return noop();
                 }
                 let group = self.call.as_ref().and_then(|s| s.group_id.clone());
                 let member = group.as_deref().map_or(false, |gid| is_member(self, gid));
+                // Membership is rechecked now, even for an already-invited
+                // device: it may have left/been removed since the Invite.
+                if group.is_some() && !member {
+                    return noop();
+                }
                 let Some(s) = self.call.as_mut() else { return noop() };
                 if s.retired.contains(&stream_id) {
                     return noop();
@@ -432,13 +580,17 @@ impl P2PCore {
                 let was_active = s.phase == CallPhase::Active;
                 let new_key = s.keys.insert(peer_fp.to_string(), (Zeroizing::new(media_key.clone()), stream_id.clone())).is_none();
                 s.joined.insert(peer_fp.to_string());
+                // (Re)joining clears a raised hand; the packet's screen-share
+                // flag is this sender's current sharing state.
+                s.raised_hands.remove(peer_fp);
+                s.screen_share = screen_share;
                 // Group: a joiner we never sent our key to (it was missing
                 // from our invited list, or its Accept reached us before the
                 // Invite did on its side) would hear nothing from us. Answer a
                 // first-seen key once; the reply carries a known key back, so
                 // it stops there.
                 let reply = (was_active && new_key && s.group_id.is_some())
-                    .then(|| (s.call_id.clone(), s.group_id.clone(), s.video, (pair_key(&s.my_key, peer_fp).to_vec(), s.my_sid.to_vec())));
+                    .then(|| (s.call_id.clone(), s.group_id.clone(), s.video, s.my_screen_share, (pair_key(&s.my_key, peer_fp).to_vec(), s.my_sid.to_vec())));
                 let mut stop_ringing = Vec::new();
                 if s.phase == CallPhase::Outgoing {
                     s.phase = CallPhase::Active;
@@ -457,15 +609,15 @@ impl P2PCore {
                     self.server_sweep_at = 0;
                 }
                 if !stop_ringing.is_empty() {
-                    let (cid, video) = (s.call_id.clone(), s.video);
+                    let (cid, video, ss) = (s.call_id.clone(), s.video, s.my_screen_share);
                     // Busy, not Hangup: a Hangup there means "the caller gave
                     // up" and logged a false missed call.
                     for fp in stop_ringing {
-                        self.send_call_signal(&fp, &cid, None, video, CallAction::Busy, None, Vec::new());
+                        self.send_call_signal(&fp, &cid, None, video, CallAction::Busy, None, Vec::new(), ss);
                     }
                 }
-                if let Some((cid, gid, video, keys)) = reply {
-                    self.send_call_signal(peer_fp, &cid, gid, video, CallAction::Accept, Some(keys), Vec::new());
+                if let Some((cid, gid, video, ss, keys)) = reply {
+                    self.send_call_signal(peer_fp, &cid, gid, video, CallAction::Accept, Some(keys), Vec::new(), ss);
                 }
                 serde_json::json!({"type": "call", "action": "accept", "call_id": call_id, "peer": self.canonical_peer_key(peer_fp)})
             }
@@ -484,6 +636,7 @@ impl P2PCore {
                     return noop();
                 }
                 remember_ended(&call_id, ENDED);
+                sibling_forget(&call_id);
                 let gone = group_offers().get(&gid).map_or(false, |o| o.call_id == call_id);
                 if gone {
                     group_offers().remove(&gid);
@@ -499,6 +652,51 @@ impl P2PCore {
                     });
                 }
                 noop()
+            }
+            CallAction::RaiseHand => {
+                // Toggle semantics (unit variant): a second RaiseHand from the
+                // same device lowers the hand again. Only a device in this
+                // call (joined, the 1:1 peer, or my own sibling device) counts.
+                let from_me = self.my_identity_id().as_deref() == Some(sender_identity_id);
+                let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return noop() };
+                if !(from_me || s.peer_fp == peer_fp || s.joined.contains(peer_fp)) {
+                    return noop();
+                }
+                let raised = if s.raised_hands.contains(peer_fp) {
+                    s.raised_hands.remove(peer_fp);
+                    false
+                } else {
+                    s.raised_hands.insert(peer_fp.to_string());
+                    true
+                };
+                s.screen_share = screen_share;
+                let mut hands: Vec<String> = s.raised_hands.iter().cloned().collect();
+                hands.sort();
+                serde_json::json!({
+                    "type": "call", "action": "raise_hand", "call_id": call_id,
+                    "peer": self.canonical_peer_key(peer_fp), "fp": peer_fp,
+                    "identity_id": sender_identity_id, "raised": raised, "raised_hands": hands,
+                    "screen_share": screen_share,
+                })
+            }
+            CallAction::MuteAll => {
+                // Host-only toggle: the initiator (outgoing: me, so a sibling
+                // device of mine; incoming: the ringing device). Anyone else
+                // is ignored, so no participant can mute the call for others.
+                let from_me = self.my_identity_id().as_deref() == Some(sender_identity_id);
+                let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return noop() };
+                let is_host = if s.host_is_me { from_me } else { s.host_fp == peer_fp };
+                if !is_host {
+                    return noop();
+                }
+                s.muted_all = !s.muted_all;
+                let muted_all = s.muted_all;
+                s.screen_share = screen_share;
+                serde_json::json!({
+                    "type": "call", "action": "mute_all", "call_id": call_id,
+                    "peer": self.canonical_peer_key(peer_fp), "fp": peer_fp,
+                    "muted_all": muted_all, "screen_share": screen_share,
+                })
             }
             CallAction::Reject | CallAction::Busy | CallAction::Hangup | CallAction::Joined => {
                 let from_me = self.my_identity_id().as_deref() == Some(sender_identity_id);
@@ -520,17 +718,13 @@ impl P2PCore {
                 if from_me {
                     if let Some(gid) = &group_id {
                         let changed = {
-                            let mut calls = sibling_calls();
-                            let had = calls.contains(&call_id);
-                            if action == CallAction::Joined && !had {
-                                if calls.len() >= 16 {
-                                    calls.pop_front();
-                                }
-                                calls.push_back(call_id.clone());
+                            let had = sibling_in_call(&call_id);
+                            if action == CallAction::Joined {
+                                sibling_remember(&call_id);
                             } else if action == CallAction::Hangup && had {
-                                calls.retain(|c| *c != call_id);
+                                sibling_forget(&call_id);
                             }
-                            had != calls.contains(&call_id)
+                            had != sibling_in_call(&call_id)
                         };
                         if changed {
                             self.attachment_events.push(serde_json::json!({"type": "group_call_offer", "group_id": gid}).to_string());
@@ -560,8 +754,18 @@ impl P2PCore {
                 }
                 let Some(s) = self.call.as_mut() else {
                     // Cancelled before its Invite got here: see the Invite arm.
-                    if action == CallAction::Hangup {
-                        remember_ended(&call_id, peer_fp);
+                    // Only a plausible Hangup is remembered: a known caller
+                    // (contact, or current group member / a sender named by
+                    // the group offer) whose Hangup is recent enough that
+                    // its Invite could still ring. Anything else is noise
+                    // that must not evict validated `Ended`/`""` entries.
+                    if action == CallAction::Hangup && sent_at_ms != 0 && now.abs_diff(sent_at_ms) <= INVITE_MAX_AGE_MS {
+                        let known = self.identity_to_contact.contains_key(sender_identity_id)
+                            || self.known_remote_devices.contains_key(peer_fp)
+                            || group_id.as_deref().map_or(false, |gid| is_member(self, gid) || group_offers().get(gid).map_or(false, |o| o.call_id == call_id));
+                        if known {
+                            remember_ended(&call_id, peer_fp);
+                        }
                     }
                     return noop();
                 };
@@ -573,6 +777,7 @@ impl P2PCore {
                     s.retired.insert(sid);
                 }
                 s.joined.remove(peer_fp);
+                s.raised_hands.remove(peer_fp);
                 media_remove_remote(peer_fp);
                 // A group member that left is not rung again (`call_sweep_inner`).
                 if action != CallAction::Hangup || s.group_id.is_some() {
@@ -609,6 +814,11 @@ impl P2PCore {
                         if s.phase == CallPhase::Active && s.group_id.is_some() {
                             self.group_call_ended(&s);
                         }
+                        if s.phase == CallPhase::Active {
+                            let dur = if s.connected_at > 0 { now.saturating_sub(s.connected_at) } else { now.saturating_sub(s.started_at) };
+                            let chat_key = self.call_history_chat_key(&s);
+                            self.record_call_history(&chat_key, &s.call_id, "ended", dur, s.video);
+                        }
                     }
                     media_stop();
                     let reason = match action {
@@ -619,7 +829,7 @@ impl P2PCore {
                     self.last_call_end = Some((call_id.clone(), reason.to_string()));
                 }
                 if missed {
-                    self.log_missed_call(peer_fp);
+                    self.log_missed_call(peer_fp, &call_id, video);
                 }
                 serde_json::json!({
                     "type": "call", "action": format!("{:?}", action).to_lowercase(),
@@ -633,7 +843,18 @@ impl P2PCore {
     /// (it dropped me as silent, or my Accept never reached it): take its key
     /// and answer with mine, so both sides hear each other again.
     fn rejoin_group_peer(&mut self, peer_fp: &str, media_key: Vec<u8>, stream_id: Vec<u8>) -> serde_json::Value {
+        // Recheck against current state, even for a device already in the
+        // call: blocked or removed members do not rejoin through an Invite.
+        let identity = self.known_remote_devices.get(peer_fp).map(|d| d.identity_id.clone());
+        let Some(identity) = identity else { return noop() };
+        if self.is_blocked(&identity) {
+            return noop();
+        }
         let Some(s) = self.call.as_mut() else { return noop() };
+        let Some(gid) = s.group_id.clone() else { return noop() };
+        if !self.groups.get(&gid).map_or(false, |g| g.members.iter().any(|m| m.identity_id == identity)) {
+            return noop();
+        }
         if s.retired.contains(&stream_id) {
             return noop();
         }
@@ -643,20 +864,22 @@ impl P2PCore {
         media_add_remote(peer_fp, &media_key, &stream_id);
         s.keys.insert(peer_fp.to_string(), (Zeroizing::new(media_key), stream_id));
         s.joined.insert(peer_fp.to_string());
-        let (cid, gid, video) = (s.call_id.clone(), s.group_id.clone(), s.video);
+        let (cid, gid, video, ss) = (s.call_id.clone(), s.group_id.clone(), s.video, s.my_screen_share);
+        s.raised_hands.remove(peer_fp);
         let keys = (pair_key(&s.my_key, peer_fp).to_vec(), s.my_sid.to_vec());
         self.server_sweep_at = 0;
-        self.send_call_signal(peer_fp, &cid, gid, video, CallAction::Accept, Some(keys), Vec::new());
+        self.send_call_signal(peer_fp, &cid, gid, video, CallAction::Accept, Some(keys), Vec::new(), ss);
         noop()
     }
 
     /// The callee's trace of a 1:1 call it missed: a row in the chat, under
     /// the chat key (the caller may be a non-canonical device of the
     /// contact), for the Hangup and for the local ring timeout.
-    pub(crate) fn log_missed_call(&mut self, peer_fp: &str) {
+    pub(crate) fn log_missed_call(&mut self, peer_fp: &str, call_id: &str, video: bool) {
         let chat_key = self.canonical_peer_key(peer_fp);
         let id = uuid::Uuid::new_v4().to_string();
         let _ = self.archive_message(&chat_key, "received", "\u{1F4DE} Missed call".as_bytes(), Some(&id), None, None, None, crate::current_time_ms());
+        self.record_call_history(&chat_key, call_id, "missed", 0, video);
     }
 
     /// Ring timeouts + link upkeep. Every poll turn; cheap when idle.
@@ -680,7 +903,7 @@ impl P2PCore {
             Some(s) => {
                 let mut j: Vec<&String> = s.joined.iter().collect();
                 j.sort();
-                format!("{}|{:?}|{:?}|{}", s.call_id, s.phase, j, s.invited.len())
+                format!("{}|{:?}|{:?}|{}|{}|{}|{}", s.call_id, s.phase, j, s.invited.len(), s.muted_all, s.screen_share, s.raised_hands.len())
             }
             None => format!("idle|{:?}", self.last_call_end),
         };
@@ -699,13 +922,23 @@ impl P2PCore {
             // the group caller rings members not in the call again, so a
             // device that comes online late still rings (the first Invite
             // is too old by then). Ringing devices drop the repeat (same id).
-            let every = if s.started.elapsed() < Duration::from_millis(REINVITE_FOR_MS) { REINVITE_EVERY_MS } else { REINVITE_LATE_EVERY_MS };
-            let reinvite = s.phase == CallPhase::Active && s.group_id.is_some()
-                && s.last_invite.elapsed() > Duration::from_millis(every)
+            // Growing, bounded schedule (30 s, 60 s, 120 s, 240 s, …; see
+            // `reinvite_interval_ms`): cancellable because it only runs while
+            // this device holds the Active group session as its inviter — a
+            // Hangup/Ended that ends the session stops it, and after
+            // `REINVITE_MAX_MS` it stops for good (`reinvite_done`).
+            let reinvite = s.phase == CallPhase::Active && s.group_id.is_some() && !s.reinvite_done
+                && !call_known_over(&s.call_id)
+                && s.started.elapsed() <= Duration::from_millis(REINVITE_MAX_MS)
+                && s.last_invite.elapsed() > Duration::from_millis(reinvite_interval_ms(s.reinvite_count))
                 && self.is_call_inviter(s);
             if reinvite {
                 let mut s = self.call.take().expect("checked above");
                 s.last_invite = Instant::now();
+                s.reinvite_count += 1;
+                if s.started.elapsed() > Duration::from_millis(REINVITE_MAX_MS) {
+                    s.reinvite_done = true;
+                }
                 // Also members that rejected or left: it no longer rings
                 // there (`last_call_end`), it keeps their "Attend" alive.
                 let mut to: Vec<String> = s.invited.clone();
@@ -788,7 +1021,8 @@ impl P2PCore {
                 // Our ring timed out first (the caller's Hangup is late or
                 // never comes): the same trace as that Hangup.
                 if s.group_id.is_none() {
-                    self.log_missed_call(&s.peer_fp);
+                    let (cid, v) = (s.call_id.clone(), s.video);
+                    self.log_missed_call(&s.peer_fp.clone(), &cid, v);
                     self.attachment_events.push(serde_json::json!({
                         "type": "call", "action": "hangup", "call_id": s.call_id,
                         "peer": self.canonical_peer_key(&s.peer_fp), "ended": true, "missed": true,
@@ -886,6 +1120,8 @@ impl P2PCore {
                 "last_rx_ms": media_last_rx(fp),
                 "muted": media_flags_of(fp).0,
                 "video_off": media_flags_of(fp).1,
+                "screen_share": media_screen_sharing_of(fp),
+                "raised_hand": s.raised_hands.contains(fp.as_str()),
                 "direct": self.device_to_peer_id.get(fp).map_or(false, |p| self.swarm.as_ref().map_or(false, |sw| sw.is_connected(p))),
             }))
             .collect();
@@ -894,11 +1130,18 @@ impl P2PCore {
             CallPhase::Incoming => "incoming",
             CallPhase::Active => "active",
         };
+        let own_fp = self.get_active_own_device_fingerprint().unwrap_or_default();
+        let mut raised_hands: Vec<String> = s.raised_hands.iter().cloned().collect();
+        raised_hands.sort();
         serde_json::json!({
             "state": phase, "call_id": s.call_id, "group_id": s.group_id, "video": s.video,
             "peer": if s.peer_fp.is_empty() { String::new() } else { self.canonical_peer_key(&s.peer_fp) },
             "name": self.call_title(), "started_at": s.started_at, "connected_at": s.connected_at,
             "now": current_time_ms(), "participants": participants, "media": media_stats(),
+            "screen_share": s.screen_share, "my_screen_share": s.my_screen_share,
+            "muted_all": s.muted_all, "host_is_me": s.host_is_me,
+            "raised_hands": raised_hands,
+            "my_raised_hand": !own_fp.is_empty() && s.raised_hands.contains(&own_fp),
         })
         .to_string()
     }
@@ -921,7 +1164,11 @@ fn remember_ended(call_id: &str, sender: &str) {
         return;
     }
     if early.len() >= ENDED_MEMORY {
-        early.pop_front();
+        // Two buckets in one deque: entries from a validated sender ("" =
+        // us / never-ring-again, `ENDED` = a call known over) outlive
+        // unvalidated early Hangups (a peer fingerprint), which go first.
+        let victim = early.iter().position(|(_, fp)| fp != ENDED && !fp.is_empty()).unwrap_or(0);
+        early.remove(victim);
     }
     early.push_back((call_id.to_string(), sender.to_string()));
 }

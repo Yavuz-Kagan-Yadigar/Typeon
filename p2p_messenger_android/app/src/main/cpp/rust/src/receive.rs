@@ -1,8 +1,29 @@
 //! `receive_message` and the dispatch of decrypted content.
 
 use super::*;
+use crate::pairing::{IntroConsentRecord, IntroIncomingRecord, IntroOutRecord, IntroRequestRecord};
+
+/// Rollback for a decrypt whose persist failed. A packet whose header carries no rotation
+/// ciphertext cannot rotate (rotation needs the announcement), so the common path takes the
+/// cheap `RecvSnapshot` (see ratchet.rs: no clone of the own/peer KEM keys or the skipped map).
+/// A packet carrying one may rotate by applying it — that mutates root/chains/peer keys — so
+/// it keeps the full clone, taken only for those packets.
+enum RecvRollback {
+    Full(DeviceRatchetState),
+    Cheap(ratchet::RecvSnapshot),
+}
 
 impl P2PCore {
+
+    /// The send time as the author sent it, before clamping (see the live call site).
+    /// A file offer has no send time of its own: the header's (AEAD-bound) is the order key.
+    pub(crate) fn signed_sent_at_of(content: &MessageContent, header_sent_at_ms: u64) -> u64 {
+        match content {
+            MessageContent::Text { sent_at_ms, .. } => *sent_at_ms,
+            MessageContent::FileOffer { .. } | MessageContent::SiblingEcho { .. } => header_sent_at_ms,
+            _ => 0,
+        }
+    }
 
     /// `carrier`: `carrier_is_sender` for this packet, worked out by the caller. The packet has no signature, so its header is
     /// only a claim until it decrypts: `Some(false)` is dropped before any ratchet work, an unproven direct carrier (`None`)
@@ -52,12 +73,17 @@ impl P2PCore {
         let rotated;
         // Rollback copy: if the advanced state cannot be saved, memory goes
         // back to it and the packet fails (no archive, no Ack), so the
-        // sender's retry decrypts again instead of being lost.
-        let mut snapshot: Option<DeviceRatchetState>;
+        // sender's retry decrypts again instead of being lost. Cheap snapshot
+        // unless the packet carries a rotation ciphertext (see `RecvRollback`).
+        let mut rollback: Option<RecvRollback>;
         let decrypted = {
             let state = self.ratchets.get_mut(&packet.header.sender_device_fingerprint)
                 .ok_or("No ratchet session for sender")?;
-            snapshot = Some(state.clone());
+            rollback = Some(if packet.header.rotation_kyber_ciphertext.is_some() {
+                RecvRollback::Full(state.clone())
+            } else {
+                RecvRollback::Cheap(state.snapshot_recv())
+            });
             let new_peer_keys = packet.header.rotation_kyber_ciphertext.as_ref()
                 .and_then(|_| RatchetPublicKeys::from_bytes(&packet.header.ratchet_pubkey).ok());
             let rotation = new_peer_keys.as_ref().zip(packet.header.rotation_kyber_ciphertext.as_deref());
@@ -69,15 +95,26 @@ impl P2PCore {
             // The previous root key is kept, because the sender may still send on it. It is dropped at the next rotation.
             // Skipped keys of the old chain move into the state (`old_recv`). New keys derived by this decryption are written to the table
             // below. State first: the table rows are written only once the state holding them is on disk.
-            if !self.persist_ratchet_state_replacing_skipped(&packet.header.sender_device_fingerprint) {
-                if let Some(s) = snapshot.take() {
+            // The decrypted payload joins the same synced transaction: from here on the
+            // packet is durable even if the process dies before dispatch below. The later
+            // receive persist re-inserts the same row (`INSERT OR IGNORE`).
+            let inbox = decrypted.as_ref().ok().map(|(payload, _)| {
+                (packet.header.sender_device_fingerprint.as_str(), packet.header.sender_identity_id.as_str(),
+                 packet.header.message_id.as_str(), source, packet.header.sent_at_ms, payload.as_slice())
+            });
+            if !self.persist_ratchet_state_replacing_skipped_with_inbox(&packet.header.sender_device_fingerprint, inbox) {
+                if let Some(RecvRollback::Full(s)) = rollback.take() {
                     self.ratchets.insert(packet.header.sender_device_fingerprint.clone(), s);
+                } else {
+                    // Unreachable: a rotation needs the ciphertext, which selects `Full`
+                    // above. Kept loud rather than silently wrong.
+                    warn!("Rotated packet persist failed without a full rollback snapshot (peer={})", crate::log_id(&packet.header.sender_device_fingerprint));
                 }
                 return Err("Ratchet state could not be saved".to_string());
             }
             // The rotated state is on disk now: a later failure must not roll
             // memory back behind it.
-            snapshot = None;
+            rollback = None;
             // Pending packets encrypted under the old chain are resent at once on the fresh chain, except the one this packet answers:
             // that one is closed below, and resending it would make the peer answer it a second time.
             let answered = decrypted.as_ref().ok().and_then(|(p, _)| answered_pending_id(p.as_slice()));
@@ -167,34 +204,60 @@ impl P2PCore {
         // back and the packet fails: the retry must still find the key it needs. One transaction: up to 1000 new keys were one
         // autocommit insert each.
         let fp = packet.header.sender_device_fingerprint.clone();
+        // The decrypted payload is written to the durable inbox in this same
+        // synced transaction as the ratchet state (and the skipped keys): either
+        // both are on disk or neither is, and dispatch (below) runs only after
+        // the commit. A crash after the commit replays the inbox row on the
+        // next start instead of losing a packet whose key is spent.
+        let inbox_row = (
+            packet.header.sender_device_fingerprint.as_str(),
+            packet.header.sender_identity_id.as_str(),
+            packet.header.message_id.as_str(),
+            source,
+            packet.header.sent_at_ms,
+            payload_bytes.as_slice(),
+        );
         let saved = if skipped_changes.added.is_empty() {
-            // Receive side only (a rotation took the synced path above): no fsync per packet.
-            self.persist_ratchet_state(&fp, false)
+            // Durable: the receive counter this packet spent is synced before
+            // dispatch archives anything, together with the inbox row above.
+            self.in_synced_transaction(true, |core| {
+                core.persist_ratchet_state(&fp, true)
+                    && core.insert_durable_inbox(inbox_row.0, inbox_row.1, inbox_row.2, inbox_row.3, inbox_row.4, inbox_row.5)
+            })
         } else {
-            self.in_synced_transaction(false, |core| {
+            self.in_synced_transaction(true, |core| {
                 for (msg_num, key) in &skipped_changes.added {
                     if let Err(e) = core.persist_skipped_key(&fp, *msg_num, key) {
                         error!("Could not write skipped key to disk: {}", e);
                         return false;
                     }
                 }
-                core.persist_ratchet_state(&fp, false)
+                core.persist_ratchet_state(&fp, true)
+                    && core.insert_durable_inbox(inbox_row.0, inbox_row.1, inbox_row.2, inbox_row.3, inbox_row.4, inbox_row.5)
             })
         };
         if !saved {
-            if let Some(s) = snapshot.take() {
-                self.ratchets.insert(packet.header.sender_device_fingerprint.clone(), s);
+            match rollback.take() {
+                Some(RecvRollback::Full(s)) => {
+                    self.ratchets.insert(packet.header.sender_device_fingerprint.clone(), s);
+                }
+                Some(RecvRollback::Cheap(snap)) => {
+                    if let Some(state) = self.ratchets.get_mut(&packet.header.sender_device_fingerprint) {
+                        state.restore_recv(snap, &skipped_changes);
+                    }
+                }
+                None => {}
             }
             return Err("Ratchet state could not be saved".to_string());
         }
-        drop(snapshot);
+        drop(rollback);
         // Used keys go only after the state that no longer needs them is on disk.
         for msg_num in &skipped_changes.used {
             self.delete_persisted_skipped_key(&packet.header.sender_device_fingerprint, *msg_num);
         }
         // Only now: for a stale device this resends its parked rows, and any
         // send before the state above was on disk could be rolled back to
-        // `snapshot`, reusing the message keys it spent.
+        // the rollback snapshot, reusing the message keys it spent.
         self.touch_device_seen(&packet.header.sender_device_fingerprint);
 
         let peer_fp = packet.header.sender_device_fingerprint.clone();
@@ -206,6 +269,9 @@ impl P2PCore {
             Ok(c) => c,
             Err(e) => {
                 warn!("Could not parse packet content (id={}): {}", message_id, e);
+                // Permanent: a retry can never parse either. The inbox row (written
+                // above, before the parse) is dropped so replay does not retry it.
+                self.delete_durable_inbox(&peer_fp, &message_id);
                 self.send_ack(&peer_fp, &message_id);
                 return Ok(serde_json::json!({"type": "noop"}).to_string());
             }
@@ -213,13 +279,28 @@ impl P2PCore {
         let mut content = content;
         // The send time as the author sent it, before clamping.
         // A file offer has no send time of its own: the header's (AEAD-bound) is the order key of its bubble.
-        let signed_sent_at_ms = match &content {
-            MessageContent::Text { sent_at_ms, .. } => *sent_at_ms,
-            MessageContent::FileOffer { .. } | MessageContent::SiblingEcho { .. } => packet.header.sent_at_ms,
-            _ => 0,
-        };
+        let signed_sent_at_ms = Self::signed_sent_at_of(&content, packet.header.sent_at_ms);
         clamp_received_times(&mut content, current_time_ms());
-        self.dispatch_received_content(source, peer_fp, sender_identity_id, message_id, content, signed_sent_at_ms)
+        // The ratchet state and the inbox row are durable now (same transaction,
+        // above); dispatch has not archived yet. A crash in between replays the
+        // inbox row on the next start (`replay_durable_inbox` in poll.rs) instead
+        // of spending the key with nothing stored. The row is deleted only after
+        // dispatch succeeds; a dispatch error keeps it for replay and also asks
+        // the sender for a fresh copy (`ask_resend`, the pre-inbox fallback,
+        // still useful when replay poisons out). Replay after a crash between
+        // a successful dispatch and this delete re-runs dispatch: the archive
+        // writes are `INSERT OR IGNORE` and the Text/group arms dedup on the
+        // message id before writing, so it does not double-archive.
+        let ask_fp = peer_fp.clone();
+        let ask_id = message_id.clone();
+        let result = self.dispatch_received_content(source, peer_fp, sender_identity_id, message_id, content, signed_sent_at_ms);
+        if result.is_err() {
+            self.ask_resend(&ask_fp, &ask_id);
+        } else {
+            self.delete_durable_inbox(&ask_fp, &ask_id);
+            self.touch_last_recv_ms();
+        }
+        result
     }
 
     /// The decrypted content of a received packet, acted on. Content for a
@@ -303,6 +384,20 @@ impl P2PCore {
     }
 
     pub(crate) fn ask_resend(&mut self, peer_fp: &str, message_id: &str) {
+        // Throttle per (peer identity, message): the sender retries a packet
+        // until its retry limit, and each retry used to cost a fresh packet
+        // here, ping-ponging until that limit. Same window/cap pattern as
+        // the DeviceAddNotice resend_asked site below.
+        let now = mono_ms();
+        let identity = self.identity_id_for_device(peer_fp).unwrap_or_else(|| peer_fp.to_string());
+        let key = format!("{}:{}", identity, message_id);
+        if self.resend_asked.get(&key).map_or(false, |at| now.saturating_sub(*at) < 3_600_000) {
+            return;
+        }
+        if self.resend_asked.len() >= 256 {
+            self.resend_asked.retain(|_, at| now.saturating_sub(*at) < 3_600_000);
+        }
+        self.resend_asked.insert(key, now);
         let content = MessageContent::ResendRequest { target_message_id: message_id.to_string() };
         if let Err(e) = self.send_message_content(peer_fp.to_string(), &content, None) {
             warn!("Resend request could not be sent: {}", e);
@@ -323,6 +418,177 @@ impl P2PCore {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Introductions (see pairing.rs). Each handler returns the poll event;
+    // the arm has already sent the Ack.
+    // ---------------------------------------------------------------
+
+    fn handle_introduction_request(&mut self, peer_fp: &str, sender_identity_id: &str,
+                                   intro_id: String, b_identity_id: String, b_name: String,
+                                   b_reach: Vec<String>, expires_at_ms: u64,
+                                   sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
+        let noop = || serde_json::json!({"type": "noop"});
+        let my_id = match self.my_identity_id() { Some(id) => id, None => return noop() };
+        // Only an existing contact may introduce.
+        if !self.identity_to_contact.contains_key(sender_identity_id) || sender_identity_id == my_id {
+            return noop();
+        }
+        if expires_at_ms <= current_time_ms() || !is_fingerprint_hex(&b_identity_id) {
+            return noop();
+        }
+        let input = packet::intro_request_signing_input(&intro_id, &b_identity_id, &b_name, &b_reach, expires_at_ms as i64);
+        if self.verify_intro_with_peer(peer_fp, &input, &sig_ed, &sig_pq).is_err() {
+            warn!("IntroductionRequest signature invalid, ignored");
+            return noop();
+        }
+        if !self.intro_rate_allow(sender_identity_id) {
+            warn!("IntroductionRequest over the daily cap for this introducer, dropped");
+            return noop();
+        }
+        let key = format!("intro_pending:{}", intro_id);
+        if self.intro_meta_get::<IntroRequestRecord>(&key).is_some() {
+            return noop();
+        }
+        let from_name = self.identity_to_contact.get(sender_identity_id)
+            .and_then(|cid| self.contacts.get(cid))
+            .map(|c| c.display_name.clone()).unwrap_or_default();
+        if self.intro_revoked(peer_fp) {
+            if let Err(e) = self.send_introduction_decline(&intro_id, sender_identity_id, peer_fp) {
+                warn!("Auto-decline could not be sent: {}", e);
+            }
+            return noop();
+        }
+        let rec = IntroRequestRecord {
+            intro_id: intro_id.clone(),
+            a_identity_id: sender_identity_id.to_string(),
+            a_device_fp: peer_fp.to_string(),
+            b_identity_id: b_identity_id.clone(),
+            b_name: b_name.clone(),
+            b_reach,
+            expires_at_ms,
+            created_at_ms: current_time_ms(),
+        };
+        if self.is_trusted_introducer(peer_fp) {
+            // Auto-consent: no pending record is kept.
+            if let Err(e) = self.build_and_send_introduction_consent(&rec) {
+                warn!("Trusted-introducer consent could not be sent: {}", e);
+                self.intro_meta_put(&key, &rec);
+            }
+            return serde_json::json!({
+                "type": "introduction_request", "intro_id": intro_id,
+                "from_identity_id": sender_identity_id, "from_name": from_name,
+                "b_name": b_name, "b_identity_id": b_identity_id,
+                "expires_at_ms": expires_at_ms, "auto_accepted": true,
+            });
+        }
+        self.intro_meta_put(&key, &rec);
+        serde_json::json!({
+            "type": "introduction_request", "intro_id": intro_id,
+            "from_identity_id": sender_identity_id, "from_name": from_name,
+            "b_name": b_name, "b_identity_id": b_identity_id,
+            "expires_at_ms": expires_at_ms, "auto_accepted": false,
+        })
+    }
+
+    fn handle_introduction_consent(&mut self, peer_fp: &str, sender_identity_id: &str,
+                                   intro_id: String, c_identity_id: String, c_name: String,
+                                   c_reach: Vec<String>, drop_box_id: String, drop_deposit_secret: Vec<u8>,
+                                   c_eph_x25519_pub: Vec<u8>, expires_at_ms: u64,
+                                   sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
+        let noop = || serde_json::json!({"type": "noop"});
+        if sender_identity_id != c_identity_id || expires_at_ms <= current_time_ms() {
+            return noop();
+        }
+        let input = packet::intro_consent_signing_input(&intro_id, &c_identity_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret, &c_eph_x25519_pub, expires_at_ms as i64);
+        if self.verify_intro_with_peer(peer_fp, &input, &sig_ed, &sig_pq).is_err() {
+            warn!("IntroductionConsent signature invalid, ignored");
+            return noop();
+        }
+        let b_identity_id = self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id))
+            .map(|o| o.b_identity_id).unwrap_or_default();
+        self.intro_meta_put(&format!("intro_consent:{}", intro_id), &IntroConsentRecord {
+            intro_id: intro_id.clone(),
+            b_identity_id,
+            c_identity_id: c_identity_id.clone(),
+            c_name: c_name.clone(),
+            c_reach,
+            drop_box_id,
+            drop_deposit_secret,
+            c_eph_x25519_pub,
+            expires_at_ms,
+            created_at_ms: current_time_ms(),
+            sig_ed,
+            sig_pq,
+        });
+        serde_json::json!({
+            "type": "introduction_consent", "intro_id": intro_id,
+            "c_name": c_name, "c_identity_id": c_identity_id,
+        })
+    }
+
+    fn handle_introduction(&mut self, peer_fp: &str, sender_identity_id: &str,
+                           intro_id: String, c_identity_id: String, c_name: String,
+                           c_reach: Vec<String>, drop_box_id: String, drop_deposit_secret: Vec<u8>,
+                           c_eph_x25519_pub: Vec<u8>, expires_at_ms: u64,
+                           c_sig_ed: Vec<u8>, c_sig_pq: Vec<u8>,
+                           introducer_identity_id: String) -> serde_json::Value {
+        let noop = || serde_json::json!({"type": "noop"});
+        let _ = peer_fp;
+        // Only a known introducer contact may deliver an introduction. C's
+        // signature cannot be checked yet (B has no C keys); it is verified
+        // after C's IdentityExchange lands (verify_pending_introductions_for).
+        if !self.identity_to_contact.contains_key(&introducer_identity_id)
+            || introducer_identity_id != sender_identity_id
+            || expires_at_ms <= current_time_ms()
+            || !is_fingerprint_hex(&c_identity_id)
+        {
+            return noop();
+        }
+        let key = format!("intro_incoming:{}", intro_id);
+        if self.intro_meta_get::<IntroIncomingRecord>(&key).is_some() {
+            return noop();
+        }
+        self.prune_intro_states();
+        self.intro_meta_put(&key, &IntroIncomingRecord {
+            intro_id: intro_id.clone(),
+            introducer_identity_id: introducer_identity_id.clone(),
+            c_identity_id: c_identity_id.clone(),
+            c_name: c_name.clone(),
+            c_reach,
+            drop_box_id,
+            drop_deposit_secret,
+            c_eph_x25519_pub,
+            expires_at_ms,
+            created_at_ms: current_time_ms(),
+            c_sig_ed,
+            c_sig_pq,
+            accepted_at_ms: 0,
+            verified: false,
+        });
+        let from_name = self.identity_to_contact.get(&introducer_identity_id)
+            .and_then(|cid| self.contacts.get(cid))
+            .map(|c| c.display_name.clone()).unwrap_or_default();
+        serde_json::json!({
+            "type": "introduction_incoming", "intro_id": intro_id,
+            "from_identity_id": introducer_identity_id, "from_name": from_name,
+            "c_name": c_name, "c_identity_id": c_identity_id,
+            "expires_at_ms": expires_at_ms,
+        })
+    }
+
+    fn handle_introduction_decline(&mut self, peer_fp: &str, _sender_identity_id: &str,
+                                   intro_id: String, sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
+        let noop = || serde_json::json!({"type": "noop"});
+        let input = packet::intro_decline_signing_input(&intro_id);
+        if self.verify_intro_with_peer(peer_fp, &input, &sig_ed, &sig_pq).is_err() {
+            warn!("IntroductionDecline signature invalid, ignored");
+            return noop();
+        }
+        self.meta_put(&format!("intro_declined:{}", intro_id), &current_time_ms().to_string());
+        self.meta_del(&format!("intro_out:{}", intro_id));
+        serde_json::json!({"type": "introduction_declined", "intro_id": intro_id})
     }
 
     pub(crate) fn dispatch_received_content_inner(&mut self, source: Option<PeerId>, peer_fp: String, sender_identity_id: String, message_id: String, content: MessageContent, signed_sent_at_ms: u64) -> Result<String, String> {
@@ -371,7 +637,9 @@ impl P2PCore {
                 }
                 // The id is already used in another 1:1 chat: the row could not be stored, so it is neither stored nor acked.
                 if self.one_to_one_id_taken_elsewhere(&display_id, &sender_identity_id) {
-                    warn!("1:1 message id already used in another chat, not stored or acked: {}", crate::log_id(&display_id));
+                    warn!("1:1 message id already used in another chat, not stored: {}", crate::log_id(&display_id));
+                    // Permanent reject: a retry can never be stored, so Ack (Reaction pattern) instead of retrying for days.
+                    self.send_ack(&peer_fp, &message_id);
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
                 // See the same note in send_message_content. Each device keeps its own history encrypted locally, regardless of node mode.
@@ -435,6 +703,8 @@ impl P2PCore {
                         "Group message refused: id not bound to its author (group={}, sender={})",
                         gid, crate::log_id(&sender_identity_id)
                     );
+                    // Permanent reject: Ack (Reaction pattern); only the non-member reject above keeps ask_resend.
+                    self.send_ack(&peer_fp, &message_id);
                     return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
                 let (reply_to_message_id, reply_to_preview, reply_to_sender_identity_id) =
@@ -787,6 +1057,14 @@ impl P2PCore {
                                     warn!("Group history row skipped: identity not bound to author (group={}, author={})", gid, crate::log_id(&author));
                                     return None;
                                 }
+                                // The author must be a member (the bound id alone is a
+                                // public hash any member can mint for a non-member):
+                                // otherwise a member injects rows under a non-member's
+                                // (or a fabricated member's) identity.
+                                if !self.groups.get(gid).map_or(false, |g| g.is_member(&author)) {
+                                    warn!("Group history row skipped: author is not a member (group={}, author={})", gid, crate::log_id(&author));
+                                    return None;
+                                }
                                 // Our own rows come from our devices and our server archive, never on another member's word.
                                 if !by_author && our_direction == "sent" {
                                     warn!("Group history row skipped: another member relayed a row as ours (group={})", gid);
@@ -969,6 +1247,8 @@ impl P2PCore {
                             "Group file offer refused: id not bound to its author (group={}, sender={})",
                             gid, crate::log_id(&sender_identity_id)
                         );
+                        // Permanent reject: Ack (Reaction pattern); the non-member reject above keeps ask_resend.
+                        self.send_ack(&peer_fp, &message_id);
                         return Ok(serde_json::json!({"type": "noop"}).to_string());
                     }
                 }
@@ -1037,8 +1317,8 @@ impl P2PCore {
                     "group_message_local_id": group_message_local_id
                 })
             }
-            MessageContent::Call { call_id, action, group_id, video, media_key, stream_id, sent_at_ms, participants } => {
-                self.handle_call_signal(&peer_fp, &sender_identity_id, call_id, action, group_id, video, media_key, stream_id, sent_at_ms, participants)
+            MessageContent::Call { call_id, action, group_id, video, media_key, stream_id, sent_at_ms, participants, screen_share } => {
+                self.handle_call_signal(&peer_fp, &sender_identity_id, call_id, action, group_id, video, media_key, stream_id, sent_at_ms, participants, screen_share)
             }
             // Whiteboard — see `whiteboard`. Only the digest is acked (it is
             // the one reliable packet); the handlers check who may touch
@@ -1075,27 +1355,41 @@ impl P2PCore {
                 }
             }
             MessageContent::ProfileUpdate { avatar_jpeg, display_name } => {
-                self.send_ack(&peer_fp, &message_id);
                 // See `MAX_AVATAR_BYTES`. Incoming avatars are capped too, so the other side cannot write any number of bytes into each
-                // contact row. The Ack is still sent (so it does not retry), only the avatar is ignored. The stored one stays, and the name in the
-                // same packet is still taken.
+                // contact row. A too-big avatar is acked at once on purpose (deliberate ack-first: a retry can never make it smaller,
+                // only the avatar is ignored; the stored one stays and the name in the same packet is still taken). Every other
+                // ProfileUpdate is acked only after the avatar DB write / persist_contact below succeeded; on failure ask_resend.
                 let avatar_too_big = avatar_jpeg.as_ref().map_or(false, |a| a.len() > MAX_AVATAR_BYTES);
                 if avatar_too_big {
                     warn!(
                         "ProfileUpdate avatar too large ({} bytes), ignored (sender: {})",
                         avatar_jpeg.as_ref().map_or(0, |a| a.len()), crate::log_id(&peer_fp)
                     );
+                    self.send_ack(&peer_fp, &message_id);
                 }
                 // The contact's display name follows the peer's name when it changes. `None` means the packet carries no name (an older version), and the current name is kept. An empty or control-character name is ignored (see `sanitize_display_name`).
                 // From one of my own devices, the packet means MY photo changed (`set_own_profile_picture`). The name travels with DeviceSync.
                 if self.my_identity_id().as_deref() == Some(sender_identity_id.as_str()) {
-                    if let (Some(conn), false) = (&self.db, avatar_too_big) {
-                        if let Err(e) = conn.execute(
-                            "UPDATE identities SET avatar_jpeg = ?1 WHERE id = ?2",
-                            params![avatar_jpeg, sender_identity_id],
-                        ) {
-                            error!("Could not save profile photo: {}", e);
+                    if !avatar_too_big {
+                        // No DB: nothing to write, same convention as try_persist_contact.
+                        let saved = match &self.db {
+                            Some(conn) => match conn.execute(
+                                "UPDATE identities SET avatar_jpeg = ?1 WHERE id = ?2",
+                                params![avatar_jpeg, sender_identity_id],
+                            ) {
+                                Ok(_) => true,
+                                Err(e) => {
+                                    error!("Could not save profile photo: {}", e);
+                                    false
+                                }
+                            },
+                            None => true,
+                        };
+                        if !saved {
+                            self.ask_resend(&peer_fp, &message_id);
+                            return Ok(serde_json::json!({"type": "noop"}).to_string());
                         }
+                        self.send_ack(&peer_fp, &message_id);
                     }
                     // Not "noop": an open Settings screen must redraw my own picture (it only read it when it was created).
                     return Ok(serde_json::json!({"type": "own_profile_changed"}).to_string());
@@ -1117,9 +1411,25 @@ impl P2PCore {
                             }
                         }
                     }
+                    let mut persist_ok = true;
                     if let Some(c) = self.contacts.get(&cid) {
-                        self.persist_contact(c);
+                        if let Err(e) = self.try_persist_contact(c) {
+                            error!("Could not save contact: {}", e);
+                            persist_ok = false;
+                        }
                     }
+                    if !persist_ok {
+                        if !avatar_too_big {
+                            self.ask_resend(&peer_fp, &message_id);
+                            return Ok(serde_json::json!({"type": "noop"}).to_string());
+                        }
+                    } else if !avatar_too_big {
+                        self.send_ack(&peer_fp, &message_id);
+                    }
+                } else if !avatar_too_big {
+                    // No contact row to write: not acked, the sender retries (throttled in ask_resend).
+                    self.ask_resend(&peer_fp, &message_id);
+                    return Ok(serde_json::json!({"type": "noop"}).to_string());
                 }
                 serde_json::json!({
                     "type": "profile_update", "peer": chat_key,
@@ -1682,7 +1992,10 @@ impl P2PCore {
                             } else {
                                 match self.identity_to_contact.get(&identity_id).cloned() {
                                     Some(cid) => match self.delete_contact_local(&cid, removed_at) {
-                                        Ok(()) => serde_json::json!({"type": "device_change", "identity_id": identity_id}),
+                                        // `false`: kept (still a group member) — not a removal, so no
+                                        // device_change; the chat clearing inside is the only effect.
+                                        Ok(true) => serde_json::json!({"type": "device_change", "identity_id": identity_id}),
+                                        Ok(false) => serde_json::json!({"type": "noop"}),
                                         Err(e) => {
                                             warn!("Could not delete sibling contact: {}", e);
                                             ack = false; // DB error: the sibling sends again.
@@ -1959,6 +2272,22 @@ impl P2PCore {
                         serde_json::json!({"type": "history_backfilled"})
                     }
                 }
+            }
+            MessageContent::IntroductionRequest { intro_id, b_identity_id, b_name, b_reach, expires_at_ms, sig_ed, sig_pq } => {
+                self.send_ack(&peer_fp, &message_id);
+                self.handle_introduction_request(&peer_fp, &sender_identity_id, intro_id, b_identity_id, b_name, b_reach, expires_at_ms.max(0) as u64, sig_ed, sig_pq)
+            }
+            MessageContent::IntroductionConsent { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms, sig_ed, sig_pq } => {
+                self.send_ack(&peer_fp, &message_id);
+                self.handle_introduction_consent(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms.max(0) as u64, sig_ed, sig_pq)
+            }
+            MessageContent::Introduction { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id } => {
+                self.send_ack(&peer_fp, &message_id);
+                self.handle_introduction(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms.max(0) as u64, c_sig_ed, c_sig_pq, introducer_identity_id)
+            }
+            MessageContent::IntroductionDecline { intro_id, sig_ed, sig_pq } => {
+                self.send_ack(&peer_fp, &message_id);
+                self.handle_introduction_decline(&peer_fp, &sender_identity_id, intro_id, sig_ed, sig_pq)
             }
         };
         Ok(event.to_string())

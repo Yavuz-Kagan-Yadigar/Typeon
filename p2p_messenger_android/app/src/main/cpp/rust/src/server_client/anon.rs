@@ -10,13 +10,15 @@
 //! Tor can go dormant again. `poll_events` drives it (`drive_anon_conns`), and `wait_for_network_activity` wakes on
 //! its events.
 //!
-//! Downloads from a server (`BlobGet`, see `request_next_chunk`) use the same connection, so the server cannot tell
-//! which enrollment fetched an upload.
+//! Downloads from a server (`BlobGet`, see `request_next_chunk`) use a separate connection of their own (a second
+//! throwaway PeerId/circuit per server, keyed with a suffix in `anon_conns`), so the server cannot link a deposit
+//! burst to a download burst, nor tell which enrollment fetched an upload.
 //!
 //! Linkability: requests that share one connection (one burst) share its PeerId and circuit, so the server can tell
-//! they came from one sender: several deposits, or a deposit and a download made at the same time. They are not
-//! linked to the enrollment, and the next burst has a new PeerId. A connection per box would hide that too, at a
-//! Tor circuit (and its radio and battery cost) per box; the design keeps one per burst (Description.md).
+//! they came from one sender: several deposits, or several downloads made at the same time. Deposits and downloads
+//! no longer share one (separate connections above). They are not linked to the enrollment, and the next burst has
+//! a new PeerId. A connection per box would hide the within-kind burst link too, at a Tor circuit (and its radio
+//! and battery cost) per box; the design keeps one per burst per kind (Description.md).
 
 use super::*;
 use futures::{FutureExt as _, StreamExt as _};
@@ -29,6 +31,18 @@ pub(crate) const ANON_IDLE_MS: u64 = 30_000;
 /// libp2p's own idle timeout sits above `ANON_IDLE_MS`, so our close always comes first: a request queued just before
 /// our close cannot meet a connection libp2p is already tearing down.
 const ANON_SWARM_IDLE_MS: u64 = ANON_IDLE_MS + 15_000;
+
+/// Key suffix for a server's download connection in `anon_conns` (its deposit connection keeps the plain
+/// server-id key, which `mailbox.rs`'s lazy-hold check looks up). A PeerId string never contains NUL.
+const ANON_DOWNLOAD_KEY_SUFFIX: &str = "\u{0}dl";
+
+fn anon_key(server_id: &str, download: bool) -> String {
+    if download { format!("{}{}", server_id, ANON_DOWNLOAD_KEY_SUFFIX) } else { server_id.to_string() }
+}
+
+fn anon_key_server_id(key: &str) -> &str {
+    key.strip_suffix(ANON_DOWNLOAD_KEY_SUFFIX).unwrap_or(key)
+}
 
 type AnonBehaviour = request_response::Behaviour<crate::ServerRpcCodec>;
 pub(crate) type AnonEvent = SwarmEvent<<AnonBehaviour as libp2p::swarm::NetworkBehaviour>::ToSwarm>;
@@ -51,11 +65,13 @@ pub(crate) struct AnonConn {
     pub(crate) deferred: Vec<AnonEvent>,
     /// This connection replaces one that broke with work on it. The next break backs off (see `drive_anon_conns`).
     redialed: bool,
+    /// A download (`BlobGet`) connection: its own PeerId/circuit, never carrying a deposit (see the module docs).
+    download: bool,
 }
 
 impl AnonConn {
     pub(crate) fn busy(&self) -> bool {
-        !self.queue.is_empty() || !self.inflight.is_empty()
+        !self.queue.is_empty() || !self.inflight.is_empty() || !self.deferred.is_empty()
     }
 
     /// Sends the queue. A connection libp2p already closed is marked dead instead: its queue then goes to a redial.
@@ -75,11 +91,14 @@ impl P2PCore {
     /// Sends `req` to `server_id` over its anonymous connection, opening one if none is open. `false`: no connection
     /// can be made (no Tor, no address); the caller treats the request as not sent.
     pub(crate) fn anon_send(&mut self, server_id: &str, req: ServerRequest, inflight: ServerInflight) -> bool {
-        if !self.anon_conns.contains_key(server_id) {
-            let Some(conn) = self.open_anon_conn(server_id) else { return false };
-            self.anon_conns.insert(server_id.to_string(), conn);
+        // Downloads ride their own connection (own PeerId/circuit); deposits and cancels share theirs.
+        let download = matches!(&req, ServerRequest::BlobGet { .. }) || matches!(&inflight, ServerInflight::BlobChunk { .. });
+        let key = anon_key(server_id, download);
+        if !self.anon_conns.contains_key(&key) {
+            let Some(conn) = self.open_anon_conn(server_id, download) else { return false };
+            self.anon_conns.insert(key.clone(), conn);
         }
-        let Some(conn) = self.anon_conns.get_mut(server_id) else { return false };
+        let Some(conn) = self.anon_conns.get_mut(&key) else { return false };
         conn.last_used = mono_ms();
         conn.queue.push((req, inflight));
         if conn.connected {
@@ -89,7 +108,7 @@ impl P2PCore {
     }
 
     /// A new swarm with a fresh identity and only the server RPC (outbound: the server cannot push to it).
-    fn open_anon_conn(&self, server_id: &str) -> Option<AnonConn> {
+    fn open_anon_conn(&self, server_id: &str, download: bool) -> Option<AnonConn> {
         use libp2p::core::muxing::StreamMuxerBox;
         use libp2p::core::transport::Transport as _;
         use libp2p::core::upgrade::Version;
@@ -137,6 +156,7 @@ impl P2PCore {
             inflight: HashMap::new(),
             deferred: Vec::new(),
             redialed: false,
+            download,
         })
     }
 
@@ -233,7 +253,8 @@ impl P2PCore {
                 continue;
             }
             if !conn.redialed {
-                if let Some(mut fresh) = self.open_anon_conn(&sid) {
+                let download = conn.download;
+                if let Some(mut fresh) = self.open_anon_conn(anon_key_server_id(&sid), download) {
                     info!("Anonymous server connection broke, dialing once more");
                     fresh.redialed = true;
                     fresh.queue = queue;
@@ -253,7 +274,7 @@ impl P2PCore {
         }
         // Before the requeue below, so a backed-off server takes none of it.
         for sid in &back_off {
-            self.back_off_server_deposits(sid);
+            self.back_off_server_deposits(anon_key_server_id(sid));
         }
         let mut no_incoming = Vec::new();
         for (inflight, response) in done {

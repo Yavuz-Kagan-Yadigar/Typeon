@@ -4,6 +4,20 @@ use super::*;
 
 impl P2PCore {
 
+    /// Address class for log lines: never a full IP:port (logcat is readable
+    /// by adb and OEM collectors). The peer id already distinguishes peers.
+    pub(crate) fn addr_class(addr: &Multiaddr) -> &'static str {
+        if is_onion_multiaddr(addr) {
+            "onion"
+        } else if is_loopback_multiaddr(addr) {
+            "loopback"
+        } else if is_private_lan_multiaddr(addr) {
+            "lan"
+        } else {
+            "public"
+        }
+    }
+
     pub(crate) fn poll_events(&mut self) -> Vec<String> {
         lock_watch::phase("swarm_events");
         // a caught panic may have left the core half-updated; tell the
@@ -295,7 +309,7 @@ impl P2PCore {
                         // runs asynchronously, and its success or failure shows up here as `ConnectionEstablished` or `OutgoingConnectionError`. Without
                         // logging these, it is impossible to tell why a handshake never completes. Search `adb logcat` for these lines.
                         libp2p::swarm::SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, num_established, .. } => {
-                            info!("libp2p connection established: peer={} addr={:?} outbound={} connection_count={}", crate::log_id(&peer_id), endpoint.get_remote_address(), endpoint.is_dialer(), num_established);
+                            info!("libp2p connection established: peer={} addr_class={} outbound={} connection_count={}", crate::log_id(&peer_id), Self::addr_class(endpoint.get_remote_address()), endpoint.is_dialer(), num_established);
                             established_conns.push((peer_id, connection_id));
                             new_conn_ranks.push((connection_id, conn_path_rank(endpoint.get_remote_address())));
                             if !endpoint.is_dialer() {
@@ -347,7 +361,7 @@ impl P2PCore {
                             failed_dials.push(connection_id);
                         }
                         libp2p::swarm::SwarmEvent::IncomingConnectionError { error, send_back_addr, .. } => {
-                            error!("Incoming connection failed: addr={} error={}", send_back_addr, error);
+                            error!("Incoming connection failed: addr_class={} error={}", Self::addr_class(&send_back_addr), error);
                         }
                         libp2p::swarm::SwarmEvent::ConnectionClosed { peer_id, cause, num_established, connection_id, .. } => {
                             info!("libp2p connection closed: peer={} cause={:?} remaining_connections={}", crate::log_id(&peer_id), cause, num_established);
@@ -1177,12 +1191,33 @@ impl P2PCore {
         // (history key) or the session it advances is overwritten (ratchet
         // load). Held as received and processed, in order, once they are there.
         let keys_ready = self.storage_keys_ready();
+        // Durable inbox (see `insert_durable_inbox` in persist.rs): packets whose
+        // ratchet key was spent and persisted, but whose dispatch a crash
+        // interrupted. Replayed once per process, on the first turn the storage
+        // keys are ready, before this turn's fresh packets — they are older.
+        if keys_ready {
+            self.replay_durable_inbox_once();
+        }
         let (mut processed, mut rate_dropped) = (0usize, 0usize);
-        for (source, raw) in deferred.into_iter().chain(incoming) {
+        // Per-turn budget, enforced (not just logged): past the cap the rest
+        // waits in deferred_incoming for the next turn, in arrival order.
+        const MAX_INCOMING_PER_TURN: usize = 128;
+        let mut turn_packets = 0usize;
+        let mut queue: std::collections::VecDeque<(Option<PeerId>, Vec<u8>)> =
+            deferred.into_iter().chain(incoming).collect();
+        while let Some((source, raw)) = queue.pop_front() {
             if !keys_ready {
                 self.defer_incoming(source, raw);
                 continue;
             }
+            if turn_packets >= MAX_INCOMING_PER_TURN {
+                self.defer_incoming(source, raw);
+                for (src, rest) in queue.drain(..) {
+                    self.defer_incoming(src, rest);
+                }
+                break;
+            }
+            turn_packets += 1;
             if let Some(peer) = source {
                 match self.rate_verdict(peer) {
                     RateVerdict::Allow => {}
@@ -1275,6 +1310,73 @@ impl P2PCore {
         // Events queued after the first drain (retry status, a failed
         // download, replayed early packets) go out in this turn too.
         std::mem::take(&mut self.attachment_events)
+    }
+
+    /// Replays the durable inbox once per process (see the call site in
+    /// `poll_events`). Each row goes through `dispatch_received_content` exactly
+    /// like the live packet did; the row is deleted after a successful dispatch.
+    /// Re-dispatch after a crash between dispatch and delete does not
+    /// double-archive: archive writes are `INSERT OR IGNORE` and the Text/group
+    /// arms dedup on the message id first (see receive.rs). A row whose dispatch
+    /// keeps failing is retried on later starts up to a persisted attempt bound,
+    /// then dead-lettered (deleted, with `ask_resend` as the surviving fallback)
+    /// instead of looping every turn. An unparseable payload is permanent in the
+    /// same way (the live path acks it at once; replay acks when it dead-letters).
+    /// A row that does not open is kept without burning an attempt: that is a
+    /// wrong/stale seal key, not poison. Bounded per process (oldest 1024 rows);
+    /// anything beyond replays on the next start.
+    pub(crate) fn replay_durable_inbox_once(&mut self) {
+        static REPLAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if REPLAYED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        const MAX_INBOX_ATTEMPTS: i64 = 5;
+        let rows = self.load_durable_inbox(1024);
+        if rows.is_empty() {
+            return;
+        }
+        info!("Replaying {} durable inbox rows", rows.len());
+        for (id, peer_fp, sender_identity_id, message_id, source_text, header_sent_at_ms, sealed, attempts) in rows {
+            let Some(plain) = self.open_local_blob(&sealed) else {
+                warn!("Durable inbox row {} could not be opened, kept", id);
+                continue;
+            };
+            let mut content: MessageContent = match MessageContent::from_cbor(&plain) {
+                Ok(c) => c,
+                Err(e) => {
+                    let attempts = attempts + 1;
+                    if attempts >= MAX_INBOX_ATTEMPTS {
+                        warn!("Durable inbox row {} dead-lettered: payload does not parse ({}): {}", id, attempts, e);
+                        self.delete_durable_inbox_row(id);
+                        self.send_ack(&peer_fp, &message_id);
+                    } else {
+                        warn!("Durable inbox row {} does not parse yet (attempt {}): {}, kept", id, attempts, e);
+                        self.set_durable_inbox_attempts(id, attempts);
+                    }
+                    continue;
+                }
+            };
+            let signed_sent_at_ms = Self::signed_sent_at_of(&content, header_sent_at_ms);
+            clamp_received_times(&mut content, current_time_ms());
+            let source = source_text.as_deref().and_then(|s| s.parse::<PeerId>().ok());
+            match self.dispatch_received_content(source, peer_fp.clone(), sender_identity_id, message_id.clone(), content, signed_sent_at_ms) {
+                Ok(event) => {
+                    self.delete_durable_inbox_row(id);
+                    self.attachment_events.push(event);
+                }
+                Err(e) => {
+                    let attempts = attempts + 1;
+                    if attempts >= MAX_INBOX_ATTEMPTS {
+                        warn!("Durable inbox row {} dead-lettered after {} attempts: {}", id, attempts, e);
+                        self.delete_durable_inbox_row(id);
+                        self.ask_resend(&peer_fp, &message_id);
+                    } else {
+                        warn!("Durable inbox row {} dispatch failed (attempt {}): {}, kept for next start", id, attempts, e);
+                        self.set_durable_inbox_attempts(id, attempts);
+                    }
+                }
+            }
+        }
     }
 
     /// Is the carrier of a `Message` the device its header names (`sender_fp`)? Packets carry no signature, so this is what stops a
@@ -1426,10 +1528,10 @@ impl P2PCore {
     pub(crate) fn rate_would_drop(&self, peer: PeerId) -> bool {
         let now = mono_ms();
         let (start, count) = self.unknown_peer_rate;
-        let all_full = now.saturating_sub(start) <= RATE_LIMIT_WINDOW_MS && count >= RATE_LIMIT_MAX_UNKNOWN_TOTAL
+        let all_full = now.saturating_sub(start) < RATE_LIMIT_WINDOW_MS && count >= RATE_LIMIT_MAX_UNKNOWN_TOTAL
             && !self.is_known_device_peer(peer);
         (all_full || self.message_rate_limiter.get(&peer).map_or(false, |(start, count)| {
-            now.saturating_sub(*start) <= RATE_LIMIT_WINDOW_MS && *count >= RATE_LIMIT_MAX_PER_WINDOW
+            now.saturating_sub(*start) < RATE_LIMIT_WINDOW_MS && *count >= RATE_LIMIT_MAX_PER_WINDOW
         })) && !self.is_established_peer(peer)
     }
 
@@ -1443,7 +1545,7 @@ impl P2PCore {
         };
         let now = mono_ms();
         let entry = self.message_rate_limiter.entry(peer).or_insert((now, 0));
-        let within = if now.saturating_sub(entry.0) > RATE_LIMIT_WINDOW_MS {
+        let within = if now.saturating_sub(entry.0) >= RATE_LIMIT_WINDOW_MS {
             *entry = (now, 1);
             true
         } else {
@@ -1597,7 +1699,7 @@ impl P2PCore {
         // Some failures depend on state, for example an IdentityExchange that has not arrived yet. Such a failure is forgotten after 30 s, so a retry of the same bytes is processed again.
         // An IdentityExchange is always the same bytes, so it is remembered for 30 s like any failed packet.
         let short = result.is_err() || identity_exchange;
-        let seen_at = if short { now.saturating_sub(INBOUND_DEDUP_WINDOW_MS - 30_000) } else { now };
+        let seen_at = if short { now.saturating_sub(INBOUND_DEDUP_WINDOW_MS.saturating_sub(30_000)) } else { now };
         self.recent_inbound_digests.insert(digest, (seen_at, result.is_ok()));
         result
     }

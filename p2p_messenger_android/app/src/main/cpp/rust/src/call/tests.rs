@@ -177,11 +177,28 @@ impl futures::AsyncWrite for Flushes {
     }
 }
 
+/// `Flushes` behind a lock, so a test can watch flushes while the pump runs.
+struct SharedFlushes(std::sync::Arc<std::sync::Mutex<Flushes>>);
+impl futures::AsyncWrite for SharedFlushes {
+    fn poll_write(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, b: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        std::pin::Pin::new(&mut *g).poll_write(cx, b)
+    }
+    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        std::pin::Pin::new(&mut *g).poll_flush(cx)
+    }
+    fn poll_close(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        std::pin::Pin::new(&mut *g).poll_close(cx)
+    }
+}
+
 #[test]
 fn pump_fills_tor_cells() {
     assert_eq!(cell_waste(468), 0);
     assert_eq!(cell_waste(100), 368);
-    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
     rt.block_on(async {
         // Three small packets queued together leave in one flush, not three half-empty cells.
         let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -190,16 +207,24 @@ fn pump_fills_tor_cells() {
         let mut w = Flushes::default();
         pump_writes(&mut w, rx).await;
         assert_eq!(w.done, vec![300]);
-        // A lone packet waits at most COALESCE_MS, then goes.
+        // A lone packet waits at most COALESCE_MS, then goes: paused clock,
+        // no real sleep. The flush must land at ~COALESCE_MS with the
+        // channel still open (not on close).
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Flushes::default()));
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tx.send(vec![0u8; 100]).await.unwrap();
         let t = tokio::time::Instant::now();
-        let h = tokio::spawn(async move { let mut w = Flushes::default(); pump_writes(&mut w, rx).await; w.done });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let h = tokio::spawn(pump_writes(SharedFlushes(shared.clone()), rx));
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MS - 1)).await;
+        assert!(shared.lock().unwrap().done.is_empty(), "not flushed before COALESCE_MS");
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let done = shared.lock().unwrap().done.clone();
+        assert_eq!(done, vec![100], "flushed at COALESCE_MS, channel still open");
+        let elapsed = t.elapsed();
+        assert!(elapsed >= std::time::Duration::from_millis(COALESCE_MS) && elapsed <= std::time::Duration::from_millis(COALESCE_MS + 100), "flush lands near COALESCE_MS, took {elapsed:?}");
         drop(tx);
-        let done = h.await.unwrap();
-        assert_eq!(done, vec![100]);
-        assert!(t.elapsed() >= std::time::Duration::from_millis(200));
+        h.await.unwrap();
     });
 }
 
@@ -258,5 +283,131 @@ fn relay_via_follows_the_receivers_report() {
     report.truncate(11);
     media_on_packet(&seal_packet(&[3u8; 32], &[9u8; 8], 3, KIND_REPORT, &report));
     assert!(media().targets["self"].relay_via.is_none());
+    media_stop();
+}
+
+#[test]
+fn oversized_mailbox_and_frame_are_rejected() {
+    // mailbox_len > 128.
+    let mut bad_mb = 129u16.to_be_bytes().to_vec();
+    bad_mb.extend_from_slice(&[0u8; 64]);
+    assert!(futures::executor::block_on(read_frame(&mut futures::io::Cursor::new(bad_mb))).is_err());
+    // Declared frame length above MAX_FRAME (mailbox empty).
+    let mut bad_frame = 0u16.to_be_bytes().to_vec();
+    bad_frame.extend_from_slice(&((MAX_FRAME + 1) as u32).to_be_bytes());
+    assert!(futures::executor::block_on(read_frame(&mut futures::io::Cursor::new(bad_frame))).is_err());
+}
+
+#[test]
+fn short_packets_are_rejected_without_panicking() {
+    assert!(packet_header(&[]).is_none());
+    assert!(packet_header(&[1u8; 16]).is_none());
+    assert!(packet_header(&[1u8; HEADER_LEN + 1 + TAG_LEN - 1]).is_none());
+    let mut bad_ver = seal_packet(&[1u8; 32], &[1u8; 8], 1, 1, b"x");
+    bad_ver[0] = 2;
+    assert!(packet_header(&bad_ver).is_none());
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    media().floors.clear();
+    media_start(&[3u8; 32], [9u8; 8]);
+    media_add_remote("self", &[3u8; 32], &[9u8; 8]);
+    media_on_packet(&[]);
+    media_on_packet(&[1u8; 10]);
+    media_on_packet(&bad_ver);
+    assert!(media_recv(0).is_none());
+    media_stop();
+}
+
+/// (me, other fingerprint, other identity) with `other` registered as a contact.
+fn signalling_pair() -> (P2PCore, String, String) {
+    let mut me = P2PCore::new();
+    let mut other = P2PCore::new();
+    me.generate_identity("me".into()).unwrap();
+    let other_fp = other.generate_identity("o".into()).unwrap().0;
+    let other_id = other.my_identity_id().unwrap();
+    me.known_remote_devices.insert(other_fp.clone(), other.own_devices[&other_fp].clone());
+    me.register_contact_from_pairing(other_id.clone(), other_fp.clone(), "Other".to_string()).unwrap();
+    (me, other_fp, other_id)
+}
+
+fn uuid_seed(n: u8) -> String {
+    format!("123e4567-e89b-12d3-a456-4266141740{n:02x}")
+}
+
+#[test]
+fn bad_media_key_or_stream_id_lengths_do_not_ring_or_join() {
+    use crate::packet::CallAction;
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut me, fp, id) = signalling_pair();
+    let now = current_time_ms();
+    for (key_len, sid_len) in [(31, 8), (33, 8), (32, 7), (32, 9), (0, 0)] {
+        let call_id = uuid_seed(0xa0 + key_len as u8);
+        let ev = me.handle_call_signal(&fp, &id, call_id, CallAction::Invite, None, false, vec![1; key_len], vec![2; sid_len], now, Vec::new(), false);
+        assert_eq!(ev["type"], "noop", "key={key_len} sid={sid_len}");
+        assert!(me.call.is_none(), "key={key_len} sid={sid_len}");
+    }
+    // Blocked contact: a well-formed Invite still does not ring.
+    me.blocked_identities.insert(id.clone());
+    let ev = me.handle_call_signal(&fp, &id, uuid_seed(0xb0), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], now, Vec::new(), false);
+    assert_eq!(ev["type"], "noop");
+    assert!(me.call.is_none(), "blocked caller must not ring");
+    me.blocked_identities.remove(&id);
+    // Empty / non-UUID call ids never ring, even well-formed otherwise.
+    for bad_id in ["", "short", "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"] {
+        let ev = me.handle_call_signal(&fp, &id, bad_id.into(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], now, Vec::new(), false);
+        assert_eq!(ev["type"], "noop", "{bad_id:?}");
+        assert!(me.call.is_none(), "{bad_id:?}");
+    }
+    // A valid Invite rings; a bad-key Accept does not join it.
+    let call_id = uuid_seed(0xb1);
+    let ev = me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], now, Vec::new(), false);
+    assert_eq!(ev["action"], "invite");
+    assert!(me.call.is_some());
+    let ev = me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Accept, None, false, vec![3; 16], vec![4; 8], now, Vec::new(), false);
+    assert_eq!(ev["type"], "noop");
+    assert!(media_slot_of(&fp).is_none(), "bad-key Accept must not add a media remote");
+    assert_ne!(*me.call.as_ref().unwrap().keys[&fp].0, vec![3u8; 16], "bad-key Accept must not store its key");
+    media_stop();
+}
+
+#[test]
+fn stale_invite_does_not_ring() {
+    use crate::packet::CallAction;
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut me, fp, id) = signalling_pair();
+    let now = current_time_ms();
+    for sent in [now - INVITE_MAX_AGE_MS - 1, now + INVITE_MAX_AGE_MS + 1, 0] {
+        let ev = me.handle_call_signal(&fp, &id, uuid_seed(0xc0), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], sent, Vec::new(), false);
+        assert_eq!(ev["type"], "noop", "sent={sent}");
+        assert!(me.call.is_none(), "sent={sent}");
+    }
+    media_stop();
+}
+
+#[test]
+fn replayed_accept_after_hangup_is_ignored() {
+    use crate::packet::CallAction;
+    let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (mut me, fp, id) = signalling_pair();
+    let now = current_time_ms();
+    let call_id = uuid_seed(0xd0);
+    me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], now, Vec::new(), false);
+    assert!(me.call.is_some());
+    me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Hangup, None, false, Vec::new(), Vec::new(), now, Vec::new(), false);
+    assert!(me.call.is_none());
+    // Replayed Accept for the hung-up call: no join, no ring, no panic.
+    let ev = me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Accept, None, false, vec![3; 32], vec![4; 8], now, Vec::new(), false);
+    assert_eq!(ev["type"], "noop");
+    assert!(me.call.is_none());
+    // Hangup arriving before its Invite (known contact, recent): the Invite
+    // that follows still does not ring, and its Accept is ignored too.
+    let call_id = uuid_seed(0xd1);
+    me.last_call_end = None;
+    me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Hangup, None, false, Vec::new(), Vec::new(), now, Vec::new(), false);
+    let ev = me.handle_call_signal(&fp, &id, call_id.clone(), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], now, Vec::new(), false);
+    assert_eq!(ev["type"], "noop", "early Hangup suppresses its Invite");
+    assert!(me.call.is_none());
+    let ev = me.handle_call_signal(&fp, &id, call_id, CallAction::Accept, None, false, vec![3; 32], vec![4; 8], now, Vec::new(), false);
+    assert_eq!(ev["type"], "noop");
+    assert!(me.call.is_none());
     media_stop();
 }

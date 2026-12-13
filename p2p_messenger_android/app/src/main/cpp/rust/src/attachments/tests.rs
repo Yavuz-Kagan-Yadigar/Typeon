@@ -64,8 +64,22 @@ fn jxl_exif_and_xml_boxes_are_dropped() {
     std::fs::write(&path, &jxl).unwrap();
     assert_eq!(jxl_metadata_ranges(&mut File::open(&path).unwrap()), Some(vec![(exif_at, exif_at + 16), (exif_at + 16, exif_at + 28), (exif_at + 28, jbrd_end), (jbrd_end, xml_end)]));
 
+    // A bare signature plus junk is not a parseable codestream: the walker
+    // fails closed (None), and the caller refuses the file (DOUBT) instead of
+    // passing the trailing bytes through.
     std::fs::write(&path, [0xFF, 0x0A, 1, 2, 3]).unwrap();
-    assert_eq!(jxl_metadata_ranges(&mut File::open(&path).unwrap()), Some(vec![]));
+    assert_eq!(jxl_metadata_ranges(&mut File::open(&path).unwrap()), None);
+    // A real bare codestream from the encoder parses: no boxes to cut, and
+    // junk appended after it is reported as the trailing range to drop.
+    let bare_path = path.with_extension("bare.jxl");
+    encode_jxl_lossless(&mut vec![9u8; 7 * 5 * 4], 7, 5, true, &bare_path).unwrap();
+    let bare_len = std::fs::metadata(&bare_path).unwrap().len();
+    assert_eq!(jxl_metadata_ranges(&mut File::open(&bare_path).unwrap()), Some(vec![]));
+    let mut trailed = std::fs::read(&bare_path).unwrap();
+    trailed.extend_from_slice(b"TRAILJUNK");
+    std::fs::write(&bare_path, &trailed).unwrap();
+    assert_eq!(jxl_metadata_ranges(&mut File::open(&bare_path).unwrap()), Some(vec![(bare_len, bare_len + 9)]));
+    let _ = std::fs::remove_file(&bare_path);
 
     jxl.truncate(jxl.len() - 2);
     std::fs::write(&path, &jxl).unwrap();
@@ -121,6 +135,22 @@ fn plain_chunks_read_back_give_the_file_hash() {
     }
     assert_eq!(hex::encode(hasher.finalize()), sha);
     assert!(read_plain_chunk_with(&enc, 0, &[2u8; 32], 16).is_err());
+    // A tampered ciphertext byte: AEAD rejects the chunk, and its hash no
+    // longer matches the hashes of the untouched file.
+    let tampered = base.with_extension("encx");
+    let mut bytes = std::fs::read(&enc).unwrap();
+    let hashes = chunk_hashes_of(&enc, total_chunks_with(total, 16), 16).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&tampered, &bytes).unwrap();
+    assert!(read_plain_chunk_with(&tampered, 0, &key, 16).is_err(), "tampered chunk must not decrypt");
+    assert_ne!(chunk_hashes_of(&tampered, total_chunks_with(total, 16), 16).unwrap(), hashes, "hashes cover the ciphertext");
+    // A tampered hash byte must not validate either: flipping one byte of
+    // the expected hash breaks equality with the chunk's real hash.
+    let ct = read_chunk_from_disk_with(&enc, 0, 16).unwrap().unwrap();
+    let mut bad_hash = hashes.clone();
+    bad_hash[0] ^= 1;
+    assert_ne!(&bad_hash[..32], Sha256::digest(&ct).as_slice(), "tampered hash must not match");
+    let _ = std::fs::remove_file(&tampered);
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&enc);
 }

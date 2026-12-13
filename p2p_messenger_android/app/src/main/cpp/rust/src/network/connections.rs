@@ -264,11 +264,13 @@ impl P2PCore {
     /// `/p2p-circuit/` address, all at once. Plain address dials use
     /// `PeerCondition::Always`, so they run beside a peer-id dial already in flight;
     /// the first connection wins.
-    pub(crate) fn dial_with_relay_fallback(&mut self, target_peer_id: PeerId, direct_addr: Option<Multiaddr>) {
-        let Some(swarm) = &mut self.swarm else { return };
+    pub(crate) fn dial_with_relay_fallback(&mut self, target_peer_id: PeerId, direct_addr: Option<Multiaddr>) -> bool {
+        let Some(swarm) = &mut self.swarm else { return false };
+        let mut dialed = false;
         if let Some(addr) = direct_addr {
-            if let Err(e) = swarm.dial(addr) {
-                error!("Direct dial failed: {}", e);
+            match swarm.dial(addr) {
+                Ok(_) => dialed = true,
+                Err(e) => error!("Direct dial failed: {}", e),
             }
         }
         for (relay_peer_id, (relay_addr, _)) in &self.known_relay_peers {
@@ -281,10 +283,12 @@ impl P2PCore {
             let circuit_addr = relay_addr.clone()
                 .with(MultiaddrProtocol::P2pCircuit)
                 .with(MultiaddrProtocol::P2p(target_peer_id));
-            if let Err(e) = swarm.dial(circuit_addr) {
-                error!("Dial via relay failed (relay={}): {}", crate::log_id(&relay_peer_id), e);
+            match swarm.dial(circuit_addr) {
+                Ok(_) => dialed = true,
+                Err(e) => error!("Dial via relay failed (relay={}): {}", crate::log_id(&relay_peer_id), e),
             }
         }
+        dialed
     }
 
     /// Self-healing reconnect. Called periodically from `poll_events` (see

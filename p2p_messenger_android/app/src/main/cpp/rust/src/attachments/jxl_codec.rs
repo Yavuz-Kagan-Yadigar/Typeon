@@ -70,7 +70,7 @@ pub(super) fn jxl_image_header(width: u32, height: u32, alpha: bool, animated: b
     b.put(16, 0x0AFF);
     b.put(1, 0); // not small
     let size = |b: &mut Bits, v: u32| {
-        let v = u64::from(v - 1);
+        let v = u64::from(v.saturating_sub(1));
         let (sel, bits) = if v < 1 << 9 { (0, 9) } else if v < 1 << 13 { (1, 13) } else if v < 1 << 18 { (2, 18) } else { (3, 30) };
         b.put(2, sel);
         b.put(bits, v);
@@ -173,6 +173,10 @@ pub(super) fn jxl_frame_header(alpha: bool, duration: Option<u32>, is_last: bool
 /// The headers zune wrote are compared bit for bit with ours first, so a
 /// zune update that changes them is an error, not a broken file.
 pub fn encode_jxl_animated(frames: &mut [Vec<u8>], width: u32, height: u32, delays_ms: &[u32], has_alpha: bool, out: &Path) -> Result<(), String> {
+    // Before any header is built: the size coding below is `v - 1`.
+    if width < 2 || height < 2 {
+        return Err("Bad image size".to_string());
+    }
     let pixels = width as u64 * height as u64;
     if frames.is_empty() || frames.len() > MAX_ANIMATION_FRAMES || frames.len() != delays_ms.len()
         || pixels * frames.len() as u64 > MAX_IMAGE_PIXELS

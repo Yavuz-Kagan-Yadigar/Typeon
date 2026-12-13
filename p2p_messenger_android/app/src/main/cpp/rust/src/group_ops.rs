@@ -17,33 +17,57 @@ impl P2PCore {
     }
 
     pub(crate) fn create_group(&mut self, name: String) -> Result<String, String> {
+        // Same rule as `rename_group` and the receiving side: a longer name
+        // would persist here but be rejected by every member's GroupUpdate.
+        let name = name.trim().to_string();
+        if name.is_empty() || name.len() > 256 {
+            return Err("Invalid group name".to_string());
+        }
         let own_identity_id = self.identity.as_ref().ok_or("No identity")?.identity_id.clone();
+        // Held-groups caps (see `process_group_update` for admitted groups).
+        if self.groups.len() >= group::MAX_HELD_GROUPS {
+            return Err(format!("Too many groups held (at most {})", group::MAX_HELD_GROUPS));
+        }
+        if self.groups.values().filter(|g| g.founder_identity_id == own_identity_id).count() >= group::MAX_GROUPS_PER_FOUNDER {
+            return Err(format!("Too many groups founded by you (at most {})", group::MAX_GROUPS_PER_FOUNDER));
+        }
         let group_id = Self::group_id_for_founder(&own_identity_id, &uuid::Uuid::new_v4().simple().to_string()[..16]);
         let group = Group::new(group_id.clone(), name, own_identity_id, current_time_ms());
-        self.persist_group(&group);
+        self.persist_group(&group)?;
         self.groups.insert(group_id.clone(), group);
         Ok(group_id)
     }
 
     /// Writes the group row. Called after every change to the group.
-    pub(crate) fn persist_group(&self, group: &Group) {
+    /// Callers must apply in memory only after this succeeds (or roll back).
+    pub(crate) fn persist_group(&self, group: &Group) -> Result<(), String> {
         let conn = match &self.db {
             Some(c) => c,
-            None => return,
+            None => return Ok(()),
         };
-        let members_json = match serde_json::to_string(&group.members) {
-            Ok(j) => j,
-            Err(e) => { error!("Could not serialize group members: {}", e); return; }
-        };
+        let members_json = serde_json::to_string(&group.members)
+            .map_err(|e| format!("Could not serialize group members: {}", e))?;
         let founder_chain_json = serde_json::to_string(&group.founder_chain).unwrap_or_else(|_| "[]".to_string());
-        if let Err(e) = conn.execute(
+        conn.execute(
             "INSERT OR REPLACE INTO groups (group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![group.group_id, group.founder_identity_id, group.name, group.version, members_json, group.created_at as i64, group.avatar_jpeg, founder_chain_json],
-)
-        {
-            error!("Could not write group ({}): {}", group.group_id, e);
+        ).map_err(|e| format!("Could not write group ({}): {}", group.group_id, e))?;
+        Ok(())
+    }
+
+    /// Persists the stored group; on failure restores `prev` (the pre-change
+    /// snapshot) so the in-memory version never advances past disk, and
+    /// returns the error so the caller aborts fan-out.
+    pub(crate) fn persist_group_or_rollback(&mut self, group_id: &str, prev: Option<Group>) -> Result<(), String> {
+        let res = self.groups.get(group_id).map(|g| self.persist_group(g)).unwrap_or(Ok(()));
+        if res.is_err() {
+            match prev {
+                Some(p) => { self.groups.insert(group_id.to_string(), p); }
+                None => { self.groups.remove(group_id); }
+            }
         }
+        res
     }
 
     pub(crate) fn load_groups_from_db(&mut self) {
@@ -122,7 +146,6 @@ impl P2PCore {
             &self.vouch_proofs(vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
         );
         let mut update = sign(&vouched)?;
-        let mut vouched_sent = true;
         // every member device carries ~4 KB of keys (+ a proof). Past the
         // 1 MiB envelope cap the update fails `MessageTooLarge` per member:
         // refuse it here. 64 KiB for the packet around it (header, hybrid
@@ -133,14 +156,42 @@ impl P2PCore {
                 return Err(e);
             }
             update = sign(&[])?;
-            vouched_sent = false;
         }
-        if !full && vouched_sent {
-            self.meta_put(&sent_key, &serde_json::to_string(&sent_map).unwrap_or_default());
-        }
+        // `gvd:` is NOT marked here: signing is not delivery. It is recorded
+        // per recipient handoff in `send_group_update_to_member`
+        // (`note_vouched_sent`), so a failed/queued fan-out re-offers the
+        // devices on the next update instead of forgetting them.
+        let _ = &sent_map;
         // what this device applies now, for the same-version tie-break.
         self.set_group_tie(&group.group_id, &group_tie_hash(&update)?);
         Ok(update)
+    }
+
+    /// Records vouched devices as handed off for `group_id` (`gvd:` map:
+    /// fingerprint -> hash of its CBOR). Called by
+    /// `send_group_update_to_member` only after a send to that recipient
+    /// succeeded; queued/failed copies do not mark, so the next signed
+    /// update re-offers them.
+    pub(crate) fn note_vouched_sent(&self, group_id: &str, devices: &[GroupMemberDevice]) {
+        if devices.is_empty() {
+            return;
+        }
+        let sent_key = format!("gvd:{}", group_id);
+        let mut sent_map: HashMap<String, String> = self.meta_str(&sent_key)
+            .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let mut changed = false;
+        for d in devices {
+            if let Ok(b) = ciborium_bytes(d) {
+                let h = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&b));
+                if sent_map.get(&d.device_fingerprint) != Some(&h) {
+                    sent_map.insert(d.device_fingerprint.clone(), h);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.meta_put(&sent_key, &serde_json::to_string(&sent_map).unwrap_or_default());
+        }
     }
 
     /// The current state of a group we found, signed again at its current
@@ -254,13 +305,12 @@ impl P2PCore {
         let full = self.sign_group_change_with(&group, &change, true)?;
         let update = self.sign_group_change(&group, &change)?;
 
-        // Update local state.
+        // Update local state: durable first, roll back on failure (no fan-out).
+        let prev = self.groups.get(group_id).cloned();
         if let Some(g) = self.groups.get_mut(group_id) {
             apply_change(g, &change, new_version, current_time_ms());
         }
-        if let Some(g) = self.groups.get(group_id) {
-            self.persist_group(g);
-        }
+        self.persist_group_or_rollback(group_id, prev)?;
 
         // Send pairwise to all members (including the new one) over the hybrid ratchet channel (see `MessageContent::GroupUpdate` and the
         // `needs_delivery_confirmation` list). If a target device cannot be resolved yet, `send_group_update_to_member` queues the update and
@@ -317,12 +367,11 @@ impl P2PCore {
             .filter(|id| id != member_identity_id)
             .collect();
 
+        let prev = self.groups.get(group_id).cloned();
         if let Some(g) = self.groups.get_mut(group_id) {
             apply_change(g, &change, new_version, current_time_ms());
         }
-        if let Some(g) = self.groups.get(group_id) {
-            self.persist_group(g);
-        }
+        self.persist_group_or_rollback(group_id, prev)?;
         // What was queued for the removed member while it was still a member
         // (group updates with name, avatar and member list; messages) must not
         // reach it later through `group_sync_sweep`. Every removal path comes
@@ -367,12 +416,11 @@ impl P2PCore {
         let change = GroupChange::AvatarUpdate(avatar_jpeg);
         let update = self.sign_group_change(&group, &change)?;
 
+        let prev = self.groups.get(group_id).cloned();
         if let Some(g) = self.groups.get_mut(group_id) {
             apply_change(g, &change, new_version, current_time_ms());
         }
-        if let Some(g) = self.groups.get(group_id) {
-            self.persist_group(g);
-        }
+        self.persist_group_or_rollback(group_id, prev)?;
         // See `send_group_update_to_member`: if the target device cannot be resolved yet, it is not silently lost. `group_sync_sweep` retries it.
         let targets = group.other_members(&own_identity_id);
         for member_identity_id in targets {
@@ -396,12 +444,11 @@ impl P2PCore {
         let new_version = group.version.checked_add(1).ok_or("Group version exhausted")?;
         let change = GroupChange::Rename(name.to_string());
         let update = self.sign_group_change(&group, &change)?;
+        let prev = self.groups.get(group_id).cloned();
         if let Some(g) = self.groups.get_mut(group_id) {
             apply_change(g, &change, new_version, current_time_ms());
         }
-        if let Some(g) = self.groups.get(group_id) {
-            self.persist_group(g);
-        }
+        self.persist_group_or_rollback(group_id, prev)?;
         for member_identity_id in group.other_members(&own_identity_id) {
             self.send_group_update_to_member(group_id, &member_identity_id, &update);
         }
@@ -448,13 +495,12 @@ impl P2PCore {
         group.push_founder_transfer(transfer);
         let update = self.sign_group_change(&group, &change)?;
 
+        let prev = self.groups.get(group_id).cloned();
         if let Some(g) = self.groups.get_mut(group_id) {
             apply_change(g, &change, new_version, current_time_ms());
             g.founder_chain = group.founder_chain.clone();
         }
-        if let Some(g) = self.groups.get(group_id) {
-            self.persist_group(g);
-        }
+        self.persist_group_or_rollback(group_id, prev)?;
         for member_identity_id in group.other_members(&own_identity_id) {
             self.send_group_update_to_member(group_id, &member_identity_id, &update);
         }
@@ -677,6 +723,11 @@ impl P2PCore {
         if self.deleted_identities.contains(member_identity_id) {
             return (false, false);
         }
+        // Blocked: neither sent to nor queued for (persisted rows are
+        // purged on block and in `group_sync_sweep`).
+        if self.is_blocked(member_identity_id) {
+            return (false, false);
+        }
         // Multi-device: send to ALL of the member's active devices separately. Otherwise a member's secondary device would never see group
         // messages. On the receiving side the group archive is keyed by `group_message_local_id`, so there is no duplication or conflict between devices.
         let devices = self.active_devices_for_identity(member_identity_id);
@@ -760,6 +811,10 @@ impl P2PCore {
     /// to the pending list for this (group_id, identity_id) pair instead of being dropped. `group_sync_sweep` retries periodically until the device
     /// can be resolved.
     pub(crate) fn send_group_update_to_member(&mut self, group_id: &str, member_identity_id: &str, update: &GroupUpdate) {
+        // Blocked: neither sent to nor queued for.
+        if self.is_blocked(member_identity_id) {
+            return;
+        }
         // Multi-device: send to ALL of the member's active devices. Otherwise a member's secondary device would keep a stale group membership, name and avatar.
         let devices = self.active_devices_for_identity(member_identity_id);
         let mut sent = false;
@@ -782,6 +837,9 @@ impl P2PCore {
         let meta_key = format!("pgs:{}:{}", group_id, member_identity_id);
         if sent {
             self.park_device_copies(&refused, &content);
+            // Delivery handoff for this recipient: now (not at signing) the
+            // vouched devices in this update count as sent (`gvd:`).
+            self.note_vouched_sent(group_id, &update.member_devices);
             self.pending_group_syncs.remove(&(group_id.to_string(), member_identity_id.to_string()));
             if lasting {
                 self.meta_del(&meta_key);
@@ -840,6 +898,15 @@ impl P2PCore {
         }
         self.last_group_sync_sweep_at = now;
         self.run_deferred_leaves();
+        // Rows of groups we never held go after a day. Periodic here, not on
+        // the per-message `unknown_group_has_room` path.
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "DELETE FROM messages WHERE group_id IS NOT NULL AND group_id != '' AND timestamp < ?1
+                   AND group_id NOT IN (SELECT group_id FROM groups)",
+                params![now.saturating_sub(UNKNOWN_GROUP_ROWS_MAX_AGE_MS) as i64],
+            );
+        }
         // ponytail: one reload per park. A copy whose resend fails again waits for the next park, a stale device's return, or a restart.
         if self.durable_reload_at != 0 && now >= self.durable_reload_at {
             self.durable_reload_at = 0;
@@ -849,7 +916,16 @@ impl P2PCore {
             // An identity that deleted its account never takes it: every
             // publish to it is refused, so the entry stayed for good.
             let deleted = &self.deleted_identities;
-            self.pending_group_syncs.retain(|(_, id), _| !deleted.contains(id));
+            let blocked = &self.blocked_identities;
+            let dropped_pgs: Vec<String> = self.pending_group_syncs.keys()
+                .filter(|(_, id)| deleted.contains(id.as_str()) || blocked.contains(id.as_str()))
+                .map(|(gid, id)| format!("pgs:{gid}:{id}"))
+                .collect();
+            self.pending_group_syncs.retain(|(_, id), _| !deleted.contains(id) && !blocked.contains(id));
+            // The sealed lasting-notice rows go with their entries.
+            for key in dropped_pgs {
+                self.meta_del(&key);
+            }
             let pending: Vec<(String, String, GroupUpdate)> = self.pending_group_syncs.iter()
                 .map(|((gid, id), update)| (gid.clone(), id.clone(), update.clone()))
                 .collect();
@@ -870,7 +946,9 @@ impl P2PCore {
                 let still_member = self.groups.get(&group_id)
                     .map(|g| g.is_member(&member_identity_id))
                     .unwrap_or(false);
-                if !still_member {
+                // Blocked: drop (memory + persisted) instead of the direct
+                // sends below reaching a blocked member.
+                if !still_member || self.is_blocked(&member_identity_id) {
                     let dropped = self.pending_group_messages.remove(&(group_id.clone(), member_identity_id.clone()))
                         .map(|q| q.len()).unwrap_or(0);
                     self.remove_persisted_pending_group_messages(&group_id, &member_identity_id);
@@ -1035,12 +1113,7 @@ impl P2PCore {
     /// ponytail: one COUNT over messages per message of an unknown group. Keep a set in memory if that path gets hot.
     pub(crate) fn unknown_group_has_room(&self, group_id: &str) -> bool {
         let Some(conn) = &self.db else { return false };
-        // Rows of a group that never arrived go after a day.
-        let _ = conn.execute(
-            "DELETE FROM messages WHERE group_id IS NOT NULL AND group_id != '' AND timestamp < ?1
-               AND group_id NOT IN (SELECT group_id FROM groups)",
-            params![current_time_ms().saturating_sub(UNKNOWN_GROUP_ROWS_MAX_AGE_MS) as i64],
-        );
+        // The day-old-rows prune runs in `group_sync_sweep`, not here.
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE group_id = ?1)
                  OR (SELECT COUNT(DISTINCT group_id) FROM messages
@@ -1201,13 +1274,14 @@ impl P2PCore {
                         && update.new_version > self.group_avatar_version(&update.group_id)
                         && avatar.as_ref().map_or(true, |a| a.len() <= MAX_AVATAR_BYTES)
                     {
+                        let prev = self.groups.get(&update.group_id).cloned();
                         if let Some(g) = self.groups.get_mut(&update.group_id) {
                             g.avatar_jpeg = avatar.clone();
                         }
-                        if let Some(g) = self.groups.get(&update.group_id) {
-                            self.persist_group(g);
+                        match self.persist_group_or_rollback(&update.group_id, prev) {
+                            Ok(()) => self.set_group_avatar_version(&update.group_id, update.new_version),
+                            Err(e) => warn!("Late group avatar not persisted, rolled back: {}", e),
                         }
-                        self.set_group_avatar_version(&update.group_id, update.new_version);
                     }
                 }
                 // A late Add of a current member: it was removed and added
@@ -1216,6 +1290,7 @@ impl P2PCore {
                 if let GroupChange::Add(id) = &update.change {
                     let now = current_time_ms();
                     let mut changed = false;
+                    let prev = self.groups.get(&update.group_id).cloned();
                     if let Some(g) = self.groups.get_mut(&update.group_id) {
                         if let Some(m) = g.members.iter_mut().find(|m| &m.identity_id == id) {
                             m.added_at = m.added_at.max(now);
@@ -1223,8 +1298,8 @@ impl P2PCore {
                         }
                     }
                     if changed {
-                        if let Some(g) = self.groups.get(&update.group_id) {
-                            self.persist_group(g);
+                        if let Err(e) = self.persist_group_or_rollback(&update.group_id, prev) {
+                            warn!("Late group add not persisted, rolled back: {}", e);
                         }
                     }
                 }
@@ -1271,6 +1346,8 @@ impl P2PCore {
             return Ok(());
         }
 
+        // Pre-change snapshot for persist-or-rollback below.
+        let prev_group = self.groups.get(&update.group_id).cloned();
         if !group_exists {
             // An unknown group is created here only when this update makes US a member. Otherwise any contact could create a group on our device
             // with an arbitrary name and post into it. For a `members` list that is empty, the only basis is `Add(us)`.
@@ -1300,6 +1377,13 @@ impl P2PCore {
             if removed.as_ref().map_or(false, |(v, _)| update.new_version <= *v || !adds_us) {
                 warn!("GroupUpdate ignored: does not restore a group we left (group={}, version={})", update.group_id, update.new_version);
                 return Ok(());
+            }
+            // Held-groups caps: a founder must not fill this device with groups.
+            if self.groups.len() >= group::MAX_HELD_GROUPS {
+                return Err(format!("Too many groups held (at most {})", group::MAX_HELD_GROUPS));
+            }
+            if self.groups.values().filter(|g| g.founder_identity_id == group_ref.founder_identity_id).count() >= group::MAX_GROUPS_PER_FOUNDER {
+                return Err(format!("Too many groups held from one founder (at most {})", group::MAX_GROUPS_PER_FOUNDER));
             }
             // The `removed_groups` row goes once the group is persisted (below).
             self.groups.insert(update.group_id.clone(), Group::new(update.group_id.clone(), update.group_name.clone(), group_ref.founder_identity_id.clone(), current_time_ms()));
@@ -1363,9 +1447,9 @@ impl P2PCore {
             let _ = self.clear_group_history(&update.group_id);  // Deleting a group: see `delete_group`.
             return Ok(());
         }
-        if let Some(g) = self.groups.get(&update.group_id) {
-            self.persist_group(g);
-        }
+        // Durable before the version is accepted in memory: on failure the
+        // pre-change snapshot is restored and the update is rejected.
+        self.persist_group_or_rollback(&update.group_id, prev_group)?;
         if !group_exists {
             self.drop_non_member_group_rows(&update.group_id);
         }
@@ -1615,7 +1699,8 @@ impl P2PCore {
         for device in devices {
             // Removed from the group since: no copy.
             let still_member = self.identity_id_for_device(&device).map(|id| group.is_member(&id)).unwrap_or(false);
-            if !still_member {
+            let blocked = self.identity_id_for_device(&device).map_or(false, |id| self.is_blocked(&id));
+            if !still_member || blocked {
                 continue;
             }
             match self.send_message_content(device.clone(), &content, None) {

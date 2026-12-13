@@ -14,7 +14,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_encodeJxlLossless<'local>(
     // Native heap, not the Java one: a direct ByteBuffer on Android is a
     // managed array, and 48 MP of pixels ran the app out of Java memory.
     // raw pointer code, inside the panic guard too.
-    let rgba = catch_panic(|| bitmap_rgba(&env, &bitmap)).ok().flatten();
+    let rgba = catch_panic(|| bitmap_rgba(&mut env, &bitmap)).ok().flatten();
     let result = match rgba {
         Some((mut rgba, width, height)) => catch_panic(move || {
             attachments::encode_jxl_lossless(&mut rgba, width, height, has_alpha != 0, std::path::Path::new(&out))
@@ -40,18 +40,26 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_encodeJxlAnimated<'local>(
     has_alpha: jboolean, out_path: JString<'local>,
 ) -> jstring {
     let out: String = jstr(&mut env, &out_path).unwrap_or_default();
+    // Lengths are read and validated BEFORE any allocation sized by them: a hostile
+    // `delays_ms` length must not drive a huge `vec!` outside the panic guard.
     let count = env.get_array_length(&frames).unwrap_or(0).max(0) as usize;
-    let mut delays = vec![0i32; env.get_array_length(&delays_ms).unwrap_or(0).max(0) as usize];
+    let delays_len = env.get_array_length(&delays_ms).unwrap_or(0).max(0) as usize;
     let mut pixels: Vec<Vec<u8>> = Vec::new();
-    let result = if width < 2 || height < 2 || count == 0 || count > attachments::MAX_ANIMATION_FRAMES || delays.len() != count
-        || env.get_int_array_region(&delays_ms, 0, &mut delays).is_err()
-    {
+    let result = if width < 2 || height < 2 || count == 0 || count > attachments::MAX_ANIMATION_FRAMES || delays_len != count {
         let _ = env.exception_clear();
         Ok(Err("Too many frames or bad sizes".to_string()))
     } else {
+        // Bounded by `MAX_ANIMATION_FRAMES` above; still fallible, so a failed reserve is an
+        // error string (through `bad` below), not an aborting allocation.
+        let mut delays: Vec<i32> = Vec::new();
+        let mut bad = delays.try_reserve_exact(count).is_err();
+        if !bad {
+            delays.resize(count, 0);
+            bad = env.get_int_array_region(&delays_ms, 0, &mut delays).is_err();
+        }
         // The Java arrays are copied one by one; the total is capped first.
         let frame_len = width as u64 * height as u64 * 4;
-        let mut bad = frame_len.saturating_mul(count as u64) > attachments::MAX_IMAGE_PIXELS * 4;
+        bad |= frame_len.saturating_mul(count as u64) > attachments::MAX_IMAGE_PIXELS * 4;
         for i in 0..count {
             if bad {
                 break;
@@ -105,16 +113,25 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_importStickerFrames<'local>
     origin: JString<'local>,
 ) -> jstring {
     let origin = jstr(&mut env, &origin);
+    // Lengths are read and validated BEFORE any allocation sized by them (see `encodeJxlAnimated`).
     let count = env.get_array_length(&frames).unwrap_or(0).max(0) as usize;
-    let mut delays = vec![0i32; env.get_array_length(&delays_ms).unwrap_or(0).max(0) as usize];
+    let delays_len = env.get_array_length(&delays_ms).unwrap_or(0).max(0) as usize;
     let side = attachments::STICKER_MAX_SIDE as i32;
     // u64: i32 * i32 * 4 cannot overflow it, so no panic before the range checks.
     let frame_len = width.max(0) as u64 * height.max(0) as u64 * 4;
     let mut pixels: Vec<Vec<u8>> = Vec::new();
+    let mut delays: Vec<i32> = Vec::new();
     let mut bad = width < 1 || height < 1 || width > side || height > side || count == 0
-        || count > attachments::MAX_ANIMATION_FRAMES || delays.len() != count
-        || (frame_len / 4).saturating_mul(count as u64) > attachments::MAX_IMAGE_PIXELS
-        || env.get_int_array_region(&delays_ms, 0, &mut delays).is_err();
+        || count > attachments::MAX_ANIMATION_FRAMES || delays_len != count
+        || (frame_len / 4).saturating_mul(count as u64) > attachments::MAX_IMAGE_PIXELS;
+    if !bad {
+        // Fallible reserve: a failure is the error string below, not an aborting allocation.
+        bad = delays.try_reserve_exact(count).is_err();
+        if !bad {
+            delays.resize(count, 0);
+            bad = env.get_int_array_region(&delays_ms, 0, &mut delays).is_err();
+        }
+    }
     for i in 0..count {
         if bad {
             break;
@@ -141,7 +158,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_importStickerFrames<'local>
 /// JSON `[{"id","animated","created_at"}]`, newest first.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_listStickers<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
-    let json = catch_panic(|| core_lock_read().list_stickers()).unwrap_or_else(|_| "[]".to_string());
+    let json = catch_panic(|| core_lock_read().list_stickers()).unwrap_or_else(|e| { error!("listStickers panicked: {}", e); "[]".to_string() });
     safe_new_jstring(&mut env, json)
 }
 
@@ -210,7 +227,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_setStickerFavorite<'local>(
 /// JSON `[{id, name, stickers: [sticker id]}]`: this device's sticker folders.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_listStickerFolders<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
-    let json = catch_panic(|| core_lock_read().list_sticker_folders()).unwrap_or_else(|_| "[]".to_string());
+    let json = catch_panic(|| core_lock_read().list_sticker_folders()).unwrap_or_else(|e| { error!("listStickerFolders panicked: {}", e); "[]".to_string() });
     safe_new_jstring(&mut env, json)
 }
 
@@ -308,7 +325,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_saveReceivedSticker<'local>
 /// The pixels of an `ARGB_8888` `android.graphics.Bitmap` (RGBA bytes in memory), copied row by row, skipping the stride. ponytail: one native copy
 /// of the image; lock the pixels across the encode if memory gets tight.
 #[cfg(target_os = "android")]
-pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn bitmap_rgba(env: &mut JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u32, u32)> {
     #[repr(C)]
     struct AndroidBitmapInfo { width: u32, height: u32, stride: u32, format: i32, flags: u32 }
     #[link(name = "jnigraphics")]
@@ -324,6 +341,7 @@ pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u3
     // are read only between lock and unlock.
     unsafe {
         if AndroidBitmap_getInfo(raw_env, raw_bitmap, &mut info) != 0 || info.format != RGBA_8888 {
+            let _ = env.exception_clear();
             return None;
         }
         let (w, h, stride) = (info.width as usize, info.height as usize, info.stride as usize);
@@ -340,6 +358,7 @@ pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u3
         }
         let mut addr = std::ptr::null_mut();
         if AndroidBitmap_lockPixels(raw_env, raw_bitmap, &mut addr) != 0 {
+            let _ = env.exception_clear();
             return None;
         }
         // unlocked on every exit, a panic included.
@@ -363,6 +382,6 @@ pub(crate) fn bitmap_rgba(env: &JNIEnv, bitmap: &JObject) -> Option<(Vec<u8>, u3
 }
 
 #[cfg(not(target_os = "android"))]
-pub(crate) fn bitmap_rgba(_env: &JNIEnv, _bitmap: &JObject) -> Option<(Vec<u8>, u32, u32)> {
+pub(crate) fn bitmap_rgba(_env: &mut JNIEnv, _bitmap: &JObject) -> Option<(Vec<u8>, u32, u32)> {
     None
 }

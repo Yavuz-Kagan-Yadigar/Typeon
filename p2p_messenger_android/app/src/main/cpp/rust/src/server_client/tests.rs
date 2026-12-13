@@ -6,6 +6,9 @@ fn core_with_meta() -> P2PCore {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch("CREATE TABLE app_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)").unwrap();
     core.db = Some(conn);
+    // Archive-key rows are sealed (`seal_local_blob`) or not written at all:
+    // without a sealing key the seal tests would see nothing stored.
+    core.skipped_key_encryption_key = Some([3u8; 32]);
     core
 }
 
@@ -19,7 +22,7 @@ fn archive_key_rotation_is_durable_and_resumable() {
     assert_ne!(new, [1u8; 32]);
     // Sync and backfill ran. The old buckets wait for the server.
     assert_eq!(core.meta_str("ark_todo"), None);
-    assert_eq!(core.meta_str("ark_purge"), Some(hex::encode([1u8; 32])));
+    assert_eq!(core.sealed_meta_string("ark_purge"), Some(hex::encode([1u8; 32])));
     // The client restarts with the key file it did not rewrite.
     assert!(core.set_archive_root_key(&[1u8; 32]));
     assert_eq!(core.archive_root_key, Some(new));
@@ -29,9 +32,9 @@ fn archive_key_rotation_is_durable_and_resumable() {
     // The purge is confirmed only for the keys it covered.
     let peer = PeerId::random();
     core.send_archive_purge(peer, "s".into(), "other".into(), Vec::new());
-    assert!(core.meta_str("ark_purge").is_some());
+    assert!(core.sealed_meta_string("ark_purge").is_some());
     core.send_archive_purge(peer, "s".into(), hex::encode([1u8; 32]), Vec::new());
-    assert_eq!(core.meta_str("ark_purge"), None);
+    assert_eq!(core.sealed_meta_string("ark_purge"), None);
 }
 
 #[test]
@@ -42,7 +45,7 @@ fn only_the_primary_replaces_the_archive_key_and_never_with_a_retired_one() {
     assert!(core.adopt_archive_key(&[2u8; 32], true));
     assert!(!core.adopt_archive_key(&[1u8; 32], true), "an older sync must not bring the old key back");
     assert_eq!(core.archive_root_key, Some([2u8; 32]));
-    assert_eq!(core.meta_str("ark_purge"), Some(hex::encode([1u8; 32])), "the old buckets are purged");
+    assert_eq!(core.sealed_meta_string("ark_purge"), Some(hex::encode([1u8; 32])), "the old buckets are purged");
     assert_eq!(core.meta_str("ark_todo"), None, "a secondary does not backfill");
 }
 

@@ -311,7 +311,8 @@ pub(crate) struct ServerRuntime {
     /// Since when this server is not connected and enrolled (ms, 0 = ready). See `BLOB_SERVER_MOVE_MS`.
     pub unready_since: u64,
     /// Mailbox -> items passed over in a row after a hold. At `SERVER_HOLD_MAX_STRIKES` a failing item there is passed
-    /// at once. A hold that clears (the item opened and was processed) resets it.
+    /// at once. Any item of the mailbox that opens and processes successfully resets it (`commit_server_fetches`),
+    /// so instant-pass applies only after consecutive failures since the last success.
     pub hold_strikes: HashMap<String, u32>,
     /// A batch held an item that did not open while it delivered other items of the same mailbox (a rotation notice
     /// may bring its key): fetch again once this turn's items are processed (`commit_server_fetches`).
@@ -478,7 +479,7 @@ pub(crate) struct PendingArchive {
 }
 
 /// A file waiting to upload to the server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct PendingBlobUpload {
     pub file_id: String,
     /// Proves on the server that this device uploads `file_id` (`server_proto::blob_id_for_upload_secret`).
@@ -511,6 +512,26 @@ pub(crate) struct PendingBlobUpload {
     /// How many times a `BlobIncomplete` finish sent this upload back to chunk 0.
     /// ponytail: in memory only, a process restart resets it.
     pub restarts: u8,
+}
+
+// Redacted like `CancelSecret`: the upload secret is never printed.
+impl std::fmt::Debug for PendingBlobUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingBlobUpload")
+            .field("file_id", &self.file_id)
+            .field("upload_secret", &"..")
+            .field("next_chunk", &self.next_chunk)
+            .field("total_chunks", &self.total_chunks)
+            .field("inflight", &self.inflight)
+            .field("done", &self.done)
+            .field("window", &self.window)
+            .field("rtt_min", &self.rtt_min)
+            .field("server_id", &self.server_id)
+            .field("enc_sha256", &self.enc_sha256)
+            .field("hashing", &self.hashing.as_ref().map(|_| ".."))
+            .field("restarts", &self.restarts)
+            .finish()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -725,6 +746,11 @@ impl P2PCore {
                             e.plaintext = plain;
                             return Some(e);
                         }
+                        // No key loaded yet is not corruption: leave the row for
+                        // the next load. Only with the key known do we delete.
+                        if self.skipped_key_encryption_key.is_none() {
+                            return None;
+                        }
                         warn!("Could not open archive queue row, skipped: {}", crate::log_id(&e.record_id));
                         let _ = conn.execute("DELETE FROM server_archive_queue WHERE conv_key = ?1 AND record_id = ?2", params![e.conv_key, e.record_id]);
                         None
@@ -742,27 +768,66 @@ impl P2PCore {
             conn.prepare("SELECT file_id, next_chunk, total_chunks, server_id, enc_sha256, upload_secret FROM server_blob_uploads")
         {
             if let Ok(rows) = stmt.query_map([], |r| {
-                let next_chunk = r.get::<_, i64>(1)? as u32;
-                let enc_sha256: Vec<u8> = r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default();
-                Ok(PendingBlobUpload {
-                    file_id: r.get(0)?,
-                    upload_secret: r.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
-                    next_chunk,
-                    total_chunks: r.get::<_, i64>(2)? as u32,
-                    inflight: HashSet::new(),
-                    // `server_flush_blobs` chooses the next chunk only from `done`/`inflight`, so `done` starts from the
-                    // `next_chunk` watermark read from disk. Chunks below the watermark are known to be on the server:
-                    // `advance_blob_upload` moves `next_chunk` only when the whole range 0..n is acknowledged.
-                    done: (0..next_chunk).collect(),
-                    window: BLOB_WINDOW_START,
-                    rtt_min: u64::MAX,
-                    server_id: r.get(3)?,
-                    enc_sha256: (enc_sha256.len() == 32).then_some(enc_sha256),
-                    hashing: None,
-                    restarts: 0,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? as u32,
+                    r.get::<_, i64>(2)? as u32,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                    r.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
+                ))
             }) {
-                self.server_blob_uploads = rows.flatten().collect();
+                // Upload secrets are sealed at rest (`seal_local_blob`, see `queue_blob_upload`). A row
+                // that opens is used. A legacy RAW row is migrated only when it provably is the secret
+                // for this file (length + `blob_id_for_upload_secret` matches `file_id`): it is
+                // re-sealed and rewritten sealed. Anything else is quarantined: skipped and deleted,
+                // never used as plaintext (mirrors the archive queue load above).
+                let raw_rows: Vec<(String, u32, u32, Option<String>, Vec<u8>, Vec<u8>)> = rows.flatten().collect();
+                let mut loaded: Vec<PendingBlobUpload> = Vec::new();
+                for (file_id, next_chunk, total_chunks, server_id, enc_sha256, stored_secret) in raw_rows {
+                    let secret = match self.open_local_blob(&stored_secret) {
+                        Some(s) => Some(s),
+                        None
+                            if stored_secret.len() == server_proto::BLOB_UPLOAD_SECRET_LEN
+                                && server_proto::blob_id_for_upload_secret(&stored_secret).as_deref() == Some(file_id.as_str()) =>
+                        {
+                            match self.seal_local_blob(&stored_secret) {
+                                Some(sealed) => {
+                                    let _ = conn.execute(
+                                        "UPDATE server_blob_uploads SET upload_secret = ?2 WHERE file_id = ?1",
+                                        params![file_id, sealed],
+                                    );
+                                    Some(stored_secret)
+                                }
+                                None => None,
+                            }
+                        }
+                        None => None,
+                    };
+                    let Some(upload_secret) = secret else {
+                        warn!("Could not open blob upload secret, row quarantined: {}", crate::log_id(&file_id));
+                        let _ = conn.execute("DELETE FROM server_blob_uploads WHERE file_id = ?1", params![file_id]);
+                        continue;
+                    };
+                    loaded.push(PendingBlobUpload {
+                        file_id,
+                        upload_secret,
+                        next_chunk,
+                        total_chunks,
+                        inflight: HashSet::new(),
+                        // `server_flush_blobs` chooses the next chunk only from `done`/`inflight`, so `done` starts from the
+                        // `next_chunk` watermark read from disk. Chunks below the watermark are known to be on the server:
+                        // `advance_blob_upload` moves `next_chunk` only when the whole range 0..n is acknowledged.
+                        done: (0..next_chunk).collect(),
+                        window: BLOB_WINDOW_START,
+                        rtt_min: u64::MAX,
+                        server_id,
+                        enc_sha256: (enc_sha256.len() == 32).then_some(enc_sha256),
+                        hashing: None,
+                        restarts: 0,
+                    });
+                }
+                self.server_blob_uploads = loaded;
             }
         }
         if !self.servers.is_empty() {
@@ -1132,6 +1197,11 @@ impl P2PCore {
         for fp in due {
             if let Err(e) = self.send_message_content(fp.clone(), &content, None) {
                 warn!("InboundServers could not be sent ({}): {}", crate::log_id(&fp), e);
+                // Back in the due set: retried next flush instead of waiting
+                // for the list to change again.
+                if let Some(due_set) = self.inbound_servers_due.as_mut() {
+                    due_set.insert(fp);
+                }
             }
         }
     }

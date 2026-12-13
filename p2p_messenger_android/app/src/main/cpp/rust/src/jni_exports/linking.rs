@@ -129,7 +129,10 @@ pub(crate) fn device_link_code(request_cbor: &[u8]) -> String {
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_deviceLinkCode<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, data: JByteArray<'local>) -> jstring {
     let raw = jbytearray_to_vec(&mut env, &data);
-    let out = catch_panic(move || device_link_code(&raw)).unwrap_or_default();
+    let out = catch_panic(move || device_link_code(&raw)).unwrap_or_else(|e| {
+        error!("deviceLinkCode panicked: {}", e);
+        format!("Error: {}", e)
+    });
     safe_new_jstring(&mut env, out)
 }
 
@@ -150,6 +153,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_approveDeviceLink<'local>(m
         }).to_string()),
         Err(e) => safe_new_jstring(&mut env, e),
     }
+}
+
+/// This identity's active devices as JSON (see `own_devices_json`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_ownDevicesJson<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let out = crate::api::own_devices_json();
+    safe_new_jstring(&mut env, out)
 }
 
 /// The devices of my identity (this device plus its siblings), as a JSON array.
@@ -234,4 +244,119 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_decodeLinkText<'local>(mut 
     let t: String = jstr(&mut env, &text).unwrap_or_default();
     let bytes = catch_panic(move || crate::api::decode_link_text(&t)).ok().and_then(|r| r.ok()).unwrap_or_default();
     bytes_to_jbytearray(&mut env, &bytes)
+}
+
+// --- Introductions (pairing.rs) ---
+
+/// A side originator: ask device `c_fp` (C) to consent to meet B. `b_reach_json`
+/// is a JSON array of B's reach addresses. `true` when the request was sent
+/// (its intro_id shows up in `listIntroductionRequests`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_sendIntroductionRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, c_fp: JString<'local>, b_identity_id: JString<'local>, b_name: JString<'local>, b_reach_json: JString<'local>) -> jboolean {
+    let c: String = jstr(&mut env, &c_fp).unwrap_or_default();
+    let b: String = jstr(&mut env, &b_identity_id).unwrap_or_default();
+    let name: String = jstr(&mut env, &b_name).unwrap_or_default();
+    let reach: Vec<String> = jstr(&mut env, &b_reach_json)
+        .and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.send_introduction_request(&c, &b, &name, &reach).map_err(|e| error!("send_introduction_request failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptIntroduction<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.accept_introduction(&id).map_err(|e| error!("accept_introduction failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_declineIntroduction<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.decline_introduction(&id).map_err(|e| error!("decline_introduction failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+/// A side delivery: forward the stored consent to B (see `deliver_introduction_to_b`).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_deliverIntroduction<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.deliver_introduction_to_b(&id).map_err(|e| error!("deliver_introduction_to_b failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptIntroductionIncoming<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
+    let result = catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        let mut core = core_lock();
+        core.accept_introduction_incoming(&id).map_err(|e| error!("accept_introduction_incoming failed: {}", e)).is_ok()
+    });
+    result.unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_declineIntroductionIncoming<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
+    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
+    let result = catch_panic(move || core_lock().decline_introduction_incoming(&id));
+    result.unwrap_or(false) as jboolean
+}
+
+/// Pending introduction requests at C as a JSON array of objects.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listIntroductionRequests<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let result = catch_panic(|| format!("[{}]", core_lock_read().list_introduction_requests().join(",")));
+    let json = result.unwrap_or_else(|e| { error!("listIntroductionRequests panicked: {}", e); "[]".to_string() });
+    safe_new_jstring(&mut env, json)
+}
+
+/// Pending incoming introductions (B side) as a JSON array of objects.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_listIntroductionIncoming<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let result = catch_panic(|| format!("[{}]", core_lock_read().list_introduction_incoming().join(",")));
+    let json = result.unwrap_or_else(|e| { error!("listIntroductionIncoming panicked: {}", e); "[]".to_string() });
+    safe_new_jstring(&mut env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_setTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>, trusted: jboolean) {
+    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
+    let trusted = trusted != 0;
+    if let Err(e) = catch_panic(move || {
+        let core = core_lock();
+        if trusted { core.set_trusted_introducer(&fp) } else { core.revoke_trusted_introducer(&fp) }
+    }) {
+        error!("setTrustedIntroducer panicked: {}", e);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_revokeTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>) {
+    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
+    if let Err(e) = catch_panic(move || core_lock().revoke_trusted_introducer(&fp)) {
+        error!("revokeTrustedIntroducer panicked: {}", e);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_isTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>) -> jboolean {
+    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
+    let result = catch_panic(move || core_lock_read().is_trusted_introducer(&fp));
+    result.unwrap_or(false) as jboolean
 }

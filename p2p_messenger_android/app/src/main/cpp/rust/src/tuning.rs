@@ -108,6 +108,13 @@ pub(crate) const KEEPALIVE_TIMEOUT_SECS: u64 = 10;
 pub(crate) const RADIO_WINDOW_MS: u64 = 8 * 60 * 1000;
 /// Window on an unmetered network: a Wi-Fi wakeup has no LTE-style radio tail.
 pub(crate) const RADIO_WINDOW_WIFI_MS: u64 = 4 * 60 * 1000;
+/// Power profile `power_saver` (see `network/power.rs`): the radio saver stays on even
+/// when `power_save` (screen off / background) is off, and its windows are longer.
+pub(crate) const RADIO_WINDOW_POWER_SAVER_MS: u64 = 15 * 60 * 1000;
+pub(crate) const RADIO_WINDOW_POWER_SAVER_WIFI_MS: u64 = 8 * 60 * 1000;
+/// Power profile `instant_more_awake`: no radio-saver gating at all (`radio_saver`
+/// is false, windows never gate); kept named so a direct window reader stays sane.
+pub(crate) const RADIO_WINDOW_INSTANT_MS: u64 = 60_000;
 /// How long Tor stays non-dormant after a full wake, see `TOR_FULL_WAKE_MS`.
 pub(crate) const RADIO_AWAKE_MS: u64 = 30_000;
 /// In radio-saver mode, Tor leaves dormant only this often, not at every window. Leaving dormant re-fires arti's periodic tasks. They refill the
@@ -471,7 +478,9 @@ pub(crate) const LINK_REQUEST_WINDOW_MS: u64 = PENDING_LINK_RETRY_HORIZON_MS;
 /// night met a phone whose Tor slept, and 30 min ran out in transit. A
 /// photographed code is a bearer token for the window, but it makes a
 /// contact of the first identity that uses it only (`bind_pairing_nonce`).
-pub(crate) const PAIRING_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+/// Thirty minutes: long enough to type in a code another app sent, short
+/// enough that a photographed code stops being a bearer token quickly.
+pub(crate) const PAIRING_WINDOW_MS: u64 = 30 * 60 * 1000;
 /// Unused pairing codes valid at a time; the oldest goes first. Each is a
 /// mailbox this device registers and polls on its server.
 pub(crate) const MAX_UNUSED_PAIRING_NONCES: usize = 16;

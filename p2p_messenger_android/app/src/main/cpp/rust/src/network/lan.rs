@@ -32,6 +32,9 @@ const LAN_DIRECT_PREFIX: &str = "lan_direct:";
 const LAN_PEER_PREFIX: &str = "lanp:";
 /// Addresses kept from one device's `LanDirect`.
 const LAN_PEER_MAX_ADDRS: usize = 8;
+/// Minimum interval between mDNS-triggered forced dials to one device, whatever the backoff says: a peer
+/// flapping on the LAN (or re-announcing) must not turn every mDNS sighting into a dial.
+const LAN_FORCED_DIAL_MIN_INTERVAL_MS: u64 = 60_000;
 
 /// Who the LAN direct TCP transport may talk to: the PeerIds of contact devices where both switches are on,
 /// and the LAN addresses those devices sent. Empty = nothing (the default, and the onion-only state).
@@ -129,6 +132,14 @@ impl P2PCore {
             .collect();
         for fp in fps {
             // Forced: a device that just showed up on the LAN is worth one dial now, whatever the backoff.
+            // But not on every sighting: at most once per LAN_FORCED_DIAL_MIN_INTERVAL_MS per device
+            // (persisted like the `parked:` marks, so a restart does not reset the window).
+            let key = format!("lanforce:{}", fp);
+            let now = current_time_ms();
+            if now.saturating_sub(self.meta_u64(&key)) < LAN_FORCED_DIAL_MIN_INTERVAL_MS {
+                continue;
+            }
+            self.meta_put(&key, &now.to_string());
             self.try_reconnect_device(&fp, true);
         }
     }
@@ -196,7 +207,13 @@ impl P2PCore {
         let Some(identity) = self.known_remote_devices.get(fp).map(|d| d.identity_id.clone()) else { return };
         let on = self.contact_lan_direct(&identity);
         let addrs = if self.lan_both_on(fp) { self.own_lan_direct_addrs() } else { Vec::new() };
-        let content = MessageContent::LanDirect { version: current_time_ms(), on, addrs };
+        // Monotonic per peer even across a wall-clock step backwards: a plain
+        // `current_time_ms()` version would stay below the receiver's stored
+        // one after such a step, and every later switch would be ignored.
+        let last = self.meta_u64(&format!("lver:{}", fp));
+        let version = current_time_ms().max(last.saturating_add(1));
+        self.meta_put(&format!("lver:{}", fp), &version.to_string());
+        let content = MessageContent::LanDirect { version, on, addrs };
         if let Err(e) = self.send_message_content(fp.to_string(), &content, None) {
             warn!("LanDirect could not be sent ({}): {}", crate::log_id(&fp), e);
         }

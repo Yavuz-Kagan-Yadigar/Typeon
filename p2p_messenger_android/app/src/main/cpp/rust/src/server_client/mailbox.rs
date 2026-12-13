@@ -93,7 +93,8 @@ impl P2PCore {
         deposit_secret: Option<&[u8; 32]>,
     ) -> Option<server_proto::MailboxProof> {
         let (signing, signing_pq) = mailbox_proof_keys(secret, mailbox)?;
-        let input = server_proto::register_signing_input(mailbox, enrollment_id, server_id);
+        let dv: Vec<u8> = deposit_secret.map_or_else(Vec::new, |d| server_proto::deposit_verifier(d).to_vec());
+        let input = server_proto::register_signing_input(mailbox, enrollment_id, server_id, &dv);
         let sig_pq: MlDsaSignature<MlDsa87> = signing_pq.sign(&input);
         Some(server_proto::MailboxProof {
             mailbox: mailbox.to_string(),
@@ -101,7 +102,7 @@ impl P2PCore {
             pk_pq: signing_pq.verifying_key().encode().to_vec(),
             sig: signing.sign(&input).to_bytes().to_vec(),
             sig_pq: sig_pq.encode().to_vec(),
-            deposit_verifier: deposit_secret.map_or_else(Vec::new, |d| server_proto::deposit_verifier(d).to_vec()),
+            deposit_verifier: dv,
         })
     }
 
@@ -152,9 +153,6 @@ impl P2PCore {
             }
             _ => Vec::new(),
         };
-        if let Some(rt) = self.server_rt.get_mut(server_id) {
-            rt.proof_window.1 += proofs.len();
-        }
         // An ID that needs a proof and got none (over the cap, or no longer our mailbox) waits for the next sweep.
         // Sent bare, the server would ask for the proof again, endlessly.
         add.retain(|id| !prove.contains(id) || proofs.iter().any(|p| &p.mailbox == id));
@@ -163,7 +161,12 @@ impl P2PCore {
         }
         info!("Server mailbox registration: +{} -{} (proof: {})", add.len(), drop.len(), proofs.len());
         let (ids, dropped) = (add.clone(), drop.clone());
+        let proof_count = proofs.len();
         if let Some(id) = self.send_server_request(peer_id, ServerRequest::Register { add, drop, proofs }) {
+            // Charged only once the request actually went out.
+            if let Some(rt) = self.server_rt.get_mut(server_id) {
+                rt.proof_window.1 += proof_count;
+            }
             self.server_inflight.insert(id, ServerInflight::Register { server_id: server_id.to_string(), ids, dropped });
         }
     }
@@ -407,6 +410,12 @@ impl P2PCore {
         let now = mono_ms();
         if self.lazy_deposits.len() >= 1024 {
             self.lazy_deposits.retain(|_, t| now.saturating_sub(*t) < crate::LAZY_DEPOSIT_MAX_AGE_MS);
+            // All-recent entries would otherwise grow the map past the cap
+            // without bound: evict the oldest outright.
+            while self.lazy_deposits.len() >= 1024 {
+                let Some(oldest) = self.lazy_deposits.iter().min_by_key(|(_, t)| *t).map(|(id, _)| id.clone()) else { break };
+                self.lazy_deposits.remove(&oldest);
+            }
         }
         self.lazy_deposits.entry(message_id.to_string()).or_insert(now);
     }
@@ -550,10 +559,17 @@ impl P2PCore {
                 let _ = conn.execute("DELETE FROM server_cursors WHERE server_id = ?1 AND mailbox_id = ?2", params![key.0, key.1]);
             }
         }
-        // The same stable part `server_sweep` registers when over the cap. Refused IDs are skipped there too, or a
-        // registered ID past them fell out of every `Fetch`.
-        let (cap, refused) = self.server_rt.get(server_id).map_or((1, HashSet::new()), |rt| (Self::mailbox_cap(rt), rt.refused.clone()));
-        let mut ids: Vec<&String> = own_ids.iter().filter(|id| !refused.contains(*id)).collect();
+        // Only what `server_sweep` registered is fetched: the registered set
+        // already reflects the relay-first cap selection and the refusals, so
+        // the two selections cannot disagree (a registered mailbox is always
+        // fetched, an unregistered one never is). No registration yet: fall
+        // back to the same stable capped part of our own ids.
+        let (cap, refused, registered) = self.server_rt.get(server_id)
+            .map_or((1, HashSet::new(), HashSet::new()), |rt| (Self::mailbox_cap(rt), rt.refused.clone(), rt.registered.clone()));
+        let mut ids: Vec<String> = own_ids.iter()
+            .filter(|id| !refused.contains(*id) && (registered.is_empty() || registered.contains(*id)))
+            .cloned()
+            .collect();
         ids.sort();
         ids.truncate(cap);
         let cursors: Vec<(String, u64)> = ids
@@ -606,6 +622,19 @@ impl P2PCore {
             self.deferred_incoming.iter().filter(|(s, _)| s.is_none()).map(|(_, r)| Sha256::digest(r).into()).collect();
         let mut refetch = false;
         for (sid, rt) in self.server_rt.iter_mut() {
+            // An item still in `taken` here was handed to `incoming` and not reported failed
+            // (`server_item_failed` removes its entry) and is not still deferred: it opened and
+            // processed successfully, so its mailbox starts fresh. Instant-pass applies only
+            // after `SERVER_HOLD_MAX_STRIKES` failures since the last such success.
+            let succeeded: Vec<String> = rt
+                .taken
+                .iter()
+                .filter(|(d, _)| !deferred.contains(*d))
+                .map(|(_, (mb, _, _))| mb.clone())
+                .collect();
+            for mb in &succeeded {
+                rt.hold_strikes.remove(mb);
+            }
             rt.taken.retain(|d, _| deferred.contains(d));
             let below = |mb: &String, seq: u64| cursors.get(&(sid.clone(), mb.clone())).map_or(true, |c| *c < seq);
             // A held item the cursor went past was processed: its mailbox is healthy again.

@@ -386,6 +386,11 @@ impl P2PCore {
                 "DELETE FROM pending_group_messages WHERE member_identity_id = ?1",
                 params![identity_id],
             );
+            // Persisted lasting group updates for this member (`pgs:<group>:<member>`).
+            let _ = conn.execute(
+                "DELETE FROM app_meta WHERE k LIKE '%:' || ?1",
+                params![identity_id],
+            );
         }
         warn!("Identity BLOCKED: {} ({} devices)", crate::log_id(&identity_id), fps.len());
         Ok(())
@@ -442,6 +447,190 @@ impl P2PCore {
         self.blocked_identities.iter().cloned().collect()
     }
 
+    // ---------------------------------------------------------------
+    // Message requests: a first-contact sender who proved it read a code
+    // this device shows, but is not (yet) a contact, is HELD here instead
+    // of being auto-created as a contact. The user accepts (pairing
+    // completes as if their IdentityExchange had run the TOFU path),
+    // blocks, or ignores. QR-scan-initiated pairing (`pair_with_code`)
+    // never comes here: scanning is the implicit accept. Table created
+    // lazily here; no db.rs change.
+    // ---------------------------------------------------------------
+
+    pub(crate) fn ensure_message_request_table(&self) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "CREATE TABLE IF NOT EXISTS message_requests (
+                     identity_id TEXT PRIMARY KEY,
+                     device_fingerprint TEXT NOT NULL,
+                     display_name TEXT NOT NULL DEFAULT '',
+                     reach TEXT NOT NULL DEFAULT '',
+                     first_message_preview TEXT,
+                     pairing_nonce TEXT,
+                     requested_at_ms INTEGER NOT NULL,
+                     expires_at_ms INTEGER NOT NULL,
+                     pairing_issued_at INTEGER NOT NULL DEFAULT 0
+                 )",
+                [],
+            );
+        }
+    }
+
+    /// Requests older than this are dropped (lazy prune on list/accept).
+    pub(crate) fn prune_message_requests(&self) {
+        self.ensure_message_request_table();
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "DELETE FROM message_requests WHERE expires_at_ms <= ?1",
+                params![current_time_ms() as i64],
+            );
+        }
+    }
+
+    /// Holds a first-contact request. Returns true when it is new (an event
+    /// was emitted). A repeat from the same identity refreshes name/reach/
+    /// nonce but keeps the original requested_at. Refused when blocked or
+    /// the inbox is full (64).
+    pub(crate) fn hold_message_request(&mut self, identity_id: &str, device_fingerprint: &str,
+                                       display_name: &str, reach: &str,
+                                       first_message_preview: Option<String>,
+                                       pairing_nonce: Option<&[u8]>,
+                                       pairing_issued_at: u64) -> bool {
+        if self.is_blocked(identity_id) || !is_fingerprint_hex(identity_id) || !is_fingerprint_hex(device_fingerprint) {
+            return false;
+        }
+        self.prune_message_requests();
+        let now = current_time_ms();
+        let expires = now.saturating_add(7 * 24 * 60 * 60 * 1000);
+        let name = sanitize_display_name(display_name).unwrap_or_default();
+        let nonce_hex = pairing_nonce.map(hex::encode);
+        let Some(conn) = &self.db else { return false };
+        let exists: bool = conn.query_row(
+            "SELECT 1 FROM message_requests WHERE identity_id = ?1", params![identity_id], |_| Ok(true),
+        ).unwrap_or(false);
+        if !exists {
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM message_requests", [], |r| r.get(0)).unwrap_or(0);
+            if count >= 64 { return false; }
+        }
+        if conn.execute(
+            "INSERT INTO message_requests (identity_id, device_fingerprint, display_name, reach,
+             first_message_preview, pairing_nonce, requested_at_ms, expires_at_ms, pairing_issued_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(identity_id) DO UPDATE SET
+               device_fingerprint = excluded.device_fingerprint,
+               display_name = excluded.display_name,
+               reach = excluded.reach,
+               pairing_nonce = COALESCE(excluded.pairing_nonce, message_requests.pairing_nonce),
+               pairing_issued_at = excluded.pairing_issued_at",
+            params![identity_id, device_fingerprint, name, reach, first_message_preview, nonce_hex,
+                    now as i64, expires as i64, pairing_issued_at as i64],
+        ).is_err() {
+            return false;
+        }
+        if !exists {
+            self.attachment_events.push(serde_json::json!({
+                "type": "message_request",
+                "identity_id": identity_id,
+                "device_fingerprint": device_fingerprint,
+                "display_name": name,
+                "reach": reach,
+                "first_message_preview": first_message_preview,
+                "requested_at_ms": now,
+                "expires_at_ms": expires,
+            }).to_string());
+        }
+        !exists
+    }
+
+    /// Pending message requests as JSON strings (one object per row), oldest
+    /// first. Expired rows are pruned here.
+    pub(crate) fn list_message_requests(&self) -> Vec<String> {
+        self.prune_message_requests();
+        let Some(conn) = &self.db else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT identity_id, device_fingerprint, display_name, reach, first_message_preview,
+                    requested_at_ms, expires_at_ms FROM message_requests ORDER BY requested_at_ms",
+        ) else { return Vec::new() };
+        let rows = stmt.query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?,
+            r.get::<_, i64>(5)?, r.get::<_, i64>(6)?,
+        )));
+        rows.map(|rows| rows.flatten().map(|(id, fp, name, reach, preview, req, exp)| {
+            serde_json::json!({
+                "type": "message_request", "identity_id": id, "device_fingerprint": fp,
+                "display_name": name, "reach": reach, "first_message_preview": preview,
+                "requested_at_ms": req.max(0) as u64, "expires_at_ms": exp.max(0) as u64,
+            }).to_string()
+        }).collect()).unwrap_or_default()
+    }
+
+    fn load_message_request(&self, identity_id: &str) -> Option<(String, String, Option<Vec<u8>>)> {
+        self.ensure_message_request_table();
+        let conn = self.db.as_ref()?;
+        conn.query_row(
+            "SELECT device_fingerprint, display_name, pairing_nonce FROM message_requests WHERE identity_id = ?1",
+            params![identity_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+        ).ok().map(|(fp, name, nonce)| (fp, name, nonce.and_then(|v| hex::decode(v).ok())))
+    }
+
+    fn delete_message_request(&self, identity_id: &str) {
+        self.ensure_message_request_table();
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("DELETE FROM message_requests WHERE identity_id = ?1", params![identity_id]);
+        }
+    }
+
+    /// Accepts a held request: creates the contact through the same
+    /// `register_contact_from_pairing` the TOFU path used, marks the code
+    /// ours-bound, subscribes the pairing mailbox and sends our
+    /// IdentityExchange fresh. The peer replies (now `KnownActive`), the
+    /// handshake runs from the pairing tail in `process_identity_exchange`,
+    /// and any early packets buffered for the device replay then (or now,
+    /// when a session already exists).
+    pub(crate) fn accept_message_request(&mut self, identity_id: &str) -> Result<(), String> {
+        self.prune_message_requests();
+        if self.is_blocked(identity_id) {
+            return Err("Identity is blocked".to_string());
+        }
+        let (fp, name, nonce) = self.load_message_request(identity_id)
+            .ok_or("No pending message request for this identity")?;
+        let gen = self.contact_next_gen(identity_id);
+        self.register_contact_from_pairing(identity_id.to_string(), fp.clone(), name)?;
+        self.delete_message_request(identity_id);
+        self.meta_del(&format!("cunp:{}", identity_id));
+        if let Some(nonce) = &nonce {
+            if nonce.len() == 16 {
+                self.put_pairing_secret("pk", &fp, nonce);
+                self.bind_pairing_nonce(nonce, identity_id);
+            }
+        }
+        self.note_contact_added(identity_id, gen);
+        self.subscribe_pairing_mailbox(&fp);
+        if let Err(e) = self.send_identity_exchange_fresh(&fp) {
+            error!("IdentityExchange send temporarily failed (will retry): {}", e);
+        }
+        self.sync_to_siblings();
+        if self.ratchets.contains_key(&fp) {
+            self.replay_early_packets(&fp);
+        }
+        Ok(())
+    }
+
+    /// Blocks the requester and drops the request.
+    pub(crate) fn block_message_request(&mut self, identity_id: &str) -> Result<(), String> {
+        self.delete_message_request(identity_id);
+        self.block_identity_local(identity_id)
+    }
+
+    /// Drops the request without blocking; the sender may re-request.
+    pub(crate) fn ignore_message_request(&mut self, identity_id: &str) -> bool {
+        let existed = self.load_message_request(identity_id).is_some();
+        self.delete_message_request(identity_id);
+        existed
+    }
+
     /// Contacts made from a scanned code whose device never proved it belongs to the identity (`cunp:<identity>` =
     /// expiry, written by `pair_with_code`): removed once the pairing window is over. A crafted code (someone's
     /// public identity id with another device's fingerprint) left a contact whose only device was the stranger's,
@@ -469,7 +658,10 @@ impl P2PCore {
         info!("Contact from a code never proved its device, removed ({}): {}", reason, crate::log_id(&identity_id));
         let name = self.contacts.get(&cid).map(|c| c.display_name.clone()).unwrap_or_default();
         match self.delete_contact_local(&cid, 0) {
-            Ok(()) => {
+            // Kept (still a group member): no removal happened here, so no
+            // removal events and the removed marker stays untouched.
+            Ok(false) => warn!("Unproved contact {} kept: still a group member, not removed", crate::log_id(&identity_id)),
+            Ok(true) => {
                 // The user typed or scanned a code and waited: say it failed.
                 self.attachment_events.push(serde_json::json!({
                     "type": "pairing_failed", "reason": reason, "display_name": name
@@ -539,14 +731,20 @@ impl P2PCore {
         // must leave it for the user to answer again.
         let contact_id = self.identity_to_contact.get(&identity_id).cloned()
             .ok_or("Unknown contact")?;
+        // Persist the activation first (on a clone); only then swap it in
+        // and drop the alert. A persist failure leaves the alert for the
+        // user to answer again and no half-activated device in memory.
+        let mut updated = self.contacts.get(&contact_id).cloned()
+            .ok_or("Unknown contact")?;
+        updated.add_device_unverified(device_fingerprint.to_string(), current_time_ms());
+        self.try_persist_contact(&updated)?;
+        self.contacts.insert(contact_id.clone(), updated);
         self.pending_device_alerts.remove(device_fingerprint);
         self.persist_device_alerts();
-        if let Some(c) = self.contacts.get_mut(&contact_id) {
-            c.add_device_unverified(device_fingerprint.to_string(), current_time_ms());
-        }
-        if let Some(c) = self.contacts.get(&contact_id) {
-            self.persist_contact(c);
-        }
+        // Description section 2.2/2.3: verification is at identity level, and
+        // accepting an unchained new device resets it (re-verify flow); a
+        // signed DeviceAdd does NOT reset it (that path never lands here).
+        self.reset_verified(&identity_id);
         self.rekey_archive_to_canonical(&identity_id);
         // The IdentityExchange that raised the alert was dropped before its
         // keys were stored, so there is no `known_remote_devices` record and
@@ -587,6 +785,60 @@ impl P2PCore {
 
     pub(crate) fn list_pending_device_alerts(&self) -> Vec<DeviceAlertInfo> {
         self.pending_device_alerts.values().cloned().collect()
+    }
+
+    /// "Re-verify and accept" for an unsigned new device (Description
+    /// section 2.2): the alert's identity must match, the existing accept
+    /// path adds the device, and identity verification is reset.
+    pub(crate) fn accept_alert_device(&mut self, identity_id: &str, device_fingerprint: &str) -> Result<(), String> {
+        let alert_identity = self.pending_device_alerts.get(device_fingerprint)
+            .map(|a| a.identity_id.clone())
+            .ok_or("No pending alert for this device")?;
+        if alert_identity != identity_id {
+            return Err("Pending alert is for a different identity".to_string());
+        }
+        self.accept_pending_device_alert(device_fingerprint)?;
+        self.reset_verified(identity_id);
+        self.attachment_events.push(serde_json::json!({
+            "type": "device_change", "identity_id": identity_id,
+        }).to_string());
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------
+    // Identity verification (Description section 2.3): at identity level,
+    // not per device. `verified_<identity_id>` in app_meta.
+    // ---------------------------------------------------------------
+
+    /// The safety number for an identity: the section 1.2 short code
+    /// (eight groups of five digits from the identity id's first 16 bytes),
+    /// for comparing face to face or by voice. Distinct from
+    /// `contact_safety_code`, which is derived from the canonical *device*
+    /// fingerprint.
+    pub(crate) fn safety_number_for(&self, identity_id: &str) -> Result<String, String> {
+        let raw = hex::decode(identity_id).map_err(|_| "Bad identity_id".to_string())?;
+        Ok(identity::format_short_code(&raw))
+    }
+
+    pub(crate) fn is_verified(&self, identity_id: &str) -> bool {
+        self.meta_str(&format!("verified_{}", identity_id)).as_deref() == Some("1")
+    }
+
+    /// Marks the identity verified (the user compared safety numbers out of
+    /// band). Also clears the group-vouch "not verified face to face" mark.
+    pub(crate) fn mark_verified(&mut self, identity_id: &str) -> Result<(), String> {
+        if !is_fingerprint_hex(identity_id) {
+            return Err("Bad identity_id".to_string());
+        }
+        self.meta_put(&format!("verified_{}", identity_id), "1");
+        if let Some(cid) = self.identity_to_contact.get(identity_id).cloned() {
+            self.trust_contact(&cid)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reset_verified(&self, identity_id: &str) {
+        self.meta_del(&format!("verified_{}", identity_id));
     }
 
     /// Known contacts for the UI's chat-picker list. Each contact includes that identity's active device fingerprint (the canonical one, see `canonical_device_for_identity`). The chat screen passes this fingerprint to `sendMessage` as the target.
@@ -1000,15 +1252,17 @@ impl P2PCore {
         let identity_id = self.contacts.get(contact_id).ok_or("Contact not found")?.trusted_identity_id.clone();
         // A generation, not a time (`contact_next_gen`).
         let removed_at_ms = self.contact_next_gen(&identity_id);
-        self.delete_contact_local(contact_id, removed_at_ms)?;
-        if sync {
+        let deleted = self.delete_contact_local(contact_id, removed_at_ms)?;
+        if sync && deleted {
             self.send_to_siblings(SiblingEchoBody::ContactRemoved { identity_id, removed_at_ms });
         }
         Ok(())
     }
 
     /// `removed_at`: the removal generation (`contact_next_gen`), made here or on the sibling that sent the delete.
-    pub(crate) fn delete_contact_local(&mut self, contact_id: &str, removed_at: u64) -> Result<(), String> {
+    /// `true`: the contact was deleted. `false`: kept (still a group
+    /// member, see below) — callers must not treat it as a removal.
+    pub(crate) fn delete_contact_local(&mut self, contact_id: &str, removed_at: u64) -> Result<bool, String> {
         let contact = self.contacts.get(contact_id).ok_or("Contact not found")?.clone();
         // see the `hfloor:` filter in the HistorySyncResponse arm.
         self.raise_history_floor(&contact.trusted_identity_id, current_time_ms());
@@ -1026,7 +1280,7 @@ impl P2PCore {
             if let Some(c) = self.contacts.get(contact_id) {
                 self.persist_contact(c);
             }
-            return Ok(());
+            return Ok(false);
         }
         let fingerprints = self.contact_fingerprints_all(&contact);
         // before the transaction (the cache path needs the file row).
@@ -1086,7 +1340,7 @@ impl P2PCore {
         self.pending_device_alerts.retain(|_, a| a.identity_id != contact.trusted_identity_id);
         self.persist_device_alerts();
         self.lan_direct_forget(&contact.trusted_identity_id, &fingerprints);
-        Ok(())
+        Ok(true)
     }
 
     /// Revokes ONE device of a contact by setting `Contact::revoke_device` and `DeviceRecord.is_active`. It runs the same cleanup steps as `delete_contact`, but keeps the contact and its history. It stops all traffic to and from this device fingerprint (checked via `is_active` in `receive_message` and `process_handshake_init`). Other devices of the same contact are not affected.
@@ -1233,11 +1487,31 @@ impl P2PCore {
         fps.sort_unstable();
         fps.dedup();
         for fp in fps.into_iter().filter(|fp| *fp != canon) {
-            let _ = conn.execute(
+            // A row whose id the canonical device already holds would hit the
+            // (scope, message_id) unique index and silently stay behind,
+            // splitting the chat. Drop that duplicate first (the canonical
+            // copy is the one the chat shows), then move the rest.
+            let dropped = conn.execute(
+                "DELETE FROM messages
+                 WHERE peer_device_fingerprint = ?1 AND (group_id IS NULL OR group_id = '')
+                   AND message_id IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM messages m2
+                               WHERE m2.peer_device_fingerprint = ?2 AND (m2.group_id IS NULL OR m2.group_id = '')
+                                 AND m2.message_id = messages.message_id)",
+                params![fp, canon],
+            );
+            match dropped {
+                Ok(0) => {}
+                Ok(n) => warn!("rekey_archive_to_canonical: dropped {} duplicate row(s) for {} (canonical copy kept)", n, crate::log_id(fp)),
+                Err(e) => warn!("rekey_archive_to_canonical: duplicate drop for {} failed: {}", crate::log_id(fp), e),
+            }
+            if let Err(e) = conn.execute(
                 "UPDATE messages SET peer_device_fingerprint = ?1
                  WHERE peer_device_fingerprint = ?2 AND (group_id IS NULL OR group_id = '')",
                 params![canon, fp],
-            );
+            ) {
+                warn!("rekey_archive_to_canonical: moving rows for {} failed: {}", crate::log_id(fp), e);
+            }
         }
     }
 
@@ -1325,6 +1599,7 @@ impl P2PCore {
         self.first_contact_cache.take();
         self.last_call_end = None;
         call::drop_media();
+        call::clear_call_statics();
         crate::server_client::clear_session_mailbox_memo();
         if let Some(conn) = &self.db {
             for table in [
@@ -1343,6 +1618,10 @@ impl P2PCore {
                 "message_reactions", "message_seen", "message_delivered", "scheduled_keys", "scheduled_out", "scheduled_loc", "stickers", "sibling_journal",
                 // Folder names are the user's own words.
                 "sticker_folders", "sticker_folder_items", "drafts",
+                // Held first-contact requests and undelivered decrypted packets:
+                // both carry sender identities (and payloads) that must not
+                // survive a panic wipe / remote device revoke.
+                "message_requests", "durable_inbox",
             ] {
                 let _ = conn.execute(&format!("DELETE FROM {}", table), []);
             }

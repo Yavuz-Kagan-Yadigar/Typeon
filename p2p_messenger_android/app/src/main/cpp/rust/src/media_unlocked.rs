@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Stale `plain_cache` temp files (every temp here is dot-named: `.sticker-…`,
+/// `.<name>.tmp-…`, `.orig-…`, `.first-…`, `.frames-…`) older than this go.
+/// In-flight writes are minutes old at most, so a day-old temp is a crashed
+/// or killed conversion/decrypt that nothing will rename into place.
+const PLAIN_CACHE_TMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Sweeps stale temp files from `cache`. Called at the unlocked entry points
+/// below (startup/unlock work): the plaintext temps hold decrypted content
+/// with no DB row to remove them later.
+pub(crate) fn sweep_plain_cache_tmp(cache: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(cache) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let stale = entry.metadata().ok()
+            .and_then(|m| m.modified().ok())
+            .map_or(false, |t| t.elapsed().map_or(false, |age| age >= PLAIN_CACHE_TMP_MAX_AGE));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// `sweep_plain_cache_tmp` on this device's cache directory, if it has one.
+fn sweep_stale_plain_cache() {
+    if let Ok(dir) = crate::core_lock_read().attachments_dir() {
+        sweep_plain_cache_tmp(&dir.join("plain_cache"));
+    }
+}
 
 /// See `P2PCore::begin_outgoing_file` for the reason the work is split. Encrypting a file that can take gigabytes must not hold the GLOBAL core
 /// lock, so it runs here, between two short locked phases. The JNI and `api` wrappers call this instead of one long locked call.
@@ -9,6 +40,7 @@ use super::*;
 /// behind: neither the `.enc` nor the `files` row / queued server upload that `finish` may already have written (a row marked 'complete' for a
 /// deleted `.enc` made the attachment undownloadable forever).
 pub(crate) fn encrypt_then_finish<T>(source_path: &str, group_id: Option<&str>, finish: impl FnOnce(&mut P2PCore, String, [u8; 32], u64, String, Vec<u8>) -> Result<T, String>) -> Result<T, String> {
+    sweep_stale_plain_cache();
     let (file_id, file_key, dest_path) = core_lock().begin_outgoing_file(source_path, group_id)?;
     // The chunk hashes for the offer are read back from the `.enc` here, still
     // without the lock (see `FileOffer.chunk_hashes`).
@@ -65,6 +97,14 @@ pub(crate) fn send_sticker_unlocked(peer: Option<String>, group_id: Option<Strin
     // The wire origin is the content id only (`jxl:<sha256>`, which the
     // receiver checks against the offer's hash); a `wa:` id stays local.
     let tmp = core_lock_read().decrypt_sticker_to_tmp(sticker_id)?;
+    // The decrypted temp goes on every exit, a panic included.
+    struct TmpGuard(std::path::PathBuf);
+    impl Drop for TmpGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _tmp_guard = TmpGuard(tmp.clone());
     let origin = Some(format!("jxl:{sticker_id}"));
     let source = tmp.to_string_lossy().to_string();
     let (reply_id, reply_preview, reply_sender) = match reply_to {
@@ -91,7 +131,9 @@ pub(crate) fn import_sticker_frames_unlocked(mut frames: Vec<Vec<u8>>, width: u3
         return Err("Sticker must be at most 600 px a side".to_string());
     }
     let has_alpha = frames.iter().any(|f| f.chunks_exact(4).any(|p| p[3] != 255));
-    let tmp = core_lock_read().attachments_dir()?.join("plain_cache").join(format!(".sticker-{}.jxl", uuid::Uuid::new_v4()));
+    let cache_dir = core_lock_read().attachments_dir()?.join("plain_cache");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    let tmp = cache_dir.join(format!(".sticker-{}.jxl", uuid::Uuid::new_v4()));
     let encoded = attachments::encode_jxl_sticker(&mut frames, width, height, delays_ms, has_alpha, &tmp);
     let result = encoded.and_then(|()| core_lock().store_sticker(&tmp, true, origin.as_deref()));
     let _ = std::fs::remove_file(&tmp);
@@ -216,6 +258,7 @@ pub(crate) fn remove_cached_conversions(attachments_dir: &std::path::Path, famil
 /// attachments' `plain_cache` (wiped at start, like theirs) and, encrypted,
 /// in `sticker_cache`.
 pub(crate) fn sticker_plain_path_unlocked(id: &str) -> Result<String, String> {
+    sweep_stale_plain_cache();
     // Paths and key under the lock; every file operation after it is released.
     let (animated, cache, enc_path, file_key) = {
         let core = core_lock_read();
@@ -300,6 +343,9 @@ pub(crate) fn attachment_first_frame_unlocked(file_id: &str) -> Result<String, S
 /// `attachment_plaintext_path_unlocked` reads as "would not convert".
 /// Same tmp + atomic rename; `remove_attachment_copy` removes it.
 pub(crate) fn attachment_original_path_unlocked(file_id: &str) -> Result<String, String> {
+    if !is_safe_file_id(file_id) {
+        return Err("Bad file id".to_string());
+    }
     let (file_key, sha256_hex, enc_path, decrypted_path) = core_lock().begin_attachment_decrypt(file_id)?;
     if !decrypted_path.extension().map_or(false, |e| e.eq_ignore_ascii_case("jxl")) {
         return Err("not a JPEG XL".to_string());
@@ -337,6 +383,7 @@ pub(crate) fn attachment_jxl_frames_unlocked(file_id: &str) -> Result<(u32, u32,
 /// concurrent calls for the same file must not write the same cache path. So each decrypts to its own unique temporary path first, then an
 /// atomic `rename` puts it in place (the second call's rename wins; both contents are identical).
 pub(crate) fn attachment_plaintext_path_unlocked(file_id: &str) -> Result<String, String> {
+    sweep_stale_plain_cache();
     let (file_key, sha256_hex, enc_path, decrypted_path) = core_lock().begin_attachment_decrypt(file_id)?;
     // A JPEG XL ("hi-res" image) is handed out as PNG, because no viewer of ours
     // reads JPEG XL. An animated one is handed out as GIF instead.

@@ -183,24 +183,39 @@ fn read_floor(dir: &Path, beta: bool) -> Option<String> {
     (v.contains('-') == beta && parse_version(v).is_some()).then(|| v.to_string())
 }
 
+/// A floor file that exists but does not parse (or is of the other channel's
+/// kind) is corrupt, not absent: treating it as absent would fail open and
+/// let whoever controls the feed offer any old signed release.
+fn floor_corrupt(dir: &Path, beta: bool) -> bool {
+    let name = if beta { BETA_FLOOR } else { FLOOR };
+    dir.join(name).exists() && read_floor(dir, beta).is_none()
+}
+
 fn raise_floor(dir: &Path, version: &str) {
     let v = version.trim().trim_start_matches('v');
     let beta = v.contains('-');
-    if parse_version(v).is_none() || read_floor(dir, beta).is_some_and(|f| !is_newer(v, &f)) {
+    // A corrupt floor is never overwritten or trusted: fail closed.
+    if parse_version(v).is_none() || floor_corrupt(dir, beta) || read_floor(dir, beta).is_some_and(|f| !is_newer(v, &f)) {
         return;
     }
-    let _ = std::fs::write(dir.join(if beta { BETA_FLOOR } else { FLOOR }), v);
+    // Readers never see a half-written floor (same pattern as `set_status`).
+    let name = if beta { BETA_FLOOR } else { FLOOR };
+    let tmp = dir.join(format!("{name}.tmp"));
+    if std::fs::write(&tmp, v).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(name));
+    }
 }
 
 /// Whether `tag` may be installed over `current`. A rollback (beta build, beta switch off) goes to a stable
 /// release that is not older than `floor`: whoever controls the feed can hide the newer releases, and
 /// without the floor a beta install would take any old signed release it is shown.
-/// ponytail: an install that never ran a stable and never verified one has no floor; a signed rollback
-/// statement from the release tool closes that.
+/// A rollback to a stable with no stable floor known is refused: an install that never ran or verified
+/// a stable has no floor to judge an old signed release against, so it fails closed (a signed rollback
+/// statement from the release tool closes that).
 /// Betas and stable releases are compared each with their own kind: a stable tag with the running stable or the
 /// stable floor, a beta tag with the running beta or the beta floor. Version numbers of the two kinds do not order
 /// the builds (a 9.0.0 can be cut after 9.1.0-beta.4 and hold more), so a beta install still takes a newer stable.
-/// With no version of the tag's kind known, the plain comparison with `current` decides.
+/// With no version of the tag's kind known, the plain comparison with `current` decides (non-rollback only).
 fn wanted(tag: &str, current: &str, rollback: bool, floor: Option<&str>, beta_floor: Option<&str>) -> bool {
     let beta = tag.contains('-');
     let own = if current.contains('-') == beta { Some(current) } else if beta { beta_floor } else { floor };
@@ -208,7 +223,7 @@ fn wanted(tag: &str, current: &str, rollback: bool, floor: Option<&str>, beta_fl
         Some(o) => is_newer(tag, o),
         None => is_newer(tag, current),
     };
-    newer || (rollback && !beta && floor.map_or(true, |f| !is_newer(f, tag)))
+    newer || (rollback && !beta && floor.is_some_and(|f| !is_newer(f, tag)))
 }
 
 /// `read_line` with a length cap: a peer that never sends a newline must not grow the buffer without end.
@@ -297,6 +312,7 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
         let mut chunked = false;
         let mut range_start: Option<u64> = None;
         let mut line = String::new();
+        let mut saw_blank = false;
         for i in 0..100 {
             line.clear();
             if read_line_capped(&mut reader, &mut line).await? == 0 {
@@ -308,6 +324,7 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
                 continue;
             }
             if l.is_empty() {
+                saw_blank = true;
                 break;
             }
             if let Some((k, v)) = l.split_once(':') {
@@ -320,6 +337,9 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
                     _ => {}
                 }
             }
+        }
+        if !saw_blank {
+            return Err("headers not terminated".into());
         }
         if (300..400).contains(&status) {
             let loc = location.ok_or("redirect without location")?;
@@ -422,6 +442,14 @@ fn set_status(dir: &Path, github: Option<&str>, state: &str) {
 /// `downgrade`: a beta build with the beta switch off goes back to the newest release, even an older one.
 /// Android passes false: PackageInstaller refuses a lower versionCode, so a phone waits for the next release.
 pub async fn check(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf)>, String> {
+    Ok(check_with_digest(tor, dir, current, asset, force, downgrade).await?.map(|(version, path, _)| (version, path)))
+}
+
+/// Like [`check`], but also returns the verified SHA-256 hex digest (`want`
+/// from the signed `SHA256SUMS`: the existing file matched it, or the fresh
+/// download hashed to it) alongside the verified path. The Android JNI
+/// wrappers plumb it to Kotlin, which re-hashes the file before installing.
+pub async fn check_with_digest(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
     let result = check_inner(tor, dir, current, asset, force, downgrade).await;
     if let Err(e) = &result {
         set_status(dir, None, &format!("error {e}"));
@@ -429,7 +457,7 @@ pub async fn check(tor: &Tor, dir: &Path, current: &str, asset: &str, force: boo
     result
 }
 
-async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf)>, String> {
+async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
     // One check per process: two at once (switch flipped twice, periodic + immediate work) wrote the same
     // `.part` file.
     static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -457,6 +485,10 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
     // The newest release that has our asset. A tag without one (release not published yet, or a build that
     // left this platform out) is skipped, and is looked at again after `WAIT_RETRY`.
     let rollback = downgrade && !beta && current.contains('-');
+    // A present-but-corrupt floor fails closed: no update is taken on its word.
+    if floor_corrupt(dir, false) || floor_corrupt(dir, true) {
+        return Err("update version floor corrupt".to_string());
+    }
     let floor = read_floor(dir, false);
     let beta_floor = read_floor(dir, true);
     let tags = pick_tags(&atom, beta);
@@ -495,7 +527,9 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
             let _ = std::fs::write(&stamp, b"");
             return Err(format!("{tag}: {e}"));
         }
-        raise_floor(dir, &version);
+        // The floor is raised only once the download itself verifies (below,
+        // after the rename): a signed-but-never-downloaded release must not
+        // raise it, or a later real rollback to it is refused as too old.
         found = Some((tag, version, name, base, want, msg, sig));
         break;
     }
@@ -571,22 +605,84 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
     std::fs::write(dir.join(SIG_FILE), sig.trim()).map_err(|e| e.to_string())?;
     // The switch may have gone off during a download that takes minutes: no beta for a stable-only app.
     if version.contains('-') && !beta_enabled(dir) {
+        // The beta is off: do not leave the downloaded beta asset behind.
+        let _ = std::fs::remove_file(&target);
         set_status(dir, Some("-"), "latest");
         return Ok(None);
     }
+    // Download verified against the signed sums (and renamed into place, or
+    // already present with the wanted hash): only now raise the floor.
+    raise_floor(dir, &version);
     let _ = std::fs::write(&stamp, b"");
     set_status(dir, github, "ready");
     log::info!("update: {tag} ready at {}", target.display());
-    Ok(Some((version, target)))
+    Ok(Some((version, target, want)))
+}
+
+impl crate::P2PCore {
+    /// Stores the update prefs in meta (`_over_tor` / `_wifi_only`, "1"/"0").
+    /// The Kotlin prefs of the same names are separate; the JNI wiring copies them here.
+    pub(crate) fn set_update_prefs(&self, over_tor: bool, wifi_only: bool) {
+        self.meta_put("update_over_tor", if over_tor { "1" } else { "0" });
+        self.meta_put("update_wifi_only", if wifi_only { "1" } else { "0" });
+    }
+
+    /// Default true when unset (only an explicit "0" turns it off).
+    pub(crate) fn update_over_tor(&self) -> bool {
+        self.meta_str("update_over_tor").as_deref() != Some("0")
+    }
+
+    /// Default true when unset, preserving the daily unmetered-only check.
+    pub(crate) fn update_wifi_only(&self) -> bool {
+        self.meta_str("update_wifi_only").as_deref() != Some("0")
+    }
+}
+
+/// True = this check must not run. `update_over_tor` off skips every check: the
+/// only fetch path here is over Tor (`get`), there is no direct one. Wifi-only
+/// on a metered network skips unless `force` (a manual check-now), matching the
+/// WorkManager behavior the Kotlin side had before these prefs existed.
+fn update_skip_for_prefs(force: bool) -> Result<bool, String> {
+    let (over_tor, wifi_only, metered) = crate::catch_panic(|| {
+        let core = crate::core_lock_read();
+        (core.update_over_tor(), core.update_wifi_only(), core.metered)
+    })?;
+    if !over_tor {
+        log::info!("update: skipped, update_over_tor is off and there is no direct fetch path");
+        return Ok(true);
+    }
+    if wifi_only && metered && !force {
+        log::info!("update: skipped, update_wifi_only is on and the network is metered");
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Blocking form for the client apps (JNI, desktop): uses the core's running Tor client.
 pub fn check_blocking(dir: &str, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf)>, String> {
+    if update_skip_for_prefs(force)? {
+        return Ok(None);
+    }
     let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))
         .map_err(|e| e)?
         .ok_or("Tor is not running")?;
     crate::RUNTIME.block_on(async {
         tokio::time::timeout(Duration::from_secs(3600), check(&tor, Path::new(dir), current, asset, force, downgrade))
+            .await
+            .map_err(|_| "update check timed out".to_string())?
+    })
+}
+
+/// Blocking form of [`check_with_digest`] for the client apps (JNI).
+pub fn check_blocking_with_digest(dir: &str, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
+    if update_skip_for_prefs(force)? {
+        return Ok(None);
+    }
+    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))
+        .map_err(|e| e)?
+        .ok_or("Tor is not running")?;
+    crate::RUNTIME.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3600), check_with_digest(&tor, Path::new(dir), current, asset, force, downgrade))
             .await
             .map_err(|_| "update check timed out".to_string())?
     })
@@ -636,6 +732,8 @@ mod tests {
         assert!(wanted("7.3.2", "7.4.0-beta.1", true, Some("7.3.2"), None));
         assert!(!wanted("7.3.1", "7.4.0-beta.1", true, Some("7.3.2"), None));
         assert!(!wanted("7.3.9-beta.1", "7.4.0-beta.1", true, None, None));
+        // Rollback with no stable floor known fails closed.
+        assert!(!wanted("7.3.0", "7.4.0-beta.1", true, None, None));
         // Each kind against its own: a beta install takes a stable newer than its stable floor...
         assert!(wanted("9.0.0", "9.1.0-beta.4", false, Some("8.0.0"), Some("9.1.0-beta.4")));
         // ...but no stable it already had, and a stable install no beta it already had.
@@ -656,6 +754,12 @@ mod tests {
         assert_eq!(read_floor(&dir, true).as_deref(), Some("7.5.0-beta.2"));
         raise_floor(&dir, "v7.4.0");
         assert_eq!(read_floor(&dir, false).as_deref(), Some("7.4.0"));
+        // A present-but-corrupt floor reads as corrupt, never as absent, and is not overwritten.
+        std::fs::write(dir.join(FLOOR), b"junk").unwrap();
+        assert!(floor_corrupt(&dir, false));
+        assert_eq!(read_floor(&dir, false), None);
+        raise_floor(&dir, "9.9.9");
+        assert!(floor_corrupt(&dir, false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

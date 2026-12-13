@@ -6,6 +6,13 @@ use super::*;
 /// a real fingerprint (not hex). Synced to my linked devices as a 1:1 echo whose conversation identity is my own.
 pub const SAVED_CHAT: &str = "saved";
 
+/// Search decrypt bounds: at most this many rows are opened, and at most this
+/// long is spent, whichever comes first. A scan of a whole archive (every row
+/// decrypted under the lock) must not hold the core for seconds on a broad
+/// query with no hits.
+const MAX_SEARCH_SCAN_ROWS: usize = 100_000;
+const MAX_SEARCH_MS: u64 = 2_000;
+
 #[derive(Deserialize, Default)]
 struct SearchFilters {
     #[serde(default)]
@@ -165,13 +172,17 @@ impl P2PCore {
         };
         let kind_of = |group: Option<&str>, peer: &str| if group.is_some() { "group" } else if peer == SAVED_CHAT { "saved" } else { "direct" };
         let mut hits: Vec<(i64, serde_json::Value)> = Vec::new();
+        let search_started = std::time::Instant::now();
+        let mut scanned: usize = 0;
+        let mut budget_spent = false;
 
         // Texts. A `has` other than "link" asks for attachments only.
         if has.map_or(true, |h| h == "link") {
             if let Ok(mut st) = conn.prepare(
                 "SELECT peer_device_fingerprint, group_id, direction, sender_identity_id, encrypted_blob, nonce, timestamp,
                         COALESCE(NULLIF(sent_at_ms,0), timestamp) AS eff, message_id FROM messages
-                 WHERE is_deleted = 0 AND expire_secs IS NULL AND IFNULL(status, '') != 'scheduled' AND eff >= ?1 AND eff <= ?2
+                 WHERE is_deleted = 0 AND expire_secs IS NULL AND IFNULL(status, '') != 'scheduled'
+                   AND (group_id IS NULL OR relayed_by IS NULL) AND eff >= ?1 AND eff <= ?2
                  ORDER BY eff DESC, id DESC",
             ) {
                 let rows = st.query_map(params![after, before], |r| Ok((
@@ -180,6 +191,11 @@ impl P2PCore {
                 )));
                 for (peer, group, direction, sender, blob, nonce, ts, eff, mid) in rows.into_iter().flatten().flatten() {
                     if hits.len() >= limit {
+                        break;
+                    }
+                    scanned += 1;
+                    if scanned > MAX_SEARCH_SCAN_ROWS || (scanned % 256 == 0 && search_started.elapsed().as_millis() as u64 > MAX_SEARCH_MS) {
+                        budget_spent = true;
                         break;
                     }
                     if !in_ok(group.as_deref(), &peer) {
@@ -205,7 +221,8 @@ impl P2PCore {
         }
         // Attachments: caption first, then file name. Stickers are left out.
         let file_hits_from = hits.len();
-        if let Ok(mut st) = conn.prepare(
+        if !budget_spent {
+            if let Ok(mut st) = conn.prepare(
             "SELECT file_id, peer_device_fingerprint, group_id, direction, sender_identity_id, file_name, mime_type, caption, created_at,
                     COALESCE(NULLIF(sent_at_ms,0), created_at) AS eff FROM files
              WHERE expire_secs IS NULL AND view_once = 0 AND sticker = 0 AND IFNULL(send_status, '') != 'scheduled' AND eff >= ?1 AND eff <= ?2
@@ -218,6 +235,10 @@ impl P2PCore {
             )));
             for (fid, peer, group, direction, sender, name, mime, caption, ts, eff) in rows.into_iter().flatten().flatten() {
                 if hits.len() - file_hits_from >= limit {
+                    break;
+                }
+                scanned += 1;
+                if scanned > MAX_SEARCH_SCAN_ROWS || (scanned % 256 == 0 && search_started.elapsed().as_millis() as u64 > MAX_SEARCH_MS) {
                     break;
                 }
                 let kind = attachment_kind(&mime);
@@ -243,6 +264,7 @@ impl P2PCore {
                     "snippet": snip, "attachment_kind": kind, "file_name": name,
                 })));
             }
+            }
         }
         hits.sort_by(|a, b| b.0.cmp(&a.0));
         hits.truncate(limit);
@@ -260,7 +282,9 @@ impl P2PCore {
         let Some(conn) = self.db.as_ref() else { return serde_json::json!({}) };
         let target: Option<i64> = conn.query_row(
             &format!("SELECT timestamp FROM messages WHERE {col} = ?1 AND message_id = ?2"), params![chat, message_id], |r| r.get(0),
-        ).ok().or_else(|| conn.query_row("SELECT created_at FROM files WHERE file_id = ?1", params![message_id], |r| r.get(0)).ok());
+        ).ok().or_else(|| conn.query_row(
+            &format!("SELECT created_at FROM files WHERE {col} = ?1 AND file_id = ?2"), params![chat, message_id], |r| r.get(0),
+        ).ok());
         let Some(ts) = target else { return serde_json::json!({}) };
         let newest: Option<i64> = conn.query_row(
             &format!("SELECT timestamp FROM messages WHERE {col} = ?1 AND timestamp > ?2 ORDER BY timestamp ASC LIMIT 1 OFFSET ?3"),

@@ -130,11 +130,15 @@ impl P2PCore {
             hashing: None,
             restarts: 0,
         };
-        if let Some(conn) = &self.db {
+        // The upload secret proves ownership of the blob on the server: sealed at rest
+        // (`seal_local_blob`), never stored raw. With no sealing key the row is not written
+        // (the in-memory upload still runs this turn and is lost on restart, like the archive queue).
+        let stored_secret = self.seal_local_blob(&up.upload_secret);
+        if let (Some(conn), Some(blob)) = (&self.db, stored_secret) {
             let _ = conn.execute(
                 "INSERT OR REPLACE INTO server_blob_uploads (file_id, next_chunk, total_chunks, enc_sha256, created_at, upload_secret)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![up.file_id, up.next_chunk as i64, up.total_chunks as i64, Vec::<u8>::new(), current_time_ms() as i64, up.upload_secret],
+                params![up.file_id, up.next_chunk as i64, up.total_chunks as i64, Vec::<u8>::new(), current_time_ms() as i64, blob],
             );
         }
         self.server_blob_uploads.push(up);

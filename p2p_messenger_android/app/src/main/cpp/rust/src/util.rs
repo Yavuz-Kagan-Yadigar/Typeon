@@ -419,6 +419,40 @@ pub(crate) fn clamp_received_times(content: &mut MessageContent, now: u64) {
             for m in messages.iter_mut() {
                 m.timestamp = m.timestamp.min(now);
                 m.sent_at_ms = m.sent_at_ms.min(now);
+                for r in m.reactions.iter_mut() {
+                    r.2 = r.2.min(now);
+                }
+            }
+        }
+        MessageContent::ReadStateSync { read_at_ms, read_floors, .. } => {
+            *read_at_ms = (*read_at_ms).min(now);
+            for f in read_floors.iter_mut() {
+                f.1 = f.1.min(now);
+            }
+        }
+        MessageContent::SiblingEcho { body, .. } => {
+            match body {
+                SiblingEchoBody::Text { sent_at_ms, .. } => *sent_at_ms = (*sent_at_ms).min(now),
+                SiblingEchoBody::Edit { edited_at_ms, .. } => *edited_at_ms = (*edited_at_ms).min(now),
+                SiblingEchoBody::Reaction { reacted_at_ms, .. } => *reacted_at_ms = (*reacted_at_ms).min(now),
+                _ => {}
+            }
+        }
+        MessageContent::SiblingHistoryResponse { entries, .. } => {
+            for e in entries.iter_mut() {
+                e.sent_at_ms = e.sent_at_ms.min(now);
+                for r in e.reactions.iter_mut() {
+                    r.2 = r.2.min(now);
+                }
+            }
+        }
+        MessageContent::HistorySyncRequest { before_timestamp, after_timestamp, .. } => {
+            let cap = now.min(i64::MAX as u64) as i64;
+            if let Some(b) = before_timestamp.as_mut() {
+                *b = (*b).min(cap);
+            }
+            if let Some(a) = after_timestamp.as_mut() {
+                *a = (*a).min(cap);
             }
         }
         _ => {}
@@ -462,7 +496,7 @@ pub(crate) fn group_row_id(content: &MessageContent) -> Option<&str> {
 /// current `RATE_LIMIT_WINDOW_MS` window.
 pub(crate) fn window_allow(slot: &mut (u64, u32), cap: u32) -> bool {
     let now = mono_ms();
-    if now.saturating_sub(slot.0) > RATE_LIMIT_WINDOW_MS {
+    if now.saturating_sub(slot.0) >= RATE_LIMIT_WINDOW_MS {
         *slot = (now, 0);
     }
     if slot.1 >= cap {
@@ -575,21 +609,43 @@ pub(crate) fn load_or_generate_libp2p_keypair(app_files_dir: &str) -> libp2p::id
     let kp = libp2p::identity::Keypair::generate_ed25519();
     match kp.to_protobuf_encoding() {
         Ok(bytes) => {
-            // Temp file with owner-only permissions, then rename. A crash during a plain write would leave exactly the corrupt file that is replaced
-            // by a new identity above. On desktop the key was also readable by other users.
-            let tmp = format!("{}.tmp", path);
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
+            // Temp file with a random name, created O_EXCL with owner-only
+            // permissions, written and synced, then renamed over the target
+            // and the parent directory synced. A predictable `{path}.tmp`
+            // opened with create+truncate could be pre-planted as a symlink
+            // (following it would truncate/overwrite its target), and a crash
+            // during a plain write would leave exactly the corrupt file that
+            // is replaced by a new identity above. On desktop the key was also
+            // readable by other users.
+            let mut written: Result<(), std::io::Error> =
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no temp name available"));
+            for _ in 0..16 {
+                let tmp = format!("{}.tmp-{}", path, uuid::Uuid::new_v4());
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                let mut file = match opts.open(&tmp) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => { written = Err(e); break; }
+                };
+                use std::io::Write;
+                let synced = file.write_all(&bytes).and_then(|_| file.sync_all());
+                drop(file);
+                written = synced.and_then(|_| std::fs::rename(&tmp, &path));
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                break;
             }
-            let written = opts.open(&tmp)
-                .and_then(|mut f| { use std::io::Write; f.write_all(&bytes)?; f.sync_all() })
-                .and_then(|_| std::fs::rename(&tmp, &path));
             if let Err(e) = written {
                 error!("libp2p_identity.key could not be written (used in this process but not persistent): {}", e);
+            } else if let Some(dir) = std::path::Path::new(&path).parent() {
+                let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
             }
         }
         Err(e) => error!("libp2p keypair encode edilemedi: {}", e),

@@ -125,7 +125,12 @@ pub fn set_history_key(key_bytes: &[u8]) -> bool {
         Err(_) => return false,
     };
     catch_panic(move || {
-        core_lock().history_key = Some(key);
+        let mut core = core_lock();
+        if let Some(old) = core.history_key.as_mut() {
+            use zeroize::Zeroize;
+            old.zeroize();
+        }
+        core.history_key = Some(key);
     })
     .is_ok()
 }
@@ -218,11 +223,18 @@ pub fn password_check(password: &str) -> i32 {
         "password", "passw0rd", "parola", "sifre", "şifre", "typeon", "admin", "letmein", "welcome", "iloveyou",
         "dragon", "monkey", "football", "qwerty", "123456",
     ];
-    let lower: Vec<char> = password.chars().flat_map(char::to_lowercase).collect();
+    // Cap the run/word analysis: it is quadratic in the input, and a password
+    // field must not be a CPU amplifier. The class flags below still scan the
+    // whole input; a longer input only ever reads stronger than its first
+    // 256 folded chars, so the verdict for ordinary passwords is unchanged.
+    const MAX_ANALYZED_CHARS: usize = 256;
+    let lower: Vec<char> = password.chars().flat_map(char::to_lowercase).take(MAX_ANALYZED_CHARS).collect();
     let n = lower.len();
     let mut covered = vec![false; n];
     let text: String = lower.iter().collect();
-    let in_run = |s: &str| RUNS.iter().any(|r| r.contains(s) || r.chars().rev().collect::<String>().contains(s));
+    // Reversed runs precomputed once, not rebuilt for every candidate window.
+    let reversed_runs: Vec<String> = RUNS.iter().map(|r| r.chars().rev().collect()).collect();
+    let in_run = |s: &str| RUNS.iter().any(|r| r.contains(s)) || reversed_runs.iter().any(|r| r.contains(s));
     for i in 0..n {
         // Longest pattern starting at i.
         for j in (i + 3..=n).rev() {
@@ -294,6 +306,16 @@ pub fn tor_transport_available(pt_dir: &str) -> bool {
 /// Tor runs over the configured bridge because Direct was blocked (see `tor::watch_bridge_fallback`).
 pub fn tor_bridge_in_use() -> bool {
     crate::tor::bridge_in_use()
+}
+
+/// This identity's active devices as JSON (`P2PCore::own_devices_json`).
+pub fn own_devices_json() -> String {
+    catch_panic(|| crate::core_lock_read().own_devices_json()).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Connection diagnostics as JSON (`P2PCore::connection_doctor_json`).
+pub fn connection_doctor_json() -> String {
+    catch_panic(|| crate::core_lock_read().connection_doctor_json()).unwrap_or_else(|_| "{}".to_string())
 }
 
 pub fn set_node_mode(enabled: bool) {
@@ -580,6 +602,158 @@ pub fn reject_device_alert(fingerprint: &str) {
     let _ = catch_panic(move || {
         core_lock().reject_pending_device_alert(&fp);
     });
+}
+
+/// See `P2PCore::safety_number_for`. "Error: ..." on a bad identity id.
+pub fn safety_number_for(identity_id: &str) -> String {
+    let id = identity_id.to_string();
+    string_result(catch_panic(move || crate::core_lock_read().safety_number_for(&id)))
+}
+
+pub fn is_verified(identity_id: &str) -> bool {
+    let id = identity_id.to_string();
+    catch_panic(move || crate::core_lock_read().is_verified(&id)).unwrap_or(false)
+}
+
+/// `verified = true` marks verified (`P2PCore::mark_verified`); false clears it (`reset_verified`).
+pub fn mark_verified(identity_id: &str, verified: bool) -> String {
+    let id = identity_id.to_string();
+    ok_result(catch_panic(move || {
+        let mut core = core_lock();
+        if verified {
+            core.mark_verified(&id)
+        } else {
+            core.reset_verified(&id);
+            Ok(())
+        }
+    }))
+}
+
+pub fn accept_alert_device(identity_id: &str, device_fingerprint: &str) -> bool {
+    let (id, fp) = (identity_id.to_string(), device_fingerprint.to_string());
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().accept_alert_device(&id, &fp)
+    }), Ok(Ok(())))
+}
+
+/// Pending message requests as a JSON array of objects.
+pub fn list_message_requests() -> String {
+    json_list(catch_panic(|| format!("[{}]", crate::core_lock_read().list_message_requests().join(","))))
+}
+
+pub fn accept_message_request(identity_id: &str) -> bool {
+    let id = identity_id.to_string();
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().accept_message_request(&id)
+    }), Ok(Ok(())))
+}
+
+pub fn block_message_request(identity_id: &str) -> bool {
+    let id = identity_id.to_string();
+    matches!(catch_panic(move || core_lock().block_message_request(&id)), Ok(Ok(())))
+}
+
+pub fn ignore_message_request(identity_id: &str) -> bool {
+    let id = identity_id.to_string();
+    catch_panic(move || core_lock().ignore_message_request(&id)).unwrap_or(false)
+}
+
+// --- Introductions (pairing.rs) ---
+
+/// A side originator: ask device `c_fp` (C) to consent to meet B. Returns the new intro_id or "Error: ...".
+pub fn send_introduction_request(c_fp: &str, b_identity_id: &str, b_name: &str, b_reach: &[String]) -> String {
+    let (c, b, name, reach) = (c_fp.to_string(), b_identity_id.to_string(), b_name.to_string(), b_reach.to_vec());
+    string_result(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().send_introduction_request(&c, &b, &name, &reach)
+    }))
+}
+
+pub fn accept_introduction(intro_id: &str) -> bool {
+    let id = intro_id.to_string();
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().accept_introduction(&id)
+    }), Ok(Ok(())))
+}
+
+pub fn decline_introduction(intro_id: &str) -> bool {
+    let id = intro_id.to_string();
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().decline_introduction(&id)
+    }), Ok(Ok(())))
+}
+
+/// A side delivery: forward the stored consent to B. See `deliver_introduction_to_b`.
+pub fn deliver_introduction_to_b(intro_id: &str) -> bool {
+    let id = intro_id.to_string();
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().deliver_introduction_to_b(&id)
+    }), Ok(Ok(())))
+}
+
+pub fn accept_introduction_incoming(intro_id: &str) -> bool {
+    let id = intro_id.to_string();
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().accept_introduction_incoming(&id)
+    }), Ok(Ok(())))
+}
+
+pub fn decline_introduction_incoming(intro_id: &str) -> bool {
+    let id = intro_id.to_string();
+    catch_panic(move || core_lock().decline_introduction_incoming(&id)).unwrap_or(false)
+}
+
+/// Pending introduction requests at C as a JSON array of objects.
+pub fn list_introduction_requests() -> String {
+    json_list(catch_panic(|| format!("[{}]", crate::core_lock_read().list_introduction_requests().join(","))))
+}
+
+/// Pending incoming introductions (B side) as a JSON array of objects.
+pub fn list_introduction_incoming() -> String {
+    json_list(catch_panic(|| format!("[{}]", crate::core_lock_read().list_introduction_incoming().join(","))))
+}
+
+pub fn set_trusted_introducer(device_fingerprint: &str) -> String {
+    let fp = device_fingerprint.to_string();
+    ok_result(catch_panic(move || {
+        core_lock().set_trusted_introducer(&fp);
+        Ok(())
+    }))
+}
+
+pub fn revoke_trusted_introducer(device_fingerprint: &str) -> String {
+    let fp = device_fingerprint.to_string();
+    ok_result(catch_panic(move || {
+        core_lock().revoke_trusted_introducer(&fp);
+        Ok(())
+    }))
+}
+
+pub fn is_trusted_introducer(device_fingerprint: &str) -> bool {
+    let fp = device_fingerprint.to_string();
+    catch_panic(move || crate::core_lock_read().is_trusted_introducer(&fp)).unwrap_or(false)
+}
+
+/// Rekeys the open database from the legacy master key to the derived db/skipped
+/// keys (see `P2PCore::rekey_with`). Every key must be exactly 32 bytes.
+pub fn rekey_database(old_master: &[u8], new_db_key: &[u8], new_skipped_key: &[u8]) -> bool {
+    let (old, db, skipped): ([u8; 32], [u8; 32], [u8; 32]) = match (old_master.try_into(), new_db_key.try_into(), new_skipped_key.try_into()) {
+        (Ok(old), Ok(db), Ok(skipped)) => (old, db, skipped),
+        _ => {
+            log::error!("rekey_database: a key is not 32 bytes");
+            return false;
+        }
+    };
+    matches!(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().rekey_with(&old, &db, &skipped)
+    }), Ok(Ok(())))
 }
 
 // --- Pending (not yet confirmed) messages ---
@@ -1273,6 +1447,11 @@ pub fn shutdown() {
         let mut core = core_lock();
         core.swarm = None;
         core.tor = None;
+        // The call session and the process-wide media plane / call statics
+        // (offers with media keys, sibling calls) do not outlive the shutdown.
+        core.call = None;
+        crate::call::clear_call_statics();
+        crate::call::drop_media();
         core.db = None;
         // The keys that open the stored data, and the decrypted copies, do not outlive the shutdown.
         {

@@ -34,6 +34,30 @@ impl P2PCore {
         cipher.decrypt(Nonce::from_slice(&sealed[..12]), &sealed[12..]).ok()
     }
 
+    /// Sets `synchronous=FULL` and verifies it by reading the pragma back
+    /// (2 = FULL, 3 = EXTRA, both sync at commit). `false` if the pragma
+    /// could not be applied or read back as FULL: a durable caller must
+    /// then refuse to write, or a power loss could roll the send chain
+    /// back and reuse a key and nonce.
+    fn set_synchronous_full_verified(conn: &rusqlite::Connection) -> bool {
+        if let Err(e) = conn.pragma_update(None, "synchronous", "FULL") {
+            error!("PRAGMA synchronous=FULL could not be applied: {}", e);
+            return false;
+        }
+        match conn.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0)) {
+            Ok(2 | 3) => true,
+            Ok(v) => { error!("PRAGMA synchronous read-back is {}, not FULL", v); false }
+            Err(e) => { error!("PRAGMA synchronous could not be read back: {}", e); false }
+        }
+    }
+
+    /// Restores the connection default (FULL, set at DB open in `db.rs`).
+    /// Best-effort: the write that mattered already committed under FULL,
+    /// and the next durable write re-verifies FULL before writing.
+    fn restore_synchronous_full(conn: &rusqlite::Connection) {
+        let _ = conn.pragma_update(None, "synchronous", "FULL");
+    }
+
     /// `false`: the write failed (disk full, SQLITE_BUSY). A sender must not publish then: after a restart the same message key and nonce
     /// would be used again. With no DB or no key it returns `true`, because there is nothing to fall behind.
     /// `durable`: the commit is synced (FULL). Needed whenever the send chain may have moved (a send, a rotation, a new session).
@@ -54,8 +78,9 @@ impl P2PCore {
 
         let persistable = state.to_persistable();
         // Root, chain and ratchet secret keys are wiped when dropped.
-        let plaintext = match ciborium_bytes(&persistable) {
-            Ok(b) => zeroize::Zeroizing::new(b),
+        // `ciborium_bytes_secret`: sized once, no reallocating copy, wiped on drop.
+        let plaintext = match ciborium_bytes_secret(&persistable) {
+            Ok(b) => b,
             Err(e) => { error!("Ratchet state could not be serialized: {}", e); return false; }
         };
 
@@ -65,11 +90,12 @@ impl P2PCore {
         };
 
         // With WAL and synchronous=NORMAL, a commit that returned can still be lost on power loss. The send chain would then roll back,
-        // and the next message would reuse a key and nonce. This commit is synced (FULL: the WAL is synced at commit). The rest of the database
-        // keeps NORMAL. Inside an open transaction the pragma is left alone.
+        // and the next message would reuse a key and nonce. This commit must be synced (FULL: the WAL is synced at commit), so a failed
+        // FULL pragma (verified by read-back) refuses the write. The database as a whole now opens with FULL (see `db.rs`); the restore
+        // returns to that default and is benign-best-effort. Inside an open transaction the pragma is left alone.
         let durable = durable && conn.is_autocommit();
-        if durable {
-            let _ = conn.pragma_update(None, "synchronous", "FULL");
+        if durable && !Self::set_synchronous_full_verified(conn) {
+            return false;
         }
         let written = conn.execute(
             "INSERT OR REPLACE INTO ratchet_states (peer_device_fingerprint, encrypted_state, nonce, updated_at)
@@ -77,7 +103,7 @@ impl P2PCore {
             params![peer_device_fingerprint, encrypted, nonce_bytes.to_vec(), current_time_ms() as i64],
         );
         if durable {
-            let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+            Self::restore_synchronous_full(conn);
         }
         if let Err(e) = &written {
             error!("Ratchet state could not be written ({}): {}", crate::log_id(&peer_device_fingerprint), e);
@@ -92,8 +118,8 @@ impl P2PCore {
         if !conn.is_autocommit() {
             return write(self);
         }
-        if durable {
-            let _ = conn.pragma_update(None, "synchronous", "FULL");
+        if durable && !Self::set_synchronous_full_verified(conn) {
+            return false;
         }
         let ok = match conn.unchecked_transaction() {
             Ok(tx) => write(self) && tx.commit().is_ok(),
@@ -103,7 +129,7 @@ impl P2PCore {
             }
         };
         if durable {
-            let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+            Self::restore_synchronous_full(conn);
         }
         ok
     }
@@ -111,13 +137,150 @@ impl P2PCore {
     /// `persist_ratchet_state` plus the removal of the peer's skipped-key rows, in one transaction. After a rotation or a new
     /// session the rows belong to the replaced chain: a stop between two separate writes loaded them as keys of the new chain.
     pub(crate) fn persist_ratchet_state_replacing_skipped(&self, peer_device_fingerprint: &str) -> bool {
+        self.persist_ratchet_state_replacing_skipped_with_inbox(peer_device_fingerprint, None)
+    }
+
+    /// `persist_ratchet_state_replacing_skipped`, plus (when `inbox` is given) one durable-inbox
+    /// row in the SAME synced transaction: `(peer_fp, sender_identity_id, message_id, source,
+    /// header_sent_at_ms, decrypted payload)`. The rotation persist is the receive path's first
+    /// durable point, so a rotated packet's payload is durable from there on; the later receive
+    /// persist re-inserts the same row (`INSERT OR IGNORE`), which is a no-op duplicate.
+    pub(crate) fn persist_ratchet_state_replacing_skipped_with_inbox(
+        &self,
+        peer_device_fingerprint: &str,
+        inbox: Option<(&str, &str, &str, Option<PeerId>, u64, &[u8])>,
+    ) -> bool {
         self.in_synced_transaction(true, |core| {
             let ok = core.persist_ratchet_state(peer_device_fingerprint, true);
             if ok {
                 core.clear_persisted_skipped_keys(peer_device_fingerprint);
+                if let Some((peer_fp, sender_identity_id, message_id, source, header_sent_at_ms, payload)) = inbox {
+                    return core.insert_durable_inbox(peer_fp, sender_identity_id, message_id, source, header_sent_at_ms, payload);
+                }
             }
             ok
         })
+    }
+
+    /// The durable inbox holds decrypted payloads whose ratchet key is already spent but whose
+    /// dispatch (archive + side effects) has not completed: a crash between the ratchet persist
+    /// and dispatch would otherwise lose the packet (the sender's byte-identical retry can no
+    /// longer decrypt; only `ask_resend` regen remains). Created lazily here, in whichever
+    /// transaction first needs it; `db.rs` is not touched.
+    /// Columns: routing metadata for `dispatch_received_content` as known at the decrypt point
+    /// (`source` PeerId as text, header `sent_at_ms` — the signed send time for FileOffer and
+    /// SiblingEcho is recomputed from it at replay, exactly as on the live path), the payload
+    /// sealed like `pending_durable_retries`, and a persisted `attempts` counter so replay
+    /// poisoning is bounded across restarts, not per process.
+    pub(crate) fn ensure_durable_inbox_table(&self) -> bool {
+        let Some(conn) = &self.db else { return true };
+        match conn.execute(
+            "CREATE TABLE IF NOT EXISTS durable_inbox (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 peer_fp TEXT NOT NULL,
+                 sender_identity_id TEXT NOT NULL,
+                 message_id TEXT NOT NULL,
+                 source_peer_id TEXT,
+                 header_sent_at_ms INTEGER NOT NULL,
+                 payload_cbor BLOB NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL,
+                 UNIQUE (peer_fp, message_id)
+             )",
+            [],
+        ) {
+            Ok(_) => true,
+            Err(e) => { error!("Durable inbox table could not be created: {}", e); false }
+        }
+    }
+
+    /// Inserts one inbox row (`INSERT OR IGNORE`: the rotated path and the later receive persist
+    /// of the same packet both call this, and a replay after a crash-before-delete re-inserts
+    /// nothing). Runs on the caller's transaction when one is open, so the row commits or rolls
+    /// back with the ratchet state. `true` when there is no DB at all (nothing can be durable,
+    /// the pre-inbox behaviour) or the row is in. `false` (missing seal key, SQL error) must
+    /// roll the caller's transaction back: the caller restores the ratchet snapshot and the
+    /// sender's retry decrypts again.
+    pub(crate) fn insert_durable_inbox(
+        &self,
+        peer_fp: &str,
+        sender_identity_id: &str,
+        message_id: &str,
+        source: Option<PeerId>,
+        header_sent_at_ms: u64,
+        payload: &[u8],
+    ) -> bool {
+        let Some(conn) = &self.db else { return true };
+        if !self.ensure_durable_inbox_table() {
+            return false;
+        }
+        let Some(sealed) = self.seal_local_blob(payload) else {
+            error!("Durable inbox row could not be sealed (no encryption key)");
+            return false;
+        };
+        match conn.execute(
+            "INSERT OR IGNORE INTO durable_inbox
+                 (peer_fp, sender_identity_id, message_id, source_peer_id, header_sent_at_ms, payload_cbor, attempts, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![peer_fp, sender_identity_id, message_id,
+                    source.map(|p| p.to_string()), header_sent_at_ms as i64, sealed, current_time_ms() as i64],
+        ) {
+            Ok(_) => true,
+            Err(e) => {
+                error!("Durable inbox row could not be written ({}): {}", crate::log_id(message_id), e);
+                false
+            }
+        }
+    }
+
+    /// Removes the live packet's inbox row (by its natural key): after dispatch succeeded, after
+    /// a parse failure was acked as permanent, or on replay dead-letter. Absent table: no-op.
+    pub(crate) fn delete_durable_inbox(&self, peer_fp: &str, message_id: &str) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute(
+                "DELETE FROM durable_inbox WHERE peer_fp = ?1 AND message_id = ?2",
+                params![peer_fp, message_id],
+            );
+        }
+    }
+
+    pub(crate) fn delete_durable_inbox_row(&self, id: i64) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("DELETE FROM durable_inbox WHERE id = ?1", params![id]);
+        }
+    }
+
+    pub(crate) fn set_durable_inbox_attempts(&self, id: i64, attempts: i64) {
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("UPDATE durable_inbox SET attempts = ?1 WHERE id = ?2", params![attempts, id]);
+        }
+    }
+
+    /// Oldest-first rows for replay: `(id, peer_fp, sender_identity_id, message_id,
+    /// source_peer_id text, header_sent_at_ms, sealed payload, attempts)`. The payload is still
+    /// sealed; the caller opens it (a row that does not open is kept, like the durable-retry
+    /// twin, in case the seal key hiccuped). Empty when there is no DB or no table yet.
+    pub(crate) fn load_durable_inbox(&self, limit: i64) -> Vec<(i64, String, String, String, Option<String>, u64, Vec<u8>, i64)> {
+        if !self.ensure_durable_inbox_table() {
+            return Vec::new();
+        }
+        let Some(conn) = &self.db else { return Vec::new() };
+        let mut stmt = match conn.prepare(
+            "SELECT id, peer_fp, sender_identity_id, message_id, source_peer_id, header_sent_at_ms, payload_cbor, attempts
+             FROM durable_inbox ORDER BY id ASC LIMIT ?1",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)? as u64, row.get::<_, Vec<u8>>(6)?, row.get::<_, i64>(7)?))
+        });
+        match rows {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Restores ALL ratchet sessions stored in the DB into `self.ratchets`, at app start (after `skipped_key_encryption_key` is loaded;
@@ -130,12 +293,303 @@ impl P2PCore {
         if self.skipped_key_encryption_key == Some(key) && self.ratchets_loaded {
             return;
         }
+        // Probe before swapping the active key: if stored ratchet rows exist
+        // and the candidate key opens none of them, it is the wrong key.
+        // Swapping it in would make every later load fail against rows the
+        // previous (good) key could still open. The send gate stays shut.
+        let probe_failed = {
+            let mut failed = false;
+            if let Some(conn) = &self.db {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT encrypted_state, nonce FROM ratchet_states",
+                ) {
+                    if let Ok(rows) = stmt.query_map([], |row| {
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    }) {
+                        let (mut saw, mut opened) = (false, false);
+                        for row in rows.flatten() {
+                            let (encrypted, nonce) = row;
+                            if nonce.len() != 12 { continue; }
+                            saw = true;
+                            if open_with(&key, &encrypted, &nonce).is_some() { opened = true; break; }
+                        }
+                        failed = saw && !opened;
+                    }
+                }
+            }
+            failed
+        };
+        if probe_failed {
+            error!("Skipped-key candidate opens no ratchet row: active key unchanged, send gate closed");
+            self.ratchets_loaded = false;
+            return;
+        }
         self.skipped_key_encryption_key = Some(key);
         self.load_ratchet_states_from_db();
         self.load_pending_durable_retries_from_db();
         self.load_pending_group_messages_from_db();
         self.requeue_unresolved_group_syncs();
         self.load_servers_from_db();
+    }
+
+    /// Prepares every local-blob re-seal for the SQLCipher rekey migration
+    /// (`db.rs` `rekey_with`): rows sealed with `old_key` (the legacy raw
+    /// master, which Batch 1 used for both the DB and the skipped cache) are
+    /// re-sealed with `new_key` (the derived skipped-cache key). Read-only:
+    /// it collects UPDATEs, the caller applies them in one transaction AFTER
+    /// `PRAGMA rekey`, and rekeys back if applying fails. A row that does not
+    /// open with `old_key` is left untouched and counted skipped: it was
+    /// already unreadable under the old key (loaders drop or keep it exactly
+    /// as before), so the migration is never worse for it. One exception is
+    /// aborted before anything is touched: stored ratchet rows exist but
+    /// none opens with `old_key` — that means the caller passed the wrong
+    /// old key, and migrating would seal nothing while stranding the rest.
+    pub(crate) fn collect_reseal_ops(&self, old_key: &[u8; 32], new_key: &[u8; 32]) -> Result<Vec<(String, Vec<rusqlite::types::Value>)>, String> {
+        use rusqlite::types::Value;
+        let Some(conn) = &self.db else { return Err("No database".to_string()) };
+        let mut ops: Vec<(String, Vec<Value>)> = Vec::new();
+        let (mut opened, mut skipped) = (0usize, 0usize);
+        // Separate-nonce tables (`seal_with` + a nonce column).
+        let sep = |ops: &mut Vec<(String, Vec<Value>)>, opened: &mut usize, skipped: &mut usize,
+                   sql: &str, mut params: Vec<Value>, ct: &[u8], nonce: &[u8]| {
+            match reseal_separate(old_key, new_key, ct, nonce) {
+                Some((nct, nnonce)) => { params.push(Value::Blob(nct)); params.push(Value::Blob(nnonce)); ops.push((sql.to_string(), params)); *opened += 1; }
+                None => *skipped += 1,
+            }
+        };
+        // Prefix tables (`seal_local_blob`: nonce || ciphertext in one column).
+        let pfx = |ops: &mut Vec<(String, Vec<Value>)>, opened: &mut usize, skipped: &mut usize,
+                   sql: &str, params: Vec<Value>, blob: &[u8]| {
+            match reseal_prefix(old_key, new_key, blob) {
+                Some(sealed) => { let mut params = params; params.push(Value::Blob(sealed)); ops.push((sql.to_string(), params)); *opened += 1; }
+                None => *skipped += 1,
+            }
+        };
+
+        // Ratchet sessions come first: `install_skipped_key` probes them, so
+        // they are the sanity check on the old key (see the doc comment).
+        let (ratchet_rows, ratchet_opened) = {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT peer_device_fingerprint, encrypted_state, nonce FROM ratchet_states").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            let total = rows.len();
+            let before = opened;
+            for (fp, ct, nonce) in &rows {
+                if nonce.len() == 12 {
+                    sep(&mut ops, &mut opened, &mut skipped, "UPDATE ratchet_states SET encrypted_state = ?2, nonce = ?3 WHERE peer_device_fingerprint = ?1", vec![Value::Text(fp.clone())], ct, nonce);
+                }
+            }
+            (total, opened - before)
+        };
+        if ratchet_rows > 0 && ratchet_opened == 0 {
+            return Err("Old skipped key opens no ratchet row: migration aborted, database untouched".to_string());
+        }
+
+        // Skipped-message keys.
+        {
+            let rows: Vec<(String, i64, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT peer_device_fingerprint, message_number, encrypted_key, nonce FROM skipped_message_keys").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Vec<u8>>(3)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (fp, num, ct, nonce) in &rows {
+                sep(&mut ops, &mut opened, &mut skipped, "UPDATE skipped_message_keys SET encrypted_key = ?3, nonce = ?4 WHERE peer_device_fingerprint = ?1 AND message_number = ?2", vec![Value::Text(fp.clone()), Value::Integer(*num)], ct, nonce);
+            }
+        }
+
+        // Attachment file keys and sticker file keys (`wrap_file_key`).
+        for (sql_sel, sql_upd) in [
+            ("SELECT file_id, encrypted_file_key, key_nonce FROM files WHERE length(encrypted_file_key) > 0", "UPDATE files SET encrypted_file_key = ?2, key_nonce = ?3 WHERE file_id = ?1"),
+            ("SELECT id, encrypted_key, key_nonce FROM stickers WHERE length(encrypted_key) > 0", "UPDATE stickers SET encrypted_key = ?2, key_nonce = ?3 WHERE id = ?1"),
+        ] {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare(sql_sel).map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (id, ct, nonce) in &rows {
+                sep(&mut ops, &mut opened, &mut skipped, sql_upd, vec![Value::Text(id.clone())], ct, nonce);
+            }
+        }
+
+        // Scheduled capsules: a server copy's key, or a local copy's content.
+        {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>, i64)> = {
+                let mut stmt = conn.prepare("SELECT capsule_id, envelope, enc_key, nonce, local FROM scheduled_out").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Vec<u8>>(3)?, r.get::<_, i64>(4)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (capsule_id, envelope, enc_key, nonce, local) in &rows {
+                if *local == 1 {
+                    sep(&mut ops, &mut opened, &mut skipped, "UPDATE scheduled_out SET envelope = ?2, nonce = ?3 WHERE capsule_id = ?1", vec![Value::Text(capsule_id.clone())], envelope, nonce);
+                } else if !enc_key.is_empty() {
+                    sep(&mut ops, &mut opened, &mut skipped, "UPDATE scheduled_out SET enc_key = ?2, nonce = ?3 WHERE capsule_id = ?1", vec![Value::Text(capsule_id.clone())], enc_key, nonce);
+                }
+            }
+        }
+        // Scheduled keys held for senders, and cancel secrets of deposited copies.
+        {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT capsule_id, enc_key, nonce FROM scheduled_keys WHERE length(enc_key) > 0").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (capsule_id, ct, nonce) in &rows {
+                sep(&mut ops, &mut opened, &mut skipped, "UPDATE scheduled_keys SET enc_key = ?2, nonce = ?3 WHERE capsule_id = ?1", vec![Value::Text(capsule_id.clone())], ct, nonce);
+            }
+        }
+        {
+            let rows: Vec<(String, String, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT capsule_id, server_id, cancel_enc, nonce FROM scheduled_loc").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Vec<u8>>(3)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (capsule_id, server_id, ct, nonce) in &rows {
+                sep(&mut ops, &mut opened, &mut skipped, "UPDATE scheduled_loc SET cancel_enc = ?3, nonce = ?4 WHERE capsule_id = ?1 AND server_id = ?2", vec![Value::Text(capsule_id.clone()), Value::Text(server_id.clone())], ct, nonce);
+            }
+        }
+
+        // Prefix-sealed queues. `sent_cbor` is nullable and sealed separately.
+        {
+            let rows: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = {
+                let mut stmt = conn.prepare("SELECT message_id, content_cbor, sent_cbor FROM pending_durable_retries").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (id, content, sent) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE pending_durable_retries SET content_cbor = ?2 WHERE message_id = ?1", vec![Value::Text(id.clone())], content);
+                if let Some(sent) = sent {
+                    if !sent.is_empty() {
+                        pfx(&mut ops, &mut opened, &mut skipped, "UPDATE pending_durable_retries SET sent_cbor = ?2 WHERE message_id = ?1", vec![Value::Text(id.clone())], sent);
+                    }
+                }
+            }
+        }
+        for (sql_sel, sql_upd) in [
+            ("SELECT id, content_cbor FROM pending_group_messages", "UPDATE pending_group_messages SET content_cbor = ?2 WHERE id = ?1"),
+            ("SELECT id, sealed FROM own_prekeys", "UPDATE own_prekeys SET sealed = ?2 WHERE id = ?1"),
+        ] {
+            let rows: Vec<(i64, Vec<u8>)> = {
+                let mut stmt = conn.prepare(sql_sel).map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (id, blob) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, sql_upd, vec![Value::Integer(*id)], blob);
+            }
+        }
+        // The durable inbox table is created lazily; absent is not an error.
+        if let Ok(mut stmt) = conn.prepare("SELECT id, payload_cbor FROM durable_inbox") {
+            let rows: Vec<(i64, Vec<u8>)> = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+            for (id, blob) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE durable_inbox SET payload_cbor = ?2 WHERE id = ?1", vec![Value::Integer(*id)], blob);
+            }
+        }
+        {
+            let rows: Vec<(i64, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT id, new_text FROM pending_sibling_ops WHERE new_text IS NOT NULL").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (id, blob) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE pending_sibling_ops SET new_text = ?2 WHERE id = ?1", vec![Value::Integer(*id)], blob);
+            }
+        }
+
+        // Server records: enrollment secrets and token (`persist_server`).
+        // NULL/empty means never enrolled under that field; skipped, as the
+        // loader reads it as empty.
+        {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)> = {
+                let mut stmt = conn.prepare("SELECT server_id, enroll_sk, CAST(token AS BLOB), enroll_sk_pq, enroll_libp2p_sk FROM servers").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, Option<Vec<u8>>>(3)?, r.get::<_, Option<Vec<u8>>>(4)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (server_id, enroll_sk, token, pq, libp2p) in &rows {
+                let pk = vec![Value::Text(server_id.clone())];
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE servers SET enroll_sk = ?2 WHERE server_id = ?1", pk.clone(), enroll_sk);
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE servers SET token = ?2 WHERE server_id = ?1", pk.clone(), token);
+                for (col, blob) in [("enroll_sk_pq", pq), ("enroll_libp2p_sk", libp2p)] {
+                    if let Some(blob) = blob {
+                        if !blob.is_empty() {
+                            pfx(&mut ops, &mut opened, &mut skipped, &format!("UPDATE servers SET {col} = ?2 WHERE server_id = ?1"), pk.clone(), blob);
+                        }
+                    }
+                }
+            }
+        }
+        // Server archive queue rows.
+        {
+            let rows: Vec<(String, String, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT conv_key, record_id, plaintext FROM server_archive_queue").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (conv_key, record_id, blob) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE server_archive_queue SET plaintext = ?3 WHERE conv_key = ?1 AND record_id = ?2", vec![Value::Text(conv_key.clone()), Value::Text(record_id.clone())], blob);
+            }
+        }
+        // Blob upload secrets. A legacy RAW row (never sealed) is provably
+        // the secret for its file exactly as the loader accepts it; seal it
+        // as-is. Anything else neither opens nor proves raw: left, counted.
+        {
+            let rows: Vec<(String, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT file_id, upload_secret FROM server_blob_uploads WHERE length(upload_secret) > 0").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (file_id, secret) in &rows {
+                match reseal_prefix(old_key, new_key, secret) {
+                    Some(sealed) => { ops.push(("UPDATE server_blob_uploads SET upload_secret = ?2 WHERE file_id = ?1".to_string(), vec![Value::Text(file_id.clone()), Value::Blob(sealed)])); opened += 1; }
+                    None if secret.len() == server_proto::BLOB_UPLOAD_SECRET_LEN
+                        && server_proto::blob_id_for_upload_secret(secret).as_deref() == Some(file_id.as_str()) => {
+                        match seal_prefix_with(new_key, secret) {
+                            Some(sealed) => { ops.push(("UPDATE server_blob_uploads SET upload_secret = ?2 WHERE file_id = ?1".to_string(), vec![Value::Text(file_id.clone()), Value::Blob(sealed)])); opened += 1; }
+                            None => skipped += 1,
+                        }
+                    }
+                    None => skipped += 1,
+                }
+            }
+        }
+        // Whiteboard stroke points.
+        {
+            let rows: Vec<(String, Vec<u8>, Vec<u8>)> = {
+                let mut stmt = conn.prepare("SELECT board, stroke_id, points FROM wb_strokes").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, Vec<u8>>(2)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (board, stroke_id, blob) in &rows {
+                pfx(&mut ops, &mut opened, &mut skipped, "UPDATE wb_strokes SET points = ?3 WHERE board = ?1 AND stroke_id = ?2", vec![Value::Text(board.clone()), Value::Blob(stroke_id.clone())], blob);
+            }
+        }
+        // Sealed `app_meta` values are stored hex-encoded (`pgs:*`, archive
+        // key markers). Sweep generically: a value that hex-decodes and
+        // opens with the old key is re-sealed; anything else (plain JSON,
+        // numbers, other keys' formats) is left exactly as it was.
+        {
+            let rows: Vec<(String, String)> = {
+                let mut stmt = conn.prepare("SELECT k, v FROM app_meta").map_err(|e| e.to_string())?;
+                let x = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?; x
+            };
+            for (k, v) in &rows {
+                if let Ok(raw) = hex::decode(v) {
+                    if let Some(plain) = open_prefix_with(old_key, &raw) {
+                        if let Some(sealed) = seal_prefix_with(new_key, &plain) {
+                            ops.push(("UPDATE app_meta SET v = ?2 WHERE k = ?1".to_string(), vec![Value::Text(k.clone()), Value::Text(hex::encode(sealed))]));
+                            opened += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        info!("Rekey re-seal collected: {} updates ({} opened, {} skipped)", ops.len(), opened, skipped);
+        Ok(ops)
     }
 
     pub(crate) fn load_ratchet_states_from_db(&mut self) {
@@ -145,6 +599,7 @@ impl P2PCore {
         if rows > 0 && unopened == rows {
             error!("No session state could be decrypted ({} rows): wrong key, send gate closed", rows);
             self.attachment_events.push(serde_json::json!({"type": "session_load_failed", "rows": rows}).to_string());
+            self.ratchets_loaded = false;
             return;
         }
         if self.skipped_key_encryption_key.is_some() && self.db.is_some() {
@@ -448,18 +903,33 @@ impl P2PCore {
     }
 
     pub(crate) fn load_pending_durable_retries_from_db(&mut self) {
+        // Page through the whole table in this one call: a page's rows land in
+        // `awaiting_confirmation` (or in `tried` when the send failed), so the
+        // next page's filter skips them and reaches rows behind the first 1000
+        // without waiting for the next process start.
+        let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+        loop {
+            if self.load_pending_durable_retries_page(&mut tried) < 1000 {
+                break;
+            }
+        }
+    }
+
+    /// One page (at most 1000 rows) of `load_pending_durable_retries_from_db`;
+    /// returns how many rows it attempted, so the caller knows to page again.
+    fn load_pending_durable_retries_page(&mut self, tried: &mut std::collections::HashSet<String>) -> usize {
         // CRITICAL: the DB read (conn / stmt / rows) lives in its OWN block. The calls below (`self.send_message_content`, `self.remove_durable_retry`)
         // borrow ALL of `self`, so the `conn` borrow (derived from `&self.db`) must end BEFORE this block closes. Otherwise the compiler reports
         // "cannot borrow `*self` as mutable because it is also borrowed as immutable". The reason is the rusqlite `Rows` / `MappedRows` Drop
         // implementation: NLL cannot shorten that borrow on its own, because it depends on the last use.
         // See `load_pending_group_messages_from_db`, which is also called from `touch_device_seen` at any time.
         if self.skipped_key_encryption_key.is_none() {
-            return;
+            return 0;
         }
         let mut loaded: Vec<(String, String, Vec<u8>, u64, Option<Vec<u8>>)> = Vec::new();
         let mut expired: Vec<String> = Vec::new();
         {
-            let conn = match &self.db { Some(c) => c, None => return };
+            let conn = match &self.db { Some(c) => c, None => return 0 };
             // Expired rows first. Past the 7-day give-up, nothing retries them, and they were read again on every start.
             let cutoff = current_time_ms().saturating_sub(TEXT_RETRY_GIVE_UP_MS) as i64;
             // Their messages are marked failed below.
@@ -473,14 +943,14 @@ impl P2PCore {
             }
             // Read the keys of every row first (small), then the oldest 1000 that would really be sent now. A plain `LIMIT 1000` read rows of stale
             // devices or rows already in memory, and the rest never came through.
-            // ponytail: 1000 per load. The rest come on the next load.
+            // The caller pages: rows attempted in this run (`tried`) are skipped.
             let mut heads: Vec<(String, String, u64)> = Vec::new();
             {
                 let mut stmt = match conn.prepare(
                     "SELECT message_id, peer_device_fingerprint, created_at FROM pending_durable_retries ORDER BY created_at"
                 ) {
                     Ok(s) => s,
-                    Err(_) => return,
+                    Err(_) => return 0,
                 };
                 let rows = stmt.query_map([], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)? as u64))
@@ -490,7 +960,7 @@ impl P2PCore {
                 }
             }
             for (message_id, peer_fp, created_at) in heads.into_iter()
-                .filter(|(id, fp, _)| !self.awaiting_confirmation.contains_key(id) && self.device_recently_seen(fp))
+                .filter(|(id, fp, _)| !tried.contains(id) && !self.awaiting_confirmation.contains_key(id) && self.device_recently_seen(fp))
                 .take(1000)
             {
                 let blob: Option<(Vec<u8>, Option<Vec<u8>>)> = conn.query_row(
@@ -506,10 +976,12 @@ impl P2PCore {
         expired.retain(|id| !self.awaiting_confirmation.contains_key(id));
         self.fail_orphaned_sends(&expired);
         if loaded.is_empty() {
-            return;
+            return 0;
         }
+        let attempted = loaded.len();
         info!("Restoring {} entries from persistent retry queue", loaded.len());
         for (message_id, peer_fp, content_cbor, created_at, sent_cbor) in loaded {
+            tried.insert(message_id.clone());
             // CRITICAL (delivery guarantee): the row is NOT deleted here, and not before the resend either ("a fresh send
             // will replace it anyway"). If `send_message_content_inner` returns `Err` ("No ratchet session", "Missing own keys", "No identity",
             // all quite likely right after launch), the replacement never happens. Neither the disk row nor the in-memory `awaiting_confirmation` entry
@@ -601,5 +1073,36 @@ impl P2PCore {
                 }
             }
         }
+        attempted
     }
+}
+
+/// Re-seals one separate-nonce blob (`seal_with` framing) from `old_key` to
+/// `new_key`, for `collect_reseal_ops`. `None`: does not open with `old_key`.
+fn reseal_separate(old_key: &[u8; 32], new_key: &[u8; 32], ciphertext: &[u8], nonce: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let plain = open_with(old_key, ciphertext, nonce)?;
+    let (encrypted, new_nonce) = seal_with(new_key, &plain)?;
+    Some((encrypted, new_nonce.to_vec()))
+}
+
+/// `seal_local_blob` framing with an explicit key: nonce (12 bytes) prefix.
+fn seal_prefix_with(key: &[u8; 32], plaintext: &[u8]) -> Option<Vec<u8>> {
+    let (ciphertext, nonce) = seal_with(key, plaintext)?;
+    let mut out = Vec::with_capacity(12 + ciphertext.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    Some(out)
+}
+
+fn open_prefix_with(key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+    if sealed.len() <= 12 {
+        return None;
+    }
+    open_with(key, &sealed[12..], &sealed[..12])
+}
+
+/// Re-seals one prefix-framed blob from `old_key` to `new_key`.
+fn reseal_prefix(old_key: &[u8; 32], new_key: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+    let plain = open_prefix_with(old_key, sealed)?;
+    seal_prefix_with(new_key, &plain)
 }

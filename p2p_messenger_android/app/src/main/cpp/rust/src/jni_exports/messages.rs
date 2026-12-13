@@ -20,7 +20,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_syncReadState<'local>(mut e
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_conversationNewestMs<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, peer_device_fingerprint: JString<'local>, group_id: JString<'local>) -> jlong {
     let peer: String = jstr(&mut env, &peer_device_fingerprint).unwrap_or_default();
     let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
-    catch_panic(move || core_lock().conversation_newest_ms(&peer, &gid) as jlong).unwrap_or(0)
+    catch_panic(move || core_lock_read().conversation_newest_ms(&peer, &gid) as jlong).unwrap_or(0)
 }
 
 /// The chat's disappearing mode in seconds, 0 = off (see `disappear_mode`).
@@ -37,7 +37,12 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_setDisappearMode<'local>(mu
     let peer: String = jstr(&mut env, &peer_device_fingerprint).unwrap_or_default();
     let gid: String = jstr(&mut env, &group_id).unwrap_or_default();
     let secs = u32::try_from(secs).unwrap_or(0);
-    let _ = catch_panic(move || core_lock_read().set_disappear_mode(&peer, &gid, secs));
+    // The export returns void (Kotlin side): a DB failure is at least logged,
+    // not silently shown as the new mode.
+    match catch_panic(move || core_lock_read().set_disappear_mode(&peer, &gid, secs)) {
+        Ok(()) => {}
+        Err(e) => error!("setDisappearMode panicked: {}", e),
+    }
 }
 
 /// A received view-once photo or video: its viewer opened (`closed` false) or closed (`closed` true). See `view_once_opened`.

@@ -61,6 +61,18 @@ pub use media_link::media_recv;
 const KIND_AUDIO: u8 = 1;
 const KIND_VIDEO: u8 = 2;
 
+/// Which local capture feeds the video packetizer. Both kinds enter through
+/// the same `media_send(KIND_VIDEO, …)` seam (one seq, one pair-key seal per
+/// target), so a screen frame needs no second wire format: only the capture
+/// side (Android `MediaProjection`, deferred) and the `KIND_STATE` screen bit
+/// differ. `Camera` is the default and the only source before a sender opts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceKind {
+    #[default]
+    Camera,
+    Screen,
+}
+
 pub const MEDIA_PROTOCOL: StreamProtocol = StreamProtocol::new("/typeon/media/1.0.0");
 pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new(crate::server_proto::RELAY_PROTOCOL);
 
@@ -91,17 +103,27 @@ const AUDIO_HOLD_MAX_MS: u64 = 5_000;
 const INBOX_MAX: usize = 64;
 /// Ring timeout, both directions.
 const RING_TIMEOUT_MS: u64 = 45_000;
-/// how long and how often a running group call rings absent members again.
-const REINVITE_FOR_MS: u64 = 5 * 60_000;
-const REINVITE_EVERY_MS: u64 = 30_000;
-/// After `REINVITE_FOR_MS` the caller keeps inviting, this rarely, so absent
-/// members still see the call running ("Attend" in the group chat).
-/// Each Invite is also left on the server, so a long call must not send one
-/// every 30 s to every absent device.
-const REINVITE_LATE_EVERY_MS: u64 = 120_000;
+/// How long and how often a running group call rings absent members again:
+/// intervals 30 s, 60 s, 120 s, then 240 s, bounded to `REINVITE_MAX_MS` total
+/// per device session, after which re-offering stops (the call itself goes on).
+/// Cancellable by construction: the sweep only runs while this device holds an
+/// `Active` group session it invites for, so Ended/Joined/Hangup (which end or
+/// leave that session) stop it. See `reinvite_interval_ms`.
+const REINVITE_MAX_MS: u64 = 30 * 60_000;
+
+/// Delay before the `count`-th re-invite (0-based): 30 s, 60 s, 120 s, 240 s, …
+fn reinvite_interval_ms(count: u32) -> u64 {
+    match count {
+        0 => 30_000,
+        1 => 60_000,
+        2 => 120_000,
+        _ => 240_000,
+    }
+}
 /// Safety net: a group call offer with no Invite for this long is gone, even if
-/// its `Ended` signal was lost. Longer than `REINVITE_LATE_EVERY_MS`.
-const OFFER_TTL_MS: u64 = 150_000;
+/// its `Ended` signal was lost. Longer than the largest re-invite interval, so
+/// "Attend" does not flicker off between two re-invites of a long call.
+const OFFER_TTL_MS: u64 = 300_000;
 /// What is left of an offer once its inviter hung up.
 const OFFER_HANGUP_GRACE_MS: u64 = 40_000;
 /// Every participant sends a state packet each second, even muted with the
@@ -370,6 +392,9 @@ struct Remote {
     /// Last `KIND_STATE` flags from this sender.
     muted: bool,
     video_off: bool,
+    /// `KIND_STATE` flag bit 2 (value 4): this sender's video is a screen
+    /// capture (`SourceKind::Screen`) rather than a camera.
+    screen_sharing: bool,
     /// `mono_ms` of the last packet that came over a direct link (duplicates
     /// included): its age tells a stalled Tor circuit, see [`STALL_MS`].
     last_direct_ms: u64,
@@ -380,7 +405,7 @@ impl Remote {
         Remote {
             fp: fp.to_string(), slot, key: Zeroizing::new(key), sid, max_seq: 0, seen: 0, last_rx_ms: 0, last_rx: None, added: Instant::now(),
             delay_ewma: 0.0, delay_min: 0.0, base_prev: f64::INFINITY, base_since: Instant::now(), samples: 0, win_min: f64::INFINITY, last_queue: 0, via: None, relay_rx: None, last_report_ms: 0, want_keyframe: false, want_avc: false,
-            muted: false, video_off: false, last_direct_ms: 0,
+            muted: false, video_off: false, screen_sharing: false, last_direct_ms: 0,
         }
     }
     fn is_new(&self, seq: u64) -> bool {
@@ -502,6 +527,8 @@ struct Media {
     /// Encrypted media bytes queued out (per copy) / accepted in.
     bytes_out: u64,
     bytes_in: u64,
+    /// Local video capture source (see `SourceKind`); reset with the call.
+    source_kind: SourceKind,
     /// Key hash -> highest `seq` seen under it, kept across start/stop (`keep_floors`).
     floors: VecDeque<([u8; 32], u64)>,
 }
@@ -519,7 +546,9 @@ lazy_static::lazy_static! {
     /// not: what "Attend" joins (`start_group_call`).
     static ref GROUP_OFFERS: Mutex<HashMap<String, GroupOffer>> = Mutex::new(HashMap::new());
     /// Group calls one of my other devices is in (`CallAction::Joined`): no "Attend" for them here.
-    static ref SIBLING_CALLS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+    /// Stamped: a sibling killed mid-call never sends Hangup, so an entry older than
+    /// `OFFER_TTL_MS` no longer hides the offer here.
+    static ref SIBLING_CALLS: Mutex<VecDeque<(String, Instant)>> = Mutex::new(VecDeque::new());
 }
 
 /// `EARLY_HANGUP` sender marking a group call whose `Ended` arrived.
@@ -528,6 +557,8 @@ const ENDED: &str = "\u{0}ended";
 pub(crate) struct GroupOffer {
     call_id: String,
     video: bool,
+    /// The inviter was sharing their screen (`MessageContent::Call.screen_share`).
+    screen_share: bool,
     peer_fp: String,
     media_key: Zeroizing<Vec<u8>>,
     stream_id: Vec<u8>,
@@ -539,8 +570,47 @@ fn group_offers() -> MutexGuard<'static, HashMap<String, GroupOffer>> {
     GROUP_OFFERS.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn sibling_calls() -> MutexGuard<'static, VecDeque<String>> {
+fn sibling_calls() -> MutexGuard<'static, VecDeque<(String, Instant)>> {
     SIBLING_CALLS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether a sibling device is in this call (entry younger than `OFFER_TTL_MS`);
+/// expired entries are pruned. A re-Invite refreshes via `sibling_remember`.
+fn sibling_in_call(call_id: &str) -> bool {
+    let mut calls = sibling_calls();
+    let ttl = Duration::from_millis(OFFER_TTL_MS);
+    calls.retain(|(_, at)| at.elapsed() < ttl);
+    calls.iter().any(|(id, _)| id == call_id)
+}
+
+fn sibling_remember(call_id: &str) {
+    let mut calls = sibling_calls();
+    if let Some(e) = calls.iter_mut().find(|(id, _)| id == call_id) {
+        e.1 = Instant::now();
+        return;
+    }
+    if calls.len() >= 16 {
+        calls.pop_front();
+    }
+    calls.push_back((call_id.to_string(), Instant::now()));
+}
+
+fn sibling_forget(call_id: &str) {
+    sibling_calls().retain(|(id, _)| id != call_id);
+}
+
+/// Drops every process-wide call static (offers with media keys, early hangups,
+/// sibling calls, last invites). For the wipe/shutdown paths.
+pub(crate) fn clear_call_statics() {
+    group_offers().clear();
+    EARLY_HANGUP.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    sibling_calls().clear();
+    if let Ok(mut last) = signalling::LAST_INVITES.lock() {
+        last.clear();
+    }
+    if let Ok(mut sig) = signalling::LAST_CALL_SIG.lock() {
+        sig.clear();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +653,28 @@ pub(crate) struct CallSession {
     retired: HashSet<Vec<u8>>,
     /// Last group Invite we sent, see `call_sweep_inner`.
     last_invite: Instant,
+    /// Number of group re-invites sent by this device (drives the growing
+    /// schedule in `reinvite_interval_ms`); `reinvite_done`: bounded total reached.
+    reinvite_count: u32,
+    reinvite_done: bool,
+    /// Device fingerprints with a raised hand in this call. Keyed by device
+    /// (not identity): toggled by `CallAction::RaiseHand`, cleared on Hangup
+    /// of that device and on its (re)join via Accept.
+    raised_hands: HashSet<String>,
+    /// Host mute-all state (`CallAction::MuteAll`, toggled by the host only).
+    /// Core only tracks/reports it; muting local capture is the UI/Android side.
+    muted_all: bool,
+    /// Call host/initiator: for outgoing calls this device (`host_is_me`),
+    /// for incoming the ringing device (`host_fp`, the Inviter). Only the host
+    /// may toggle `muted_all`.
+    host_is_me: bool,
+    host_fp: String,
+    /// Remote side last signalled a screen share (`screen_share` on the
+    /// incoming `Call` packet; for a group, the inviter's).
+    screen_share: bool,
+    /// This device is sharing its screen; carried as `screen_share` on every
+    /// signal this session sends (`send_call_signal`).
+    my_screen_share: bool,
 }
 
 impl CallSession {
@@ -591,11 +683,15 @@ impl CallSession {
         let mut my_sid = [0u8; 8];
         rand::rngs::OsRng.fill_bytes(&mut my_key[..]);
         rand::rngs::OsRng.fill_bytes(&mut my_sid);
+        let host_is_me = phase == CallPhase::Outgoing;
+        let host_fp = if host_is_me { String::new() } else { peer_fp.clone() };
         CallSession {
             call_id, group_id, video, phase, peer_fp, invited,
             keys: HashMap::new(), joined: HashSet::new(),
             my_key, my_sid, started_at: current_time_ms(), connected_at: 0,
             started: Instant::now(), connected: None, retired: HashSet::new(), last_invite: Instant::now(),
+            reinvite_count: 0, reinvite_done: false, raised_hands: HashSet::new(), muted_all: false,
+            host_is_me, host_fp, screen_share: false, my_screen_share: false,
         }
     }
 }

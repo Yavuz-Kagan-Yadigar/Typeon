@@ -2,7 +2,507 @@
 
 use super::*;
 
+/// One day: every introduction state (pending request, consent, incoming,
+/// drop box) expires after this (lazy prune).
+pub(crate) const INTRO_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Max introductions received per introducer per day.
+pub(crate) const INTRO_MAX_PER_DAY: u64 = 3;
+
+/// CBOR meta records for introductions (stored hex in app_meta). Local
+/// only; the wire shapes are the `MessageContent::Introduction*` variants.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct IntroRequestRecord {
+    pub(crate) intro_id: String,
+    pub(crate) a_identity_id: String,
+    pub(crate) a_device_fp: String,
+    pub(crate) b_identity_id: String,
+    pub(crate) b_name: String,
+    pub(crate) b_reach: Vec<String>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) created_at_ms: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct IntroConsentRecord {
+    pub(crate) intro_id: String,
+    /// The introducer (A) this consent arrived from / is delivered for.
+    pub(crate) b_identity_id: String,
+    pub(crate) c_identity_id: String,
+    pub(crate) c_name: String,
+    pub(crate) c_reach: Vec<String>,
+    pub(crate) drop_box_id: String,
+    pub(crate) drop_deposit_secret: Vec<u8>,
+    pub(crate) c_eph_x25519_pub: Vec<u8>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) created_at_ms: u64,
+    pub(crate) sig_ed: Vec<u8>,
+    pub(crate) sig_pq: Vec<u8>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct IntroIncomingRecord {
+    pub(crate) intro_id: String,
+    pub(crate) introducer_identity_id: String,
+    pub(crate) c_identity_id: String,
+    pub(crate) c_name: String,
+    pub(crate) c_reach: Vec<String>,
+    pub(crate) drop_box_id: String,
+    pub(crate) drop_deposit_secret: Vec<u8>,
+    pub(crate) c_eph_x25519_pub: Vec<u8>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) created_at_ms: u64,
+    pub(crate) c_sig_ed: Vec<u8>,
+    pub(crate) c_sig_pq: Vec<u8>,
+    pub(crate) accepted_at_ms: u64,
+    pub(crate) verified: bool,
+}
+
+/// C-side drop state: possession of `drop_deposit_secret[..16]` as a
+/// pairing proof is what B's IdentityExchange presents (see
+/// `intro_proof_issued_at`). The drop secret itself registers the
+/// first-contact mailbox (`pk:<intro_id>` via `put_pairing_secret`).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct IntroDropRecord {
+    pub(crate) intro_id: String,
+    pub(crate) b_identity_id: String,
+    pub(crate) drop_secret: Vec<u8>,
+    pub(crate) drop_box_id: String,
+    pub(crate) drop_deposit_secret: Vec<u8>,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) created_at_ms: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct IntroOutRecord {
+    pub(crate) intro_id: String,
+    pub(crate) b_identity_id: String,
+    pub(crate) c_identity_id: String,
+    pub(crate) expires_at_ms: u64,
+    pub(crate) created_at_ms: u64,
+}
+
+
 impl P2PCore {
+
+    // ---------------------------------------------------------------
+    // Introductions: A introduces B to C. A sends IntroductionRequest to
+    // C; C consents (IntroductionConsent back to A, with a one-time drop
+    // box); A forwards Introduction to B; B proves possession of the drop
+    // secret in its IdentityExchange to C, which C accepts as the pairing
+    // proof (see `intro_proof_issued_at`). All state is CBOR-hex in
+    // app_meta with a 1-day TTL, pruned lazily.
+    // ---------------------------------------------------------------
+
+    pub(crate) fn intro_meta_put<T: Serialize>(&self, key: &str, value: &T) {
+        if let Ok(bytes) = ciborium_bytes(value) {
+            self.meta_put(key, &hex::encode(bytes));
+        }
+    }
+
+    pub(crate) fn intro_meta_get<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
+        let v = self.meta_str(key)?;
+        let bytes = hex::decode(v).ok()?;
+        ciborium::from_reader(bytes.as_slice()).ok()
+    }
+
+    fn intro_meta_keys(&self, prefix: &str) -> Vec<String> {
+        let Some(conn) = &self.db else { return Vec::new() };
+        let Ok(mut stmt) = conn.prepare("SELECT k FROM app_meta WHERE k LIKE ?1") else { return Vec::new() };
+        let rows = stmt.query_map(params![format!("{}%", prefix)], |r| r.get::<_, String>(0));
+        rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Drops expired introduction states (and, for a drop record, its
+    /// first-contact mailbox registration `pk:<intro_id>`/`pt:<intro_id>`).
+    pub(crate) fn prune_intro_states(&self) {
+        let now = current_time_ms();
+        for key in self.intro_meta_keys("intro_") {
+            let expired = if let Some(r) = self.intro_meta_get::<IntroRequestRecord>(&key) {
+                r.expires_at_ms <= now
+            } else if let Some(r) = self.intro_meta_get::<IntroConsentRecord>(&key) {
+                r.expires_at_ms <= now
+            } else if let Some(r) = self.intro_meta_get::<IntroIncomingRecord>(&key) {
+                r.expires_at_ms <= now
+            } else if let Some(r) = self.intro_meta_get::<IntroDropRecord>(&key) {
+                r.expires_at_ms <= now
+            } else if let Some(r) = self.intro_meta_get::<IntroOutRecord>(&key) {
+                r.expires_at_ms <= now
+            } else if key.starts_with("intro_declined:") {
+                self.meta_str(&key).and_then(|v| v.parse::<u64>().ok()).map_or(false, |t| now.saturating_sub(t) > INTRO_TTL_MS)
+            } else {
+                false // intro_eph:, intro_trusted:, intro_revoked:, intro_rate: live separately
+            };
+            if expired {
+                if let Some(id) = key.strip_prefix("intro_drop:") {
+                    self.meta_del(&format!("pk:{}", id));
+                    self.meta_del(&format!("pt:{}", id));
+                    self.meta_del(&format!("intro_eph:{}", id));
+                }
+                self.meta_del(&key);
+            }
+        }
+    }
+
+    pub(crate) fn is_trusted_introducer(&self, fp: &str) -> bool {
+        self.meta_str(&format!("intro_trusted:{}", fp)).as_deref() == Some("1")
+    }
+
+    pub(crate) fn set_trusted_introducer(&self, fp: &str) {
+        self.meta_put(&format!("intro_trusted:{}", fp), "1");
+        self.meta_del(&format!("intro_revoked:{}", fp));
+    }
+
+    /// Trusted-introducer set removal: future requests from this device are
+    /// auto-declined (signed IntroductionDecline) instead of held.
+    pub(crate) fn revoke_trusted_introducer(&self, fp: &str) {
+        self.meta_del(&format!("intro_trusted:{}", fp));
+        self.meta_put(&format!("intro_revoked:{}", fp), "1");
+    }
+
+    pub(crate) fn intro_revoked(&self, fp: &str) -> bool {
+        self.meta_str(&format!("intro_revoked:{}", fp)).is_some()
+    }
+
+    /// Counts this introducer's requests today; false past the daily cap.
+    pub(crate) fn intro_rate_allow(&self, introducer_identity_id: &str) -> bool {
+        let day = current_time_ms() / (24 * 60 * 60 * 1000);
+        let key = format!("intro_rate:{}:{}", introducer_identity_id, day);
+        let count = self.meta_str(&key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if count >= INTRO_MAX_PER_DAY {
+            return false;
+        }
+        self.meta_put(&key, &(count + 1).to_string());
+        true
+    }
+
+    pub(crate) fn sign_intro_input(&self, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let own_fp = self.get_active_own_device_fingerprint()?;
+        let keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
+        let sig_ed: Ed25519Signature = keys.sign_sk_ed25519.sign(input);
+        let sig_pq: MlDsaSignature<MlDsa87> = keys.sign_sk_mldsa.sign(input);
+        Ok((sig_ed.to_bytes().to_vec(), sig_pq.encode().to_vec()))
+    }
+
+    pub(crate) fn verify_intro_with_peer(&self, peer_fp: &str, input: &[u8], sig_ed: &[u8], sig_pq: &[u8]) -> Result<(), String> {
+        let record = self.known_remote_devices.get(peer_fp).ok_or("Unknown introducing device")?;
+        verify_hybrid_signature(input, sig_ed, sig_pq, record)
+    }
+
+    /// Our own reachable onion address (the QR rendezvous form), for `c_reach`.
+    pub(crate) fn own_reach(&self) -> Vec<String> {
+        self.get_node_address().into_iter().collect()
+    }
+
+    fn intro_drop_box_id(drop_secret: &[u8]) -> String {
+        use sha3::Digest as _;
+        let mut h = sha3::Sha3_256::new();
+        h.update(b"typeon-intro-drop-v1");
+        h.update(drop_secret);
+        format!("mb_{}", &hex::encode(h.finalize())[..32])
+    }
+
+    /// Builds the consent for a stored request (C side), registers the drop
+    /// box as a first-contact mailbox, signs and sends it to A. Shared by
+    /// the user-consent path and the trusted-introducer auto-consent path.
+    pub(crate) fn build_and_send_introduction_consent(&mut self, req: &IntroRequestRecord) -> Result<(), String> {
+        let now = current_time_ms();
+        let my_id = self.my_identity_id().ok_or("No identity")?;
+        let mut drop_secret = vec![0u8; 32];
+        rand::RngCore::fill_bytes(&mut OsRng, &mut drop_secret);
+        let drop_box_id = Self::intro_drop_box_id(&drop_secret);
+        let drop_deposit_secret = server_seal::deposit_secret(&drop_secret, &drop_box_id)
+            .map_err(|e| e.to_string())?.to_vec();
+        let eph = StaticSecret::random();
+        let c_eph_x25519_pub = X25519PublicKey::from(&eph).as_bytes().to_vec();
+        self.meta_put(&format!("intro_eph:{}", req.intro_id), &hex::encode(eph.to_bytes()));
+        let drop = IntroDropRecord {
+            intro_id: req.intro_id.clone(),
+            b_identity_id: req.b_identity_id.clone(),
+            drop_secret: drop_secret.clone(),
+            drop_box_id: drop_box_id.clone(),
+            drop_deposit_secret: drop_deposit_secret.clone(),
+            expires_at_ms: now.saturating_add(INTRO_TTL_MS),
+            created_at_ms: now,
+        };
+        self.intro_meta_put(&format!("intro_drop:{}", req.intro_id), &drop);
+        // Registers the drop box with the existing first-contact machinery:
+        // `first_contact_secrets` scans `pk:` rows whose `pt:` is < 7 days
+        // old, so deleting both rows (prune/consume) deregisters it.
+        self.put_pairing_secret("pk", &req.intro_id, &drop_secret[..16]);
+        let c_name = self.own_display_name().unwrap_or_default();
+        let c_reach = self.own_reach();
+        let input = packet::intro_consent_signing_input(
+            &req.intro_id, &my_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret,
+            &c_eph_x25519_pub, req.expires_at_ms as i64,
+        );
+        let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
+        let content = MessageContent::IntroductionConsent {
+            intro_id: req.intro_id.clone(),
+            c_identity_id: my_id,
+            c_name,
+            c_reach,
+            drop_box_id,
+            drop_deposit_secret,
+            c_eph_x25519_pub,
+            expires_at_ms: req.expires_at_ms as i64,
+            sig_ed,
+            sig_pq,
+        };
+        self.send_message_content(req.a_device_fp.clone(), &content, None)
+            .map_err(|e| format!("IntroductionConsent could not be sent: {}", e))?;
+        self.meta_del(&format!("intro_pending:{}", req.intro_id));
+        Ok(())
+    }
+
+    /// Signs and sends an IntroductionDecline to `recipient_fp`.
+    pub(crate) fn send_introduction_decline(&mut self, intro_id: &str, _recipient_identity_id: &str, recipient_fp: &str) -> Result<(), String> {
+        let input = packet::intro_decline_signing_input(intro_id);
+        let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
+        let content = MessageContent::IntroductionDecline { intro_id: intro_id.to_string(), sig_ed, sig_pq };
+        self.send_message_content(recipient_fp.to_string(), &content, None)
+            .map_err(|e| format!("IntroductionDecline could not be sent: {}", e))
+            .map(|_| ())
+    }
+
+    /// User-consent path (C side, wired by the UI): build and send the
+    /// IntroductionConsent for a held request.
+    pub(crate) fn accept_introduction(&mut self, intro_id: &str) -> Result<(), String> {
+        self.prune_intro_states();
+        let req: IntroRequestRecord = self.intro_meta_get(&format!("intro_pending:{}", intro_id))
+            .ok_or("No pending introduction request")?;
+        if req.expires_at_ms <= current_time_ms() {
+            self.meta_del(&format!("intro_pending:{}", intro_id));
+            return Err("Introduction request expired".to_string());
+        }
+        self.build_and_send_introduction_consent(&req)
+    }
+
+    /// User-decline path (C side): signed IntroductionDecline to A, pending
+    /// request dropped. A send failure is logged; the decline is still
+    /// recorded locally so the request cannot be accepted later.
+    pub(crate) fn decline_introduction(&mut self, intro_id: &str) -> Result<(), String> {
+        self.prune_intro_states();
+        let req: IntroRequestRecord = self.intro_meta_get(&format!("intro_pending:{}", intro_id))
+            .ok_or("No pending introduction request")?;
+        self.meta_del(&format!("intro_pending:{}", intro_id));
+        if let Err(e) = self.send_introduction_decline(intro_id, &req.a_identity_id, &req.a_device_fp) {
+            warn!("IntroductionDecline could not be sent: {}", e);
+        }
+        Ok(())
+    }
+
+    /// A side originator: ask contact device `c_fp` (C) to consent to meet
+    /// B. Returns the new intro_id. The UI picks B; `b_reach` is B's onion
+    /// address list as this device knows it.
+    pub(crate) fn send_introduction_request(&mut self, c_fp: &str, b_identity_id: &str, b_name: &str, b_reach: &[String]) -> Result<String, String> {
+        let my_id = self.my_identity_id().ok_or("No identity")?;
+        let c_identity_id = self.known_remote_devices.get(c_fp)
+            .map(|d| d.identity_id.clone())
+            .ok_or("C device not known")?;
+        if !is_fingerprint_hex(b_identity_id) || b_identity_id == my_id {
+            return Err("Bad B identity".to_string());
+        }
+        let now = current_time_ms();
+        let intro_id = format!("intro-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+        let expires_at_ms = now.saturating_add(INTRO_TTL_MS);
+        let b_name = sanitize_display_name(b_name).unwrap_or_default();
+        let input = packet::intro_request_signing_input(&intro_id, b_identity_id, &b_name, b_reach, expires_at_ms as i64);
+        let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
+        let content = MessageContent::IntroductionRequest {
+            intro_id: intro_id.clone(),
+            b_identity_id: b_identity_id.to_string(),
+            b_name,
+            b_reach: b_reach.to_vec(),
+            expires_at_ms: expires_at_ms as i64,
+            sig_ed,
+            sig_pq,
+        };
+        self.send_message_content(c_fp.to_string(), &content, None)
+            .map_err(|e| format!("IntroductionRequest could not be sent: {}", e))?;
+        self.intro_meta_put(&format!("intro_out:{}", intro_id), &IntroOutRecord {
+            intro_id: intro_id.clone(),
+            b_identity_id: b_identity_id.to_string(),
+            c_identity_id,
+            expires_at_ms,
+            created_at_ms: now,
+        });
+        Ok(intro_id)
+    }
+
+    /// A side delivery: forward the stored consent to B as an Introduction.
+    /// Sent to every active device of B; the stored consent is consumed.
+    pub(crate) fn deliver_introduction_to_b(&mut self, intro_id: &str) -> Result<(), String> {
+        self.prune_intro_states();
+        let consent: IntroConsentRecord = self.intro_meta_get(&format!("intro_consent:{}", intro_id))
+            .ok_or("No pending introduction consent")?;
+        if consent.expires_at_ms <= current_time_ms() {
+            self.meta_del(&format!("intro_consent:{}", intro_id));
+            return Err("Introduction consent expired".to_string());
+        }
+        let b_identity_id = if consent.b_identity_id.is_empty() {
+            self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id))
+                .map(|o| o.b_identity_id)
+                .ok_or("B identity unknown for this introduction")?
+        } else {
+            consent.b_identity_id.clone()
+        };
+        let devices = self.active_devices_for_identity(&b_identity_id);
+        if devices.is_empty() {
+            return Err("B has no active device".to_string());
+        }
+        let introducer_identity_id = self.my_identity_id().ok_or("No identity")?;
+        let content = MessageContent::Introduction {
+            intro_id: intro_id.to_string(),
+            c_identity_id: consent.c_identity_id.clone(),
+            c_name: consent.c_name.clone(),
+            c_reach: consent.c_reach.clone(),
+            drop_box_id: consent.drop_box_id.clone(),
+            drop_deposit_secret: consent.drop_deposit_secret.clone(),
+            c_eph_x25519_pub: consent.c_eph_x25519_pub.clone(),
+            expires_at_ms: consent.expires_at_ms as i64,
+            c_sig_ed: consent.sig_ed.clone(),
+            c_sig_pq: consent.sig_pq.clone(),
+            introducer_identity_id,
+        };
+        let mut sent = false;
+        for fp in &devices {
+            match self.send_message_content(fp.clone(), &content, None) {
+                Ok(_) => sent = true,
+                Err(e) => warn!("Introduction could not be sent to a B device: {}", e),
+            }
+        }
+        if !sent {
+            return Err("Introduction could not be sent to B".to_string());
+        }
+        self.meta_del(&format!("intro_consent:{}", intro_id));
+        self.meta_del(&format!("intro_out:{}", intro_id));
+        Ok(())
+    }
+
+    /// B side accept: pair with C using the drop secret as the pairing
+    /// nonce (`pair_with_code` addresses C's primary device, whose
+    /// fingerprint is `c_identity_id`, at the first reach address). C
+    /// accepts this pairing proof as the introduction possession proof.
+    pub(crate) fn accept_introduction_incoming(&mut self, intro_id: &str) -> Result<(), String> {
+        self.prune_intro_states();
+        let mut rec: IntroIncomingRecord = self.intro_meta_get(&format!("intro_incoming:{}", intro_id))
+            .ok_or("No pending incoming introduction")?;
+        if rec.expires_at_ms <= current_time_ms() {
+            self.meta_del(&format!("intro_incoming:{}", intro_id));
+            return Err("Introduction expired".to_string());
+        }
+        if rec.drop_deposit_secret.len() < 16 {
+            return Err("Introduction drop secret too short".to_string());
+        }
+        let reach0 = rec.c_reach.first().cloned().unwrap_or_default();
+        let nonce16: Vec<u8> = rec.drop_deposit_secret[..16].to_vec();
+        self.pair_with_code(rec.c_identity_id.clone(), rec.c_identity_id.clone(), &rec.c_name, &reach0, &nonce16)?;
+        rec.accepted_at_ms = current_time_ms();
+        self.intro_meta_put(&format!("intro_incoming:{}", intro_id), &rec);
+        Ok(())
+    }
+
+    /// B side decline: local only (no wire variant for B->A refusal; the
+    /// IntroductionDecline shape is C->A).
+    pub(crate) fn decline_introduction_incoming(&mut self, intro_id: &str) -> bool {
+        let existed = self.intro_meta_get::<IntroIncomingRecord>(&format!("intro_incoming:{}", intro_id)).is_some();
+        self.meta_del(&format!("intro_incoming:{}", intro_id));
+        existed
+    }
+
+    /// Pending incoming introductions for UI listing (JSON strings).
+    pub(crate) fn list_introduction_incoming(&self) -> Vec<String> {
+        self.prune_intro_states();
+        self.intro_meta_keys("intro_incoming:").iter().filter_map(|k| {
+            let r = self.intro_meta_get::<IntroIncomingRecord>(k)?;
+            Some(serde_json::json!({
+                "type": "introduction_incoming", "intro_id": r.intro_id,
+                "introducer_identity_id": r.introducer_identity_id,
+                "c_name": r.c_name, "c_identity_id": r.c_identity_id,
+                "expires_at_ms": r.expires_at_ms, "accepted": r.accepted_at_ms > 0,
+                "verified": r.verified,
+            }).to_string())
+        }).collect()
+    }
+
+    /// Pending introduction requests at C (JSON strings) for UI listing.
+    pub(crate) fn list_introduction_requests(&self) -> Vec<String> {
+        self.prune_intro_states();
+        self.intro_meta_keys("intro_pending:").iter().filter_map(|k| {
+            let r = self.intro_meta_get::<IntroRequestRecord>(k)?;
+            Some(serde_json::json!({
+                "type": "introduction_request", "intro_id": r.intro_id,
+                "from_identity_id": r.a_identity_id, "b_name": r.b_name,
+                "b_identity_id": r.b_identity_id, "expires_at_ms": r.expires_at_ms,
+            }).to_string())
+        }).collect()
+    }
+
+    /// The time a C-side drop was created when this exchange's pairing
+    /// proof is the introduction possession proof for it. `None` otherwise.
+    pub(crate) fn intro_proof_issued_at(&self, exchange: &IdentityExchange) -> Option<u64> {
+        let now = current_time_ms();
+        for k in self.intro_meta_keys("intro_drop:") {
+            let Some(r) = self.intro_meta_get::<IntroDropRecord>(&k) else { continue };
+            if r.expires_at_ms <= now || r.drop_deposit_secret.len() < 16 {
+                continue;
+            }
+            if ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
+                return Some(r.created_at_ms);
+            }
+        }
+        None
+    }
+
+    /// Deregisters the drop box of the introduction this exchange proved.
+    fn consume_intro_drop_for(&self, exchange: &IdentityExchange) {
+        for k in self.intro_meta_keys("intro_drop:") {
+            let Some(r) = self.intro_meta_get::<IntroDropRecord>(&k) else { continue };
+            if r.drop_deposit_secret.len() >= 16
+                && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof)
+            {
+                self.meta_del(&format!("pk:{}", r.intro_id));
+                self.meta_del(&format!("pt:{}", r.intro_id));
+                self.meta_del(&format!("intro_eph:{}", r.intro_id));
+                self.meta_del(&k);
+            }
+        }
+    }
+
+    /// After C's IdentityExchange lands at B, C's consent signature can be
+    /// verified with C's real device keys. Failure is reported, not hidden:
+    /// the contact B accepted stays, but the introduction is flagged.
+    pub(crate) fn verify_pending_introductions_for(&mut self, c_identity_id: &str) {
+        for k in self.intro_meta_keys("intro_incoming:") {
+            let Some(r) = self.intro_meta_get::<IntroIncomingRecord>(&k) else { continue };
+            if r.c_identity_id != c_identity_id || r.verified || r.accepted_at_ms == 0 {
+                continue;
+            }
+            let Some(device_fp) = self.known_remote_devices.values()
+                .find(|d| d.identity_id == c_identity_id && d.is_active)
+                .map(|d| d.device_fingerprint.clone()) else { continue };
+            let input = packet::intro_consent_signing_input(
+                &r.intro_id, &r.c_identity_id, &r.c_name, &r.c_reach, &r.drop_box_id,
+                &r.drop_deposit_secret, &r.c_eph_x25519_pub, r.expires_at_ms as i64,
+            );
+            match self.verify_intro_with_peer(&device_fp, &input, &r.c_sig_ed, &r.c_sig_pq) {
+                Ok(()) => {
+                    let mut r2 = r.clone();
+                    r2.verified = true;
+                    self.intro_meta_put(&k, &r2);
+                    self.attachment_events.push(serde_json::json!({
+                        "type": "introduction_verified", "intro_id": r.intro_id,
+                    }).to_string());
+                }
+                Err(e) => {
+                    warn!("Introduction consent signature from {} did not verify: {}", crate::log_id(c_identity_id), e);
+                    self.attachment_events.push(serde_json::json!({
+                        "type": "introduction_failed", "intro_id": r.intro_id,
+                    }).to_string());
+                }
+            }
+        }
+    }
 
     /// On app restart, loads the PUBLIC key records of the identity and device stored in the DB into memory. If none exist (first launch), does
     /// nothing and waits for `generate_identity`. Secret keys are NOT loaded here. Kotlin decrypts its Keystore-wrapped `SecretKeyBundle` and sends it
@@ -272,6 +772,34 @@ impl P2PCore {
         Ok(())
     }
 
+    /// Cryptographic lock (JNI `lockVault`, driven by Kotlin `Vault.close`):
+    /// zeroizes and drops every secret `load_secret_bundle` installed — the
+    /// loaded `DeviceKeys` in `own_device_keys` (dropped here; they zeroize
+    /// on Drop) and the transient `pending_secret_bundle` — plus this
+    /// device's prekey secret halves (`own_prekeys`, reloaded lazily by
+    /// `current_own_prekey` after the next unlock). The DB connection,
+    /// ratchet sessions and the separately loaded storage keys
+    /// (`history_key`, `skipped_key_encryption_key`, `archive_root_key`) are
+    /// NOT touched: none of them is derived from the bundle, so they are not
+    /// what this lock controls. Reload after unlock needs no flag reset:
+    /// `load_secret_bundle` has no already-loaded guard and overwrites the
+    /// `own_device_keys` entry. Returns true when the core now holds no
+    /// device secrets.
+    pub(crate) fn lock_secrets(&mut self) -> bool {
+        self.own_device_keys.clear();
+        self.own_prekeys.clear();
+        self.own_prekeys_loaded = false;
+        zeroize::Zeroize::zeroize(&mut self.pending_secret_bundle);
+        self.pending_secret_bundle = None;
+        self.is_locked()
+    }
+
+    /// True while no device secret keys are loaded: a fresh install, or
+    /// after `lock_secrets`.
+    pub(crate) fn is_locked(&self) -> bool {
+        self.own_device_keys.is_empty() && self.pending_secret_bundle.is_none()
+    }
+
     pub(crate) fn get_active_own_device_fingerprint(&self) -> Result<String, String> {
         let identity_id = self.identity.as_ref().ok_or("No identity yet")?.identity_id.clone();
         // The device returned must be THIS physical device (the one whose secret keys we hold). On the primary, `own_devices` may also contain
@@ -385,6 +913,13 @@ impl P2PCore {
         let mut all = self.pairing_nonce_entries();
         let Some(e) = all.iter_mut().find(|(n, _, owner)| n.as_slice() == nonce && owner.is_none()) else { return };
         e.2 = Some(identity_id.to_string());
+        // Rotate after the successful bind: the code has made its one
+        // contact, so it stops being a bearer token for the rest of the
+        // window. Only a short grace remains, for the bound identity's
+        // other devices' first exchanges to arrive; afterwards the
+        // `pk:` secret keeps their mailbox (see `first_contact_secrets`).
+        let grace_until = current_time_ms().saturating_add(PAIRING_NONCE_REUSE_MS);
+        if e.1 > grace_until { e.1 = grace_until; }
         if let Err(e) = self.save_pairing_nonces(&all) {
             warn!("Pairing code could not be bound: {}", e);
         }
@@ -506,7 +1041,12 @@ impl P2PCore {
             .collect();
         gids.sort_by(|a, b| a.group_id.cmp(&b.group_id));
         out.extend(gids.into_iter().map(|g| self.own_group_contact_secret(&g.group_id)));
-        out.push(self.link_request_nonce.clone());
+        // Only while the link code is open: past `link_request_open_until`
+        // the secret proves nothing (`link_proof_valid`) and registering
+        // its mailbox keeps a dead bearer secret alive on the server.
+        if self.link_request_open_until > current_time_ms() {
+            out.push(self.link_request_nonce.clone());
+        }
         // Past the link horizon the link is dead; its `pn:` row below keeps
         // the mailbox as long as a paired code would.
         if current_time_ms().saturating_sub(self.pending_link_started_at) <= PENDING_LINK_RETRY_HORIZON_MS {
@@ -969,20 +1509,9 @@ impl P2PCore {
         // pairing address maps it on connect.
         // Our reply goes back over the connection this came in on (see `pairing_reply_peer`). It carries only our public IX and a HandshakeInit sealed
         // to this device's keys.
-        if let Some(pid) = source.filter(|p| !self.is_server_peer(p)) {
-            // Written before the device is accepted, and removed only once a
-            // session exists: refused strangers left one entry each.
-            if self.pairing_reply_peer.len() >= 256 {
-                let known = &self.known_remote_devices;
-                self.pairing_reply_peer.retain(|fp, _| known.contains_key(fp));
-            }
-            // A replayed IX over another peer must not take over a mapping whose connection is still up.
-            let held = self.pairing_reply_peer.get(&exchange.device_fingerprint)
-                .map_or(false, |p| *p != pid && self.swarm.as_ref().map_or(false, |s| s.is_connected(p)));
-            if self.pairing_reply_peer.len() < 256 && !held {
-                self.pairing_reply_peer.insert(exchange.device_fingerprint.clone(), pid);
-            }
-        }
+        // Recorded below, after the revoked-device checks: a device refused
+        // there must not get a routing entry.
+        let reply_pid = source.filter(|p| !self.is_server_peer(p));
         // A first device that read the link code this device shows: our reply
         // carries our half of its DeviceAdd (see `link_consent_peer`). Set
         // after the revoked-device checks below.
@@ -1023,6 +1552,18 @@ impl P2PCore {
         // (The link the user is making now may bring back a device revoked earlier.)
         if !is_pending_link && self.owner_revoked(&exchange.identity_id, &fp) {
             return Err("IdentityExchange from a device its owner withdrew: unknown source, ignored".to_string());
+        }
+        if let Some(pid) = reply_pid {
+            if self.pairing_reply_peer.len() >= 256 {
+                let known = &self.known_remote_devices;
+                self.pairing_reply_peer.retain(|fp, _| known.contains_key(fp));
+            }
+            // A replayed IX over another peer must not take over a mapping whose connection is still up.
+            let held = self.pairing_reply_peer.get(&fp)
+                .map_or(false, |p| *p != pid && self.swarm.as_ref().map_or(false, |s| s.is_connected(p)));
+            if self.pairing_reply_peer.len() < 256 && !held {
+                self.pairing_reply_peer.insert(fp.clone(), pid);
+            }
         }
         if link_proved {
             self.link_consent_peer = Some(fp.clone());
@@ -1098,9 +1639,49 @@ impl P2PCore {
             }
             // A self-identity that is signed = a new sibling device. It does not enter the contact decision tree (TOFU would add us to ourselves as a contact).
             if my_id.as_deref() != Some(exchange.identity_id.as_str()) {
-                let pairing_proved_at = self.pairing_proof_issued_at(exchange);
+                let mut pairing_proved_at = self.pairing_proof_issued_at(exchange);
+                // An introduction B presenting our drop secret: the same
+                // possession proof as a shown code, and it completes the
+                // pairing (never a message request).
+                let intro_proved_at = self.intro_proof_issued_at(exchange);
+                if pairing_proved_at.is_none() {
+                    pairing_proved_at = intro_proved_at;
+                }
                 let had_contact = self.identity_to_contact.contains_key(&exchange.identity_id);
+                // Message-request inbox: a sender who proved it read a code
+                // this device shows, but is not a contact, is HELD as a
+                // request instead of auto-creating a contact. Not held: a
+                // device already known (group-vouched etc.), a link-code
+                // sibling, an introduction proof, or a contact deleted here
+                // after the proving code was issued (existing refusal).
+                // Peer-initiated pairing WE started by scanning their code
+                // already made the contact (`pair_with_code`), so it never
+                // reaches here. No device record, reply or handshake yet.
+                if !had_contact && intro_proved_at.is_none() && !link_proved
+                    && !self.known_remote_devices.contains_key(&fp)
+                    && pairing_proved_at.is_some()
+                {
+                    let proved_at = pairing_proved_at.unwrap();
+                    let not_deleted_after = self.contact_removed_at(&exchange.identity_id)
+                        .map_or(true, |r| proved_at > r);
+                    if not_deleted_after && !self.is_blocked(&exchange.identity_id) {
+                        let nonce = self.pairing_nonces().into_iter().map(|(n, _)| n)
+                            .find(|n| ct_eq(&packet::pairing_nonce_proof(n, &fp), &exchange.pairing_proof));
+                        let reach = self.device_onion_addr.get(&fp)
+                            .or_else(|| self.device_last_addr.get(&fp)).cloned()
+                            .or_else(|| source.map(|p| format!("/p2p/{}", p)))
+                            .unwrap_or_default();
+                        self.hold_message_request(
+                            &exchange.identity_id, &fp, &exchange.device_name, &reach,
+                            None, nonce.as_deref(), proved_at,
+                        );
+                        return Ok(());
+                    }
+                }
                 let outcome = self.evaluate_sender_device(&exchange.identity_id, &fp, signed, &exchange.device_name, pairing_proved_at);
+                if intro_proved_at.is_some() && outcome != DeviceCheckOutcome::UnverifiedNewDeviceAlert {
+                    self.consume_intro_drop_for(exchange);
+                }
                 if outcome == DeviceCheckOutcome::UnverifiedNewDeviceAlert {
                     // It read a code of ours that is no longer valid (expired, replaced, used by someone else): say so,
                     // or it waits out the whole pairing window.
@@ -1364,6 +1945,12 @@ impl P2PCore {
             if let Err(e) = self.initiate_handshake_with(&exchange.device_fingerprint) {
                 warn!("Could not start handshake after pairing (queued, will retry): {}", e);
             }
+        }
+
+        // B side of an introduction: C's keys are known only now, so the
+        // consent signature deferred at accept time verifies here.
+        if !as_sibling {
+            self.verify_pending_introductions_for(&exchange.identity_id);
         }
 
         Ok(())

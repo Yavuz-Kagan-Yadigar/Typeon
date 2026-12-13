@@ -121,6 +121,23 @@ pub(super) fn media_flags_of(fp: &str) -> (bool, bool) {
     media().remotes.get(fp).map(|r| (r.muted, r.video_off)).unwrap_or_default()
 }
 
+/// Whether `fp`'s video is a screen capture (`KIND_STATE` flag bit 2), as
+/// last announced by `fp`.
+pub(super) fn media_screen_sharing_of(fp: &str) -> bool {
+    media().remotes.get(fp).map_or(false, |r| r.screen_sharing)
+}
+
+/// The local video capture source for this call (reset by `media_start`).
+pub fn media_source_kind() -> SourceKind {
+    media().source_kind
+}
+
+/// Selects the local video capture source. The frames themselves still enter
+/// via `media_send_from`; this only records which capture produced them.
+pub fn media_set_source_kind(kind: SourceKind) {
+    media().source_kind = kind;
+}
+
 pub(super) fn media_last_rx(fp: &str) -> u64 {
     media().remotes.get(fp).map(|r| r.last_rx_ms).unwrap_or(0)
 }
@@ -142,6 +159,7 @@ pub(super) fn media_stats() -> serde_json::Value {
         "rx_queue_ms": m.remotes.values().map(|r| r.last_queue).max().unwrap_or(0),
         "rx_delay_ms": m.remotes.values().map(|r| r.delay_ewma as i64).max().unwrap_or(0),
         "bytes_out": m.bytes_out, "bytes_in": m.bytes_in,
+        "source_kind": match m.source_kind { SourceKind::Camera => "camera", SourceKind::Screen => "screen" },
     })
 }
 
@@ -174,6 +192,21 @@ pub(super) fn depth_max(kind: u8) -> usize {
 /// a full link queue drops the frame (live media, late = useless).
 pub fn media_send(kind: u8, payload: &[u8]) -> bool {
     media_send_to(kind, payload, None)
+}
+
+/// `media_send` from a named capture source. Camera and screen frames share
+/// the one `KIND_VIDEO` packetizer (same seq/key per target); `source` is
+/// recorded in `Media::source_kind` so `call_state`/stats can report it, and
+/// the sender marks the capture in its `KIND_STATE` flags (bit 2) for receivers.
+pub fn media_send_from(kind: u8, payload: &[u8], source: SourceKind) -> bool {
+    media().source_kind = source;
+    media_send(kind, payload)
+}
+
+/// Screen-capture video frame: the `KIND_VIDEO` seam, fed by Android's
+/// `MediaProjection` encoder (deferred; core needs no new path).
+pub fn media_send_screen(payload: &[u8]) -> bool {
+    media_send_from(KIND_VIDEO, payload, SourceKind::Screen)
 }
 
 /// `media_send`, to the one device `only` when given (a report is about
@@ -284,7 +317,9 @@ pub(super) fn media_send_to(kind: u8, payload: &[u8], only: Option<&str>) -> boo
             // Never fails (fixed-size seeds); an empty id is refused by the server.
             let mailbox = crate::server_client::key_bound_mailbox_id(&rk[..]).unwrap_or_default();
             let frame = encode_frame(mailbox.as_bytes(), &relay_packet);
-            let l = &m.relays[&s];
+            // The link may have been dropped since `servers` was built (under
+            // this same lock by another target's Closed arm): skip, never index.
+            let Some(l) = m.relays.get(&s) else { continue };
             let r = if LINK_QUEUE - l.tx.capacity() >= depth_max(kind) { Err(TrySendError::Full(Vec::new())) } else { l.tx.try_send(frame.clone()) };
             match r {
                 Ok(()) => { m.bytes_out += frame.len() as u64; relayed = true; }
@@ -370,6 +405,7 @@ pub(super) fn media_on_packet_via(packet: &[u8], via: Option<PeerId>) {
         if let (false, Some(&flags)) = (late, pt.get(5)) {
             r.muted = flags & 1 != 0;
             r.video_off = flags & 2 != 0;
+            r.screen_sharing = flags & 4 != 0;
         }
         return;
     }

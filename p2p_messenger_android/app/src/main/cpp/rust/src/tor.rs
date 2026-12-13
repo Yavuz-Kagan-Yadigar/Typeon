@@ -78,6 +78,10 @@ const INBOUND_FIRST_BYTE_SECS: u64 = 15;
 pub const INBOUND_UPGRADE_SECS: u64 = 30;
 /// Inbound streams waiting for the swarm to take them.
 const INBOUND_QUEUE: usize = 16;
+/// Concurrent detached `.onion` dials. Each builds its own circuit; without
+/// a bound, a dialer retrying every unreachable peer spawned unbounded
+/// `connect_with_prefs` tasks (and circuits) that outlived their dial.
+const MAX_CONCURRENT_DIALS: usize = 32;
 
 /// Shared handle to the running Tor layer. The `TorClient` is also used by the dial transport (see `ArtiDialTransport`), hence the `Arc`.
 pub struct TorHandle {
@@ -86,8 +90,10 @@ pub struct TorHandle {
     onion_addr: Arc<Mutex<Option<String>>>,
     /// Keeps the onion service alive (dropping it stops the service). The bridge task swaps in a relaunched one.
     _service: Arc<Mutex<Option<Arc<tor_hsservice::RunningOnionService>>>>,
-    /// A `notify_network_changed` retry loop is running.
-    rebootstrapping: Arc<std::sync::atomic::AtomicBool>,
+    /// How many bootstrap retry loops are running (the launch loop plus at
+    /// most one `notify_network_changed` loop). A counter, so one loop's exit
+    /// cannot clear another loop's claim.
+    rebootstrapping: Arc<std::sync::atomic::AtomicU32>,
     /// The radio saver has arti dormant (see `set_dormant`). The bridge fallback does not count that time.
     dormant: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -119,9 +125,16 @@ impl TorHandle {
 
     pub fn notify_network_changed(&self) {
         use std::sync::atomic::Ordering;
-        // Only one loop at a time. It runs until the bootstrap holds.
-        if self.rebootstrapping.swap(true, Ordering::SeqCst) {
-            return;
+        // Only one notify loop at a time (the launch loop counts too). It
+        // runs until the bootstrap holds.
+        loop {
+            let n = self.rebootstrapping.load(Ordering::SeqCst);
+            if n > 0 {
+                return;
+            }
+            if self.rebootstrapping.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                break;
+            }
         }
         // Weak reference: the loop ends once the handle (and the swarm) drop the client.
         let client = Arc::downgrade(&self.client);
@@ -147,7 +160,7 @@ impl TorHandle {
                     }
                 }
             }
-            running.store(false, Ordering::SeqCst);
+            running.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
@@ -207,7 +220,14 @@ impl TorHandle {
                     let _ = std::fs::rename(dir, &bak);
                 }
                 match start() {
-                    Ok(v) => v,
+                    Ok(v) => {
+                        // Clean start succeeded: the set-aside state is not
+                        // kept as a second full copy of arti's state.
+                        for dir in &dirs {
+                            let _ = std::fs::remove_dir_all(dir.with_extension("bak"));
+                        }
+                        v
+                    }
                     Err((e, _)) => {
                         for dir in &dirs {
                             let _ = std::fs::remove_dir_all(dir);
@@ -223,8 +243,8 @@ impl TorHandle {
 
         let status = Arc::new(Mutex::new(TorStatus::Bootstrapping));
         let onion_addr = Arc::new(Mutex::new(None::<String>));
-        // The launch loop also holds this flag, so a network change does not start a second loop next to it.
-        let rebootstrapping = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        // The launch loop also holds a count, so a network change does not start a second loop next to it.
+        let rebootstrapping = Arc::new(std::sync::atomic::AtomicU32::new(1));
 
         // Capture the .onion name right away, if it exists.
         let name = service.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|s| s.onion_address());
@@ -278,7 +298,7 @@ impl TorHandle {
                         }
                     }
                 }
-                running.store(false, std::sync::atomic::Ordering::SeqCst);
+                running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             });
         }
 
@@ -569,6 +589,81 @@ pub fn bridge_in_use() -> bool {
     BRIDGE_IN_USE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// How arti reaches its first hop, for the connection doctor: `none` (no Tor handle),
+/// `always_bridge` (user setting: never try Direct), `bridge` (Direct blocked) or `direct`.
+pub(crate) fn bridge_mode(has_tor: bool) -> &'static str {
+    if !has_tor {
+        return "none";
+    }
+    let always = PT_SETUP.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(false, |pt| pt.always);
+    if always {
+        "always_bridge"
+    } else if bridge_in_use() {
+        "bridge"
+    } else {
+        "direct"
+    }
+}
+
+impl crate::P2PCore {
+    /// Throttled `last_send_ms`/`last_recv_ms` stamps for the connection doctor:
+    /// a meta write is a sync SQLCipher commit, so at most one per minute per key.
+    fn touch_conn_meta(&self, key: &str) {
+        let now = crate::current_time_ms();
+        if now > 60_000 && self.meta_u64(key) < now - 60_000 {
+            self.meta_put(key, &now.to_string());
+        }
+    }
+
+    pub(crate) fn touch_last_send_ms(&self) {
+        self.touch_conn_meta("last_send_ms");
+    }
+
+    pub(crate) fn touch_last_recv_ms(&self) {
+        self.touch_conn_meta("last_recv_ms");
+    }
+
+    /// Connection doctor JSON for the settings/diagnostics screen:
+    /// `{"tor":{"state","stage","bridge","bridge_ready"},"servers":[{name,address,reachable,connected,last_error}],"last_send_ms","last_recv_ms"}`.
+    /// `stage` derives from the TorStatus/bridge fields only: disabled /
+    /// bootstrapping / direct_ready / bridge_ready / failed. A server is
+    /// reachable when connected and enrolled (as in `remove_server`).
+    pub(crate) fn connection_doctor_json(&self) -> String {
+        let (state, stage, bridge, bridge_ready) = match &self.tor {
+            None => ("disabled", "disabled", "none", false),
+            Some(h) => {
+                let st = h.status();
+                let mode = bridge_mode(true);
+                let ready_bridge = st == TorStatus::Ready && matches!(mode, "bridge" | "always_bridge");
+                let stage = match st {
+                    TorStatus::Disabled => "disabled",
+                    TorStatus::Bootstrapping => "bootstrapping",
+                    TorStatus::Failed => "failed",
+                    TorStatus::Ready => if ready_bridge { "bridge_ready" } else { "direct_ready" },
+                };
+                (st.as_str(), stage, mode, ready_bridge)
+            }
+        };
+        let servers: Vec<serde_json::Value> = self.servers.iter().map(|s| {
+            let rt = self.server_rt.get(&s.server_id);
+            let connected = rt.map_or(false, |r| r.connected);
+            serde_json::json!({
+                "name": s.name,
+                "address": s.address,
+                "reachable": connected && rt.map_or(false, |r| r.enrolled),
+                "connected": connected,
+                "last_error": rt.and_then(|r| r.last_error.clone()),
+            })
+        }).collect();
+        serde_json::to_string(&serde_json::json!({
+            "tor": { "state": state, "stage": stage, "bridge": bridge, "bridge_ready": bridge_ready },
+            "servers": servers,
+            "last_send_ms": self.meta_u64("last_send_ms"),
+            "last_recv_ms": self.meta_u64("last_recv_ms"),
+        })).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
 /// Direct was blocked less than `DIRECT_BLOCKED_TTL` ago. A file time in the future (clock moved back) counts as old.
 fn recently_blocked(file: &std::path::Path, now: std::time::SystemTime) -> bool {
     std::fs::metadata(file)
@@ -590,6 +685,7 @@ async fn wait_ready(
     limit: std::time::Duration,
 ) -> Option<bool> {
     let mut online = std::time::Duration::ZERO;
+    let mut tick = FALLBACK_TICK;
     loop {
         if client.upgrade()?.bootstrap_status().ready_for_traffic() {
             return Some(true);
@@ -597,9 +693,16 @@ async fn wait_ready(
         if online >= limit {
             return Some(false);
         }
-        tokio::time::sleep(FALLBACK_TICK).await;
+        tokio::time::sleep(tick).await;
         if !dormant.load(std::sync::atomic::Ordering::SeqCst) && has_network() {
+            // Online (or dormant-offline accounting reset): back to the
+            // normal tick, as an outage must not stretch the grace.
             online += FALLBACK_TICK;
+            tick = FALLBACK_TICK;
+        } else {
+            // Offline/dormant: poll with exponential backoff (cap 60 s)
+            // instead of waking every FALLBACK_TICK forever with no route.
+            tick = (tick * 2).min(std::time::Duration::from_secs(60));
         }
     }
 }
@@ -637,7 +740,15 @@ async fn watch_bridge_fallback(
             None => return,
             Some(true) => {
                 let _ = std::fs::remove_file(&blocked_file);
-                return;
+                // Direct reaching ready must not disable the fallback for
+                // good: a censor that starts blocking Tor mid-process (or a
+                // route change) would leave this device unreachable until
+                // restart. Keep watching, like a healthy bridge below, and
+                // fall through to the bridge switch when Direct goes unready.
+                if !wait_unready(&client).await {
+                    return;
+                }
+                log::warn!("Tor: Direct was ready but is no longer ready, switching to the bridge");
             }
             Some(false) => {}
         }
@@ -867,11 +978,17 @@ impl AsyncWrite for TorStream {
 #[derive(Clone)]
 pub struct ArtiDialTransport {
     client: Option<Arc<TorClient<TokioRustlsRuntime>>>,
+    /// Bounds concurrent detached dial tasks (`MAX_CONCURRENT_DIALS`); shared
+    /// by clones, so one transport set has one budget.
+    dial_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl ArtiDialTransport {
     pub fn new(client: Option<Arc<TorClient<TokioRustlsRuntime>>>) -> Self {
-        ArtiDialTransport { client }
+        ArtiDialTransport {
+            client,
+            dial_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DIALS)),
+        }
     }
 }
 
@@ -898,6 +1015,7 @@ impl Transport for ArtiDialTransport {
         let (host, port) = onion_host_port(&addr).ok_or(TransportError::MultiaddrNotSupported(addr))?;
         let tor_addr = TorAddr::from((host.as_str(), port))
             .map_err(|e| TransportError::Other(std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())))?;
+        let dial_slots = self.dial_slots.clone();
         Ok(Box::pin(async move {
             // EVERY dial gets its own Tor circuit.
             //
@@ -913,10 +1031,17 @@ impl Transport for ArtiDialTransport {
             // Its own task: libp2p drops this future when its dial times out. A detached task lets the channel
             // and circuit build run to its end, so the next dial can use them. (arti 0.24 also left a dropped
             // channel build in its pending map for good; arti 0.49 cleans it up itself.)
-            let stream = tokio::spawn(async move { client.connect_with_prefs(tor_addr, &prefs).await })
+            // The detached task first takes a dial slot, held until the
+            // connect finishes: detached tasks are otherwise unbounded.
+            let stream = tokio::spawn(async move {
+                let _slot = dial_slots.acquire_owned().await
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+                client.connect_with_prefs(tor_addr, &prefs).await
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            })
                 .await
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            let stream = stream?;
             Ok(TorStream { inner: stream, prefix: Vec::new(), _slot: None })
         }))
     }
@@ -989,8 +1114,13 @@ impl Transport for OnionListen {
                 local_addr: this.addr.clone(),
                 send_back_addr: this.addr.clone(),
             }),
-            // `None`: the bridge task ended for good (the Tor handle is gone). Nothing more comes.
-            _ => Poll::Pending,
+            Poll::Ready(None) => {
+                // The bridge task ended for good (the Tor handle is gone):
+                // close the listener instead of pending forever.
+                this.listener = None;
+                Poll::Ready(TransportEvent::ListenerClosed { listener_id, reason: Ok(()) })
+            }
+            Poll::Pending => Poll::Pending,
         }
     }
 }

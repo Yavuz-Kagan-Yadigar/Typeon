@@ -49,7 +49,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_chatListPreviews<'local>(mu
         let previews = core_lock_read().chat_list_previews();
         previews.to_string()
     });
-    let json = result.unwrap_or_else(|e| { error!("chatListPreviews panicked: {}", e); r#"{"contacts":{},"groups":{}}"#.to_string() });
+    let json = result.unwrap_or_else(|e| { error!("chatListPreviews panicked: {}", e); r#"{"contacts":{},"groups":{},"saved":{}}"#.to_string() });
     safe_new_jstring(&mut env, json)
 }
 

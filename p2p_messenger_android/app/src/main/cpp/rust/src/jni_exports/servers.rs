@@ -107,6 +107,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_setArchiveRootKey<'local>(m
 
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_archiveRootKey<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jni::sys::jbyteArray {
-    let key = zeroize::Zeroizing::new(catch_panic(|| core_lock_read().archive_root_key_bytes().unwrap_or_default()).unwrap_or_default());
+    // Null on panic: an empty array would be indistinguishable from "no key".
+    let key = match catch_panic(|| core_lock_read().archive_root_key_bytes().unwrap_or_default()) {
+        Ok(k) => zeroize::Zeroizing::new(k),
+        Err(e) => {
+            error!("archiveRootKey panicked: {}", e);
+            return std::ptr::null_mut();
+        }
+    };
     bytes_to_jbytearray(&mut env, &key)
 }

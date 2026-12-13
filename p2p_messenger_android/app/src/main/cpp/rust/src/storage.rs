@@ -53,7 +53,7 @@ impl P2PCore {
 
     /// The `.enc` of sticker `id`; `id` must be a SHA-256 hex (it names a file).
     pub(crate) fn sticker_enc_path(&self, id: &str) -> Result<std::path::PathBuf, String> {
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("Bad sticker id".to_string());
         }
         Ok(self.stickers_dir()?.join(format!("{id}.enc")))
@@ -469,7 +469,12 @@ impl P2PCore {
             let Some(entries) = tmp_dir.and_then(|d| std::fs::read_dir(d).ok()) else { continue };
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(prefix) && name.ends_with(suffix) {
+                // Same hour rule as the `.enc` orphans below: a sweep that ever
+                // runs mid-write must not delete a live temp file.
+                let old = entry.metadata().ok().and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .map_or(false, |age| age.as_secs() > 3600);
+                if old && name.starts_with(prefix) && name.ends_with(suffix) {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -572,20 +577,30 @@ impl P2PCore {
         if let Some(enc_path) = self.enc_path_for(file_id).ok().filter(|_| !keep_enc) {
             let _ = std::fs::remove_file(enc_path);
         }
-        if let Some(name) = file_name {
-            // See `safe_extension`. The delete path must also not be able to leave the directory through the extension.
-            let ext = safe_extension(&name);
-            if is_safe_file_id(file_id) {
-                if let Ok(dir) = self.attachments_dir() {
-                    let _ = std::fs::remove_file(dir.join("plain_cache").join(format!("{}{}", file_id, ext)));
-                    // A JPEG XL is opened as PNG, an animated one as GIF
-                    // (`attachment_plaintext_path_unlocked`).
-                    let _ = std::fs::remove_file(dir.join("plain_cache").join(format!("{}.png", file_id)));
-                    let _ = std::fs::remove_file(dir.join("plain_cache").join(format!("{}.gif", file_id)));
-                    // "Save as JPEG XL" (`attachment_original_path_unlocked`).
-                    let _ = std::fs::remove_file(dir.join("plain_cache").join(format!("orig-{}.jxl", file_id)));
-                    remove_cached_conversions(&dir, "att-", file_id);
+        if is_safe_file_id(file_id) {
+            if let Ok(dir) = self.attachments_dir() {
+                let cache = dir.join("plain_cache");
+                if let Some(name) = &file_name {
+                    // See `safe_extension`. The delete path must also not be able to leave the directory through the extension.
+                    let ext = safe_extension(name);
+                    let _ = std::fs::remove_file(cache.join(format!("{}{}", file_id, ext)));
+                } else if let Ok(entries) = std::fs::read_dir(&cache) {
+                    // No row (hence no file name/ext): remove the decrypted
+                    // copy by id prefix, or it stays on disk indefinitely.
+                    let prefix = format!("{file_id}.");
+                    for entry in entries.flatten() {
+                        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
                 }
+                // A JPEG XL is opened as PNG, an animated one as GIF
+                // (`attachment_plaintext_path_unlocked`).
+                let _ = std::fs::remove_file(cache.join(format!("{}.png", file_id)));
+                let _ = std::fs::remove_file(cache.join(format!("{}.gif", file_id)));
+                // "Save as JPEG XL" (`attachment_original_path_unlocked`).
+                let _ = std::fs::remove_file(cache.join(format!("orig-{}.jxl", file_id)));
+                remove_cached_conversions(&dir, "att-", file_id);
             }
         }
         // A transfer still running for this file: left alone it kept
@@ -796,11 +811,19 @@ impl P2PCore {
         };
         // My messages still on their way: their queued sends are withdrawn after the commit.
         let mut unsent: Vec<String> = Vec::new();
+        // Scheduled rows are deleted below too, but their capsules/keys must be
+        // cancelled explicitly, or the message is still delivered at its due time.
+        let mut scheduled: Vec<String> = Vec::new();
         for k in keys {
             let old = format!("{cond} AND COALESCE(NULLIF(sent_at_ms,0), timestamp) < ?2");
             if let Ok(mut st) = tx.prepare(&format!("SELECT message_id FROM messages WHERE {old} AND status IN ('pending', 'sent') AND message_id IS NOT NULL")) {
                 if let Ok(rows) = st.query_map(params![k, before_ms], |r| r.get::<_, String>(0)) {
                     unsent.extend(rows.flatten());
+                }
+            }
+            if let Ok(mut st) = tx.prepare(&format!("SELECT message_id FROM messages WHERE {old} AND status = 'scheduled' AND message_id IS NOT NULL")) {
+                if let Ok(rows) = st.query_map(params![k, before_ms], |r| r.get::<_, String>(0)) {
+                    scheduled.extend(rows.flatten());
                 }
             }
             for sql in [
@@ -817,6 +840,14 @@ impl P2PCore {
         // After the commit: a failed delete left the rows hidden for good.
         self.raise_history_floor(&floor_key, before_ms as u64);
         for id in &unsent {
+            self.withdraw_unsent(id);
+        }
+        for id in &scheduled {
+            // Withdraws the server capsules and drops the keys, so nothing is
+            // delivered or sent locally at the due time.
+            self.cancel_scheduled(id);
+        }
+        for id in &scheduled {
             self.withdraw_unsent(id);
         }
         for file_id in &old_files {

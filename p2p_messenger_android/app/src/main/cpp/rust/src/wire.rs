@@ -182,6 +182,9 @@ pub(crate) type ServerRpcCodec = Capped<CborCodec<server_proto::ServerRequest, s
 /// A file id and a chunk index. The answer: one chunk (at most a server blob chunk) plus framing, not the codec's 10 MiB default,
 /// so a source cannot make 40 requests in flight buffer 400 MiB.
 pub(crate) type FileChunkCodec = Capped<CborCodec<FileChunkRequest, FileChunkResponse>, 4096, { crate::server_proto::MAX_BLOB_CHUNK_BYTES as u64 + 4096 }>;
+/// One envelope: at most the 1 MiB the library codec would read anyway, but
+/// stopped there instead of its 10 MiB default (see `Capped` above).
+pub(crate) type EnvelopeCodec = Capped<CborCodec<EnvelopeRequest, EnvelopeResponse>, 1048576>;
 
 // --- libp2p combined behaviour ---
 //
@@ -201,7 +204,7 @@ pub(crate) struct P2PBehaviour {
     /// see `ACK_PROTOCOL`.
     pub(crate) acks: request_response::Behaviour<AckCodec>,
     /// see `ENVELOPE_PROTOCOL`.
-    pub(crate) envelopes: request_response::cbor::Behaviour<EnvelopeRequest, EnvelopeResponse>,
+    pub(crate) envelopes: request_response::Behaviour<EnvelopeCodec>,
     /// Call media streams (`call::MEDIA_PROTOCOL`, and the server relay) —
     /// long-lived streams driven by tokio tasks, see `call` module docs.
     pub(crate) stream: libp2p_stream::Behaviour,
