@@ -74,12 +74,24 @@ pub const RATCHET_ROTATION_MS: u64 = 5 * 60 * 1000;
 /// use under attack. Signal uses a similar limit, typically around 1000.
 const MAX_SKIPPED_KEYS: usize = 1000;
 
-/// How far one packet may advance a receive chain. Each step is two HKDF expansions, done BEFORE the
-/// packet is authenticated, so this bounds the CPU cost of a bogus but signed `message_number`. Of a
-/// jump, only the newest `MAX_SKIPPED_KEYS` keys are kept.
-// ponytail: a peer that sends more than this many undelivered packets on one chain stays
-// undecryptable until the next rotation or handshake.
+/// Bound used only by `close_old_recv`: how far past the old chain's next
+/// number it derives kept keys when the peer announces the old chain is done.
+/// `chain_decrypt` itself no longer refuses a larger jump: it advances
+/// derive-and-discard (keeping only the newest `MAX_SKIPPED_KEYS` keys) and
+/// refuses only if the packet then fails authentication, so a peer with more
+/// than this many undelivered packets in flight still decrypts.
 const MAX_SKIP_AHEAD: u32 = 2_000;
+
+/// Hard forward-jump bound for `chain_decrypt` itself. Packets carry no
+/// signature (the AEAD tag is the authentication, checked only after the
+/// chain advances), so an unauthenticated packet can name any
+/// `message_number`: without a bound, one packet at `u32::MAX` would make
+/// the receiver derive-and-discard billions of chain steps before the tag
+/// fails. A legitimate gap is the packets sent on one chain (reset at
+/// least every `RATCHET_ROTATION_MS`): 100k in one period is far beyond any
+/// real burst, and a packet past the bound reads as an ordinary decryption
+/// failure (the caller re-handshakes / the sender resends).
+const MAX_CHAIN_JUMP: u32 = 100_000;
 
 /// The chain a rotation replaced is dropped this long after the rotation, even if no newer
 /// rotation came. A packet older than this stays unread, and its key is no longer kept in
@@ -125,6 +137,11 @@ mod key_map {
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<u32, [u8; 32]>, D::Error> {
         let raw: HashMap<u32, serde_bytes::ByteBuf> = Deserialize::deserialize(d)?;
+        // The blob comes from the local encrypted DB, but a corrupted or
+        // hostile row must not reconstruct an unbounded key map.
+        if raw.len() > MAX_SKIPPED_KEYS {
+            return Err(<D::Error as serde::de::Error>::custom("too many skipped keys in old recv chain"));
+        }
         let mut keys = HashMap::with_capacity(raw.len());
         for (number, buf) in raw {
             let mut bytes = buf.into_vec();
@@ -271,9 +288,11 @@ pub struct SerializableRatchetState {
     pub ck_send: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub ck_recv: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     pub own_x25519_secret: [u8; 32],
     #[serde(with = "serde_bytes")]
     pub own_kyber_secret: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     pub peer_x25519_pubkey: [u8; 32],
     #[serde(with = "serde_bytes")]
     pub peer_kyber_pubkey: Vec<u8>,
@@ -337,6 +356,17 @@ impl DeviceRatchetState {
         if [&s.root_key, &s.ck_send, &s.ck_recv, &s.mailbox_seed].iter().any(|k| k.len() != 32) {
             return Err(RatchetError::Invalid("Bad ratchet key length"));
         }
+        // `prev_root_key` is a root handle (32 bytes) or absent/empty; the old
+        // chain key is 32 bytes while the chain is live, empty once closed.
+        if s.prev_root_key.as_deref().is_some_and(|k| !matches!(k.len(), 0 | 32)) {
+            return Err(RatchetError::Invalid("Bad prev_root_key length"));
+        }
+        if s.old_recv.as_ref().is_some_and(|old| !matches!(old.ck.len(), 0 | 32) || old.skipped.len() > MAX_SKIPPED_KEYS) {
+            return Err(RatchetError::Invalid("Bad old_recv chain key length"));
+        }
+        if skipped_keys.len() > MAX_SKIPPED_KEYS {
+            return Err(RatchetError::Invalid("Too many skipped keys"));
+        }
         let own_kyber_secret = mlkem_dk_from_bytes(&s.own_kyber_secret)?;
         Ok(DeviceRatchetState {
             root_key: std::mem::take(&mut s.root_key),
@@ -360,6 +390,28 @@ impl DeviceRatchetState {
     }
 }
 
+/// Cheap pre-decrypt snapshot for the receive path's rollback on a failed persist (see
+/// `DeviceRatchetState::snapshot_recv`). Covers every field a NON-rotated `decrypt` can touch,
+/// plus `close_old_recv` (run by the caller before persisting):
+/// - current chain: `ck_recv`, `recv_message_number`, and `skipped_keys` via the reported
+///   delta (`SkippedKeyChanges::added`/`used_keys`) — the map itself is not cloned;
+/// - old chain: the whole `old_recv` (usually `None` in steady state; `chain_decrypt` on the
+///   old chain and `close_old_recv` both mutate only it, and `expire_old_recv` may drop it).
+/// Never touched by a non-rotated decrypt, so not carried: `root_key`, `prev_root_key`,
+/// `ck_send`, own secrets, peer pubkeys, `mailbox_seed`, counters other than the receive one,
+/// `last_rotation`, `has_responded_to_peer_key`, `pending_rotation_ct`. Dropping the caller's
+/// `pending_rotation_ct.take()` on restore is intended: that take happens only after a packet
+/// on the new chain proved the peer applied our rotation (see receive.rs), so the announcement
+/// is no longer needed even if this packet's persist then fails.
+/// A rotation (`apply_rotation`) mutates the excluded fields, so a snapshot taken for a packet
+/// that may rotate must be a full `clone()` instead; the caller picks by the header's
+/// rotation ciphertext, which is the only way `decrypt` can rotate.
+pub struct RecvSnapshot {
+    ck_recv: Vec<u8>,
+    recv_message_number: u32,
+    old_recv: Option<OldRecvChain>,
+}
+
 /// Reports changes to the skipped-key cache made during `DeviceRatchetState::decrypt`. The caller
 /// (persist.rs) uses this to keep the encrypted copy on disk up to date.
 #[derive(Default)]
@@ -369,6 +421,11 @@ pub struct SkippedKeyChanges {
     /// Message numbers whose keys were used, or evicted to make room, and must be deleted from the
     /// cache and from disk.
     pub used: Vec<u32>,
+    /// The removed keys' values, parallel in spirit to `used` (same events, this order): what
+    /// `chain_decrypt` took out of the cache, copied before zeroizing. Lets `restore_recv`
+    /// rebuild the pre-decrypt cache from the reported delta alone, without cloning the whole
+    /// `skipped_keys` map. Not persisted; the disk rows for `used` are deleted by the caller.
+    pub used_keys: Vec<(u32, [u8; 32])>,
     /// The packet's rotation was applied: root key, both chains and the peer keys changed, and the
     /// skipped keys on disk belong to the old chain.
     pub rotated: bool,
@@ -381,6 +438,7 @@ pub struct SkippedKeyChanges {
 impl Drop for SkippedKeyChanges {
     fn drop(&mut self) {
         self.added.iter_mut().for_each(|(_, key)| key.zeroize());
+        self.used_keys.iter_mut().for_each(|(_, key)| key.zeroize());
     }
 }
 
@@ -818,6 +876,18 @@ impl DeviceRatchetState {
         self.rotate_chains(keys, now_ms);
         // If the peer rotated, it already knows our CURRENT public key. A lingering repeated announcement from
         // an older rotation is no longer needed (see `pending_rotation_ct`).
+        //
+        // Clearing our own pending announcement here is safe, and only ever
+        // happens on a verified packet: `apply_rotation` is called only after
+        // the packet opened on the chain derived from the peer's rotation,
+        // and that derivation mixes in the CURRENT root key. The peer's
+        // rotation therefore came from a root that already includes our
+        // rotation, i.e. the peer had applied ours before rotating. Keeping
+        // `pending_rotation_ct` would only repeat an announcement the peer's
+        // double-application guard ignores. (Packets sent on the chain
+        // between the two rotations stay reachable through `old_recv` until
+        // the next rotation replaces that one generation; resurrecting them
+        // is the resend path's job, not the announcement's.)
         self.pending_rotation_ct = None;
         // We do NOT change our own `own_x25519_secret` / `own_kyber_secret`. We did not start the rotation, so
         // our key pair stays the same. We regenerate it only when WE start a rotation (`perform_dh_ratchet`).
@@ -949,8 +1019,36 @@ impl DeviceRatchetState {
     /// Drops the chain the last rotation replaced once it is `OLD_RECV_MAX_AGE_MS` old. Called on receive, on send
     /// and on load, so a session that stops receiving does not keep the old keys forever.
     pub fn expire_old_recv(&mut self, now_ms: u64) {
-        if self.old_recv.is_some() && now_ms.abs_diff(self.last_rotation) > OLD_RECV_MAX_AGE_MS {
+        if self.old_recv.is_some() && now_ms.saturating_sub(self.last_rotation) > OLD_RECV_MAX_AGE_MS {
             self.old_recv = None;
+        }
+    }
+
+    /// See `RecvSnapshot`. Only for a decrypt that cannot rotate (no rotation announcement).
+    pub fn snapshot_recv(&self) -> RecvSnapshot {
+        RecvSnapshot {
+            ck_recv: self.ck_recv.clone(),
+            recv_message_number: self.recv_message_number,
+            old_recv: self.old_recv.clone(),
+        }
+    }
+
+    /// Undoes a non-rotated `decrypt` (and a following `close_old_recv`) using the snapshot and
+    /// the changes that decrypt reported. `added` keys are dropped from the cache; `used_keys`
+    /// go back in — except a number that was added by this same decrypt (evicted again in the
+    /// same call): it was not in the pre-decrypt cache and must not be resurrected.
+    pub fn restore_recv(&mut self, snap: RecvSnapshot, changes: &SkippedKeyChanges) {
+        self.ck_recv = snap.ck_recv;
+        self.recv_message_number = snap.recv_message_number;
+        self.old_recv = snap.old_recv;
+        let added: std::collections::HashSet<u32> = changes.added.iter().map(|(n, _)| *n).collect();
+        for (number, _) in &changes.added {
+            self.skipped_keys.remove(number);
+        }
+        for (number, key) in &changes.used_keys {
+            if !added.contains(number) {
+                self.skipped_keys.insert(*number, *key);
+            }
         }
     }
 
@@ -963,9 +1061,11 @@ impl DeviceRatchetState {
     /// `(ratchet_pubkey, rotation_kyber_ciphertext)` when the packet announces a rotation.
     ///
     /// Three attempts. State changes only for the attempt whose AEAD tag verifies (see `chain_decrypt`):
-    /// 1. A rotation not yet applied: applied only if the packet decrypts on the new chain
+    /// 1. The current receive chain, first when the number fits it (see
+    ///    `fits_current` below): saves a rotation decapsulation per repeated
+    ///    announcement.
+    /// 2. A rotation not yet applied: applied only if the packet decrypts on the new chain
     ///    (`SkippedKeyChanges::rotated`).
-    /// 2. The current receive chain.
     /// 3. The chain before the last rotation (`SkippedKeyChanges::old_chain`).
     ///
     /// This function does no disk I/O. The caller (archive.rs) uses the returned `SkippedKeyChanges` to update
@@ -981,6 +1081,20 @@ impl DeviceRatchetState {
         self.expire_old_recv(now_ms);
         // A new peer key was derived and the packet did not open on its chain: the sessions diverged, whatever the current chain says.
         let mut rotation_failed = false;
+        // A rotation announcement is repeated on every packet until we answer on
+        // the new chain. When the number fits the current chain (at/after its
+        // next number, or a kept skipped key), try the current chain first and
+        // save the ML-KEM decapsulation for the case it cannot open; a packet
+        // on the new chain restarts at 0 and does not fit a chain that has
+        // already advanced past it.
+        let fits_current = message_number >= self.recv_message_number || self.skipped_keys.contains_key(&message_number);
+        let mut current_err: Option<RatchetError> = None;
+        if fits_current {
+            match chain_decrypt(&mut self.ck_recv, &mut self.recv_message_number, &mut self.skipped_keys, ciphertext, message_number, aad) {
+                Ok(opened) => return Ok(opened),
+                Err(e) => current_err = Some(e),
+            }
+        }
         if let Some((new_peer_keys, kyber_ct)) = rotation {
             // Checked first: the announcement is repeated on every packet until we answer on the new chain.
             if new_peer_keys.x25519_pubkey != self.peer_x25519_pubkey.as_bytes() {
@@ -1011,8 +1125,13 @@ impl DeviceRatchetState {
                 }
             }
         }
-        let current = chain_decrypt(&mut self.ck_recv, &mut self.recv_message_number, &mut self.skipped_keys, ciphertext, message_number, aad);
-        let Err(current_err) = current else { return current };
+        let current_err = match current_err {
+            Some(e) => e,
+            None => match chain_decrypt(&mut self.ck_recv, &mut self.recv_message_number, &mut self.skipped_keys, ciphertext, message_number, aad) {
+                Ok(opened) => return Ok(opened),
+                Err(e) => e,
+            },
+        };
         if let Some(old) = &mut self.old_recv {
             let old_next = old.next;
             match chain_decrypt(&mut old.ck, &mut old.next, &mut old.skipped, ciphertext, message_number, aad) {
@@ -1040,9 +1159,11 @@ impl DeviceRatchetState {
 /// Decrypts on one receive chain (`chain_key`, the expected `next` number, and its `skipped` keys). The standard
 /// Signal Double Ratchet mechanism:
 ///
-/// - `message_number >= next`: the chain is advanced to that message. The keys of the messages in between are
-///   stored in `skipped` (at most `MAX_SKIP_AHEAD` steps). The cache keeps the newest `MAX_SKIPPED_KEYS` keys and
-///   evicts older ones.
+/// - `message_number >= next`: the chain is advanced to that message (up to the
+///   `MAX_CHAIN_JUMP` bound above): intermediate keys older than the newest
+///   `MAX_SKIPPED_KEYS` are derived and discarded, the rest are stored in
+///   `skipped`. The packet is refused if its AEAD tag then fails, or at once
+///   past the jump bound, before any derivation.
 /// - `message_number < next`: a late message. Its key is taken from `skipped` and removed. If it is not there,
 ///   this is an error.
 ///
@@ -1058,15 +1179,14 @@ fn chain_decrypt(
 ) -> Result<(Vec<u8>, SkippedKeyChanges), RatchetError> {
     let mut changes = SkippedKeyChanges::default();
     // The message key and, when the chain advances, (new chain key, new `next`).
+    if message_number >= *next && message_number - *next > MAX_CHAIN_JUMP {
+        return Err(RatchetError::DecryptFailed);
+    }
     let (mut message_key, mut advance) = if message_number < *next {
         let key = *skipped.get(&message_number).ok_or(RatchetError::KeyNotFound(message_number))?;
         (key, None)
     } else {
         let after = message_number.checked_add(1).ok_or(RatchetError::ChainExhausted)?;
-        let gap = message_number - *next;
-        if gap > MAX_SKIP_AHEAD {
-            return Err(RatchetError::TooManySkipped { gap, limit: MAX_SKIP_AHEAD });
-        }
         let mut cursor = chain_key.clone();
         for number in *next..message_number {
             if message_number - number > MAX_SKIPPED_KEYS as u32 {
@@ -1119,6 +1239,7 @@ fn chain_decrypt(
                 numbers.sort_unstable();
                 for oldest in numbers.into_iter().take(excess) {
                     if let Some(mut key) = skipped.remove(&oldest) {
+                        changes.used_keys.push((oldest, key));
                         key.zeroize();
                     }
                     changes.used.push(oldest);
@@ -1127,6 +1248,7 @@ fn chain_decrypt(
         }
         None => {
             if let Some(mut key) = skipped.remove(&message_number) {
+                changes.used_keys.push((message_number, key));
                 key.zeroize();
             }
             changes.used.push(message_number);
@@ -1394,14 +1516,50 @@ mod tests {
         assert!(matches!(b.decrypt(&sent[400].0, 400, None, T0, b""), Err(RatchetError::KeyNotFound(400))), "evicted");
         assert_eq!(b.decrypt(&sent[401].0, 401, None, T0, b"").unwrap().0, b"m");
 
-        // A jump past the work limit is refused before any key is derived, and changes nothing. The limit itself is what
-        // refuses it (a garbage tag alone would also fail, with DecryptFailed).
-        assert!(matches!(
-            b.decrypt(b"garbage", 1403 + MAX_SKIP_AHEAD + 1, None, T0, b""),
-            Err(RatchetError::TooManySkipped { gap, limit: MAX_SKIP_AHEAD }) if gap == MAX_SKIP_AHEAD + 1
-        ));
+        // A jump past the old work limit is no longer refused up front: the chain
+        // advances derive-and-discard, the garbage tag fails, and nothing changes.
+        assert!(matches!(b.decrypt(b"garbage", 1403 + MAX_SKIP_AHEAD + 1, None, T0, b""), Err(RatchetError::DecryptFailed)));
         assert!(matches!(b.decrypt(b"garbage", 1403 + MAX_SKIP_AHEAD, None, T0, b""), Err(RatchetError::DecryptFailed)));
         assert_eq!(b.recv_message_number, 1403);
+    }
+
+    /// More than `MAX_SKIP_AHEAD` undelivered packets in flight: the newest
+    /// packet still opens, only the newest `MAX_SKIPPED_KEYS` skipped keys are
+    /// kept, and an evicted older packet reads as spent.
+    #[test]
+    fn jump_past_skip_ahead_still_decrypts() {
+        let (mut a, mut b) = session();
+        let mut sent = Vec::new();
+        for _ in 0..2500 {
+            sent.push(a.encrypt_next(b"m", b"").unwrap());
+        }
+        let (ciphertext, number, _) = &sent[2499];
+        let (_, changes) = b.decrypt(ciphertext, *number, None, T0, b"").unwrap();
+        assert_eq!(changes.added.len(), MAX_SKIPPED_KEYS);
+        assert_eq!(b.skipped_keys.len(), MAX_SKIPPED_KEYS);
+        assert_eq!(b.recv_message_number, 2500);
+        // Kept window is the newest 1000 skipped keys: 1499..=2498.
+        assert!(matches!(b.decrypt(&sent[1498].0, 1498, None, T0, b""), Err(RatchetError::KeyNotFound(1498))), "evicted");
+        assert_eq!(b.decrypt(&sent[1499].0, 1499, None, T0, b"").unwrap().0, b"m");
+        assert_eq!(b.decrypt(&sent[2498].0, 2498, None, T0, b"").unwrap().0, b"m");
+    }
+
+    /// An unauthenticated packet naming a far-future message number must not
+    /// make the receiver derive-and-discard unbounded chain steps before
+    /// the tag check: past `MAX_CHAIN_JUMP` it fails at once, state intact.
+    #[test]
+    fn far_future_message_number_is_refused_without_deriving() {
+        let (mut _a, mut b) = session();
+        assert!(matches!(
+            b.decrypt(b"garbage", MAX_CHAIN_JUMP + 1, None, T0, b""),
+            Err(RatchetError::DecryptFailed)
+        ));
+        assert!(matches!(
+            b.decrypt(b"garbage", u32::MAX, None, T0, b""),
+            Err(RatchetError::DecryptFailed)
+        ));
+        assert_eq!(b.recv_message_number, 0, "chain not advanced");
+        assert!(b.skipped_keys.is_empty(), "no keys derived or stored");
     }
 
     /// A replayed HandshakeInit gives the responder the same state again, so it must rotate before it sends. After

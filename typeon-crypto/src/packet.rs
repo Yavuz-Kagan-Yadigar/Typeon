@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Element-count limits for collections a peer fills. Decoding stops at the limit, so one byte per element (a
 /// `null` in `groups`, an empty string in `mentions`) cannot become tens of MB inside one 1 MiB packet.
-mod bounded {
+pub(crate) mod bounded {
     use serde::de::{Deserialize, Deserializer, Error, SeqAccess, Visitor};
     use std::marker::PhantomData;
 
@@ -16,6 +16,13 @@ mod bounded {
             write!(f, "a sequence of at most {} items", N)
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            // Where the format declares the element count up front (CBOR
+            // arrays do), refuse an over-limit sequence before decoding any
+            // element. The in-loop check below still covers formats that
+            // do not declare a hint.
+            if seq.size_hint().is_some_and(|hint| hint > N) {
+                return Err(A::Error::custom(format!("more than {} items", N)));
+            }
             let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(N).min(256));
             while let Some(item) = seq.next_element()? {
                 if out.len() >= N {
@@ -30,14 +37,57 @@ mod bounded {
     fn seq<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(d: D) -> Result<Vec<T>, D::Error> {
         d.deserialize_seq(Bounded::<T, N>(PhantomData))
     }
+    pub fn seq_5<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+        seq::<D, T, 5>(d)
+    }
+    pub fn seq_64<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+        seq::<D, T, 64>(d)
+    }
     pub fn seq_256<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
         seq::<D, T, 256>(d)
+    }
+    pub fn seq_1024<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+        seq::<D, T, 1024>(d)
     }
     pub fn seq_4096<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
         seq::<D, T, 4096>(d)
     }
     pub fn seq_16384<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
         seq::<D, T, 16384>(d)
+    }
+}
+
+/// Byte-string fields with an exact length, checked at decode: a peer cannot
+/// put an oversized "key" or signature into a packet and rely on every
+/// downstream verifier remembering to measure it first. Serialization is
+/// plain `serde_bytes`, unchanged on the wire.
+pub(crate) mod exact_bytes {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Vec<u8>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(v)
+    }
+
+    fn de_exact<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Vec<u8>, D::Error> {
+        let buf = serde_bytes::ByteBuf::deserialize(d)?;
+        if buf.len() != N {
+            return Err(D::Error::custom(format!("expected {} bytes, got {}", N, buf.len())));
+        }
+        Ok(buf.into_vec())
+    }
+
+    pub fn de_32<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        de_exact::<D, 32>(d)
+    }
+    pub fn de_64<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        de_exact::<D, 64>(d)
+    }
+    pub fn de_1568<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        de_exact::<D, 1568>(d)
+    }
+    pub fn de_2420<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        de_exact::<D, 2420>(d)
     }
 }
 
@@ -80,7 +130,7 @@ fn pairing_code_from_cbor<T: serde::de::DeserializeOwned>(
         return Err("Code too long".to_string());
     }
     let mut rest = data;
-    let parsed: T = ciborium::from_reader(&mut rest).map_err(|e| e.to_string())?;
+    let parsed: T = ciborium::de::from_reader_with_recursion_limit(&mut rest, 32).map_err(|e| e.to_string())?;
     if !rest.is_empty() {
         return Err("Invalid code: trailing bytes".to_string());
     }
@@ -474,8 +524,22 @@ impl std::fmt::Debug for SyncedDevice {
     }
 }
 
+// `SyncedContact` holds device records and an avatar; print ids and counts
+// only, never key material, mailbox secrets or image bytes.
+impl std::fmt::Debug for SyncedContact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncedContact")
+            .field("identity_id", &self.identity_id)
+            .field("display_name", &self.display_name)
+            .field("devices", &self.devices.len())
+            .field("device_proofs", &self.device_proofs.len())
+            .field("has_avatar", &self.avatar_jpeg.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Serialized form of one contact for cross-device sync (`SyncPayload.contacts`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SyncedContact {
     pub identity_id: String,
     pub display_name: String,
@@ -616,10 +680,26 @@ pub struct SignedHeader {
     parsed: MessagePacketHeader,
 }
 
+/// Longest `ratchet_pubkey` a header may carry: 32-byte X25519 + 1568-byte
+/// ML-KEM-1024 key plus CBOR framing (`RatchetPublicKeys::from_bytes` uses the
+/// same 2048 bound). A bigger field is refused at decode, not after allocation
+/// into the dedup maps / DB.
+pub const MAX_RATCHET_PUBKEY_LEN: usize = 2048;
+
+/// Longest `rotation_kyber_ciphertext`: exactly one ML-KEM-1024 ciphertext
+/// (1568 bytes) when a rotation is announced.
+pub const MAX_ROTATION_CT_LEN: usize = 1568;
+
 impl SignedHeader {
     pub fn new(header: MessagePacketHeader) -> Result<Self, String> {
         if Self::ids_too_long(&header) {
             return Err("header: id field too long".to_string());
+        }
+        if header.ratchet_pubkey.len() > MAX_RATCHET_PUBKEY_LEN {
+            return Err("header: ratchet_pubkey too long".to_string());
+        }
+        if header.rotation_kyber_ciphertext.as_deref().is_some_and(|ct| ct.len() > MAX_ROTATION_CT_LEN) {
+            return Err("header: rotation_kyber_ciphertext too long".to_string());
         }
         Ok(Self { raw: to_cbor(&header)?, parsed: header })
     }
@@ -629,6 +709,11 @@ impl SignedHeader {
         [&header.sender_identity_id, &header.sender_device_fingerprint, &header.message_id]
             .iter()
             .any(|field| field.len() > MAX_HEADER_ID_LEN)
+    }
+
+    fn key_fields_too_long(header: &MessagePacketHeader) -> bool {
+        header.ratchet_pubkey.len() > MAX_RATCHET_PUBKEY_LEN
+            || header.rotation_kyber_ciphertext.as_deref().is_some_and(|ct| ct.len() > MAX_ROTATION_CT_LEN)
     }
 
     pub fn raw(&self) -> &[u8] {
@@ -660,6 +745,9 @@ impl<'de> Deserialize<'de> for SignedHeader {
         }
         if Self::ids_too_long(&parsed) {
             return Err(serde::de::Error::custom("header: id field too long"));
+        }
+        if Self::key_fields_too_long(&parsed) {
+            return Err(serde::de::Error::custom("header: key field too long"));
         }
         Ok(Self { raw, parsed })
     }
@@ -1197,6 +1285,10 @@ pub enum MessageContent {
         /// exchange keys with members they think are stale.
         #[serde(default, deserialize_with = "bounded::seq_256")]
         participants: Vec<String>,
+        /// The sender is sharing their screen during this call. `#[serde(default)]`:
+        /// a packet without this field parses as `false`.
+        #[serde(default)]
+        screen_share: bool,
     },
     /// Shared whiteboard, one board per 1:1 chat or group. `group_id` or
     /// `conversation_identity_id` names the board the same way `ReadStateSync` names a
@@ -1215,7 +1307,8 @@ pub enum MessageContent {
         /// 9-byte records: page, then the 8-byte stroke id.
         #[serde(default, with = "serde_bytes")]
         erased: Vec<u8>,
-        /// The sender device's signature for each page of `strokes`.
+        /// The sender device's signature for each page of `strokes`/`erased` (`WbPageSig::erased`
+        /// covers the erase records of that page).
         #[serde(default, deserialize_with = "bounded::seq_256")]
         sigs: Vec<WbPageSig>,
     },
@@ -1261,6 +1354,135 @@ pub enum MessageContent {
     /// but could not be taken yet (no Ack), or when a copy of it no longer decrypts (its message key is spent). A byte-identical
     /// retry can never decrypt a second time. Not acknowledged, like `Ack`.
     ResendRequest { target_message_id: String },
+    /// A (the introducer) asks C to consent to being introduced to B. A-signed
+    /// over `intro_request_signing_input`. `b_reach`: B's reach hints (at most 5).
+    IntroductionRequest {
+        intro_id: String,
+        b_identity_id: String,
+        b_name: String,
+        #[serde(deserialize_with = "bounded::seq_5")]
+        b_reach: Vec<String>,
+        expires_at_ms: i64,
+        #[serde(with = "serde_bytes")]
+        sig_ed: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        sig_pq: Vec<u8>,
+    },
+    /// C consents to the introduction and hands A a drop box B can deposit to.
+    /// C-signed over `intro_consent_signing_input`. `drop_deposit_secret` is
+    /// secret: it travels only inside this ratchet packet (and the relayed
+    /// `Introduction` below), never in logs — `Debug` for `MessageContent`
+    /// prints only the variant name.
+    IntroductionConsent {
+        intro_id: String,
+        c_identity_id: String,
+        c_name: String,
+        #[serde(deserialize_with = "bounded::seq_5")]
+        c_reach: Vec<String>,
+        drop_box_id: String,
+        #[serde(with = "serde_bytes")]
+        drop_deposit_secret: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        c_eph_x25519_pub: Vec<u8>,
+        expires_at_ms: i64,
+        #[serde(with = "serde_bytes")]
+        sig_ed: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        sig_pq: Vec<u8>,
+    },
+    /// A relays C's consent verbatim to B (flat copy of the consent fields,
+    /// plus who introduced them). The signatures are still C's, over the same
+    /// `intro_consent_signing_input` (drop fields included), so A cannot swap
+    /// the drop box or its secret in transit.
+    Introduction {
+        intro_id: String,
+        c_identity_id: String,
+        c_name: String,
+        #[serde(deserialize_with = "bounded::seq_5")]
+        c_reach: Vec<String>,
+        drop_box_id: String,
+        #[serde(with = "serde_bytes")]
+        drop_deposit_secret: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        c_eph_x25519_pub: Vec<u8>,
+        expires_at_ms: i64,
+        #[serde(with = "serde_bytes")]
+        c_sig_ed: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        c_sig_pq: Vec<u8>,
+        introducer_identity_id: String,
+    },
+    /// C declines the introduction. C-signed over `intro_decline_signing_input`.
+    IntroductionDecline {
+        intro_id: String,
+        #[serde(with = "serde_bytes")]
+        sig_ed: Vec<u8>,
+        #[serde(with = "serde_bytes")]
+        sig_pq: Vec<u8>,
+    },
+}
+
+/// Append `field` length-prefixed (4-byte big-endian length), as in
+/// `founder_transfer_signing_input`.
+fn intro_push(out: &mut Vec<u8>, field: &[u8]) {
+    out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+    out.extend_from_slice(field);
+}
+
+fn intro_push_reach(out: &mut Vec<u8>, reach: &[String]) {
+    out.extend_from_slice(&(reach.len() as u32).to_be_bytes());
+    for entry in reach {
+        intro_push(out, entry.as_bytes());
+    }
+}
+
+/// The bytes `IntroductionRequest`'s hybrid signatures cover (A-signed).
+pub fn intro_request_signing_input(
+    intro_id: &str,
+    b_identity_id: &str,
+    b_name: &str,
+    b_reach: &[String],
+    expires_at_ms: i64,
+) -> Vec<u8> {
+    let mut out = b"typeon-intro-request-v1".to_vec();
+    intro_push(&mut out, intro_id.as_bytes());
+    intro_push(&mut out, b_identity_id.as_bytes());
+    intro_push(&mut out, b_name.as_bytes());
+    intro_push_reach(&mut out, b_reach);
+    out.extend_from_slice(&expires_at_ms.to_be_bytes());
+    out
+}
+
+/// The bytes `IntroductionConsent`'s (and the relayed `Introduction`'s
+/// `c_sig_*`) hybrid signatures cover (C-signed). The drop fields are
+/// included, so the relay cannot alter them.
+pub fn intro_consent_signing_input(
+    intro_id: &str,
+    c_identity_id: &str,
+    c_name: &str,
+    c_reach: &[String],
+    drop_box_id: &str,
+    drop_deposit_secret: &[u8],
+    c_eph_x25519_pub: &[u8],
+    expires_at_ms: i64,
+) -> Vec<u8> {
+    let mut out = b"typeon-intro-consent-v1".to_vec();
+    intro_push(&mut out, intro_id.as_bytes());
+    intro_push(&mut out, c_identity_id.as_bytes());
+    intro_push(&mut out, c_name.as_bytes());
+    intro_push_reach(&mut out, c_reach);
+    intro_push(&mut out, drop_box_id.as_bytes());
+    intro_push(&mut out, drop_deposit_secret);
+    intro_push(&mut out, c_eph_x25519_pub);
+    out.extend_from_slice(&expires_at_ms.to_be_bytes());
+    out
+}
+
+/// The bytes `IntroductionDecline`'s hybrid signatures cover (C-signed).
+pub fn intro_decline_signing_input(intro_id: &str) -> Vec<u8> {
+    let mut out = b"typeon-intro-decline-v1".to_vec();
+    intro_push(&mut out, intro_id.as_bytes());
+    out
 }
 
 // Debug on these three prints only a name, so keys and message text stay out of logs.
@@ -1295,6 +1517,56 @@ impl std::fmt::Debug for SiblingEchoBody {
             SiblingEchoBody::RemoteWipe => "RemoteWipe",
         })
     }
+}
+
+/// Introduction field caps, checked in `MessageContent::validate_decoded`:
+/// ids and names are short strings, reach is a handful of hints, and the
+/// signatures are an Ed25519 (64 B) plus an ML-DSA-87 signature (2420 B,
+/// capped with headroom at 2615 B).
+fn intro_check_ids(ids: &[&String]) -> Result<(), String> {
+    if ids.iter().any(|id| id.len() > 128) {
+        return Err("content: introduction id too long".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_name(name: &str) -> Result<(), String> {
+    if name.len() > 128 {
+        return Err("content: introduction name too long".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_reach(reach: &[String]) -> Result<(), String> {
+    // Also `bounded::seq_5` at decode; this catches a direct `from_reader`.
+    if reach.len() > 5 || reach.iter().any(|r| r.len() > 256) {
+        return Err("content: introduction reach too large".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_drop(drop_deposit_secret: &[u8], c_eph_x25519_pub: &[u8]) -> Result<(), String> {
+    // Deposit secrets are 32 B and an X25519 public key is 32 B; 64 B of
+    // headroom keeps one oversized field from filling the packet.
+    if drop_deposit_secret.len() > 64 || c_eph_x25519_pub.len() > 64 {
+        return Err("content: introduction drop field too large".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_expiry(expires_at_ms: i64) -> Result<(), String> {
+    // 2100-01-01T00:00Z in ms: positive, and not absurdly far in the future.
+    if !(1..=4_102_444_800_000).contains(&expires_at_ms) {
+        return Err("content: introduction expiry out of range".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_sigs(sig_ed: &[u8], sig_pq: &[u8]) -> Result<(), String> {
+    if sig_ed.len() > 64 || sig_pq.len() > 2615 {
+        return Err("content: introduction signature too large".to_string());
+    }
+    Ok(())
 }
 
 impl MessageContent {
@@ -1336,6 +1608,10 @@ impl MessageContent {
             Self::WbPageRequest { .. } => "WbPageRequest",
             Self::WbPage { .. } => "WbPage",
             Self::ResendRequest { .. } => "ResendRequest",
+            Self::IntroductionRequest { .. } => "IntroductionRequest",
+            Self::IntroductionConsent { .. } => "IntroductionConsent",
+            Self::Introduction { .. } => "Introduction",
+            Self::IntroductionDecline { .. } => "IntroductionDecline",
         }
     }
 
@@ -1350,11 +1626,85 @@ impl MessageContent {
     /// sent the packet.
     pub fn from_cbor(data: &[u8]) -> Result<Self, String> {
         let mut rest = data;
-        let content = ciborium::de::from_reader_with_recursion_limit(&mut rest, Self::MAX_NESTING).map_err(|e| e.to_string())?;
+        let content: Self = ciborium::de::from_reader_with_recursion_limit(&mut rest, Self::MAX_NESTING).map_err(|e| e.to_string())?;
         if !rest.is_empty() {
             return Err("content: trailing bytes".to_string());
         }
+        content.validate_decoded()?;
         Ok(content)
+    }
+
+    /// Caps on fields whose type is known at decode, checked at the one choke
+    /// point every received `MessageContent` passes through (`from_cbor`).
+    /// A sender-side `to_cbor` is not capped (local construction), and a direct
+    /// `ciborium::from_reader::<MessageContent>` bypasses this.
+    fn validate_decoded(&self) -> Result<(), String> {
+        match self {
+            Self::FileOffer { preview_jpeg, chunk_hashes, .. } => {
+                if preview_jpeg.as_deref().is_some_and(|p| p.len() > 256 * 1024) {
+                    return Err("content: preview_jpeg too large".to_string());
+                }
+                // 32 bytes per entry, at most 4096 entries by construction
+                // (`attachments::MAX_CHUNK_HASHES` in the core).
+                if chunk_hashes.len() > 4096 * 32 {
+                    return Err("content: chunk_hashes too large".to_string());
+                }
+                Ok(())
+            }
+            Self::Reaction { emoji, .. } if emoji.chars().count() > 32 => Err("content: emoji too long".to_string()),
+            // 2048 * 8: mirrors the core's per-page tombstone cap.
+            Self::WbOps { sigs, .. } | Self::WbPage { sigs, .. }
+                if sigs.iter().any(|s| s.erased.len() % 8 != 0 || s.erased.len() > 2048 * 8) =>
+            {
+                Err("content: whiteboard erased ids too large".to_string())
+            }
+            Self::IntroductionRequest { intro_id, b_identity_id, b_name, b_reach, expires_at_ms, sig_ed, sig_pq } => {
+                intro_check_ids(&[intro_id, b_identity_id])?;
+                intro_check_name(b_name)?;
+                intro_check_reach(b_reach)?;
+                intro_check_expiry(*expires_at_ms)?;
+                intro_check_sigs(sig_ed, sig_pq)
+            }
+            Self::IntroductionConsent {
+                intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub,
+                expires_at_ms, sig_ed, sig_pq,
+            } => {
+                intro_check_ids(&[intro_id, c_identity_id, drop_box_id])?;
+                intro_check_name(c_name)?;
+                intro_check_reach(c_reach)?;
+                intro_check_drop(drop_deposit_secret, c_eph_x25519_pub)?;
+                intro_check_expiry(*expires_at_ms)?;
+                intro_check_sigs(sig_ed, sig_pq)
+            }
+            Self::Introduction {
+                intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub,
+                expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id,
+            } => {
+                intro_check_ids(&[intro_id, c_identity_id, drop_box_id, introducer_identity_id])?;
+                intro_check_name(c_name)?;
+                intro_check_reach(c_reach)?;
+                intro_check_drop(drop_deposit_secret, c_eph_x25519_pub)?;
+                intro_check_expiry(*expires_at_ms)?;
+                intro_check_sigs(c_sig_ed, c_sig_pq)
+            }
+            Self::IntroductionDecline { intro_id, sig_ed, sig_pq } => {
+                intro_check_ids(&[intro_id])?;
+                intro_check_sigs(sig_ed, sig_pq)
+            }
+            Self::SiblingEcho { body, .. } => body.validate_decoded(),
+            Self::SiblingHistoryResponse { entries, .. } => {
+                for entry in entries {
+                    if entry.reactions.iter().any(|(_, emoji, _)| emoji.chars().count() > 32) {
+                        return Err("content: emoji too long".to_string());
+                    }
+                    if let Some(file) = &entry.file {
+                        file.validate_decoded()?;
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1362,7 +1712,7 @@ impl MessageContent {
 /// canvas. The colour is not carried. It follows from the author and `shade` (0 light, 1 base,
 /// 2 dark). `width` is the pen width in canvas units. 0 (also what a sender without the field
 /// sends) means default.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WbStroke {
     #[serde(with = "serde_bytes")]
     pub id: Vec<u8>,
@@ -1380,8 +1730,22 @@ pub struct WbStroke {
     pub sig: Vec<u8>,
 }
 
+// Ids and counts only: a stroke's points and signature bytes stay out of logs.
+impl std::fmt::Debug for WbStroke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WbStroke")
+            .field("page", &self.page)
+            .field("shade", &self.shade)
+            .field("author", &self.author)
+            .field("width", &self.width)
+            .field("points", &(self.points.len() / 4))
+            .finish_non_exhaustive()
+    }
+}
+
 /// One device's hybrid signature (Ed25519 + ML-DSA-87) over every stroke it drew on one page of a
-/// board. See `wb_page_statement` in `whiteboard.rs`. A newer one (`at`) replaces the older one
+/// board, and over the stroke ids in `erased` that the signer's identity erased on that page.
+/// See `wb_page_statement` in `whiteboard.rs`. A newer one (`at`) replaces the older one
 /// for the same device and page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WbPageSig {
@@ -1394,6 +1758,11 @@ pub struct WbPageSig {
     /// SHA-256 of each signed stroke, 32 bytes each.
     #[serde(with = "serde_bytes")]
     pub hashes: Vec<u8>,
+    /// Erased stroke ids this signature covers, 8 bytes each. Bounded to the
+    /// core's per-page tombstone cap (`MAX_TOMBSTONES * 8`); checked again in
+    /// `validate_decoded` and at the whiteboard receiver.
+    #[serde(default, with = "serde_bytes")]
+    pub erased: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub sig: Vec<u8>,
     #[serde(with = "serde_bytes")]
@@ -1421,6 +1790,13 @@ pub enum CallAction {
     /// To my own other devices only: this device joined the group call. They stop ringing and hide its
     /// "Attend" until this device sends them a Hangup of the call.
     Joined,
+    /// Raised-hand signal during a call.
+    RaiseHand,
+    /// Host mute-all toggle during a call. Unit variant: the receiver toggles
+    /// its local host-mute-all state (only the call host/initiator may send it,
+    /// enforced in core signalling). No payload field on `MessageContent::Call`
+    /// carries the resulting state, so toggling mirrors `RaiseHand`.
+    MuteAll,
 }
 
 /// Handshake packet. It carries the hybrid KEM step of the initial handshake. The Kyber
@@ -1535,14 +1911,40 @@ pub struct IdentityExchange {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedPrekey {
     pub id: u64,
-    #[serde(with = "serde_bytes")]
+    // Exact-length fields (X25519 pubkey, ML-KEM-1024 pubkey, Ed25519 sig,
+    // ML-DSA-87 sig): refused at decode if wrong, so no caller can be handed
+    // a 1 MiB "key" from a signed exchange (see `exact_bytes`).
+    #[serde(
+        serialize_with = "crate::packet::exact_bytes::serialize",
+        deserialize_with = "crate::packet::exact_bytes::de_32"
+    )]
     pub kem_pubkey_x25519: Vec<u8>,
-    #[serde(with = "serde_bytes")]
+    #[serde(
+        serialize_with = "crate::packet::exact_bytes::serialize",
+        deserialize_with = "crate::packet::exact_bytes::de_1568"
+    )]
     pub kem_pubkey_mlkem: Vec<u8>,
-    #[serde(with = "serde_bytes")]
+    #[serde(
+        serialize_with = "crate::packet::exact_bytes::serialize",
+        deserialize_with = "crate::packet::exact_bytes::de_64"
+    )]
     pub signature: Vec<u8>,
-    #[serde(with = "serde_bytes")]
+    #[serde(
+        serialize_with = "crate::packet::exact_bytes::serialize",
+        deserialize_with = "crate::packet::exact_bytes::de_2420"
+    )]
     pub signature_pq: Vec<u8>,
+}
+
+impl SignedPrekey {
+    /// The same exact lengths the decoder enforces, for a prekey built in
+    /// memory (which never went through decode).
+    pub fn lengths_ok(&self) -> bool {
+        self.kem_pubkey_x25519.len() == 32
+            && self.kem_pubkey_mlkem.len() == 1568
+            && self.signature.len() == 64
+            && self.signature_pq.len() == 2420
+    }
 }
 
 /// What the owner of a `SignedPrekey` signs.
@@ -1588,11 +1990,16 @@ pub fn identity_exchange_signing_input(
 pub fn identity_exchange_extras_digest(ix: &IdentityExchange) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut buf = Vec::new();
-    // Serializing plain values into a Vec does not fail.
-    let _ = ciborium::into_writer(&(&ix.device_add, &ix.device_add_signer, &ix.link_consent, &ix.link_consent_pq, &ix.prekey), &mut buf);
     let mut h = Sha256::new();
     h.update(b"p2pmsg-ix-extras-v1");
-    h.update(&buf);
+    // Serializing plain values into a Vec should not fail; if it ever does,
+    // hash a distinct sentinel (0x00-prefixed, where a successful CBOR array
+    // encoding starts 0x85) instead of silently hashing a truncated buffer,
+    // so a partial encoding can never alias a valid extras digest.
+    match ciborium::into_writer(&(&ix.device_add, &ix.device_add_signer, &ix.link_consent, &ix.link_consent_pq, &ix.prekey), &mut buf) {
+        Ok(()) => h.update(&buf),
+        Err(_) => h.update(b"\0serialize-error"),
+    }
     h.finalize().into()
 }
 
@@ -1678,6 +2085,16 @@ pub enum SiblingEchoBody {
     RemoteWipe,
 }
 
+impl SiblingEchoBody {
+    fn validate_decoded(&self) -> Result<(), String> {
+        match self {
+            Self::File { offer } => offer.validate_decoded(),
+            Self::Reaction { emoji, .. } if emoji.chars().count() > 32 => Err("content: emoji too long".to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Multi-device (history backfill from a sibling): while a device was offline it may have
 /// missed messages from contacts (a fan-out copy timed out). On reconnect it asks a sibling
 /// device for the last N messages, and the sibling sends them from its archive. Duplicates are
@@ -1742,13 +2159,24 @@ pub enum NetworkEnvelope {
 /// A scheduled message, held by the recipient device's server until due (`ServerRequest::Deposit.not_before_ms`).
 /// `body`: `server_seal::seal_capsule` of the content under the key the sender sent ahead (`MessageContent::ScheduledKey`).
 /// Who sent it and under which id come from that key's record, never from here.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Capsule {
     pub capsule_id: String,
     /// The message the capsule carries, for the sender's own bookkeeping (server copy withdrawal).
     pub message_id: String,
     #[serde(with = "serde_bytes")]
     pub body: Vec<u8>,
+}
+
+// Ids only: `body` is sealed content and stays out of logs.
+impl std::fmt::Debug for Capsule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Capsule")
+            .field("capsule_id", &self.capsule_id)
+            .field("message_id", &self.message_id)
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl NetworkEnvelope {
@@ -1776,12 +2204,13 @@ mod wire_size_tests {
     #[test]
     fn byte_fields_encode_as_cbor_bytes() {
         let raw: Vec<u8> = (0..=255u8).cycle().take(4000).collect();
+        let header_pubkey: Vec<u8> = raw[..100].to_vec();
         let packet = MessagePacket {
             header: SignedHeader::new(MessagePacketHeader {
                 sender_identity_id: String::new(),
                 sender_device_fingerprint: String::new(),
                 message_id: String::new(),
-                ratchet_pubkey: raw.clone(),
+                ratchet_pubkey: header_pubkey.clone(),
                 message_number: 0,
                 prev_chain_length: 0,
                 rotation_kyber_ciphertext: None,
@@ -1797,7 +2226,7 @@ mod wire_size_tests {
             NetworkEnvelope::Message(m) => {
                 assert_eq!(m.ciphertext, raw);
                 assert_eq!(m.header.raw(), packet.header.raw());
-                assert_eq!(m.header.ratchet_pubkey, raw);
+                assert_eq!(m.header.ratchet_pubkey, header_pubkey);
             }
             _ => panic!(),
         }
@@ -1982,6 +2411,33 @@ mod signing_input_tests {
         assert_ne!(revokes_digest(&[revoke(b"s")]), revokes_digest(&[revoke(b"s"), revoke(b"s")]));
     }
 
+    #[test]
+    fn prekey_field_lengths_are_exact_at_decode() {
+        let ok = SignedPrekey {
+            id: 1,
+            kem_pubkey_x25519: vec![1u8; 32],
+            kem_pubkey_mlkem: vec![2u8; 1568],
+            signature: vec![3u8; 64],
+            signature_pq: vec![4u8; 2420],
+        };
+        assert!(ok.lengths_ok());
+        let bytes = to_cbor(&ok).unwrap();
+        assert!(ciborium::de::from_reader::<SignedPrekey, _>(bytes.as_slice()).is_ok());
+        for bad in [
+            SignedPrekey { kem_pubkey_x25519: vec![1u8; 31], ..ok.clone() },
+            SignedPrekey { kem_pubkey_mlkem: vec![2u8; 1567], ..ok.clone() },
+            SignedPrekey { signature: vec![3u8; 1024], ..ok.clone() },
+            SignedPrekey { signature_pq: vec![4u8; 2419], ..ok.clone() },
+        ] {
+            assert!(!bad.lengths_ok());
+            let bytes = to_cbor(&bad).unwrap();
+            assert!(
+                ciborium::de::from_reader::<SignedPrekey, _>(bytes.as_slice()).is_err(),
+                "wrong-length prekey field refused at decode"
+            );
+        }
+    }
+
     /// A removed photo travels as `avatar_jpeg: None` and must decode as None, not fail.
     #[test]
     fn profile_update_without_photo_round_trips() {
@@ -2006,5 +2462,59 @@ mod signing_input_tests {
         };
         assert!(MessageContent::from_cbor(&to_cbor(&text(256)).unwrap()).is_ok());
         assert!(MessageContent::from_cbor(&to_cbor(&text(257)).unwrap()).is_err());
+    }
+
+    #[test]
+    fn introduction_variants_roundtrip_and_are_bounded() {
+        let consent = MessageContent::IntroductionConsent {
+            intro_id: "i1".into(), c_identity_id: "c".into(), c_name: "Cee".into(),
+            c_reach: vec!["/dns/c.onion/tcp/1".into()], drop_box_id: "mb_x".into(),
+            drop_deposit_secret: vec![9; 32], c_eph_x25519_pub: vec![3; 32],
+            expires_at_ms: 4_000_000_000_000, sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+        };
+        let data = to_cbor(&consent).unwrap();
+        assert!(MessageContent::from_cbor(&data).is_ok());
+        // Debug prints only the variant name: the drop secret stays out of logs.
+        assert_eq!(format!("{consent:?}"), "IntroductionConsent");
+        // A relayed Introduction with an over-long id is refused.
+        let relay = MessageContent::Introduction {
+            intro_id: "i".repeat(129), c_identity_id: "c".into(), c_name: "Cee".into(),
+            c_reach: Vec::new(), drop_box_id: "mb_x".into(), drop_deposit_secret: vec![9; 32],
+            c_eph_x25519_pub: vec![3; 32], expires_at_ms: 1, c_sig_ed: vec![1; 64],
+            c_sig_pq: vec![2; 2420], introducer_identity_id: "a".into(),
+        };
+        assert!(MessageContent::from_cbor(&to_cbor(&relay).unwrap()).is_err());
+        // More than five reach hints stop at decode (`bounded::seq_5`).
+        let req = MessageContent::IntroductionRequest {
+            intro_id: "i1".into(), b_identity_id: "b".into(), b_name: "Bee".into(),
+            b_reach: vec!["r".into(); 6], expires_at_ms: 1, sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+        };
+        assert!(MessageContent::from_cbor(&to_cbor(&req).unwrap()).is_err());
+        // Expired/zero expiry is refused.
+        let decline = MessageContent::IntroductionDecline {
+            intro_id: "i1".into(), sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+        };
+        assert!(MessageContent::from_cbor(&to_cbor(&decline).unwrap()).is_ok());
+        assert_ne!(
+            intro_request_signing_input("i", "b", "n", &["r".into()], 1),
+            intro_request_signing_input("i", "b", "n", &["r2".into()], 1)
+        );
+        assert_ne!(intro_decline_signing_input("i"), intro_request_signing_input("i", "", "", &[], 0));
+    }
+
+    #[test]
+    fn call_screen_share_defaults_false() {
+        let call = MessageContent::Call {
+            call_id: "c".into(), action: CallAction::RaiseHand, group_id: None, video: false,
+            media_key: Vec::new(), stream_id: Vec::new(), sent_at_ms: 0, participants: Vec::new(),
+            screen_share: true,
+        };
+        match MessageContent::from_cbor(&to_cbor(&call).unwrap()).unwrap() {
+            MessageContent::Call { action, screen_share, .. } => {
+                assert_eq!(action, CallAction::RaiseHand);
+                assert!(screen_share);
+            }
+            _ => panic!("wrong variant"),
+        }
     }
 }

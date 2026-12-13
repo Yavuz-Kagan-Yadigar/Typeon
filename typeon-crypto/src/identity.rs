@@ -27,6 +27,10 @@ pub struct DeviceInfo {
 pub struct Identity {
     /// Fingerprint of the first device. Fixed.
     pub identity_id: String,
+    /// Bounded at decode (256 entries: `MAX_ACTIVE_DEVICES` active plus revoked
+    /// history), reusing the `packet::bounded` visitor, so a stored or synced
+    /// blob cannot allocate an unbounded device list.
+    #[serde(deserialize_with = "crate::packet::bounded::seq_256")]
     pub devices: Vec<DeviceInfo>,
     /// The first device set up. Only this device (fingerprint == `identity_id`)
     /// may sign DeviceAdd/DeviceRevoke; the core enforces it (`verify_device_auth`).
@@ -86,10 +90,12 @@ pub fn keys_match_fingerprint(
 pub fn format_fingerprint_base32(raw: &[u8]) -> String {
     let encoded = base32::encode(base32::Alphabet::Rfc4648 { padding: false }, raw);
     let upper = encoded.to_uppercase();
+    // Base32 output is ASCII, so bytes map to chars directly; no UTF-8
+    // decoding (and no panic path) is needed.
     upper
         .as_bytes()
         .chunks(5)
-        .map(|c| std::str::from_utf8(c).unwrap())
+        .map(|c| c.iter().map(|&b| b as char).collect::<String>())
         .collect::<Vec<_>>()
         .join("-")
 }
@@ -100,10 +106,11 @@ pub fn format_fingerprint_base32(raw: &[u8]) -> String {
 ///
 /// 128 bits. Do not shorten it: a 64-bit code could be matched by about 2^64
 /// cheap key trials, since only the X25519 key has to vary. Inputs shorter than
-/// 16 bytes return "" rather than a weaker code.
+/// 16 bytes return eight `?????` groups: conspicuous in a UI, never a weaker
+/// code and never an easily-missed empty string.
 pub fn format_short_code(raw: &[u8]) -> String {
     if raw.len() < 16 {
-        return String::new();
+        return "????? ????? ????? ????? ????? ????? ????? ?????".to_string();
     }
     raw[..16]
         .chunks(2)
@@ -116,6 +123,11 @@ pub fn format_short_code(raw: &[u8]) -> String {
 /// it is converted back to bytes first.
 pub fn format_identity_code(identity_id_hex: &str) -> Result<String, String> {
     let raw = hex::decode(identity_id_hex).map_err(|_| "Bad identity_id hex")?;
+    // An identity id is a 32-byte fingerprint. Anything else is malformed
+    // (truncated or oversized) and must not render as a plausible code.
+    if raw.len() != 32 {
+        return Err("Bad identity_id length".to_string());
+    }
     Ok(format_fingerprint_base32(&raw))
 }
 
@@ -132,6 +144,17 @@ mod tests {
     }
 
     #[test]
+    fn identity_code_requires_32_bytes() {
+        assert!(format_identity_code(&"00".repeat(31)).is_err(), "truncated id refused");
+        assert!(format_identity_code(&"00".repeat(33)).is_err(), "oversized id refused");
+        assert!(format_identity_code("zz").is_err(), "non-hex refused");
+        assert_eq!(
+            format_identity_code(&"00".repeat(32)).unwrap(),
+            format_fingerprint_base32(&[0u8; 32])
+        );
+    }
+
+    #[test]
     fn short_code_has_eight_groups() {
         let raw = vec![1u8; 32];
         let code = format_short_code(&raw);
@@ -139,7 +162,7 @@ mod tests {
         let mut raw = [0u8; 16];
         raw[..6].copy_from_slice(&[0xff, 0xff, 0, 1, 0x12, 0x34]);
         assert_eq!(format_short_code(&raw), "65535 00001 04660 00000 00000 00000 00000 00000");
-        assert_eq!(format_short_code(&raw[..15]), "", "a short input gives no code, not a weaker one");
+        assert_eq!(format_short_code(&raw[..15]), "????? ????? ????? ????? ????? ????? ????? ?????", "a short input gives a conspicuous placeholder, not a weaker code");
     }
 
     /// The same bytes split at other key boundaries must not produce the

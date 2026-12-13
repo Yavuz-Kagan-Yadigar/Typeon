@@ -115,15 +115,20 @@ fn padme(len: usize) -> usize {
 }
 
 /// `plaintext || 0x80 || 0x00..`, padded to the Padmé size (at least
-/// `MIN_PADDED_LEN`), but never past `cap` unless the data alone is longer.
-fn pad(plaintext: &[u8], cap: usize) -> Vec<u8> {
+/// `MIN_PADDED_LEN`), but never past `cap`. A plaintext that cannot fit under
+/// `cap` is an error rather than an unpadded (size-revealing, over-budget)
+/// seal: callers already return `Result`.
+fn pad(plaintext: &[u8], cap: usize) -> Result<Vec<u8>, String> {
     let len = plaintext.len() + 1;
-    let target = padme(len).max(MIN_PADDED_LEN).min(cap).max(len);
+    if len > cap {
+        return Err("Plaintext too large for padded seal".to_string());
+    }
+    let target = padme(len).max(MIN_PADDED_LEN).min(cap);
     let mut out = Vec::with_capacity(target);
     out.extend_from_slice(plaintext);
     out.push(0x80);
     out.resize(target, 0);
-    out
+    Ok(out)
 }
 
 /// Inverse of `pad`.
@@ -251,8 +256,10 @@ pub fn archive_epoch_for(ts_ms: u64) -> u64 {
 /// The caller keeps them apart by format: a group id is `group-<16 hex nonce><32 hex tag>`, an identity id is 64 hex
 /// (`group_ops::process_group_update`).
 fn conv_archive_key(archive_root_key: &[u8; 32], conv_key: &str) -> Result<[u8; 32], String> {
-    let mut info = Vec::with_capacity(24 + conv_key.len());
+    let mut info = Vec::with_capacity(24 + 4 + conv_key.len());
     info.extend_from_slice(b"p2pmsg-v0.1-archive-conv");
+    // Length-prefixed: a plain concatenation lets the tag/conv boundary shift.
+    info.extend_from_slice(&(conv_key.len() as u32).to_be_bytes());
     info.extend_from_slice(conv_key.as_bytes());
     derive(archive_root_key, &info)
 }
@@ -298,28 +305,31 @@ pub fn server_archive_purge_secret(archive_root_key: &[u8; 32], conv_key: &str, 
 // ---------------------------------------------------------------------------
 
 /// Seals the CBOR bytes of a `NetworkEnvelope` under a key derived from the
-/// session `root_key`.
+/// session `root_handle` (`ratchet::root_handle` of the root key; callers pass
+/// the handle, never the root itself).
 ///
 /// Output: `nonce(12) || ciphertext`.
 ///
 /// The seal is bound to the mailbox it is deposited in, to the sending device
 /// (`sender_fp`) and to the server (`scope`, see `scoped`). Both ends share the
-/// root key and the mailbox, so without this binding the server could return a
-/// deposit to its own sender or move it to the session's other mailbox. Each
+/// root handle and the mailbox, so without this binding the server could return
+/// a deposit to its own sender or move it to the session's other mailbox. Each
 /// server gets its own seal (fresh nonce), so no two servers hold the same bytes.
-pub fn seal_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], envelope_cbor: &[u8]) -> Result<Vec<u8>, String> {
-    seal(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), &pad(envelope_cbor, ENVELOPE_PAD_CAP))
+pub fn seal_envelope(root_handle: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], envelope_cbor: &[u8]) -> Result<Vec<u8>, String> {
+    seal(derive(root_handle, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), &pad(envelope_cbor, ENVELOPE_PAD_CAP)?)
 }
 
 /// The content of a scheduled message (`packet::Capsule.body`), sealed with the key sent ahead over the ratchet
-/// (`MessageContent::ScheduledKey`) and bound to the capsule id.
+/// (`MessageContent::ScheduledKey`) and bound to the capsule id. The plaintext
+/// is Padmé-padded like an envelope (same cap: a capsule travels as a mailbox
+/// deposit), so the server does not learn the scheduled content's length.
 pub fn seal_capsule(key: &[u8], capsule_id: &str, content_cbor: &[u8]) -> Result<Vec<u8>, String> {
-    seal(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), content_cbor)
+    seal(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), &pad(content_cbor, ENVELOPE_PAD_CAP)?)
 }
 
 /// Inverse of `seal_capsule`.
 pub fn open_capsule(key: &[u8], capsule_id: &str, body: &[u8]) -> Result<Vec<u8>, String> {
-    open(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), body)
+    unpad(open(derive(key, b"typeon-capsule-body")?, capsule_id.as_bytes(), body)?)
 }
 
 /// Neither string may contain a 0 byte (`mb_<hex>`, hex fingerprint). `scope` is last.
@@ -329,15 +339,15 @@ fn envelope_aad(mailbox_id: &str, sender_fp: &str, scope: &[u8]) -> Vec<u8> {
 
 /// Inverse of `seal_envelope`.
 ///
-/// The caller tries the current `root_key` first, then `prev_root_key` if that
-/// fails. This is the same "also listen one generation back" rule that
-/// `resubscribe_ratchet_topic` applies to topics. The peer may not have applied
-/// our latest rotation yet, so the seal may have been made with the old key.
+/// The caller tries the current `root_handle` first, then the previous
+/// generation's handle if that fails. This is the same "also listen one
+/// generation back" rule that applies to topics. The peer may not have applied
+/// our latest rotation yet, so the seal may have been made with the old handle.
 ///
 /// `mailbox_id` is the mailbox the item was fetched from. `sender_fp` is the
-/// device at the other end of the session that owns `root_key`.
-pub fn open_envelope(root_key: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
-    unpad(open(derive(root_key, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), sealed)?)
+/// device at the other end of the session that owns the root key.
+pub fn open_envelope(root_handle: &[u8], mailbox_id: &str, sender_fp: &str, scope: &[u8], sealed: &[u8]) -> Result<Vec<u8>, String> {
+    unpad(open(derive(root_handle, b"p2pmsg-v0.1-server-seal")?, &envelope_aad(mailbox_id, sender_fp, scope), sealed)?)
 }
 
 /// Seals an envelope for a first-contact mailbox (`Handshake`,
@@ -361,7 +371,7 @@ pub fn seal_first_contact(secret: &[u8], mailbox_id: &str, recipient_kem: Option
         }
         None => [&[0u8][..], envelope_cbor].concat(),
     };
-    seal(derive(secret, b"p2pmsg-v0.5-first-contact-seal")?, mailbox_id.as_bytes(), &pad(&inner, ENVELOPE_PAD_CAP))
+    seal(derive(secret, b"p2pmsg-v0.5-first-contact-seal")?, mailbox_id.as_bytes(), &pad(&inner, ENVELOPE_PAD_CAP)?)
 }
 
 /// Inverse of `seal_first_contact`. `own_x25519_secret` and `own_kyber_secret`
@@ -404,8 +414,13 @@ fn archive_record_key(
     rev: u64,
 ) -> Result<[u8; 32], String> {
     let mut cak = conv_archive_key(archive_root_key, conv_key)?;
-    let mut info = Vec::with_capacity(26 + record_id.len() + 8);
+    let mut info = Vec::with_capacity(26 + 4 + record_id.len() + 8);
     info.extend_from_slice(b"p2pmsg-v0.1-archive-record");
+    // Length-prefixed: a plain `record_id || rev` concatenation lets two
+    // (record_id, rev) pairs whose boundary shifts derive the same key.
+    // Protocol break: archive rows sealed under the unprefixed form no
+    // longer open; devices re-seal from their local history on next sync.
+    info.extend_from_slice(&(record_id.len() as u32).to_be_bytes());
     info.extend_from_slice(record_id.as_bytes());
     info.extend_from_slice(&rev.to_be_bytes());
     let key = derive(&cak, &info);
@@ -439,7 +454,7 @@ pub fn seal_archive_record(
     sent_at_ms: u64,
     record_cbor: &[u8],
 ) -> Result<Vec<u8>, String> {
-    seal(archive_record_key(archive_root_key, conv_key, record_id, rev)?, &archive_record_aad(bucket, sent_at_ms), &pad(record_cbor, ARCHIVE_PAD_CAP))
+    seal(archive_record_key(archive_root_key, conv_key, record_id, rev)?, &archive_record_aad(bucket, sent_at_ms), &pad(record_cbor, ARCHIVE_PAD_CAP)?)
 }
 
 /// Bound with the tag, besides the body: the bucket (key generation,
@@ -666,6 +681,15 @@ mod tests {
         assert!(size(ENVELOPE_PAD_CAP - 1) <= max, "padding must not push an item past the wire cap");
         let rec = seal_archive_record(&[3u8; 32], "c", "r", 0, "b", 0, &vec![1u8; ARCHIVE_PAD_CAP - 1]).unwrap();
         assert!(rec.len() <= max / 2);
+    }
+
+    #[test]
+    fn capsule_seal_roundtrips_padded_and_pad_rejects_oversize() {
+        let sealed = seal_capsule(&[9u8; 32], "cap-1", b"scheduled content").unwrap();
+        assert_eq!(open_capsule(&[9u8; 32], "cap-1", &sealed).unwrap(), b"scheduled content");
+        assert!(open_capsule(&[9u8; 32], "cap-2", &sealed).is_err());
+        assert!(pad(&vec![1u8; 600], 512).is_err(), "plaintext past the cap is refused, not sealed unpadded");
+        assert!(seal_capsule(&[9u8; 32], "cap-1", &vec![1u8; ENVELOPE_PAD_CAP]).is_err());
     }
 
     #[test]

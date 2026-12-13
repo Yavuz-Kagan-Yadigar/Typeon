@@ -74,6 +74,22 @@ pub const RELAY_PROTOCOL: &str = "/typeon/relay/1.0.0";
 /// 12: `Deposit.not_before_ms`: scheduled messages, held by the server until due.
 pub const SERVER_PROTOCOL_VERSION: u16 = 12;
 
+/// Oldest server protocol version still accepted alongside `SERVER_PROTOCOL_VERSION`
+/// (v11: per-server scoped ids / per-server enrollment PeerId). A server speaking
+/// only v12 refuses v11 clients through `ServerResponse::ErrDetail` (`Unsupported`).
+pub const MIN_SERVER_PROTOCOL_VERSION: u16 = 11;
+
+/// Whether `v` is inside the accepted version window: current, or the minimum.
+pub fn version_supported(v: u16) -> bool {
+    v == SERVER_PROTOCOL_VERSION || v == MIN_SERVER_PROTOCOL_VERSION
+}
+
+/// Whether a client version meets a server-advertised minimum version
+/// (`ErrDetail.min_version`).
+pub fn client_version_ok_for_min(client_version: u16, min_version: u16) -> bool {
+    client_version >= min_version
+}
+
 /// How far ahead a scheduled `Deposit` may be due (`Deposit.not_before_ms`).
 pub const MAX_SCHEDULE_AHEAD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -188,8 +204,11 @@ pub enum ServerRequest {
     /// id in `Registered.refused` is refused for good (mailbox cap, reader cap, bad
     /// proof, or another key). Sending it again gets the same answer.
     Register {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_1024")]
         add: Vec<MailboxId>,
+        #[serde(deserialize_with = "crate::packet::bounded::seq_1024")]
         drop: Vec<MailboxId>,
+        #[serde(deserialize_with = "crate::packet::bounded::seq_64")]
         proofs: Vec<MailboxProof>,
     },
 
@@ -230,6 +249,7 @@ pub enum ServerRequest {
     /// `cursors`: for each mailbox, the highest `seq` already processed. The server
     /// returns exactly the items above it (0 means from the start).
     Fetch {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_1024")]
         cursors: Vec<(MailboxId, u64)>,
         max_items: u32,
         max_bytes: u32,
@@ -261,13 +281,17 @@ pub enum ServerRequest {
     /// conversation plus month (see that function's note).
     ArchivePut {
         bucket: MailboxId,
+        #[serde(deserialize_with = "crate::packet::bounded::seq_256")]
         records: Vec<ArchiveRecord>,
     },
 
     /// Probes which buckets exist and how full they are. A freshly installed device
     /// checks the last 24 to 60 months in one request. The server does not need a
     /// permanent, browsable index of conversations.
-    ArchiveProbe { buckets: Vec<MailboxId> },
+    ArchiveProbe {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_1024")]
+        buckets: Vec<MailboxId>,
+    },
 
     /// Pages through one bucket, newest first. `before_ms: None` returns the newest page.
     ///
@@ -294,7 +318,10 @@ pub enum ServerRequest {
     /// a hash of the secret (`archive_bucket_for_purge_secret`), so the server and any
     /// peer that learns an id can read the sealed rows but cannot delete them. Only the
     /// holders of the archive key can.
-    ArchivePurge { purge_secrets: Vec<String> },
+    ArchivePurge {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_4096")]
+        purge_secrets: Vec<String>,
+    },
 
     // --- Attachment blobs (upload direction only) ---
     /// Uploads one file chunk.
@@ -407,9 +434,17 @@ pub enum ServerResponse {
     /// does not permanently silence the direct path. The client's server copy and
     /// its direct copy are deduplicated on receipt (see `receive.rs`).
     Deposited { seq: u64 },
-    Batch { items: Vec<MailItem>, more: bool },
+    Batch {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_64")]
+        items: Vec<MailItem>,
+        more: bool,
+    },
     ArchiveProbed { present: Vec<BucketStat> },
-    ArchiveBatch { records: Vec<ArchiveRecord>, more: bool },
+    ArchiveBatch {
+        #[serde(deserialize_with = "crate::packet::bounded::seq_1024")]
+        records: Vec<ArchiveRecord>,
+        more: bool,
+    },
     /// `Register` with ids that were not registered. Every other id of `add` is
     /// registered. `proof_needed`: sent without a `MailboxProof`, so send again with
     /// one. `refused`: over `ServerLimits.max_mailboxes`, over the reader cap, a proof
@@ -423,6 +458,38 @@ pub enum ServerResponse {
     },
     Ok,
     Err(ServerErrorCode),
+    /// Error with detail the bare `Err` cannot carry: the minimum protocol
+    /// version the server accepts (`min_version`, for `Unsupported`) and a
+    /// human-readable explanation. This is a separate variant, not fields on
+    /// `Err`, so every existing `Err(code)` construction and payload keeps
+    /// working and parsing unchanged; servers answer version refusals with
+    /// this instead of `Err(Unsupported)`. All fields default, so a payload
+    /// missing any of them still parses.
+    ErrDetail {
+        #[serde(default)]
+        code: ServerErrorCode,
+        #[serde(default)]
+        min_version: u16,
+        #[serde(default)]
+        message: String,
+    },
+}
+
+impl ServerResponse {
+    /// `Unsupported` refusal carrying the minimum accepted version and a
+    /// human-readable message.
+    pub fn unsupported(min_version: u16, message: impl Into<String>) -> Self {
+        Self::ErrDetail { code: ServerErrorCode::Unsupported, min_version, message: message.into() }
+    }
+
+    /// The error code of `Err`/`ErrDetail`, `None` for non-error responses.
+    pub fn error_code(&self) -> Option<ServerErrorCode> {
+        match self {
+            Self::Err(code) => Some(*code),
+            Self::ErrDetail { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
 }
 
 /// Proof that the sender of a `Register` owns `mailbox`: a hybrid signature over
@@ -457,7 +524,7 @@ pub struct MailboxProof {
 /// (see the `MAX_DEPOSIT_BYTES` note).
 pub const MAX_REGISTER_PROOFS: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerErrorCode {
     /// This PeerId is not registered. The client must start `Enroll` or `Rebind`.
     NotEnrolled,
@@ -486,6 +553,7 @@ pub enum ServerErrorCode {
     /// Direction error, for example a `Deposit` sent to a client.
     BadDirection,
     Unsupported,
+    #[default]
     Internal,
     /// `BlobFinish`: the stored bytes do not hash to `enc_sha256`, or cannot be read.
     /// Deterministic: sending the same finish again never succeeds.
@@ -628,6 +696,9 @@ pub struct ServerInvite {
 /// unambiguous. The token is carried as an opaque string, exactly as the server
 /// generated it. No encoding is assumed.
 pub fn parse_server_invite(text: &str) -> Result<ServerInvite, String> {
+    if text.len() > 8 * 1024 {
+        return Err("Invite code too long".to_string());
+    }
     let trimmed = text.trim();
     let body = trimmed
         .strip_prefix(SERVER_INVITE_SCHEME)
@@ -652,6 +723,15 @@ pub fn parse_server_invite(text: &str) -> Result<ServerInvite, String> {
     if token.trim().is_empty() {
         return Err("Invite token in code is empty".to_string());
     }
+    // Per-field caps on top of the whole-code cap: a pasted multi-megabyte
+    // token or address is refused here, with a clear error, not downstream.
+    // (Real tokens and multiaddrs are far shorter than these bounds.)
+    if token.trim().len() > 1024 {
+        return Err("Invite token in code too long".to_string());
+    }
+    if addrs.iter().any(|a| a.len() > 512) {
+        return Err("Server address in code too long".to_string());
+    }
     Ok(ServerInvite { addrs, token: token.trim().to_string() })
 }
 
@@ -673,7 +753,12 @@ pub fn format_server_invite(addrs: &[String], token: &str) -> String {
 fn signing_input(tag: &[u8], fields: &[&[u8]]) -> Vec<u8> {
     let mut out = tag.to_vec();
     for field in fields {
-        out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        // u64 length: a u32 prefix would silently truncate for a field over
+        // 4 GiB, aliasing two different field splits. Protocol break vs. the
+        // u32 form (see the note above): client and server share this
+        // function, and enroll/rebind/register signatures are transient
+        // (challenge-bound), so no stored signature is orphaned.
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
         out.extend_from_slice(field);
     }
     out
@@ -728,11 +813,15 @@ pub fn rebind_signing_input(
     )
 }
 
-/// The bytes a `MailboxProof` signs. The enrollment and the server are included, so a
-/// proof read off the wire registers nothing for another enrollment or at another
-/// server.
-pub fn register_signing_input(mailbox: &str, enrollment_id: &[u8], server_peer_id: &str) -> Vec<u8> {
-    signing_input(b"p2pmsg-v0.5-server-register", &[mailbox.as_bytes(), enrollment_id, server_peer_id.as_bytes()])
+/// The bytes a `MailboxProof` signs. The enrollment, the server and the box's
+/// `deposit_verifier` (empty for a box nobody deposits to) are included, so a
+/// proof read off the wire registers nothing for another enrollment, at another
+/// server, or with another deposit verifier.
+pub fn register_signing_input(mailbox: &str, enrollment_id: &[u8], server_peer_id: &str, deposit_verifier: &[u8]) -> Vec<u8> {
+    signing_input(
+        b"p2pmsg-v0.5-server-register",
+        &[mailbox.as_bytes(), enrollment_id, server_peer_id.as_bytes(), deposit_verifier],
+    )
 }
 
 /// Prefix of every id made by `key_bound_mailbox_id`. The server checks the
@@ -756,7 +845,22 @@ pub fn mailbox_key_hash(pk: &[u8], pk_pq: &[u8]) -> [u8; 32] {
 /// the sender can compute the id too. The server can then check that a proof is made
 /// by the mailbox's own key.
 pub fn key_bound_mailbox_id(key_hash: &[u8]) -> String {
-    format!("{}{}", KEY_BOUND_MAILBOX_PREFIX, hex::encode(&key_hash[..key_hash.len().min(16)]))
+    // A short input must not silently weaken the id to its own length: hash
+    // anything under 32 bytes (length-prefixed, domain-separated) to 32 bytes
+    // first, then show 16. Inputs of 32+ bytes keep the historical form.
+    let hashed;
+    let effective: &[u8] = if key_hash.len() >= 32 {
+        &key_hash[..32]
+    } else {
+        use sha2::{Digest, Sha256};
+        hashed = Sha256::new()
+            .chain_update(b"p2pmsg-key-bound-mailbox-v1")
+            .chain_update((key_hash.len() as u32).to_be_bytes())
+            .chain_update(key_hash)
+            .finalize();
+        &hashed
+    };
+    format!("{}{}", KEY_BOUND_MAILBOX_PREFIX, hex::encode(&effective[..16]))
 }
 
 /// Length of a deposit secret and of a cancel secret.
@@ -797,10 +901,37 @@ mod tests {
 
     #[test]
     fn register_proof_is_bound_to_mailbox_enrollment_and_server() {
-        let base = register_signing_input("mb_a", b"eid", "peer");
-        assert_ne!(base, register_signing_input("mb_b", b"eid", "peer"));
-        assert_ne!(base, register_signing_input("mb_a", b"eid2", "peer"));
-        assert_ne!(base, register_signing_input("mb_a", b"eid", "other"));
+        let base = register_signing_input("mb_a", b"eid", "peer", b"dv");
+        assert_ne!(base, register_signing_input("mb_b", b"eid", "peer", b"dv"));
+        assert_ne!(base, register_signing_input("mb_a", b"eid2", "peer", b"dv"));
+        assert_ne!(base, register_signing_input("mb_a", b"eid", "other", b"dv"));
+        assert_ne!(base, register_signing_input("mb_a", b"eid", "peer", b"dv2"));
+        assert_ne!(base, register_signing_input("mb_a", b"eid", "peer", b""));
+    }
+
+    #[test]
+    fn version_window_and_err_detail() {
+        assert!(version_supported(SERVER_PROTOCOL_VERSION));
+        assert!(version_supported(MIN_SERVER_PROTOCOL_VERSION));
+        assert!(!version_supported(MIN_SERVER_PROTOCOL_VERSION - 1));
+        assert!(!version_supported(SERVER_PROTOCOL_VERSION + 1));
+        assert!(client_version_ok_for_min(MIN_SERVER_PROTOCOL_VERSION, MIN_SERVER_PROTOCOL_VERSION));
+        assert!(!client_version_ok_for_min(MIN_SERVER_PROTOCOL_VERSION - 1, MIN_SERVER_PROTOCOL_VERSION));
+        // The detailed refusal round-trips and still reports its code.
+        let resp = ServerResponse::unsupported(MIN_SERVER_PROTOCOL_VERSION, "update your app");
+        assert_eq!(resp.error_code(), Some(ServerErrorCode::Unsupported));
+        let mut buf = Vec::new();
+        ciborium::into_writer(&resp, &mut buf).unwrap();
+        let back: ServerResponse = ciborium::from_reader(buf.as_slice()).unwrap();
+        match back {
+            ServerResponse::ErrDetail { code, min_version, message } => {
+                assert_eq!(code, ServerErrorCode::Unsupported);
+                assert_eq!(min_version, MIN_SERVER_PROTOCOL_VERSION);
+                assert_eq!(message, "update your app");
+            }
+            other => panic!("expected ErrDetail, got {other:?}"),
+        }
+        assert_eq!(ServerResponse::Err(ServerErrorCode::Stale).error_code(), Some(ServerErrorCode::Stale));
     }
 
     #[test]
@@ -838,6 +969,12 @@ mod tests {
         assert!(parse_server_invite("typeon-server:/ip4/1.2.3.4/tcp/1/p2p/x").is_err());
         assert!(parse_server_invite("/ip4/1.2.3.4/tcp/1/p2p/x#tok").is_err());
         assert!(parse_server_invite("typeon-server:#tok").is_err());
+        // Per-field caps: a huge token or address is refused even though the
+        // whole code is under the total cap.
+        let long_token = format!("typeon-server:/ip4/1.2.3.4/tcp/1/p2p/x#{}", "t".repeat(1025));
+        assert!(parse_server_invite(&long_token).is_err());
+        let long_addr = format!("typeon-server:/{}#tok", "a".repeat(513));
+        assert!(parse_server_invite(&long_addr).is_err());
     }
 
     #[test]
@@ -902,7 +1039,15 @@ pub fn is_onion_server_addr(addr: &str) -> bool {
     }
     match head {
         (Some("dns" | "dns4" | "dns6"), Some(host), Some("tcp"), Some(port)) => {
-            host.len() > ".onion".len() && host.ends_with(".onion") && port.parse::<u16>().is_ok_and(|p| p != 0)
+            // The label before `.onion` must be a base32 onion label:
+            // `[a-z2-7]`, 1..=63 chars (a v3 onion is 56 chars; shorter labels
+            // are accepted for test/local names, empty or `+`-signed ones are
+            // not onion addresses at all).
+            let label = host.strip_suffix(".onion").unwrap_or("");
+            !label.is_empty()
+                && label.len() <= 63
+                && label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+                && port.parse::<u16>().is_ok_and(|p| p != 0)
         }
         // `/onion3/` is refused: the dial transport takes only `/dns*/<host>.onion/tcp/<port>`.
         _ => false,
