@@ -377,7 +377,7 @@ impl P2PCore {
                         }
                         // Keepalive failures are handled here (see `P2PBehaviour.keepalive`, `KeepAliveState` and `KEEPALIVE_FAILURES_BEFORE_DISCONNECT`).
                         // A timeout or I/O failure suggests a half-open connection, but one missed packet or a momentary delay gives the same result, so it is
-                        // not proof on its own. The connection is closed explicitly only after `KEEPALIVE_FAILURES_BEFORE_DISCONNECT` (3) consecutive failures.
+                        // not proof on its own. The connection is closed explicitly only after `KEEPALIVE_FAILURES_BEFORE_DISCONNECT` consecutive failures.
                         // That fixes `is_connected()` (and therefore the UI's "Connected" indicator), and it fires the `ConnectionClosed` arm above, which starts
                         // an immediate reconnect. A successful keepalive resets the counter, and if the connection is old enough it widens the send interval.
                         // The consecutive-failure rule is kept this way.
@@ -409,8 +409,16 @@ impl P2PCore {
                                         debug!("Keepalive answer to {} not sent (channel closed)", peer);
                                     }
                                     if let Some(state) = keepalive_state.get_mut(&peer) {
-                                        if !saver && state.outstanding.is_none() && !state.suspect && state.interval_ms > 0 {
+                                        // An inbound probe proves the peer reached us on this connection just now:
+                                        // clear the failure count even while our own probe is outstanding (its
+                                        // eventual timeout then counts as a fresh first failure, not a teardown).
+                                        // Measured over Tor under call load (2026-12-13): outbound probes timed
+                                        // out behind media while the peer's probes kept arriving, and resetting
+                                        // only when idle let intact connections be torn down.
+                                        if !saver {
                                             state.consecutive_failures = 0;
+                                        }
+                                        if !saver && state.outstanding.is_none() && !state.suspect && state.interval_ms > 0 {
                                             state.next_due_at = mono_ms() + state.interval_ms;
                                         }
                                     }
@@ -715,6 +723,11 @@ impl P2PCore {
             // connection starts with a fresh `KeepAliveState` at `ConnectionEstablished`.
             for peer_id in &connections_lost {
                 self.keepalive_state.remove(peer_id);
+                // Presence grace (see `peer_went_offline_at`): stamp the drop; a redial within
+                // `PRESENCE_GRACE_MS` keeps the peer showing online.
+                let now = mono_ms();
+                self.peer_went_offline_at.retain(|_, t| now.saturating_sub(*t) < 2 * PRESENCE_GRACE_MS);
+                self.peer_went_offline_at.insert(*peer_id, now);
                 // Learned again from identify on the next connection; the
                 // device's own copy is in `device_onion_addr`.
                 self.peer_onion_addr.remove(peer_id);
@@ -739,6 +752,10 @@ impl P2PCore {
         // See `connections_established` (above). For every newly established or re-established connection, a device whose PeerId is not known yet
         // is tied to the PeerId at the end of its stored address.
         if !connections_established.is_empty() {
+            // Back online: the presence-grace stamp (see `peer_went_offline_at`) no longer applies.
+            for pid in &connections_established {
+                self.peer_went_offline_at.remove(pid);
+            }
             // Without this, a device known only from its pairing address stayed unmapped after a fresh pairing over a slow network. The
             // IdentityExchange and Handshake were deposited to the server before any connection existed, and the relay connection that came up
             // later was never tied to the contact. The chat showed "Offline", and every message and Ack went via the server even with a live

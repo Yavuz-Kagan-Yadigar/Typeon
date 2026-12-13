@@ -582,11 +582,17 @@ struct P2PCore {
     /// Saver mode: the devices that were connected at the last network change
     /// (`reconnect_all_known_now`). Only these get the fast reconnect window.
     fast_reconnect_fps: std::collections::HashSet<String>,
-    /// Keepalive state per connected peer: next send time, consecutive failure count, pending request. Before a direct reconnect, three pings are
+    /// Keepalive state per connected peer: next send time, consecutive failure count, pending request. Before a direct reconnect, repeated pings are
     /// sent at 2-second intervals. The stabilisation and battery behaviour is described in `KeepAliveState` and `KEEPALIVE_STABILIZE_MS`. A fresh
     /// entry is created on `ConnectionEstablished` and removed on `ConnectionClosed` (see the matching arms in `poll_events`). The connection is closed
     /// and redialed only after `KEEPALIVE_FAILURES_BEFORE_DISCONNECT` consecutive failures. A single late or lost keepalive no longer closes it.
     keepalive_state: HashMap<PeerId, KeepAliveState>,
+    /// When a peer's last swarm connection closed (`mono_ms`), for the presence grace in
+    /// `is_peer_connected`: a Tor redial commonly takes tens of seconds, and flipping the UI to
+    /// "offline" for every transient drop (measured on the Note 9S, 2026-12-13: ~41 s gaps from
+    /// keepalive timeouts on a congested circuit) trained users to distrust a working connection.
+    /// Removed when the peer reconnects. Pruned to the grace window on insert.
+    peer_went_offline_at: HashMap<PeerId, u64>,
     /// Events that leave the swarm in the flush at the END of `poll_events` (see the block at
     /// the end of that function) and cannot be handled yet. They are handled at the START of the
     /// NEXT turn, before the fresh events. Why: the swarm is polled only inside `poll_events`.

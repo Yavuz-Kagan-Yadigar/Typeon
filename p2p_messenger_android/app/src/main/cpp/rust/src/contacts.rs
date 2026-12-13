@@ -1557,7 +1557,14 @@ impl P2PCore {
             Some(pid) => pid,
             None => return false,
         };
-        self.swarm.as_ref().map(|s| s.is_connected(peer_id)).unwrap_or(false)
+        if self.swarm.as_ref().map_or(false, |s| s.is_connected(peer_id)) {
+            return true;
+        }
+        // Presence grace (see `peer_went_offline_at`): a peer whose last connection closed moments
+        // ago and is being redialed still reads online. Display/call-signalling only -- the send
+        // paths check `swarm.is_connected` themselves and are unaffected.
+        self.peer_went_offline_at.get(peer_id)
+            .is_some_and(|t| mono_ms().saturating_sub(*t) < PRESENCE_GRACE_MS)
     }
 
     /// Members of a group with a live connection to any of their devices (see `is_peer_connected`). Our own identity counts as online.
@@ -1749,6 +1756,7 @@ impl P2PCore {
         self.reconnect_backoff.clear();
         self.fast_reconnect_fps.clear();
         self.keepalive_state.clear();
+        self.peer_went_offline_at.clear();
         self.message_rate_limiter.clear();
         self.server_mail_rate = (0, 0);
         self.unknown_peer_rate = (0, 0);

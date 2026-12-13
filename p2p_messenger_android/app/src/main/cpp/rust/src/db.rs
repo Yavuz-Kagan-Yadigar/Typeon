@@ -119,6 +119,7 @@ impl P2PCore {
             reconnect_backoff: HashMap::new(),
             fast_reconnect_fps: std::collections::HashSet::new(),
             keepalive_state: HashMap::new(),
+            peer_went_offline_at: HashMap::new(),
             deferred_swarm_events: Vec::new(),
             message_rate_limiter: HashMap::new(),
             chunk_rate_limiter: HashMap::new(),

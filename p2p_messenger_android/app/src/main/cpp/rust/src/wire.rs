@@ -72,7 +72,7 @@ pub struct EnvelopeResponse;
 /// See the `P2PCore.keepalive_state` field docs.
 pub(crate) struct KeepAliveState {
     /// The connection may be dead (the network changed, or one of our packets was not acknowledged quickly). It is probed immediately, and
-    /// closed on a SINGLE failure, so a half-open connection is not left in place for 3 consecutive timeouts (about 25-60 s). During that
+    /// closed on a SINGLE failure, so a half-open connection is not left in place for repeated consecutive timeouts. During that
     /// time, messages were written to a dead socket (measured on the device: on a Wi-Fi to mobile switch, the other side did not notice for 35 s).
     pub(crate) suspect: bool,
     /// When this connection was last established or re-established. It is used ONLY to compute the `KEEPALIVE_STABILIZE_MS` threshold. It is NOT

@@ -76,7 +76,7 @@ pub(crate) const HANDSHAKE_REDO_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
 // It only stops over-probing a connection that is already proven and quiet.
 /// How long a revoked own device keeps its connection, so the revoke notice sent to it is delivered first (`revoke_own_linked_device`).
 pub(crate) const REVOKE_DISCONNECT_DELAY_MS: u64 = 30_000;
-pub(crate) const KEEPALIVE_FAILURES_BEFORE_DISCONNECT: u32 = 3;
+pub(crate) const KEEPALIVE_FAILURES_BEFORE_DISCONNECT: u32 = 4;
 /// See `server_rpc_timeouts`. Any answered request resets the count, so a busy
 /// but alive connection (parallel blob chunks) is not dropped.
 pub(crate) const SERVER_RPC_TIMEOUTS_BEFORE_DISCONNECT: u32 = 3;
@@ -90,13 +90,21 @@ pub(crate) const KEEPALIVE_POWER_SAVE_INTERVAL_MS: u64 = 60_000;
 /// Healthy time without interruption after which a connection counts as stable and can be probed less often.
 pub(crate) const KEEPALIVE_STABILIZE_MS: u64 = 120_000;
 /// Maximum time one keepalive request waits for a reply. The Tor path is the default transport (see `tor.rs`): an onion circuit has
-/// about six relay hops, and even a healthy circuit can take over 2 s. At 2 s, three slow but healthy replies in a row
+/// about six relay hops, and even a healthy circuit can take over 2 s. At 2 s, slow but healthy replies in a row
 /// (`KEEPALIVE_FAILURES_BEFORE_DISCONNECT`) would happen often over Tor, and the connection would be closed and rebuilt for no reason.
 /// Polling is event-driven
-/// (`wait_for_network_activity`), and a round trip over Tor measures under 1 s. A probe to a phone whose LTE radio
+/// (`wait_for_network_activity`), and an idle round trip over Tor measures under 1 s. A probe to a phone whose LTE radio
 /// is asleep waits for the radio to wake before Tor even starts. At 4 s, live links were declared dead, and every "reconnect" cost a
-/// full onion circuit build. That churn kept the device radio awake.
-pub(crate) const KEEPALIVE_TIMEOUT_SECS: u64 = 10;
+/// full onion circuit build. That churn kept the device radio awake. At 10 s the same thing still happened under call load
+/// (measured on the Note 9S, 2026-12-13: keepalive requests queue behind media on the same circuit and exceed 10 s while
+/// frames flow): 3 timeouts tore down a live connection and flipped presence offline. 20 s, with the failure count above,
+/// needs ~90 s of continuous failure before teardown; a genuinely dead connection is still found (and the network-change
+/// `suspect` path still closes on the first failure either way).
+pub(crate) const KEEPALIVE_TIMEOUT_SECS: u64 = 20;
+/// How long a peer whose last connection just closed still reads as online (see `peer_went_offline_at` and
+/// `is_peer_connected`). A Tor redial commonly takes tens of seconds; without the grace every transient drop
+/// flipped presence (and call signalling assumptions) offline and back.
+pub(crate) const PRESENCE_GRACE_MS: u64 = 60_000;
 
 /// Radio-saver window (metered network + screen off, see `P2PCore.metered`):
 /// every periodic network job — keepalive probes, server sweep, reconnect
