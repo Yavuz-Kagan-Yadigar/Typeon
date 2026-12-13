@@ -17,15 +17,56 @@ fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
-/// Whether the per-user Run entry exists.
+/// Whether the per-user Run entry exists and still points at this
+/// executable. An empty or stale command (exe moved/removed) must not
+/// read as enabled.
 pub fn autostart_enabled() -> bool {
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     let mut size = 0u32;
     // SAFETY: valid NUL-terminated strings; a null buffer only queries the size.
     let status = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
     };
-    status == 0
+    if status != 0 || size < 2 {
+        return false;
+    }
+    let mut buffer = vec![0u16; (size as usize) / 2];
+    // SAFETY: buffer sized from the registry's own size report.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr() as *mut u8,
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return false;
+    }
+    let command = String::from_utf16_lossy(&buffer);
+    let command = command.trim_end_matches('\0').trim();
+    if command.is_empty() {
+        return false;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => {
+            let exe = exe.to_string_lossy();
+            let file_name = exe.rsplit(['\\', '/']).next().unwrap_or(&exe);
+            command.contains(&*exe) || (!file_name.is_empty() && command.contains(file_name))
+        }
+        Err(_) => false,
+    }
 }
 
 /// Adds or removes the per-user Run entry (no admin rights needed).
@@ -55,12 +96,20 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             status => status,
         }
     };
-    if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status as i32).to_string()) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(status as i32).to_string())
+    }
 }
 
 #[link(name = "pango-1.0")]
 extern "C" {
-    fn pango_font_map_add_font_file(map: *mut c_void, filename: *const c_char, error: *mut *mut c_void) -> i32;
+    fn pango_font_map_add_font_file(
+        map: *mut c_void,
+        filename: *const c_char,
+        error: *mut *mut c_void,
+    ) -> i32;
 }
 #[link(name = "pangocairo-1.0")]
 extern "C" {
@@ -77,12 +126,15 @@ pub fn register_font(path: &Path) -> bool {
     if done.iter().any(|p| p == path) {
         return true;
     }
-    let Ok(file) = CString::new(path.to_string_lossy().as_bytes()) else { return false };
+    let Ok(file) = CString::new(path.to_string_lossy().as_bytes()) else {
+        return false;
+    };
     // SAFETY: the default map is owned by Pango (not ours to free); the file
     // name is a valid C string; a null error pointer is allowed.
     unsafe {
         let map = pango_cairo_font_map_get_default();
-        let ok = !map.is_null() && pango_font_map_add_font_file(map, file.as_ptr(), std::ptr::null_mut()) != 0;
+        let ok = !map.is_null()
+            && pango_font_map_add_font_file(map, file.as_ptr(), std::ptr::null_mut()) != 0;
         if ok {
             done.push(path.to_path_buf());
         }
@@ -120,6 +172,7 @@ thread_local! {
     static TRAY_HANDLER: std::cell::RefCell<Option<std::rc::Rc<dyn Fn(TrayAction)>>> = std::cell::RefCell::new(None);
     static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static TRAY_HWND: std::cell::Cell<HWND> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static TRAY_UNREAD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn copy_wide(dst: &mut [u16], text: &str) {
@@ -149,8 +202,33 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     data.uCallbackMessage = TRAY_CALLBACK;
     // Resource 1 is the exe icon embedded by build.rs.
     data.hIcon = unsafe { LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as *const u16) };
-    copy_wide(&mut data.szTip, "Typeon");
+    let unread = TRAY_UNREAD.with(|c| c.get());
+    if unread == 0 {
+        copy_wide(&mut data.szTip, "Typeon");
+    } else {
+        let tip = crate::i18n::fill(
+            crate::i18n::t("Typeon · {} unread"),
+            &[&unread as &dyn std::fmt::Display],
+        );
+        copy_wide(&mut data.szTip, &tip);
+    }
     data
+}
+
+/// Updates the tray tooltip with the unread count (`"Typeon"` at zero).
+/// Windows has no badge API on `Shell_NotifyIconW` icons, so the count
+/// rides in the tooltip text — the only place it can go.
+pub fn set_tray_unread(count: u32) {
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_TIP, NIM_MODIFY};
+    TRAY_UNREAD.with(|c| c.set(count));
+    let hwnd = TRAY_HWND.with(|h| h.get());
+    if hwnd.is_null() {
+        return;
+    }
+    let mut data = tray_data(hwnd);
+    data.uFlags = NIF_TIP;
+    // SAFETY: as in `tray_add`.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
 fn tray_add(hwnd: HWND) {
@@ -198,12 +276,17 @@ fn tray_dispatch(action: TrayAction) {
     }
 }
 
-unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+unsafe extern "system" fn tray_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, PostMessageW,
-        SetForegroundWindow, TrackPopupMenu, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_ENDSESSION,
-        WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+        SetForegroundWindow, TrackPopupMenu, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
     };
     if message == TRAY_CALLBACK {
         // Legacy (pre-NOTIFYICON_VERSION_4) mode: lparam is the mouse message.
@@ -211,14 +294,25 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wparam: usize, lpa
             WM_LBUTTONUP => tray_dispatch(TrayAction::Open),
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
-                let (open, quit) = (wide(crate::i18n::t("Open Typeon")), wide(crate::i18n::t("Quit")));
+                let (open, quit) = (
+                    wide(crate::i18n::t("Open Typeon")),
+                    wide(crate::i18n::t("Quit")),
+                );
                 AppendMenuW(menu, MF_STRING, MENU_OPEN, open.as_ptr());
                 AppendMenuW(menu, MF_STRING, MENU_QUIT, quit.as_ptr());
                 let mut at = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut at);
                 // Without these two the menu does not close when clicking elsewhere.
                 SetForegroundWindow(hwnd);
-                let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, std::ptr::null());
+                let chosen = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    at.x,
+                    at.y,
+                    0,
+                    hwnd,
+                    std::ptr::null(),
+                );
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 DestroyMenu(menu);
                 match chosen as usize {
@@ -270,8 +364,18 @@ pub fn install_tray(handler: impl Fn(TrayAction) + 'static) {
         // A hidden top-level window, not HWND_MESSAGE: message-only windows
         // never get the TaskbarCreated broadcast.
         let hwnd = CreateWindowExW(
-            0, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0,
-            std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null(),
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
         );
         if !hwnd.is_null() {
             TRAY_HWND.with(|h| h.set(hwnd));

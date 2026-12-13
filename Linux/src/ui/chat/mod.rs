@@ -27,26 +27,26 @@ use crate::ui::dialogs;
 use crate::ui::window::{Conversation, MainUi};
 use crate::util;
 
+mod actions;
+mod attachments;
+mod composer;
+mod disappear;
+mod events;
+mod group;
 mod header;
 mod history;
 mod message_list;
-mod attachments;
-mod actions;
-mod composer;
-mod search;
-mod reactions;
-mod events;
-mod group;
-mod disappear;
 mod outbox;
-use header::*;
-use message_list::*;
+mod reactions;
+mod search;
 use attachments::*;
 use composer::*;
-use search::*;
-use group::*;
-use disappear::*;
 pub(crate) use disappear::DISAPPEAR_PULSE_STEPS;
+use disappear::*;
+use group::*;
+use header::*;
+use message_list::*;
+use search::*;
 
 /// How many messages (texts and files together) a page of history holds,
 /// matching the Android chat.
@@ -150,9 +150,9 @@ struct Entry {
 /// The widgets of one rendered bubble that later events may need to touch.
 struct Bubble {
     root: gtk::Widget,
-        /// Same widget as `root`, kept typed. `mark_group_seam` adds a small notch to it after the fact, when a LATER bubble
-        /// turns out to continue this one (see the `BUBBLE_GROUP_WINDOW_MS` note at the top of the file). `root` alone (a bare
-        /// `gtk::Widget`) cannot take `add_overlay`.
+    /// Same widget as `root`, kept typed. `mark_group_seam` adds a small notch to it after the fact, when a LATER bubble
+    /// turns out to continue this one (see the `BUBBLE_GROUP_WINDOW_MS` note at the top of the file). `root` alone (a bare
+    /// `gtk::Widget`) cannot take `add_overlay`.
     overlay: gtk::Overlay,
     /// The actual coloured bubble box (`.bubble` CSS class) — `mark_group_seam`
     /// toggles its corner-radius classes; `root`/`overlay` are just the
@@ -237,6 +237,10 @@ struct AttachmentState {
 /// voice bubble instead of showing a generic file card for an audio MIME type.
 struct VoicePlayer {
     play_button: gtk::Button,
+    /// ±15 s seek buttons next to the slider. No speed cycle:
+    /// `GtkMediaStream` has no playback-rate API (see `ui/media.rs`).
+    back_button: gtk::Button,
+    forward_button: gtk::Button,
     slider: gtk::Scale,
     duration_label: gtk::Label,
     /// Created lazily on first play — decrypting the attachment happens off
@@ -251,6 +255,9 @@ struct ChatView {
     main: Rc<MainUi>,
     conversation: Conversation,
     messages: gtk::Box,
+    /// "No messages yet" placeholder over an empty timeline; its
+    /// visibility follows `bubbles` in `refresh_day_separators`.
+    empty_label: gtk::Label,
     scroller: gtk::ScrolledWindow,
     /// True while the view sits at the bottom (or a scroll there is pending):
     /// every content-size change then re-pins to the newest message.
@@ -267,18 +274,25 @@ struct ChatView {
     /// Ids we have already sent a read receipt for. Survives `reload()`, which
     /// clears `bubbles` — see `insert_entry`.
     seen_sent: RefCell<HashSet<String>>,
+    /// A quick-reaction popover (or its `top_reactions` call) is in flight.
+    quick_reactions_open: Cell<bool>,
+    /// Scheduled messages cancelled from this view's outbox before their
+    /// bubble was ever inserted (see `insert_entry`'s deferred timer).
+    cancelled_scheduled: RefCell<HashSet<String>>,
     /// Received while nobody was looking: their receipts (and the local read
     /// mark) wait for `flush_deferred_reads`.
     seen_deferred: RefCell<Vec<Entry>>,
     read_deferred: Cell<bool>,
     /// A shading pass is already scheduled (see `schedule_shading`).
     shade_pending: Cell<bool>,
-        /// See `send_seen`. Whether a debounced read boundary is pending.
+    /// See `send_seen`. Whether a debounced read boundary is pending.
     watermark_pending: Cell<bool>,
     /// The disappearing-message ticker runs (see `disappear.rs`).
     disappear_ticking: Cell<bool>,
     /// This chat's disappearing mode in seconds, 0 = off (header clock button, see `disappear.rs`).
     disappear_mode: Cell<u32>,
+    /// `disappear_mode` holds the core's value (loaded or set here); until then sends pass `None` so the core applies the mode.
+    disappear_loaded: Cell<bool>,
     /// The send time picked with "+" > Schedule, 0 = none: everything sent here is scheduled for it (core `arm_schedule`).
     schedule_armed: Cell<u64>,
     /// The composer's Send button; its icon shows the disappearing mode.
@@ -369,7 +383,10 @@ impl Drop for ChatView {
 
 /// A voice message player of a bubble that goes away (deleted, slid out, evicted, chat closed) stops with it.
 fn stop_voice(bubble: &Bubble) {
-    let voice = bubble.attachment.as_ref().and_then(|state| state.voice.as_ref());
+    let voice = bubble
+        .attachment
+        .as_ref()
+        .and_then(|state| state.voice.as_ref());
     if let Some(media) = voice.and_then(|voice| voice.media.borrow_mut().take()) {
         media.set_playing(false);
         media.clear();
@@ -394,7 +411,12 @@ impl ChatView {
         }
         // A page fetch still in flight must not refill the view.
         self.load_gen.set(self.load_gen.get() + 1);
-        let bubbles: Vec<Rc<Bubble>> = self.bubbles.borrow_mut().drain().map(|(_, bubble)| bubble).collect();
+        let bubbles: Vec<Rc<Bubble>> = self
+            .bubbles
+            .borrow_mut()
+            .drain()
+            .map(|(_, bubble)| bubble)
+            .collect();
         for bubble in bubbles {
             stop_voice(&bubble);
         }
@@ -412,7 +434,6 @@ impl ChatView {
     fn is_group(&self) -> bool {
         matches!(self.conversation, Conversation::Group { .. })
     }
-
 }
 
 // --- construction ---
@@ -443,8 +464,18 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         .visible(!conversation.is_saved())
         .build();
     fetch_history.add_css_class("flat");
-    let timeline = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    let empty_label = gtk::Label::builder()
+        .label(t("No messages yet"))
+        .halign(gtk::Align::Center)
+        .margin_top(24)
+        .visible(false)
+        .build();
+    empty_label.add_css_class("dim-label");
+    let timeline = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
     timeline.append(&fetch_history);
+    timeline.append(&empty_label);
     timeline.append(&messages);
 
     let scroller = gtk::ScrolledWindow::builder()
@@ -474,7 +505,10 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         .can_target(false)
         .child(&date_pill_label)
         .build();
-    let scroller_overlay = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+    let scroller_overlay = gtk::Overlay::builder()
+        .child(&scroller)
+        .vexpand(true)
+        .build();
     scroller_overlay.add_overlay(&date_pill);
     scroller_overlay.add_overlay(&older_spinner);
 
@@ -512,6 +546,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         main: main.clone(),
         conversation: conversation.clone(),
         messages: messages.clone(),
+        empty_label: empty_label.clone(),
         scroller: scroller.clone(),
         follow_bottom: Cell::new(true),
         fetch_history: fetch_history.clone(),
@@ -521,11 +556,14 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         date_pill_hide: RefCell::new(None),
         bubbles: RefCell::new(HashMap::new()),
         seen_sent: RefCell::new(HashSet::new()),
+        quick_reactions_open: Cell::new(false),
+        cancelled_scheduled: RefCell::new(HashSet::new()),
         seen_deferred: RefCell::new(Vec::new()),
         read_deferred: Cell::new(false),
         watermark_pending: Cell::new(false),
         disappear_ticking: Cell::new(false),
         disappear_mode: Cell::new(0),
+        disappear_loaded: Cell::new(false),
         schedule_armed: Cell::new(0),
         send_button: gtk::Button::builder()
             .icon_name("document-send-symbolic")
@@ -569,8 +607,12 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         draft_gen: Cell::new(0),
         draft_dirty: RefCell::new(None),
         whiteboard: match conversation {
-            Conversation::Direct { fingerprint, .. } => crate::ui::whiteboard::Board::new(&main.app, fingerprint, ""),
-            Conversation::Group { group_id, .. } => crate::ui::whiteboard::Board::new(&main.app, "", group_id),
+            Conversation::Direct { fingerprint, .. } => {
+                crate::ui::whiteboard::Board::new(&main.app, fingerprint, "")
+            }
+            Conversation::Group { group_id, .. } => {
+                crate::ui::whiteboard::Board::new(&main.app, "", group_id)
+            }
         },
     });
 
@@ -615,7 +657,9 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
             .margin_top(4)
             .margin_bottom(4)
             .build();
-        let skin = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let skin = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
         skin.add_css_class("bubble");
         skin.add_css_class("bubble-theirs");
         let content = bubble_content();
@@ -639,7 +683,13 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     reply_island.append(&composer_bar(&view));
     page_content.append(&reply_island);
     if let Conversation::Direct { identity_id, .. } = &view.conversation {
-        if view.app().contacts.borrow().iter().any(|c| c.identity_id == *identity_id && c.account_deleted) {
+        if view
+            .app()
+            .contacts
+            .borrow()
+            .iter()
+            .any(|c| c.identity_id == *identity_id && c.account_deleted)
+        {
             view.lock_account_deleted();
         }
     }
@@ -656,11 +706,23 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
 
     // Files dropped anywhere on the chat are sent like picked ones; `:drop(active)` highlights it (theme.rs).
     {
-        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let drop = gtk::DropTarget::new(
+            gtk::gdk::FileList::static_type(),
+            gtk::gdk::DragAction::COPY,
+        );
         let view = Rc::downgrade(&view);
         drop.connect_drop(move |_, value, _, _| {
-            let (Some(view), Ok(files)) = (view.upgrade(), value.get::<gtk::gdk::FileList>()) else { return false };
-            view.send_files(files.files().iter().filter_map(|file| file.path()).collect());
+            let (Some(view), Ok(files)) = (view.upgrade(), value.get::<gtk::gdk::FileList>())
+            else {
+                return false;
+            };
+            view.send_files(
+                files
+                    .files()
+                    .iter()
+                    .filter_map(|file| file.path())
+                    .collect(),
+            );
             true
         });
         page_content.add_css_class("chat-drop");
@@ -680,7 +742,10 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         Conversation::Direct { fingerprint, .. } => (fingerprint.clone(), false),
         Conversation::Group { group_id, .. } => (group_id.clone(), true),
     };
-    crate::app::run_in_background(move || core::refresh_chat_from_siblings(&chat_key, is_group), |_| {});
+    crate::app::run_in_background(
+        move || core::refresh_chat_from_siblings(&chat_key, is_group),
+        |_| {},
+    );
     view.refresh_subtitle();
 
     // Mark read + tell sibling devices, both on open and on close.
@@ -723,20 +788,22 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     // Infinite scroll upward.
     {
         let view = Rc::downgrade(&view);
-        scroller.vadjustment().connect_value_changed(move |adjustment| {
-            let Some(view) = view.upgrade() else { return };
-            view.follow_bottom
-                .set(adjustment.upper() - adjustment.page_size() - adjustment.value() < 80.0);
-            view.update_shading();
-            view.update_date_pill();
-            if adjustment.value() <= 8.0 && adjustment.upper() > adjustment.page_size() {
-                view.load_older();
-            } else if view.trimmed_bottom.get()
-                && adjustment.upper() - adjustment.page_size() - adjustment.value() < 80.0
-            {
-                view.reload();
-            }
-        });
+        scroller
+            .vadjustment()
+            .connect_value_changed(move |adjustment| {
+                let Some(view) = view.upgrade() else { return };
+                view.follow_bottom
+                    .set(adjustment.upper() - adjustment.page_size() - adjustment.value() < 80.0);
+                view.schedule_shading();
+                view.update_date_pill();
+                if adjustment.value() <= 8.0 && adjustment.upper() > adjustment.page_size() {
+                    view.load_older();
+                } else if view.trimmed_bottom.get()
+                    && adjustment.upper() - adjustment.page_size() - adjustment.value() < 80.0
+                {
+                    view.reload();
+                }
+            });
     }
 
     // Stick to the bottom: new rows grow `upper` only at the next layout,
@@ -817,7 +884,9 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     }
 
     // Saved messages stay on this device and my own: no handshake.
-    if let (Conversation::Direct { fingerprint, .. }, false) = (conversation, conversation.is_saved()) {
+    if let (Conversation::Direct { fingerprint, .. }, false) =
+        (conversation, conversation.is_saved())
+    {
         // Opening a chat proactively starts the handshake if there is not one
         // already, so the first message does not have to wait for it.
         let fingerprint = fingerprint.clone();
@@ -843,9 +912,9 @@ pub fn demo_bubbles() -> gtk::Widget {
         .hexpand(true)
         .build();
 
-        // Debugging helper. The first five examples imitate a short, consecutive "mine" layout. The point is to check in isolation that the
-        // seam notch really renders, without clicking through the real chat screen. The grouping logic itself
-        // (`insert_entry`) and the corner classes (`mark_group_seam`) are NOT here. Only the notch is applied by hand.
+    // Debugging helper. The first five examples imitate a short, consecutive "mine" layout. The point is to check in isolation that the
+    // seam notch really renders, without clicking through the real chat screen. The grouping logic itself
+    // (`insert_entry`) and the corner classes (`mark_group_seam`) are NOT here. Only the notch is applied by hand.
     let samples: [(bool, &str); 8] = [
         (true, "hey"),
         (true, "you there?"),
@@ -873,7 +942,9 @@ pub fn demo_bubbles() -> gtk::Widget {
         let (overlay, _) = place_bubble(&column, mine);
         let width = overlay.measure(gtk::Orientation::Horizontal, -1).1;
 
-        let grouped = previous.as_ref().is_some_and(|(prev_mine, ..)| *prev_mine == mine);
+        let grouped = previous
+            .as_ref()
+            .is_some_and(|(prev_mine, ..)| *prev_mine == mine);
         if let Some((_, prev_width)) = &previous {
             if grouped {
                 let delta = (prev_width - width).abs();
@@ -881,8 +952,16 @@ pub fn demo_bubbles() -> gtk::Widget {
                     let notch = gtk::Box::builder()
                         .width_request(SEAM_NOTCH_SIZE)
                         .height_request(SEAM_NOTCH_SIZE)
-                        .valign(if *prev_width > width { gtk::Align::End } else { gtk::Align::Start })
-                        .halign(if mine { gtk::Align::End } else { gtk::Align::Start })
+                        .valign(if *prev_width > width {
+                            gtk::Align::End
+                        } else {
+                            gtk::Align::Start
+                        })
+                        .halign(if mine {
+                            gtk::Align::End
+                        } else {
+                            gtk::Align::Start
+                        })
                         .build();
                     notch.add_css_class("bubble-seam-notch");
                     let wider = (*prev_width).max(width);
@@ -892,9 +971,9 @@ pub fn demo_bubbles() -> gtk::Widget {
                     } else {
                         notch.set_margin_start(margin);
                     }
-                                        // For simplicity the notch is ALWAYS placed on the existing row here. The real `mark_group_seam` puts it on
-                                        // whichever of the two wide bubbles it is. This is enough to isolate the CSS and render question. The geometry
-                                        // itself was already tested separately, from the real code (see `mark_group_seam`).
+                    // For simplicity the notch is ALWAYS placed on the existing row here. The real `mark_group_seam` puts it on
+                    // whichever of the two wide bubbles it is. This is enough to isolate the CSS and render question. The geometry
+                    // itself was already tested separately, from the real code (see `mark_group_seam`).
                     overlay.add_overlay(&notch);
                 }
             }
@@ -914,4 +993,3 @@ pub fn demo_bubbles() -> gtk::Widget {
     scroller.add_css_class("chat-messages");
     scroller.upcast()
 }
-

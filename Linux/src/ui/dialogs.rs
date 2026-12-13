@@ -57,15 +57,79 @@ pub fn prompt(
     accept_label: &str,
     on_submit: impl Fn(String) + 'static,
 ) {
+    prompt_impl(
+        app,
+        heading,
+        body,
+        placeholder,
+        initial,
+        accept_label,
+        false,
+        on_submit,
+    );
+}
+
+/// Like `prompt`, but the entered text is masked (a pairing/join code is a
+/// bearer secret and must not sit readable on screen).
+pub fn prompt_masked(
+    app: &Rc<App>,
+    heading: &str,
+    body: &str,
+    placeholder: &str,
+    initial: &str,
+    accept_label: &str,
+    on_submit: impl Fn(String) + 'static,
+) {
+    prompt_impl(
+        app,
+        heading,
+        body,
+        placeholder,
+        initial,
+        accept_label,
+        true,
+        on_submit,
+    );
+}
+
+fn prompt_impl(
+    app: &Rc<App>,
+    heading: &str,
+    body: &str,
+    placeholder: &str,
+    initial: &str,
+    accept_label: &str,
+    masked: bool,
+    on_submit: impl Fn(String) + 'static,
+) {
     let Some(window) = app.window() else { return };
-    let entry = gtk::Entry::builder()
-        .placeholder_text(placeholder)
-        .text(initial)
-        .activates_default(true)
-        .build();
+    let (field_widget, get_text): (gtk::Widget, Box<dyn Fn() -> String>) = if masked {
+        let entry = gtk::PasswordEntry::builder()
+            .placeholder_text(placeholder)
+            .text(initial)
+            .activates_default(true)
+            .show_peek_icon(true)
+            .build();
+        let entry_for_text = entry.clone();
+        (
+            entry.upcast(),
+            Box::new(move || entry_for_text.text().to_string()),
+        )
+    } else {
+        let entry = gtk::Entry::builder()
+            .placeholder_text(placeholder)
+            .text(initial)
+            .activates_default(true)
+            .build();
+        let entry_for_text = entry.clone();
+        (
+            entry.upcast(),
+            Box::new(move || entry_for_text.text().to_string()),
+        )
+    };
 
     let dialog = adw::MessageDialog::new(Some(&window), Some(heading), Some(body));
-    dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&entry)));
+    dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&field_widget)));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("accept", accept_label);
     dialog.set_default_response(Some("accept"));
@@ -75,7 +139,7 @@ pub fn prompt(
         if response != "accept" {
             return;
         }
-        let text = entry.text().to_string().trim().to_string();
+        let text = get_text().trim().to_string();
         if !text.is_empty() {
             on_submit(text);
         }
@@ -92,6 +156,8 @@ pub fn chat_context_menu(
     conversation: &Conversation,
     pin_key: &str,
     pinned: bool,
+    archived: bool,
+    unread_marked: bool,
     x: f64,
     y: f64,
     // Pinning is a local `Prefs` change with no core event behind it, so
@@ -105,8 +171,8 @@ pub fn chat_context_menu(
     popover.set_parent(anchor.as_ref());
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.set_position(gtk::PositionType::Right); // right of the pointer; GTK flips it without room
-    // A popover parented to a row must be unparented when it closes, or GTK
-    // warns and the row keeps it alive forever.
+                                                    // A popover parented to a row must be unparented when it closes, or GTK
+                                                    // warns and the row keeps it alive forever.
     popover.connect_closed(|popover| popover.unparent());
 
     let mut entries: Vec<(&str, String, bool, Box<dyn Fn()>)> = Vec::new();
@@ -117,10 +183,61 @@ pub fn chat_context_menu(
         let on_pin_toggled = on_pin_toggled.clone();
         entries.push((
             "view-pin-symbolic",
-            if pinned { t("Unpin chat") } else { t("Pin chat") }.to_string(),
+            if pinned {
+                t("Unpin chat")
+            } else {
+                t("Pin chat")
+            }
+            .to_string(),
             false,
             Box::new(move || {
                 main.app.prefs.borrow_mut().set_pinned(&pin_key, !pinned);
+                on_pin_toggled();
+            }),
+        ));
+    }
+
+    {
+        // Local list organisation, like pinning: prefs only, no core traffic.
+        let main = main.clone();
+        let pin_key = pin_key.to_string();
+        let on_pin_toggled = on_pin_toggled.clone();
+        entries.push((
+            "folder-symbolic",
+            if archived {
+                t("Unarchive chat")
+            } else {
+                t("Archive chat")
+            }
+            .to_string(),
+            false,
+            Box::new(move || {
+                main.app
+                    .prefs
+                    .borrow_mut()
+                    .set_archived(&pin_key, !archived);
+                on_pin_toggled();
+            }),
+        ));
+    }
+    {
+        let main = main.clone();
+        let pin_key = pin_key.to_string();
+        let on_pin_toggled = on_pin_toggled.clone();
+        entries.push((
+            "mail-unread-symbolic",
+            if unread_marked {
+                t("Mark as read")
+            } else {
+                t("Mark as unread")
+            }
+            .to_string(),
+            false,
+            Box::new(move || {
+                main.app
+                    .prefs
+                    .borrow_mut()
+                    .set_unread_marked(&pin_key, !unread_marked);
                 on_pin_toggled();
             }),
         ));
@@ -245,7 +362,7 @@ pub fn chat_context_menu(
 /// exact same payload as the QR (`identity|fingerprint|nonce|name|rendezvous`).
 pub fn add_contact(app: &Rc<App>) {
     let app_for_submit = app.clone();
-    prompt(
+    prompt_masked(
         app,
         t("Add a contact"),
         t("Paste the code from the other person's \"My contact code\" screen."),
@@ -370,8 +487,12 @@ pub fn show_own_code(app: &Rc<App>) {
             if in_flight.replace(true) {
                 return glib::ControlFlow::Continue;
             }
-            let (qr_slot, code_label, copy, in_flight) =
-                (qr_slot.clone(), code_label.clone(), copy.clone(), in_flight.clone());
+            let (qr_slot, code_label, copy, in_flight) = (
+                qr_slot.clone(),
+                code_label.clone(),
+                copy.clone(),
+                in_flight.clone(),
+            );
             crate::app::run_in_background(
                 || {
                     let address = core::node_address();
@@ -386,7 +507,8 @@ pub fn show_own_code(app: &Rc<App>) {
                     in_flight.set(false);
                     let Some((manual, payload)) = found else {
                         if attempts_now >= 40 {
-                            code_label.set_label(t("No listening address yet — check your connection."));
+                            code_label
+                                .set_label(t("No listening address yet — check your connection."));
                         }
                         return;
                     };
@@ -401,8 +523,13 @@ pub fn show_own_code(app: &Rc<App>) {
                             // The pairing code is a bearer secret while its nonce is valid (24 h): mark it
                             // so clipboard managers do not record/preview it.
                             let text = gtk::gdk::ContentProvider::for_value(&manual.to_value());
-                            let hint = gtk::gdk::ContentProvider::for_bytes("x-kde-passwordManagerHint", &glib::Bytes::from_static(b"secret"));
-                            let _ = button.clipboard().set_content(Some(&gtk::gdk::ContentProvider::new_union(&[text, hint])));
+                            let hint = gtk::gdk::ContentProvider::for_bytes(
+                                "x-kde-passwordManagerHint",
+                                &glib::Bytes::from_static(b"secret"),
+                            );
+                            let _ = button.clipboard().set_content(Some(
+                                &gtk::gdk::ContentProvider::new_union(&[text, hint]),
+                            ));
                         });
                     }
                     if let Some(widget) = qr::qr_widget(&payload) {
@@ -439,7 +566,9 @@ pub fn create_group(main: &Rc<MainUi>) {
                         main.app.refresh_caches();
                         main.open_conversation(Conversation::Group { group_id, name });
                     }
-                    Err(error) => main.app.toast(&tf!("Could not create the group: {}", error)),
+                    Err(error) => main
+                        .app
+                        .toast(&tf!("Could not create the group: {}", error)),
                 },
             );
         },
@@ -453,9 +582,9 @@ pub fn linked_devices(app: &Rc<App>) {
 
     let group = adw::PreferencesGroup::builder()
         .title(t("Devices on your account"))
-        .description(
-            t("Each device holds its own keys. Revoke a device from your phone."),
-        )
+        .description(t(
+            "Each device holds its own keys. Revoke a device from your phone.",
+        ))
         .build();
 
     let page = adw::PreferencesPage::new();
@@ -492,7 +621,8 @@ pub fn linked_devices(app: &Rc<App>) {
                     group.remove(&row);
                 }
                 for device in devices {
-                    let fingerprint = util::ltr(&util::short_fingerprint(&device.device_fingerprint));
+                    let fingerprint =
+                        util::ltr(&util::short_fingerprint(&device.device_fingerprint));
                     let subtitle = match (device.is_this_device, device.is_active) {
                         (true, true) => tf!("{} · this computer", fingerprint),
                         (true, false) => tf!("{} · this computer · revoked", fingerprint),
@@ -508,17 +638,29 @@ pub fn linked_devices(app: &Rc<App>) {
 
                     // A revoked device stays listed until the user removes it here.
                     if !device.is_active {
-                        let forget = gtk::Button::builder().label(t("Remove from list")).valign(gtk::Align::Center).build();
+                        let forget = gtk::Button::builder()
+                            .label(t("Remove from list"))
+                            .valign(gtk::Align::Center)
+                            .build();
                         let app = app.clone();
                         let fingerprint = device.device_fingerprint.clone();
+                        let (row_for_forget, group_for_forget, rows_for_forget) =
+                            (row.clone(), group.clone(), rows.clone());
                         forget.connect_clicked(move |_| {
                             let (app, fingerprint) = (app.clone(), fingerprint.clone());
+                            let (row, group, rows) = (
+                                row_for_forget.clone(),
+                                group_for_forget.clone(),
+                                rows_for_forget.clone(),
+                            );
                             crate::app::run_in_background(
                                 move || core::forget_revoked_linked_device(&fingerprint),
-                                move |result| {
-                                    if let Err(error) = result {
-                                        app.toast(&error);
+                                move |result| match result {
+                                    Ok(()) => {
+                                        rows.borrow_mut().retain(|r| r != &row);
+                                        group.remove(&row);
                                     }
+                                    Err(error) => app.toast(&error),
                                 },
                             );
                         });
@@ -551,6 +693,157 @@ pub fn linked_devices(app: &Rc<App>) {
     dialog.present();
 }
 
+// --- connection doctor & keyboard shortcuts ---
+
+/// What this device's network is doing right now, from
+/// `core::own_status`, plus the same immediate reconnect Settings offers.
+/// Read-only apart from that button.
+pub fn connection_doctor(app: &Rc<App>) {
+    let Some(window) = app.window() else { return };
+
+    let group = adw::PreferencesGroup::builder()
+        .title(t("Connection doctor"))
+        .description(t("What this device's network is doing right now."))
+        .build();
+
+    let tor = adw::ActionRow::builder()
+        .title(t("Tor status"))
+        .subtitle("…")
+        .build();
+    let peers = adw::ActionRow::builder()
+        .title(t("Connected peers"))
+        .subtitle("…")
+        .build();
+    let listening = adw::ActionRow::builder()
+        .title(t("Listening"))
+        .subtitle("…")
+        .build();
+    group.add(&tor);
+    group.add(&peers);
+    group.add(&listening);
+
+    let reconnect = gtk::Button::builder()
+        .label(t("Reconnect"))
+        .valign(gtk::Align::Center)
+        .build();
+    {
+        let app = app.clone();
+        reconnect.connect_clicked(move |_| {
+            std::thread::spawn(|| {
+                core::notify_network_changed();
+                core::retry_all_pending_now();
+            });
+            app.toast(t("Reconnecting."));
+        });
+    }
+    let reconnect_row = adw::ActionRow::builder()
+        .title(t("Reconnect now"))
+        .subtitle(t(
+            "Retries every known device immediately, ignoring the backoff.",
+        ))
+        .build();
+    reconnect_row.add_suffix(&reconnect);
+    group.add(&reconnect_row);
+
+    let page = adw::PreferencesPage::new();
+    page.add(&group);
+    let header = adw::HeaderBar::new();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&page));
+    let dialog = adw::Window::builder()
+        .modal(true)
+        .transient_for(&window)
+        .title(t("Connection doctor"))
+        .default_width(480)
+        .default_height(360)
+        .content(&toolbar)
+        .build();
+
+    let refresh = {
+        let (tor, peers, listening) = (tor.clone(), peers.clone(), listening.clone());
+        move || {
+            let (tor, peers, listening) = (tor.clone(), peers.clone(), listening.clone());
+            crate::app::run_in_background(core::own_status, move |status| {
+                tor.set_subtitle(match status.tor_status.as_str() {
+                    // The same words the header status indicator uses.
+                    "ready" if status.node_mode => t("Connected via Tor · node"),
+                    "ready" => t("Connected via Tor"),
+                    "failed" => t("Tor failed"),
+                    _ => t("Starting Tor…"),
+                });
+                peers.set_subtitle(&status.connected_peers.to_string());
+                listening.set_subtitle(if status.listening { t("Yes") } else { t("No") });
+            });
+        }
+    };
+    refresh();
+    {
+        let refresh = refresh.clone();
+        let dialog = dialog.clone();
+        glib::timeout_add_seconds_local(5, move || {
+            if !dialog.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            if dialog.is_active() {
+                refresh();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    dialog.present();
+}
+
+/// The shortcuts that are actually wired up in this client (the chat
+/// composer's key handlers in `chat/composer.rs`) — nothing else is listed.
+pub fn keyboard_shortcuts(app: &Rc<App>) {
+    let Some(window) = app.window() else { return };
+
+    let group = adw::PreferencesGroup::builder()
+        .title(t("Keyboard shortcuts"))
+        .description(t("The shortcuts this client actually has."))
+        .build();
+    for (key, what) in [
+        ("Enter", t("Send the message.")),
+        (
+            "Shift+Enter",
+            t("Start a new line in the message instead of sending."),
+        ),
+        (
+            "Ctrl+V",
+            t("Paste a picture or files to send them as attachments."),
+        ),
+        (
+            "Esc",
+            t("Go back in the sticker picker, or close a dialog."),
+        ),
+    ] {
+        group.add(
+            &adw::ActionRow::builder()
+                .title(key)
+                .subtitle(util::ltr(what).as_str())
+                .build(),
+        );
+    }
+
+    let page = adw::PreferencesPage::new();
+    page.add(&group);
+    let header = adw::HeaderBar::new();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&page));
+    let dialog = adw::Window::builder()
+        .modal(true)
+        .transient_for(&window)
+        .title(t("Keyboard shortcuts"))
+        .default_width(480)
+        .default_height(360)
+        .content(&toolbar)
+        .build();
+    dialog.present();
+}
+
 // --- pending (unacknowledged) messages ---
 
 pub fn pending_messages(app: &Rc<App>) {
@@ -558,10 +851,10 @@ pub fn pending_messages(app: &Rc<App>) {
 
     let group = adw::PreferencesGroup::builder()
         .title(t("Waiting for delivery confirmation"))
-        .description(
-            t("These are retried automatically with a growing backoff. \"Retry now\" only moves \
-             the next attempt forward."),
-        )
+        .description(t(
+            "These are retried automatically with a growing backoff. \"Retry now\" only moves \
+             the next attempt forward.",
+        ))
         .build();
 
     let page = adw::PreferencesPage::new();
@@ -621,7 +914,10 @@ pub fn pending_messages(app: &Rc<App>) {
                         util::format_list_time(message.original_sent_at)
                     );
                     let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&util::preview_text(&message.text, 70)).as_str())
+                        .title(
+                            glib::markup_escape_text(&util::preview_text(&message.text, 70))
+                                .as_str(),
+                        )
                         .subtitle(glib::markup_escape_text(&subtitle).as_str())
                         .build();
 
@@ -640,7 +936,13 @@ pub fn pending_messages(app: &Rc<App>) {
                             let message_id = message_id.clone();
                             crate::app::run_in_background(
                                 move || core::retry_pending_message_now(&message_id),
-                                move |_| app.toast(t("Retrying now.")),
+                                move |ok| {
+                                    app.toast(if ok {
+                                        t("Retrying now.")
+                                    } else {
+                                        t("Could not retry this message now.")
+                                    })
+                                },
                             );
                         });
                     }
@@ -663,7 +965,13 @@ pub fn pending_messages(app: &Rc<App>) {
                                     let (app, message_id) = (app_done.clone(), message_id.clone());
                                     crate::app::run_in_background(
                                         move || core::cancel_pending_message(&message_id),
-                                        move |_| app.toast(t("Message abandoned.")),
+                                        move |ok| {
+                                            app.toast(if ok {
+                                                t("Message abandoned.")
+                                            } else {
+                                                t("Could not abandon this message.")
+                                            })
+                                        },
                                     );
                                 },
                             );
@@ -686,13 +994,10 @@ pub fn pending_messages(app: &Rc<App>) {
             // The core fan-out takes the shared core lock — off the GTK thread.
             let app = app.clone();
             let rebuild = rebuild.clone();
-            crate::app::run_in_background(
-                core::retry_all_pending_now,
-                move |()| {
-                    app.toast(t("Retrying everything now."));
-                    rebuild();
-                },
-            );
+            crate::app::run_in_background(core::retry_all_pending_now, move |()| {
+                app.toast(t("Retrying everything now."));
+                rebuild();
+            });
         });
     }
 
@@ -783,7 +1088,9 @@ fn check_device_alerts(watch: &Rc<AlertWatch>) {
             return;
         }
         let app = watch.app.clone();
-        let Some(alert) = alerts.into_iter().next() else { return };
+        let Some(alert) = alerts.into_iter().next() else {
+            return;
+        };
         let Some(window) = app.window() else { return };
         if watch.showing.borrow().is_some() {
             return;
@@ -804,7 +1111,12 @@ fn check_device_alerts(watch: &Rc<AlertWatch>) {
             if alert.known_device_short_codes.is_empty() {
                 t("none").to_string()
             } else {
-                alert.known_device_short_codes.iter().map(|c| util::ltr(c)).collect::<Vec<_>>().join(", ")
+                alert
+                    .known_device_short_codes
+                    .iter()
+                    .map(|c| util::ltr(c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         );
 
@@ -858,10 +1170,14 @@ fn check_device_alerts(watch: &Rc<AlertWatch>) {
 /// progress. Blocking: call it off the GTK thread.
 pub fn clear_decrypted_cache() {
     let dir = crate::data_directory().join("attachments/plain_cache");
-    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let live = ["voice-", "out-", ".sticker-"].iter().any(|prefix| name.starts_with(prefix))
+        let live = ["voice-", "out-", ".sticker-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
             && entry
                 .metadata()
                 .and_then(|meta| meta.modified())
@@ -874,7 +1190,11 @@ pub fn clear_decrypted_cache() {
         let path = entry.path();
         // `file_type` does not follow a symlink: a link is removed, never its target.
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        let _ = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        let _ = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
     }
 }
 
@@ -899,9 +1219,11 @@ pub fn storage(app: &Rc<App>) {
     let groups: Rc<RefCell<Vec<adw::PreferencesGroup>>> = Rc::new(RefCell::new(Vec::new()));
     let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let build: Rc<dyn Fn()> = {
-        let (app, page, groups, rebuild) = (app.clone(), page.clone(), groups.clone(), rebuild.clone());
+        let (app, page, groups, rebuild) =
+            (app.clone(), page.clone(), groups.clone(), rebuild.clone());
         Rc::new(move || {
-            let (app, page, groups, rebuild) = (app.clone(), page.clone(), groups.clone(), rebuild.clone());
+            let (app, page, groups, rebuild) =
+                (app.clone(), page.clone(), groups.clone(), rebuild.clone());
             crate::app::run_in_background(core::storage_usage, move |usage| {
                 for group in groups.borrow_mut().drain(..) {
                     page.remove(&group);
@@ -913,20 +1235,30 @@ pub fn storage(app: &Rc<App>) {
                 };
                 let again: Rc<dyn Fn()> = Rc::new(again);
 
-                let totals = adw::PreferencesGroup::builder().title(t("On this device")).build();
+                let totals = adw::PreferencesGroup::builder()
+                    .title(t("On this device"))
+                    .build();
                 for (title, bytes) in [
                     (t("Messages (database)"), usage.db_bytes),
                     (t("Files and media"), usage.attachments_bytes),
                     (t("Voice messages"), usage.voice_bytes),
                     (t("Stickers"), usage.stickers_bytes),
                 ] {
-                    totals.add(&adw::ActionRow::builder().title(title).subtitle(util::human_size(bytes).as_str()).build());
+                    totals.add(
+                        &adw::ActionRow::builder()
+                            .title(title)
+                            .subtitle(util::human_size(bytes).as_str())
+                            .build(),
+                    );
                 }
                 let cache = adw::ActionRow::builder()
                     .title(t("Decrypted cache"))
                     .subtitle(util::human_size(usage.cache_bytes).as_str())
                     .build();
-                let clear = gtk::Button::builder().label(t("Clear")).valign(gtk::Align::Center).build();
+                let clear = gtk::Button::builder()
+                    .label(t("Clear"))
+                    .valign(gtk::Align::Center)
+                    .build();
                 {
                     let again = again.clone();
                     clear.connect_clicked(move |_| {
@@ -946,51 +1278,90 @@ pub fn storage(app: &Rc<App>) {
                 for chat in usage.chats {
                     let row = adw::ActionRow::builder()
                         .title(glib::markup_escape_text(&chat.name).as_str())
-                        .subtitle(tf!("{} · Files: {}", util::human_size(chat.bytes), chat.count).as_str())
+                        .subtitle(
+                            tf!("{} · Files: {}", util::human_size(chat.bytes), chat.count)
+                                .as_str(),
+                        )
                         .build();
                     if chat.count > 0 {
-                        let remove = gtk::Button::builder().icon_name("edit-clear-all-symbolic").tooltip_text(t("Remove this chat's files from this device")).valign(gtk::Align::Center).build();
+                        let remove = gtk::Button::builder()
+                            .icon_name("edit-clear-all-symbolic")
+                            .tooltip_text(t("Remove this chat's files from this device"))
+                            .valign(gtk::Align::Center)
+                            .build();
                         remove.add_css_class("flat");
                         let (app, chat, again) = (app.clone(), chat.clone(), again.clone());
                         remove.connect_clicked(move |_| {
                             let (app2, chat, again) = (app.clone(), chat.clone(), again.clone());
-                            confirm(&app, t("Remove these files?"), &tf!("{} of files from \"{}\" leave this device. The messages stay.", util::human_size(chat.bytes), chat.name), t("Remove"), true, move || {
-                                let (app, chat, again) = (app2.clone(), chat.clone(), again.clone());
-                                crate::app::run_in_background(
-                                    move || {
-                                        // Paged: one listing is capped at 500 rows. A page
-                                        // never splits a millisecond, so the oldest row's
-                                        // time is a safe cursor.
-                                        let mut ids: Vec<String> = Vec::new();
-                                        let mut cursor = u64::MAX;
-                                        loop {
-                                            let files = if chat.kind == "group" {
-                                                core::list_group_attachments_before(&chat.id, cursor, 500)
-                                            } else {
-                                                core::list_attachments_before(&chat.id, cursor, 500)
-                                            };
-                                            let Some(oldest) = files.iter().map(|f| f.created_at).min() else { break };
-                                            let full = files.len() >= 500;
-                                            ids.extend(files.into_iter().filter(|f| f.status == "complete").map(|f| f.file_id));
-                                            if !full || oldest >= cursor {
-                                                break;
+                            confirm(
+                                &app,
+                                t("Remove these files?"),
+                                &tf!(
+                                    "{} of files from \"{}\" leave this device. The messages stay.",
+                                    util::human_size(chat.bytes),
+                                    chat.name
+                                ),
+                                t("Remove"),
+                                true,
+                                move || {
+                                    let (app, chat, again) =
+                                        (app2.clone(), chat.clone(), again.clone());
+                                    crate::app::run_in_background(
+                                        move || {
+                                            // Paged: one listing is capped at 500 rows. A page
+                                            // never splits a millisecond, so the oldest row's
+                                            // time is a safe cursor.
+                                            let mut ids: Vec<String> = Vec::new();
+                                            let mut cursor = u64::MAX;
+                                            loop {
+                                                let files = if chat.kind == "group" {
+                                                    core::list_group_attachments_before(
+                                                        &chat.id, cursor, 500,
+                                                    )
+                                                } else {
+                                                    core::list_attachments_before(
+                                                        &chat.id, cursor, 500,
+                                                    )
+                                                };
+                                                let Some(oldest) =
+                                                    files.iter().map(|f| f.created_at).min()
+                                                else {
+                                                    break;
+                                                };
+                                                let full = files.len() >= 500;
+                                                ids.extend(
+                                                    files
+                                                        .into_iter()
+                                                        .filter(|f| f.status == "complete")
+                                                        .map(|f| f.file_id),
+                                                );
+                                                if !full || oldest >= cursor {
+                                                    break;
+                                                }
+                                                cursor = oldest;
                                             }
-                                            cursor = oldest;
-                                        }
-                                        core::remove_local_attachments(&ids)
-                                    },
-                                    move |result| {
-                                        if let Err(error) = result {
-                                            app.toast(&error);
-                                        }
-                                        again();
-                                    },
-                                );
-                            });
+                                            core::remove_local_attachments(&ids)
+                                        },
+                                        move |result| {
+                                            if let Err(error) = result {
+                                                app.toast(&error);
+                                            }
+                                            again();
+                                        },
+                                    );
+                                },
+                            );
                         });
                         row.add_suffix(&remove);
                     }
-                    let prune = gtk::DropDown::from_strings(&[t("Delete older than…"), t("1 week"), t("1 month"), t("3 months"), t("6 months"), t("1 year")]);
+                    let prune = gtk::DropDown::from_strings(&[
+                        t("Delete older than…"),
+                        t("1 week"),
+                        t("1 month"),
+                        t("3 months"),
+                        t("6 months"),
+                        t("1 year"),
+                    ]);
                     prune.set_valign(gtk::Align::Center);
                     {
                         let (app, chat, again) = (app.clone(), chat.clone(), again.clone());

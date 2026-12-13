@@ -13,8 +13,8 @@ use gtk::glib;
 use zeroize::Zeroizing;
 
 use crate::app::{self, App};
-use crate::i18n;
 use crate::core;
+use crate::i18n;
 use crate::i18n::t;
 use crate::secrets;
 use crate::ui::{dialogs, onboarding};
@@ -69,14 +69,16 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
         .icon_name("network-wireless-symbolic")
         .build();
 
-    let connectivity = adw::PreferencesGroup::builder().title(t("Connectivity")).build();
+    let connectivity = adw::PreferencesGroup::builder()
+        .title(t("Connectivity"))
+        .build();
 
     let tor = adw::SwitchRow::builder()
         .title(t("Route through Tor"))
-        .subtitle(
-            t("Publishes a persistent .onion address so people can reach you from behind CGNAT. \
-             Takes effect the next time Typeon starts — a live swarm cannot gain a transport."),
-        )
+        .subtitle(t(
+            "Publishes a persistent .onion address so people can reach you from behind CGNAT. \
+             Takes effect the next time Typeon starts — a live swarm cannot gain a transport.",
+        ))
         .active(app.prefs.borrow().tor_enabled)
         .build();
     {
@@ -144,17 +146,92 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     {
         let autostart = adw::SwitchRow::builder()
             .title(t("Start with Windows"))
-            .subtitle(t("Starts hidden in the tray when you sign in, so messages keep arriving."))
+            .subtitle(t(
+                "Starts hidden in the tray when you sign in, so messages keep arriving.",
+            ))
             .active(crate::win::autostart_enabled())
             .build();
         let app = app.clone();
+        let reverting = Rc::new(Cell::new(false));
         autostart.connect_active_notify(move |row| {
+            if reverting.replace(false) {
+                return;
+            }
             if let Err(error) = crate::win::set_autostart(row.is_active()) {
                 app.toast(&tf!("Could not change autostart: {}", error));
+                reverting.set(true);
+                row.set_active(!row.is_active());
             }
         });
         connectivity.add(&autostart);
     }
+
+    // Closing the window hides it (tray on Windows, background on Linux)
+    // instead of quitting; the close gate lives in `ui/window.rs`.
+    let minimize = adw::SwitchRow::builder()
+        .title(t("Minimise to tray"))
+        .subtitle(t("Closing the window hides it and messages keep arriving. Turn this off and closing quits Typeon."))
+        .active(app.prefs.borrow().minimize_to_tray)
+        .build();
+    {
+        let app = app.clone();
+        minimize.connect_active_notify(move |row| {
+            let on = row.is_active();
+            {
+                let mut prefs = app.prefs.borrow_mut();
+                prefs.minimize_to_tray = on;
+                prefs.save();
+            }
+            if let Some(window) = app.window() {
+                window.set_hide_on_close(true);
+            }
+        });
+    }
+    connectivity.add(&minimize);
+
+    // Stored on this device only for now: the core honouring a power
+    // profile is separate. "More Awake" is the label for the stored
+    // `more_awake` value; the stored value itself never changes meaning.
+    let power = adw::ComboRow::builder()
+        .title(t("Power profile"))
+        .subtitle(t(
+            "Stored on this device for now; it does not change behaviour yet.",
+        ))
+        .build();
+    power.set_model(Some(&gtk::StringList::new(&[
+        t("Balanced"),
+        t("More Awake"),
+    ])));
+    power.set_selected(if app.prefs.borrow().power_profile == "more_awake" {
+        1
+    } else {
+        0
+    });
+    {
+        let app = app.clone();
+        power.connect_selected_notify(move |row| {
+            let mut prefs = app.prefs.borrow_mut();
+            prefs.power_profile = if row.selected() == 1 {
+                "more_awake"
+            } else {
+                "balanced"
+            }
+            .to_string();
+            prefs.save();
+        });
+    }
+    connectivity.add(&power);
+
+    let doctor = adw::ActionRow::builder()
+        .title(t("Connection doctor"))
+        .subtitle(t("What this device's network is doing right now."))
+        .activatable(true)
+        .build();
+    {
+        let app = app.clone();
+        doctor.connect_activated(move |_| dialogs::connection_doctor(&app));
+    }
+    connectivity.add(&doctor);
 
     // Builds without an installer path (a plain cargo build) do not self-update; no group there.
     let updates = adw::PreferencesGroup::builder().title(t("Updates")).build();
@@ -166,20 +243,53 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
             .active(p2p_messenger::update::beta_enabled(&crate::update::dir()))
             .build();
         let app_beta = app.clone();
-        beta.connect_active_notify(move |row| match p2p_messenger::update::set_beta(&crate::update::dir(), row.is_active()) {
-            Ok(()) => crate::update::tick(&app_beta),
-            Err(error) => app_beta.toast(&tf!("Could not change the update channel: {}", error)),
+        let beta_reverting = Rc::new(Cell::new(false));
+        beta.connect_active_notify(move |row| {
+            if beta_reverting.replace(false) {
+                return;
+            }
+            match p2p_messenger::update::set_beta(&crate::update::dir(), row.is_active()) {
+                Ok(()) => crate::update::tick(&app_beta),
+                Err(error) => {
+                    app_beta.toast(&tf!("Could not change the update channel: {}", error));
+                    beta_reverting.set(true);
+                    row.set_active(!row.is_active());
+                }
+            }
         });
         updates.add(&beta);
-        let status = adw::ActionRow::builder().title(t("Update status")).use_markup(false).subtitle(crate::update::status_text()).build();
-        let last = adw::ActionRow::builder().title(crate::update::last_check_text()).use_markup(false).build();
-        let spinner = gtk::Spinner::builder().valign(gtk::Align::Center).spinning(crate::update::busy()).build();
-        let check = gtk::Button::builder().label(t("Check now")).valign(gtk::Align::Center).build();
+        let status = adw::ActionRow::builder()
+            .title(t("Update status"))
+            .use_markup(false)
+            .subtitle(crate::update::status_text())
+            .build();
+        let last = adw::ActionRow::builder()
+            .title(crate::update::last_check_text())
+            .use_markup(false)
+            .build();
+        let spinner = gtk::Spinner::builder()
+            .valign(gtk::Align::Center)
+            .spinning(crate::update::busy())
+            .build();
+        let check = gtk::Button::builder()
+            .label(t("Check now"))
+            .valign(gtk::Align::Center)
+            .build();
         check.set_sensitive(!crate::update::busy());
         let refresh = {
-            let (status, last, spinner, check) = (status.downgrade(), last.downgrade(), spinner.downgrade(), check.downgrade());
+            let (status, last, spinner, check) = (
+                status.downgrade(),
+                last.downgrade(),
+                spinner.downgrade(),
+                check.downgrade(),
+            );
             move || -> bool {
-                let (Some(status), Some(last), Some(spinner), Some(check)) = (status.upgrade(), last.upgrade(), spinner.upgrade(), check.upgrade()) else {
+                let (Some(status), Some(last), Some(spinner), Some(check)) = (
+                    status.upgrade(),
+                    last.upgrade(),
+                    spinner.upgrade(),
+                    check.upgrade(),
+                ) else {
                     return false;
                 };
                 let busy = crate::update::busy();
@@ -192,7 +302,11 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
         };
         let tick_refresh = refresh.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
-            if tick_refresh() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+            if tick_refresh() {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
         });
         let app = app.clone();
         check.connect_clicked(move |_| {
@@ -208,10 +322,10 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     let node = adw::SwitchRow::builder()
         .title(t("Node mode"))
-        .subtitle(
-            t("Archive this device's traffic locally and relay for others. Without it, nothing is \
-             kept on disk and history has to be fetched from a peer."),
-        )
+        .subtitle(t(
+            "Archive this device's traffic locally and relay for others. Without it, nothing is \
+             kept on disk and history has to be fetched from a peer.",
+        ))
         .active(app.prefs.borrow().node_mode)
         .build();
     {
@@ -243,19 +357,24 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     {
         let (app, lan_weak) = (app.clone(), lan.downgrade());
         app::run_in_background(core::is_lan_only_mode, move |on| {
-            let Some(lan) = lan_weak.upgrade() else { return };
+            let Some(lan) = lan_weak.upgrade() else {
+                return;
+            };
             lan.set_active(on);
             lan.set_sensitive(true);
             lan.connect_active_notify(move |row| {
                 let (app, on) = (app.clone(), row.is_active());
-                app::run_in_background(move || core::set_lan_only_mode(on), move |stored| {
-                    if stored {
-                        crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
-                        app.application.quit();
-                    } else {
-                        app.toast(t("Could not change the setting."));
-                    }
-                });
+                app::run_in_background(
+                    move || core::set_lan_only_mode(on),
+                    move |stored| {
+                        if stored {
+                            crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
+                            app.application.quit();
+                        } else {
+                            app.toast(t("Could not change the setting."));
+                        }
+                    },
+                );
             });
         });
     }
@@ -268,7 +387,9 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     let storage = adw::PreferencesGroup::builder()
         .title(t("Storage"))
-        .description(t("Only enforced in node mode. Lowering the limit deletes the oldest files at once."))
+        .description(t(
+            "Only enforced in node mode. Lowering the limit deletes the oldest files at once.",
+        ))
         .build();
 
     let limit_mb = (app.prefs.borrow().history_storage_limit_bytes / (1024 * 1024)) as f64;
@@ -294,7 +415,9 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
                     STORAGE_LIMIT_WANTED.store(bytes, Ordering::SeqCst);
                     std::thread::spawn(|| {
                         let _order = APPLY_ORDER.lock();
-                        core::set_history_storage_limit_bytes(STORAGE_LIMIT_WANTED.load(Ordering::SeqCst));
+                        core::set_history_storage_limit_bytes(
+                            STORAGE_LIMIT_WANTED.load(Ordering::SeqCst),
+                        );
                     });
                 }
             });
@@ -303,7 +426,9 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     storage.add(&limit);
     let manage = adw::ActionRow::builder()
         .title(t("Manage storage"))
-        .subtitle(t("What this device keeps, per chat; remove files or older history."))
+        .subtitle(t(
+            "What this device keeps, per chat; remove files or older history.",
+        ))
         .activatable(true)
         .build();
     manage.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -316,10 +441,10 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     let relays = adw::PreferencesGroup::builder()
         .title(t("Relays"))
-        .description(
-            t("A Circuit Relay v2 address you run or trust. This is the one reliable way for two \
-             people on different networks to pair when they share no relay history."),
-        )
+        .description(t(
+            "A Circuit Relay v2 address you run or trust. This is the one reliable way for two \
+             people on different networks to pair when they share no relay history.",
+        ))
         .build();
 
     let relay_row = adw::EntryRow::builder()
@@ -351,7 +476,9 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     let reconnect = adw::ActionRow::builder()
         .title(t("Reconnect now"))
-        .subtitle(t("Retries every known device immediately, ignoring the backoff."))
+        .subtitle(t(
+            "Retries every known device immediately, ignoring the backoff.",
+        ))
         .build();
     let reconnect_button = gtk::Button::builder()
         .label(t("Reconnect"))
@@ -403,7 +530,7 @@ fn servers_group(app: &Rc<App>) -> adw::PreferencesGroup {
         });
     }
 
-    let add_row = adw::EntryRow::builder()
+    let add_row = adw::PasswordEntryRow::builder()
         .title("typeon-server:/dns/…onion/tcp/…/p2p/…#token")
         .show_apply_button(true)
         .build();
@@ -425,7 +552,10 @@ fn servers_group(app: &Rc<App>) -> adw::PreferencesGroup {
                         // Refresh the window so the row list is redrawn.
                         present_page(&app, Some("Network"));
                     }
-                    Err(error) => app.toast(&tf!("Rejected: {}", error)),
+                    Err(error) => {
+                        app.toast(&tf!("Rejected: {}", error));
+                        row.set_text("");
+                    }
                 },
             );
         });
@@ -436,7 +566,11 @@ fn servers_group(app: &Rc<App>) -> adw::PreferencesGroup {
 }
 
 fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
-    let title = if entry.name.is_empty() { entry.address.clone() } else { entry.name.clone() };
+    let title = if entry.name.is_empty() {
+        entry.address.clone()
+    } else {
+        entry.name.clone()
+    };
     // Enrolment uses the join code the operator published. If it fails, the reason shows here.
     let subtitle = match (&entry.last_error, entry.connected, entry.enrolled) {
         (Some(err), _, _) if !err.is_empty() => err.clone(),
@@ -456,13 +590,22 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
     {
         let app = app.clone();
         let id = entry.server_id.clone();
+        let reverting = Rc::new(Cell::new(false));
         route.connect_active_notify(move |row| {
-            let (app, id, on) = (app.clone(), id.clone(), row.is_active());
+            if reverting.replace(false) {
+                return;
+            }
+            let (app, id, on, row) = (app.clone(), id.clone(), row.is_active(), row.clone());
+            let reverting = reverting.clone();
             app::run_in_background(
                 move || core::set_server_routing(&id, on),
                 move |result| {
                     if let Err(e) = result {
                         app.toast(&tf!("Failed: {}", e));
+                        if row.is_active() == on {
+                            reverting.set(true);
+                            row.set_active(!on);
+                        }
                     }
                 },
             );
@@ -472,10 +615,10 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
 
     let history = adw::SwitchRow::builder()
         .title(t("Store history on this server"))
-        .subtitle(
-            t("Lets a new device load your old messages. Unlike live messages this backup is not \
-             forward-secret: whoever gets the archive key can read everything uploaded so far."),
-        )
+        .subtitle(t(
+            "Lets a new device load your old messages. Unlike live messages this backup is not \
+             forward-secret: whoever gets the archive key can read everything uploaded so far.",
+        ))
         .active(entry.store_history)
         .build();
     {
@@ -505,9 +648,9 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
                 move |result| {
                     if let Err(e) = result {
                         app.toast(&e);
-                        if on && row.is_active() {
+                        if row.is_active() == on {
                             reverting.set(true);
-                            row.set_active(false);
+                            row.set_active(!on);
                         }
                     }
                 },
@@ -521,9 +664,14 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
     // and nothing to scroll.
     let restore = adw::ActionRow::builder()
         .title(t("Load my history from this server"))
-        .subtitle(t("Needed after restoring from a recovery file or linking this device."))
+        .subtitle(t(
+            "Needed after restoring from a recovery file or linking this device.",
+        ))
         .build();
-    let restore_button = gtk::Button::builder().label(t("Load")).valign(gtk::Align::Center).build();
+    let restore_button = gtk::Button::builder()
+        .label(t("Load"))
+        .valign(gtk::Align::Center)
+        .build();
     {
         let app = app.clone();
         restore_button.connect_clicked(move |_| {
@@ -537,7 +685,9 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
     restore.add_suffix(&restore_button);
     row.add_row(&restore);
 
-    let remove = adw::ActionRow::builder().title(t("Remove this server")).build();
+    let remove = adw::ActionRow::builder()
+        .title(t("Remove this server"))
+        .build();
     let remove_button = gtk::Button::builder()
         .label(t("Remove"))
         .valign(gtk::Align::Center)
@@ -644,6 +794,8 @@ thread_local!(static REBUILDING: std::cell::Cell<bool> = const { std::cell::Cell
 /// applies after a restart (same as the Tor switch). A mode whose PT binary is not shipped cannot be picked.
 fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
     // The bridges are a fallback (core `tor::watch_bridge_fallback`): Direct first, a bridge after a minute without Tor.
+    // The core calls take the shared core lock (a poll round can hold it for
+    // seconds): `describe` runs on a worker, never on the GTK thread.
     let describe = || {
         let base = t("Bridges are a fallback and always ready: Typeon tries Direct first and uses a bridge only when Tor is blocked.");
         let now = if !core::tor_transport_available() {
@@ -655,16 +807,51 @@ fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
         };
         format!("{base} {now}")
     };
-    let group = adw::PreferencesGroup::builder().title(t("Tor bridges")).description(describe()).build();
+    let group = adw::PreferencesGroup::builder()
+        .title(t("Tor bridges"))
+        .build();
+    {
+        let weak = group.downgrade();
+        crate::app::run_in_background(
+            describe,
+            move |text| {
+                if let Some(group) = weak.upgrade() {
+                    group.set_description(Some(&text));
+                }
+            },
+        );
+    }
     // Live "Now:" while the group is on screen: the refresh starts on map and stops once it is unmapped or gone.
     group.connect_map(move |group| {
         let weak = group.downgrade();
-        glib::timeout_add_seconds_local(2, move || match weak.upgrade() {
-            Some(group) if group.is_mapped() => {
-                group.set_description(Some(&describe()));
-                glib::ControlFlow::Continue
+        let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+        glib::timeout_add_seconds_local(2, move || {
+            let Some(group) = weak.upgrade().filter(|g| g.is_mapped()) else {
+                return glib::ControlFlow::Break;
+            };
+            if !busy.replace(true) {
+                let (weak, busy2) = ((group.downgrade()), busy.clone());
+                crate::app::run_in_background(
+                    || {
+                        let base = t("Bridges are a fallback and always ready: Typeon tries Direct first and uses a bridge only when Tor is blocked.");
+                        let now = if !core::tor_transport_available() {
+                            t("Not available in this build")
+                        } else if core::tor_bridge_in_use() {
+                            t("Now: using a bridge.")
+                        } else {
+                            t("Now: Direct.")
+                        };
+                        format!("{base} {now}")
+                    },
+                    move |text| {
+                        busy2.set(false);
+                        if let Some(group) = weak.upgrade() {
+                            group.set_description(Some(&text));
+                        }
+                    },
+                );
             }
-            _ => glib::ControlFlow::Break,
+            glib::ControlFlow::Continue
         });
     });
 
@@ -675,10 +862,18 @@ fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
         .xalign(0.0)
         .build();
     hint.add_css_class("dim-label");
-    let editor = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(12).build();
+    let editor = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(12)
+        .build();
     editor.append(&hint);
     let bridge_box = |title: &str, stored: &str| {
-        let label = gtk::Label::builder().label(title).xalign(0.0).margin_top(6).build();
+        let label = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .margin_top(6)
+            .build();
         let buffer = gtk::TextBuffer::new(None);
         buffer.set_text(stored);
         let text = gtk::TextView::builder()
@@ -690,7 +885,10 @@ fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
             .left_margin(6)
             .right_margin(6)
             .build();
-        let scroll = gtk::ScrolledWindow::builder().child(&text).min_content_height(90).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&text)
+            .min_content_height(90)
+            .build();
         scroll.add_css_class("card");
         // Clips the white text area to the rounded corners.
         scroll.set_overflow(gtk::Overflow::Hidden);
@@ -705,9 +903,16 @@ fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
             bridge_box(t("obfs4 bridges"), &prefs.tor_bridges),
         )
     };
-    let error = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).build();
+    let error = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .build();
     error.add_css_class("error");
-    let save = gtk::Button::builder().label(t("Save bridges")).halign(gtk::Align::End).build();
+    let save = gtk::Button::builder()
+        .label(t("Save bridges"))
+        .halign(gtk::Align::End)
+        .build();
     save.add_css_class("suggested-action");
     editor.append(&error);
     editor.append(&save);
@@ -735,26 +940,51 @@ fn tor_bridges_group(app: &Rc<App>) -> adw::PreferencesGroup {
     group.add(&always);
 
     let app = app.clone();
-    save.connect_clicked(move |_| {
-        let read = |buffer: &gtk::TextBuffer| buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
+    save.connect_clicked(move |save_button| {
+        let read = |buffer: &gtk::TextBuffer| {
+            buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                .trim()
+                .to_string()
+        };
         let (snowflake, obfs4) = (read(&snowflake), read(&obfs4));
-        for (name, lines, transport) in [("Snowflake", &snowflake, "snowflake"), ("obfs4", &obfs4, "obfs4")] {
-            if let Err(e) = core::validate_bridge_lines(lines, transport) {
-                error.set_label(&tf!("Invalid bridge: {}", format!("{name}: {e}")));
-                error.set_visible(true);
-                return;
-            }
-        }
-        error.set_visible(false);
-        let mut prefs = app.prefs.borrow_mut();
-        if prefs.tor_snowflake_bridges == snowflake && prefs.tor_bridges == obfs4 {
-            return;
-        }
-        prefs.tor_snowflake_bridges = snowflake;
-        prefs.tor_bridges = obfs4;
-        prefs.save();
-        drop(prefs);
-        app.toast(t("Tor connection applies after a restart."));
+        let (app, error) = (app.clone(), error.clone());
+        let save_button = save_button.clone();
+        save_button.set_sensitive(false);
+        // Validation takes the core lock: on a worker, prefs applied on return.
+        crate::app::run_in_background(
+            move || -> Result<(String, String), String> {
+                for (name, lines, transport) in [
+                    ("Snowflake", &snowflake, "snowflake"),
+                    ("obfs4", &obfs4, "obfs4"),
+                ] {
+                    core::validate_bridge_lines(lines, transport)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                }
+                Ok((snowflake, obfs4))
+            },
+            move |result| {
+                save_button.set_sensitive(true);
+                match result {
+                    Err(e) => {
+                        error.set_label(&tf!("Invalid bridge: {}", e));
+                        error.set_visible(true);
+                    }
+                    Ok((snowflake, obfs4)) => {
+                        error.set_visible(false);
+                        let mut prefs = app.prefs.borrow_mut();
+                        if prefs.tor_snowflake_bridges == snowflake && prefs.tor_bridges == obfs4 {
+                            return;
+                        }
+                        prefs.tor_snowflake_bridges = snowflake;
+                        prefs.tor_bridges = obfs4;
+                        prefs.save();
+                        drop(prefs);
+                        app.toast(t("Tor connection applies after a restart."));
+                    }
+                }
+            },
+        );
     });
     group
 }
@@ -814,18 +1044,27 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     // --- language ---
     let language_group = adw::PreferencesGroup::new();
-    let language = adw::ComboRow::builder().title(i18n::t("Language")).subtitle(i18n::t("Restart Typeon to apply.")).build();
+    let language = adw::ComboRow::builder()
+        .title(i18n::t("Language"))
+        .subtitle(i18n::t("Restart Typeon to apply."))
+        .build();
     let mut names = vec![i18n::t("Follow system")];
     names.extend(i18n::LANGUAGES.iter().map(|(_, name)| *name));
-    language.add_prefix(&gtk::Image::from_icon_name("preferences-desktop-locale-symbolic"));
+    language.add_prefix(&gtk::Image::from_icon_name(
+        "preferences-desktop-locale-symbolic",
+    ));
     language.set_model(Some(&gtk::StringList::new(&names)));
     let chosen = app.prefs.borrow().language.clone();
-    let index = i18n::LANGUAGES.iter().position(|(code, _)| Some(*code) == chosen.as_deref());
+    let index = i18n::LANGUAGES
+        .iter()
+        .position(|(code, _)| Some(*code) == chosen.as_deref());
     language.set_selected(index.map_or(0, |i| i as u32 + 1));
     {
         let app = app.clone();
         language.connect_selected_notify(move |row| {
-            let choice = (row.selected() as usize).checked_sub(1).and_then(|i| i18n::LANGUAGES.get(i));
+            let choice = (row.selected() as usize)
+                .checked_sub(1)
+                .and_then(|i| i18n::LANGUAGES.get(i));
             let mut prefs = app.prefs.borrow_mut();
             prefs.language = choice.map(|(code, _)| code.to_string());
             prefs.save();
@@ -837,7 +1076,11 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     // --- colour scheme ---
     let scheme_group = adw::PreferencesGroup::builder().title(t("Theme")).build();
     let theme = adw::ComboRow::builder().title(t("Colour scheme")).build();
-    theme.set_model(Some(&gtk::StringList::new(&[i18n::t("Follow system"), t("Light"), t("Dark")])));
+    theme.set_model(Some(&gtk::StringList::new(&[
+        i18n::t("Follow system"),
+        t("Light"),
+        t("Dark"),
+    ])));
     theme.set_selected(match app.prefs.borrow().dark_mode {
         None => 0,
         Some(false) => 1,
@@ -863,16 +1106,26 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     page.add(&scheme_group);
 
     // --- accessibility ---
-    let accessibility = adw::PreferencesGroup::builder().title(t("Accessibility")).build();
+    let accessibility = adw::PreferencesGroup::builder()
+        .title(t("Accessibility"))
+        .build();
     for (title, get, set) in [
         (
             t("Disable animations"),
             (|p: &crate::prefs::Prefs| p.disable_animations) as fn(&crate::prefs::Prefs) -> bool,
-            (|p: &mut crate::prefs::Prefs, v| p.disable_animations = v) as fn(&mut crate::prefs::Prefs, bool),
+            (|p: &mut crate::prefs::Prefs, v| p.disable_animations = v)
+                as fn(&mut crate::prefs::Prefs, bool),
         ),
-        (t("High contrast"), |p| p.high_contrast, |p, v| p.high_contrast = v),
+        (
+            t("High contrast"),
+            |p| p.high_contrast,
+            |p, v| p.high_contrast = v,
+        ),
     ] {
-        let row = adw::SwitchRow::builder().title(title).active(get(&app.prefs.borrow())).build();
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .active(get(&app.prefs.borrow()))
+            .build();
         let app = app.clone();
         row.connect_active_notify(move |row| {
             {
@@ -925,7 +1178,9 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     page.add(&sizes);
 
     // --- font ---
-    let typography = adw::PreferencesGroup::builder().title(t("Typography")).build();
+    let typography = adw::PreferencesGroup::builder()
+        .title(t("Typography"))
+        .build();
     let font = adw::ComboRow::builder().title(t("Font")).build();
 
     rebuild_font_model(&app, app.active_custom_font_id().as_deref(), &font);
@@ -996,6 +1251,7 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
         .build();
     let wallpaper = adw::ActionRow::builder()
         .title(t("Background image"))
+        .use_markup(false)
         .subtitle(
             app.prefs
                 .borrow()
@@ -1050,7 +1306,8 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
 
 fn pick_wallpaper(app: &Rc<App>, row: &adw::ActionRow) {
     let Some(window) = app.window() else { return };
-    let dialog = gtk::FileDialog::builder().modal(false)
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
         .title(t("Choose a chat wallpaper"))
         .build();
     let app = app.clone();
@@ -1072,7 +1329,8 @@ fn pick_wallpaper(app: &Rc<App>, row: &adw::ActionRow) {
 /// Open a file picker for `.ttf`/`.otf` font files.
 fn pick_font(app: &Rc<App>, font_row: &adw::ComboRow) {
     let Some(window) = app.window() else { return };
-    let dialog = gtk::FileDialog::builder().modal(false)
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
         .title(t("Choose a font file"))
         .build();
 
@@ -1226,10 +1484,10 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
         .icon_name("channel-secure-symbolic")
         .build();
 
-    let identity = adw::PreferencesGroup::builder().title(t("This device")).build();
-    let safety_number = adw::ActionRow::builder()
-        .title(t("Safety number"))
+    let identity = adw::PreferencesGroup::builder()
+        .title(t("This device"))
         .build();
+    let safety_number = adw::ActionRow::builder().title(t("Safety number")).build();
     {
         // The code comes from the core — fetched off the GTK thread, set on
         // the row when it arrives.
@@ -1251,7 +1509,9 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
     identity.add(&devices);
     let hide_content = adw::SwitchRow::builder()
         .title(t("Hide message content in notifications"))
-        .subtitle(t("Notifications say \"New message\" without the sender or the text."))
+        .subtitle(t(
+            "Notifications say \"New message\" without the sender or the text.",
+        ))
         .active(app.prefs.borrow().hide_notification_content)
         .build();
     {
@@ -1380,11 +1640,11 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     let recovery = adw::ActionRow::builder()
         .title(t("Export a recovery file"))
-        .subtitle(
-            t("A passphrase-protected file with every long-term key of this device. This computer \
+        .subtitle(t(
+            "A passphrase-protected file with every long-term key of this device. This computer \
              cannot restore from it: if it is lost, link it to your phone again. Keep the file \
-             as safe as the keys themselves, or do not make one."),
-        )
+             as safe as the keys themselves, or do not make one.",
+        ))
         .activatable(true)
         .build();
     {
@@ -1393,6 +1653,25 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     vault.add(&recovery);
     page.add(&vault);
+
+    // What a store-and-forward server can and cannot see/do (HANDOFF §3.7).
+    // Static facts, stated plainly; nothing here is measured live.
+    let privacy = adw::PreferencesGroup::builder()
+        .title(t("Privacy dashboard"))
+        .description(t(
+            "What a server holding your messages can see — and what it cannot.",
+        ))
+        .build();
+    for text in [
+        t("A server cannot read message content: envelopes stay end-to-end encrypted, sealed a second time before being stored."),
+        t("A server sees the size of a message, the time, and which device reads which mailbox."),
+        t("A server can delay or drop a message, but it cannot forge one."),
+        t("Stored messages that are never delivered are dropped after 14 days."),
+        t("Keeping your history on a server is off unless you turn it on."),
+    ] {
+        privacy.add(&adw::ActionRow::builder().title(text).build());
+    }
+    page.add(&privacy);
 
     let danger = adw::PreferencesGroup::builder()
         .title(t("Account"))
@@ -1410,79 +1689,9 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
         logout.connect_activated(move |_| confirm_logout(&app));
     }
     danger.add(&logout);
-    let delete_account = adw::ActionRow::builder()
-        .title(t("Delete account"))
-        .subtitle(t("Tells every contact and group the account is gone, wipes your linked devices, then erases this device"))
-        .activatable(true)
-        .build();
-    delete_account.add_css_class("error");
-    {
-        let app = app.clone();
-        delete_account.connect_activated(move |_| confirm_delete_account(&app));
-    }
-    danger.add(&delete_account);
     page.add(&danger);
 
     page
-}
-
-/// Deletes the account everywhere: the core sends `AccountDeleted` to every
-/// contact and sibling device, we wait (bounded) for the acks so offline
-/// contacts at least get it deposited on a server, then erase like logout.
-fn confirm_delete_account(app: &Rc<App>) {
-    // The core refuses it on a linked device; say why instead of failing late.
-    // Both checks take the shared core lock — run them off the GTK thread.
-    let app = app.clone();
-    app::run_in_background(
-        || {
-            // A desktop is only ever a linked device (owner rule).
-            !core::is_secondary_device()
-                && core::own_identity_id().ok().is_some_and(|id| {
-                    core::list_linked_devices()
-                        .iter()
-                        .any(|d| d.is_this_device && d.device_fingerprint == id)
-                })
-        },
-        move |root| {
-            if !root {
-                app.toast(t("Only the primary device can delete the account."));
-                return;
-            }
-            let app_for_action = app.clone();
-            dialogs::confirm(
-                &app,
-                t("Delete your account?"),
-                t("All your contacts and groups are told this account was deleted, and they can no longer message you. Your linked devices are wiped too. This cannot be undone."),
-                t("Delete account"),
-                true,
-                move || {
-                    app_for_action.toast(t("Notifying your contacts…"));
-                    let app_done = app_for_action.clone();
-                    app::run_in_background(
-                        || {
-                            // A refused delete must not erase the device: the
-                            // notification never went out and could not be retried.
-                            if core::delete_account() < 0 {
-                                return false;
-                            }
-                            let deadline = util::now_ms() + 15_000;
-                            while util::now_ms() < deadline && core::account_deletion_pending() != 0 {
-                                std::thread::sleep(std::time::Duration::from_millis(500));
-                            }
-                            true
-                        },
-                        move |sent| {
-                            if sent {
-                                erase_profile_and_quit(&app_done);
-                            } else {
-                                app_done.toast(t("Could not delete the account. Nothing was erased."));
-                            }
-                        },
-                    );
-                },
-            );
-        },
-    );
 }
 
 pub fn erase_profile_and_quit(app: &Rc<App>) {
@@ -1517,7 +1726,13 @@ fn erase_now(app: &Rc<App>) {
                 eprintln!("typeon: could not remove the vault key: {error}");
             }
             // The phone's revoke can arrive meanwhile and erase it first (`self_revoked`).
-            if let Err(error) = removed.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            if let Err(error) = removed.or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }) {
                 app.toast(&tf!("Could not erase the data directory: {}", error));
                 return;
             }
@@ -1544,7 +1759,10 @@ fn confirm_logout(app: &Rc<App>) {
 
 fn pick_profile_picture(app: &Rc<App>) {
     let Some(window) = app.window() else { return };
-    let dialog = gtk::FileDialog::builder().modal(false).title(t("Choose a profile picture")).build();
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
+        .title(t("Choose a profile picture"))
+        .build();
     let app = app.clone();
     dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
         let Ok(file) = result else { return };
@@ -1587,11 +1805,11 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
     let dialog = adw::MessageDialog::new(
         Some(&window),
         Some(t("Extra passphrase")),
-        Some(
-            t("This is a second factor on top of the system keyring, not a replacement for it — \
+        Some(t(
+            "This is a second factor on top of the system keyring, not a replacement for it — \
              the vault stays sealed either way. Leaving the new passphrase empty goes back to \
-             keyring-only, with no prompt on launch."),
-        ),
+             keyring-only, with no prompt on launch.",
+        )),
     );
     dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&fields)));
     dialog.add_response("cancel", t("Cancel"));
@@ -1605,9 +1823,14 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
         // Weak: the entry is the dialog's child, a strong ref would be a cycle.
         let dialog = dialog.downgrade();
         move |entry: &gtk::PasswordEntry| {
-            let Some(dialog) = dialog.upgrade() else { return };
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
             let text = entry.text();
-            dialog.set_response_enabled("apply", text.is_empty() || crate::ui::widgets::password_problem(&text).is_none());
+            dialog.set_response_enabled(
+                "apply",
+                text.is_empty() || crate::ui::widgets::password_problem(&text).is_none(),
+            );
         }
     };
     refresh(&next);
@@ -1628,7 +1851,10 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
         let data_dir = app.data_dir.clone();
         let new = Zeroizing::new(next.text().to_string());
         let removing = new.is_empty();
-        if let Some(problem) = (!removing).then(|| crate::ui::widgets::password_problem(&new)).flatten() {
+        if let Some(problem) = (!removing)
+            .then(|| crate::ui::widgets::password_problem(&new))
+            .flatten()
+        {
             app.toast(problem);
             return;
         }
@@ -1636,7 +1862,11 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
         app::run_in_background(
             move || onboarding::reseal_vault(&data_dir, &old, &new),
             move |result| match result {
-                Ok(()) => app.toast(if removing { t("Passphrase removed.") } else { t("Passphrase updated.") }),
+                Ok(()) => app.toast(if removing {
+                    t("Passphrase removed.")
+                } else {
+                    t("Passphrase updated.")
+                }),
                 Err(error) => app.toast(&error),
             },
         );
@@ -1653,9 +1883,16 @@ fn export_recovery(app: &Rc<App>) {
         return;
     }
     let Some(window) = app.window() else { return };
-    let entry = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
+    let entry = gtk::PasswordEntry::builder()
+        .show_peek_icon(true)
+        .activates_default(true)
+        .build();
     entry.set_placeholder_text(Some(t("Passphrase")));
-    let dialog = adw::MessageDialog::new(Some(&window), Some(t("Export a recovery file")), Some(t("Enter your passphrase.")));
+    let dialog = adw::MessageDialog::new(
+        Some(&window),
+        Some(t("Export a recovery file")),
+        Some(t("Enter your passphrase.")),
+    );
     dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&entry)));
     dialog.add_response("cancel", t("Cancel"));
     dialog.add_response("next", t("Continue"));
@@ -1692,7 +1929,9 @@ fn choose_recovery_passphrase(app: &Rc<App>) {
     let dialog = adw::MessageDialog::new(
         Some(&window),
         Some(t("Export a recovery file")),
-        Some(t("Choose a passphrase. The file is hardened with Argon2id and is useless without it.")),
+        Some(t(
+            "Choose a passphrase. The file is hardened with Argon2id and is useless without it.",
+        )),
     );
     dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&entry)));
     dialog.add_response("cancel", t("Cancel"));
@@ -1739,7 +1978,8 @@ fn save_recovery_bytes(app: &Rc<App>, bytes: Vec<u8>) {
     // Wiped on every path, a cancelled dialog included.
     let bytes = Zeroizing::new(bytes);
     let Some(window) = app.window() else { return };
-    let dialog = gtk::FileDialog::builder().modal(false)
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
         .title(t("Save recovery file"))
         .initial_name("typeon-recovery.bin")
         .build();
@@ -1750,8 +1990,10 @@ fn save_recovery_bytes(app: &Rc<App>, bytes: Vec<u8>) {
         // FAT and exFAT have no Unix permissions, so the file cannot be
         // private there. The key set is not written to such a location, not
         // even with a warning, however it is passphrase-wrapped.
-        let refused = t("Recovery file not written: that location cannot make it private. \
-                       Choose a folder inside your home directory.");
+        let refused = t(
+            "Recovery file not written: that location cannot make it private. \
+                       Choose a folder inside your home directory.",
+        );
         let shown = path.clone();
         // Disk work (write, fsync, rename) stays off the main thread.
         app::run_in_background(
@@ -1777,11 +2019,20 @@ fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<b
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let target_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let tmp = path.with_file_name(format!(".{target_name}.{}.{}.tmp", std::process::id(), nanos));
+    let target_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let tmp = path.with_file_name(format!(
+        ".{target_name}.{}.{}.tmp",
+        std::process::id(),
+        nanos
+    ));
     // Only a file this `create_new` call actually created may be deleted.
     let mut file =
-        crate::util::owner_only(std::fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
+        crate::util::owner_only(std::fs::OpenOptions::new().write(true).create_new(true))
+            .open(&tmp)?;
     let _ = crate::util::set_mode(&tmp, 0o600);
     if !crate::util::is_private(&tmp) {
         drop(file);
@@ -1874,8 +2125,12 @@ pub fn apply_theme(app: &Rc<App>) {
             }
         });
     }
-    let appearance =
-        crate::theme::Appearance::from_prefs(&app.prefs.borrow(), dark, base_font_pt(), custom_font_family);
+    let appearance = crate::theme::Appearance::from_prefs(
+        &app.prefs.borrow(),
+        dark,
+        base_font_pt(),
+        custom_font_family,
+    );
     let css = crate::theme::stylesheet(&appearance);
 
     // Dev aid: the generated sheet is long interpolated text, and a wrong
@@ -1945,4 +2200,3 @@ fn apply_ui_scale(scale: f64) {
     });
     settings.set_gtk_xft_dpi(((base as f64) * scale).round() as i32);
 }
-

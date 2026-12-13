@@ -40,15 +40,39 @@ pub fn is_available() -> bool {
     })
 }
 
+/// A fresh recording path no other local process can predict or pre-plant:
+/// pid + 64 random bits, created with `create_new` (the empty file is ours,
+/// so ffmpeg's `-y` below overwrites our own file, never a planted link).
+fn fresh_recording_path() -> Result<PathBuf, String> {
+    use rand::{rngs::OsRng, RngCore};
+    let dir = crate::data_directory().join("attachments/plain_cache");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for _ in 0..16 {
+        let path = dir.join(format!(
+            "voice-{}.{:016x}.ogg",
+            std::process::id(),
+            OsRng.next_u64()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(t("could not create a recording file").to_string())
+}
+
 impl Recording {
     /// Starts capturing to a temporary file.
     pub fn start() -> Result<Self, String> {
         // Inside the 0700 data directory, not the shared `$TMPDIR`. The app
         // empties `plain_cache` at every start (main.rs), which also removes a
         // recording a crash left behind.
-        let path = crate::data_directory()
-            .join("attachments/plain_cache")
-            .join(format!("voice-{}.ogg", crate::util::now_ms()));
+        let path = fresh_recording_path()?;
 
         let mut command = Command::new("ffmpeg");
         // If this process dies without dropping the recording, ffmpeg gets
@@ -76,19 +100,27 @@ impl Recording {
         let mut child = command
             .args([
                 "-hide_banner",
-                "-loglevel", "error",
+                "-loglevel",
+                "error",
                 // PipeWire answers on the Pulse socket; ALSA would grab the
                 // device exclusively and fight whatever else is using it.
-                "-f", "pulse",
-                "-i", "default",
+                "-f",
+                "pulse",
+                "-i",
+                "default",
                 // Hard cap: a recording nobody stops must not run forever.
-                "-t", "600",
+                "-t",
+                "600",
                 // Mono at a voice bitrate: this is speech, not music, and the
                 // file crosses a phone's data connection.
-                "-ac", "1",
-                "-c:a", "libopus",
-                "-b:a", "24k",
-                "-application", "voip",
+                "-ac",
+                "1",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "24k",
+                "-application",
+                "voip",
                 "-y",
             ])
             .arg(&path)
@@ -136,11 +168,18 @@ impl Recording {
         // above did not land.
         drop(self.child.stdin.take());
 
-        let status = self
-            .child
-            .wait()
-            .map_err(|error| tf!("ffmpeg did not finish: {}", error))?;
-        let stderr = self.stderr.take().and_then(|h| h.join().ok()).unwrap_or_default();
+        let status = match self.child.wait() {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = std::fs::remove_file(&self.path);
+                return Err(tf!("ffmpeg did not finish: {}", error));
+            }
+        };
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
 
         if !status.success() {
             let detail = stderr.trim();

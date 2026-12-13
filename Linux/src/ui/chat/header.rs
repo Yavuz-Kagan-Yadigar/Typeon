@@ -19,8 +19,8 @@ pub(super) fn build_header(
     title_box.append(subtitle);
 
     let header = adw::HeaderBar::builder().title_widget(&title_box).build();
-        // See `MainUi::toggle_sidebar`. If the sidebar was hidden, a way to show it again is needed while a chat is open too
-        // (the same pattern as the placeholder page).
+    // See `MainUi::toggle_sidebar`. If the sidebar was hidden, a way to show it again is needed while a chat is open too
+    // (the same pattern as the placeholder page).
     header.pack_start(&crate::ui::window::sidebar_toggle_button(&view.main));
 
     let (popover, items) = crate::ui::widgets::menu_popover();
@@ -79,8 +79,14 @@ pub(super) fn build_header(
     }
     header.pack_end(view.whiteboard.toggle_button());
     let mut call_buttons = Vec::new();
-    for (icon, tip, video) in [("camera-video-symbolic", t("Video call"), true), ("call-start-symbolic", t("Voice call"), false)] {
-        let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
+    for (icon, tip, video) in [
+        ("camera-video-symbolic", t("Video call"), true),
+        ("call-start-symbolic", t("Voice call"), false),
+    ] {
+        let button = gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(tip)
+            .build();
         let (app, conversation) = (view.main.app.clone(), view.conversation.clone());
         button.connect_clicked(move |_| crate::ui::call::place(&app, &conversation, video));
         header.pack_end(&button);
@@ -95,12 +101,20 @@ pub(super) fn build_header(
 /// A call runs in this group and this device is not in it: an accent pill
 /// replaces the two call buttons and joins it (`core::start_group_call`
 /// joins a running call). Same as Android's `action_attend_call`.
-fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::Button>) -> gtk::Button {
+fn attend_pill(
+    view: &Rc<ChatView>,
+    group_id: String,
+    call_buttons: Vec<gtk::Button>,
+) -> gtk::Button {
     let icon = gtk::Image::from_icon_name("call-start-symbolic");
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&icon);
     content.append(&gtk::Label::new(Some(t("Attend"))));
-    let pill = gtk::Button::builder().child(&content).tooltip_text(t("Join the call running in this group")).visible(false).build();
+    let pill = gtk::Button::builder()
+        .child(&content)
+        .tooltip_text(t("Join the call running in this group"))
+        .visible(false)
+        .build();
     pill.add_css_class("pill");
     pill.add_css_class("suggested-action");
     let video = Rc::new(Cell::new(false));
@@ -144,13 +158,22 @@ fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::But
         Rc::new(move || {
             let gid = group_id.clone();
             let weak = weak.clone();
-            let (icon, video, buttons, pulse) = (icon.clone(), video.clone(), call_buttons.clone(), pulse.clone());
+            let (icon, video, buttons, pulse) = (
+                icon.clone(),
+                video.clone(),
+                call_buttons.clone(),
+                pulse.clone(),
+            );
             crate::app::run_in_background(
                 move || core::group_call_offer(&gid),
                 move |offer| {
                     let Some(pill) = weak.upgrade() else { return };
                     video.set(offer == 2);
-                    icon.set_icon_name(Some(if offer == 2 { "camera-video-symbolic" } else { "call-start-symbolic" }));
+                    icon.set_icon_name(Some(if offer == 2 {
+                        "camera-video-symbolic"
+                    } else {
+                        "call-start-symbolic"
+                    }));
                     for b in &buttons {
                         b.set_visible(offer == 0);
                     }
@@ -168,7 +191,9 @@ fn attend_pill(view: &Rc<ChatView>, group_id: String, call_buttons: Vec<gtk::But
         _ => String::new(),
     };
     view.main.app.subscribe(&pill, move |event| {
-        if (event.kind == "group_call_offer" && event.string("group_id") == gid) || event.kind == "call_state" {
+        if (event.kind == "group_call_offer" && event.string("group_id") == gid)
+            || event.kind == "call_state"
+        {
             refresh();
         }
     });
@@ -215,7 +240,10 @@ impl ChatView {
                     .map(|group| (group.member_identity_ids.len(), Some(group.name.clone())))
                     .unwrap_or((0, None));
                 // A rename (ours or the founder's `group_updated`) reaches the cached list; the title label sits right before the subtitle.
-                if let (Some(name), Some(title)) = (name, self.subtitle.prev_sibling().and_downcast::<gtk::Label>()) {
+                if let (Some(name), Some(title)) = (
+                    name,
+                    self.subtitle.prev_sibling().and_downcast::<gtk::Label>(),
+                ) {
                     if title.label() != name.as_str() {
                         title.set_label(&name);
                     }
@@ -225,16 +253,16 @@ impl ChatView {
                     move || core::group_online_members(&gid).len(),
                     move |online| {
                         if !view.account_deleted.get() {
-                            view.subtitle.set_label(&if count == 1 {
-                                tf!("{} member · {} online", count, online)
-                            } else {
-                                tf!("{} members · {} online", count, online)
-                            });
+                            view.subtitle.set_label(&tn!(
+                                "{} member · {} online",
+                                "{} members · {} online",
+                                count,
+                                online
+                            ));
                         }
                     },
                 );
             }
         }
     }
-
 }

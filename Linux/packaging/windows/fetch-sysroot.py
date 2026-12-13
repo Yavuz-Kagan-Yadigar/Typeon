@@ -16,8 +16,10 @@ To move to newer packages (or after changing ROOTS):
 This resolves the dependencies from the current repo database, takes each
 package's hash from the database and rewrites the lock. The database
 signature is checked with gpgv; TYPEON_MSYS2_KEYRING (required) names a binary
-keyring (`gpg --dearmor` of msys2.gpg from the msys2-keyring package).
-Review and commit the new lock.
+keyring (`gpg --dearmor` of msys2.gpg from the msys2-keyring package), and
+TYPEON_MSYS2_FINGERPRINT (required, 40 hex chars) must be one of its key
+fingerprints — no fingerprint is pinned in this repo, so pinning fails closed
+when it is unset. Review and commit the new lock.
 """
 import hashlib, io, os, re, sys, tarfile, urllib.request, subprocess, tempfile
 
@@ -34,10 +36,27 @@ def fetch(url):
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
+def keyring_fingerprints(keyring_abs):
+    out = subprocess.run(
+        ["gpg", "--batch", "--no-default-keyring", "--keyring", keyring_abs,
+         "--with-colons", "--with-fingerprint", "--list-keys"],
+        capture_output=True, text=True, check=True).stdout
+    fps = set()
+    for line in out.splitlines():
+        for field in line.split(":"):
+            if re.fullmatch(r"[0-9A-F]{40}", field):
+                fps.add(field)
+    return fps
+
 def check_db_signature(raw):
     keyring = os.environ.get("TYPEON_MSYS2_KEYRING")
     if not keyring:
         sys.exit("TYPEON_MSYS2_KEYRING not set: the repo database signature must be checked before pinning hashes")
+    pinned_fpr = (os.environ.get("TYPEON_MSYS2_FINGERPRINT") or "").strip().upper().replace(" ", "")
+    if not re.fullmatch(r"[0-9A-F]{40}", pinned_fpr):
+        sys.exit("TYPEON_MSYS2_FINGERPRINT not set/invalid (expected 40 hex chars): the MSYS2 signing key is not pinned in this repo, so refusing to pin hashes")
+    if pinned_fpr not in keyring_fingerprints(os.path.abspath(keyring)):
+        sys.exit("TYPEON_MSYS2_FINGERPRINT is not a fingerprint in TYPEON_MSYS2_KEYRING")
     sig = fetch(REPO + "clang64.db.sig")
     with tempfile.TemporaryDirectory() as tmp:
         db, sf = os.path.join(tmp, "clang64.db"), os.path.join(tmp, "clang64.db.sig")
@@ -69,21 +88,30 @@ def parse_db(raw):
     return pkgs, provides
 
 def resolve(pkgs, provides):
-    want, todo = set(), [PREFIX + r for r in ROOTS]
+    want, todo, unresolved = set(), [PREFIX + r for r in ROOTS], set()
     while todo:
-        name = re.split(r"[<>=]", todo.pop())[0]
-        name = name if name in pkgs else provides.get(name)
-        if not name or name in want:
+        raw_name = re.split(r"[<>=]", todo.pop())[0]
+        name = raw_name if raw_name in pkgs else provides.get(raw_name)
+        if not name:
+            unresolved.add(raw_name)
+            continue
+        if name in want:
             continue
         want.add(name)
         todo += pkgs[name].get("DEPENDS", [])
+    if unresolved:
+        sys.exit("unresolved dependencies (refusing to write an incomplete lock): " + ", ".join(sorted(unresolved)))
     return sorted(want)
 
 def update_lock():
     raw = fetch(REPO + "clang64.db")
     check_db_signature(raw)
     pkgs, provides = parse_db(raw)
-    lines = [f'{pkgs[n]["SHA256SUM"][0]}  {pkgs[n]["FILENAME"][0]}' for n in resolve(pkgs, provides)]
+    lines = []
+    for n in resolve(pkgs, provides):
+        if "SHA256SUM" not in pkgs[n] or "FILENAME" not in pkgs[n]:
+            sys.exit(f"package {n} lacks SHA256SUM/FILENAME in the repo database")
+        lines.append(f'{pkgs[n]["SHA256SUM"][0]}  {pkgs[n]["FILENAME"][0]}')
     with open(LOCK, "w") as f:
         f.write("\n".join(lines) + "\n")
     print(f"wrote {LOCK} ({len(lines)} packages)")
@@ -102,11 +130,50 @@ def read_lock():
             pinned.append((digest.lower(), fn))
     return pinned
 
+def safe_extract(verified_bytes, root):
+    """Extract a .pkg.tar.zst from the exact bytes whose sha256 was verified.
+
+    Every member (and symlink/hardlink target) is validated to stay under
+    `root` before anything is written; extraction then goes through
+    tarfile's data filter where available.
+    """
+    raw = subprocess.run(["zstd", "-dc"], input=verified_bytes, capture_output=True, check=True).stdout
+    root_abs = os.path.abspath(root)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        keep = []
+        for m in tar.getmembers():
+            parts = [p for p in m.name.split("/") if p not in ("", ".")]
+            if not parts:
+                continue
+            # Packages hold clang64/... plus .PKGINFO/.MTREE; only the tree is wanted.
+            if re.fullmatch(r"\.[A-Z].*", parts[0]) and len(parts) == 1:
+                continue
+            if os.path.isabs(m.name) or ".." in parts:
+                sys.exit(f"unsafe tar member {m.name!r}: absolute path or '..' component")
+            dest = os.path.abspath(os.path.join(root_abs, *parts))
+            if dest != root_abs and not dest.startswith(root_abs + os.sep):
+                sys.exit(f"unsafe tar member {m.name!r}: escapes the sysroot")
+            if m.isdev() or m.isfifo():
+                sys.exit(f"unsafe tar member {m.name!r}: device/fifo")
+            if m.issym() or m.islnk():
+                target = m.linkname
+                resolved = (os.path.abspath(target) if os.path.isabs(target)
+                            else os.path.abspath(os.path.join(os.path.dirname(dest), target))
+                            if m.issym() else os.path.abspath(os.path.join(root_abs, target)))
+                if resolved != root_abs and not resolved.startswith(root_abs + os.sep):
+                    sys.exit(f"unsafe tar link {m.name!r} -> {target!r}: target escapes the sysroot")
+            keep.append(m)
+        try:
+            tar.extractall(root_abs, members=keep, filter="data")
+        except TypeError:  # Python without tarfile filters: members already validated above.
+            tar.extractall(root_abs, members=keep)
+
 def main():
     args = sys.argv[1:]
     if "--update-lock" in args:
         args.remove("--update-lock")
         update_lock()
+        return  # lock updated; do not also download/unpack in the same run
     root = os.path.expanduser(args[0] if args else "~/tools/msys2-clang64")
     cache = os.path.join(root, ".pkgcache")
     os.makedirs(cache, exist_ok=True)
@@ -123,8 +190,9 @@ def main():
             with open(path + ".part", "wb") as f:
                 f.write(data)
             os.rename(path + ".part", path)
-        # Packages hold clang64/... plus .PKGINFO/.MTREE; only the tree is wanted.
-        subprocess.run(["tar", "--zstd", "-xf", path, "-C", root, "--exclude=.[A-Z]*"], check=True)
+        # Extract from the same in-memory bytes that were just hash-verified
+        # above (never re-open the path: that would be a different copy).
+        safe_extract(data, root)
     # pkg-config files carry prefix=/clang64; the build sets PKG_CONFIG_SYSROOT_DIR=root.
     print("sysroot:", os.path.join(root, "clang64"))
 

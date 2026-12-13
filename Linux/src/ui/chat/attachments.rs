@@ -7,7 +7,10 @@ impl ChatView {
     /// events and click handlers need. Voice messages (an audio MIME type)
     /// get an inline play/pause + seek player, matching the Android voice
     /// bubble; everything else gets a generic file card.
-    pub(super) fn build_attachment(self: &Rc<Self>, attachment: &Attachment) -> (gtk::Box, Rc<AttachmentState>) {
+    pub(super) fn build_attachment(
+        self: &Rc<Self>,
+        attachment: &Attachment,
+    ) -> (gtk::Box, Rc<AttachmentState>) {
         // Only an actual voice message gets the inline player. A plain audio
         // FILE the user attached from their file manager has no duration, and
         // rendering it as a player would produce a bubble with no filename, no
@@ -26,14 +29,23 @@ impl ChatView {
 
     /// A sticker: just the picture, no name, size or button (it downloads
     /// on its own). An animated one plays through `load_sticker`.
-    pub(super) fn build_sticker(self: &Rc<Self>, attachment: &Attachment) -> (gtk::Box, Rc<AttachmentState>) {
+    pub(super) fn build_sticker(
+        self: &Rc<Self>,
+        attachment: &Attachment,
+    ) -> (gtk::Box, Rc<AttachmentState>) {
         let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let picture = gtk::Picture::new();
         picture.set_size_request(160, 160);
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.add_css_class("sticker");
         // A Picture asks for its image's own size (up to 600 px): capped.
-        block.append(&adw::Clamp::builder().maximum_size(160).tightening_threshold(160).child(&picture).build());
+        block.append(
+            &adw::Clamp::builder()
+                .maximum_size(160)
+                .tightening_threshold(160)
+                .child(&picture)
+                .build(),
+        );
         let state = Rc::new(AttachmentState {
             file_id: attachment.file_id.clone(),
             file_name: attachment.file_name.clone(),
@@ -70,7 +82,10 @@ impl ChatView {
         (block, state)
     }
 
-    pub(super) fn build_generic_attachment(self: &Rc<Self>, attachment: &Attachment) -> (gtk::Box, Rc<AttachmentState>) {
+    pub(super) fn build_generic_attachment(
+        self: &Rc<Self>,
+        attachment: &Attachment,
+    ) -> (gtk::Box, Rc<AttachmentState>) {
         let block = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -89,7 +104,14 @@ impl ChatView {
             image.add_css_class("attachment-preview");
             // Height capped at 180: a Cover picture's natural height grows with the width it is measured at, and the
             // row is measured wider than the bubble ends up, which left empty space under the caption.
-            block.append(&adw::Clamp::builder().orientation(gtk::Orientation::Vertical).maximum_size(180).tightening_threshold(180).child(&image).build());
+            block.append(
+                &adw::Clamp::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .maximum_size(180)
+                    .tightening_threshold(180)
+                    .child(&image)
+                    .build(),
+            );
         }
 
         let display_name = if attachment.file_name.is_empty() {
@@ -166,7 +188,10 @@ impl ChatView {
 
     /// An inline voice-message player: a play/pause button plus a seek scale
     /// that doubles as a download-progress bar before the file is here.
-    pub(super) fn build_voice_player(self: &Rc<Self>, attachment: &Attachment) -> (gtk::Box, Rc<AttachmentState>) {
+    pub(super) fn build_voice_player(
+        self: &Rc<Self>,
+        attachment: &Attachment,
+    ) -> (gtk::Box, Rc<AttachmentState>) {
         let block = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(10)
@@ -206,7 +231,24 @@ impl ChatView {
         duration_label.add_css_class("caption");
         duration_label.add_css_class("dim-label");
 
+        // ±15 s seek, under the slider (the same seek calls
+        // `ui/media.rs`'s transport bar uses). No speed cycle:
+        // `GtkMediaStream` has no playback-rate API (see `ui/media.rs`).
+        let controls = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .build();
+        let back_button = gtk::Button::with_label("−15s");
+        back_button.set_tooltip_text(Some(t("Back 15 seconds")));
+        back_button.add_css_class("flat");
+        let forward_button = gtk::Button::with_label("+15s");
+        forward_button.set_tooltip_text(Some(t("Forward 15 seconds")));
+        forward_button.add_css_class("flat");
+        controls.append(&back_button);
+        controls.append(&forward_button);
+
         column.append(&slider);
+        column.append(&controls);
         column.append(&duration_label);
         block.append(&play_button);
         block.append(&column);
@@ -226,6 +268,8 @@ impl ChatView {
             action: None,
             voice: Some(VoicePlayer {
                 play_button: play_button.clone(),
+                back_button: back_button.clone(),
+                forward_button: forward_button.clone(),
                 slider: slider.clone(),
                 duration_label,
                 media: RefCell::new(None),
@@ -247,6 +291,24 @@ impl ChatView {
         {
             let view = Rc::downgrade(self);
             let state = state.clone();
+            back_button.connect_clicked(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.voice_skip(&state, -15_000_000);
+                }
+            });
+        }
+        {
+            let view = Rc::downgrade(self);
+            let state = state.clone();
+            forward_button.connect_clicked(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.voice_skip(&state, 15_000_000);
+                }
+            });
+        }
+        {
+            let view = Rc::downgrade(self);
+            let state = state.clone();
             slider.connect_change_value(move |_, _, value| {
                 if let Some(view) = view.upgrade() {
                     view.voice_seek(&state, value);
@@ -261,7 +323,11 @@ impl ChatView {
     /// Download when it is not here yet, open when it is. `state` is shared
     /// with the widgets `file_*` events update, so this always sees the
     /// attachment's current status rather than a stale build-time snapshot.
-    pub(super) fn attachment_action(self: &Rc<Self>, state: &Rc<AttachmentState>, button: &gtk::Button) {
+    pub(super) fn attachment_action(
+        self: &Rc<Self>,
+        state: &Rc<AttachmentState>,
+        button: &gtk::Button,
+    ) {
         if *state.status.borrow() == "complete" {
             self.open_attachment(state);
             return;
@@ -289,12 +355,16 @@ impl ChatView {
         );
     }
 
-        /// Starts a download from the core. `core::download_file` takes the global core mutex, which the poll thread can hold for
-        /// seconds. An inline call would freeze the whole window (and every voice player with it) whenever the poller was in
-        /// the middle of a round. The work closure carries only Send data. The widget state is touched only in `then`, which
-        /// `run_in_background` runs back on the GTK thread. `hide_on_start` (the generic card's "Download" button) is hidden only on
-        /// a confirmed start. A failed start leaves the button visible, so there is still a way to retry.
-    pub(super) fn start_download(self: &Rc<Self>, state: &Rc<AttachmentState>, hide_on_start: Option<gtk::Button>) {
+    /// Starts a download from the core. `core::download_file` takes the global core mutex, which the poll thread can hold for
+    /// seconds. An inline call would freeze the whole window (and every voice player with it) whenever the poller was in
+    /// the middle of a round. The work closure carries only Send data. The widget state is touched only in `then`, which
+    /// `run_in_background` runs back on the GTK thread. `hide_on_start` (the generic card's "Download" button) is hidden only on
+    /// a confirmed start. A failed start leaves the button visible, so there is still a way to retry.
+    pub(super) fn start_download(
+        self: &Rc<Self>,
+        state: &Rc<AttachmentState>,
+        hide_on_start: Option<gtk::Button>,
+    ) {
         state.download_started_at.set(util::now_ms());
         let file_id = state.file_id.clone();
         let source_fingerprint = state.source_fingerprint.clone();
@@ -354,14 +424,18 @@ impl ChatView {
             move || core::attachment_plaintext_path(&file_id),
             move |result| match result {
                 Ok(path) => view.start_voice_playback(&state, &path),
-                Err(error) => view.app().toast(&tf!("Could not play the voice message: {}", error)),
+                Err(error) => view
+                    .app()
+                    .toast(&tf!("Could not play the voice message: {}", error)),
             },
         );
     }
 
     pub(super) fn pause_other_voices(&self, except_file_id: &str) {
         for bubble in self.bubbles.borrow().values() {
-            let Some(state) = &bubble.attachment else { continue };
+            let Some(state) = &bubble.attachment else {
+                continue;
+            };
             if state.file_id == except_file_id {
                 continue;
             }
@@ -384,13 +458,24 @@ impl ChatView {
         }
     }
 
+    /// −15 s / +15 s; the µs delta clamps against the media duration,
+    /// exactly like `ui/media.rs`'s skip buttons.
+    pub(super) fn voice_skip(&self, state: &Rc<AttachmentState>, delta_us: i64) {
+        let Some(voice) = &state.voice else { return };
+        if let Some(media) = voice.media.borrow().as_ref() {
+            let ceiling = media.duration().max(0);
+            media.seek((media.timestamp() + delta_us).clamp(0, ceiling));
+        }
+    }
+
     /// Creates the `GtkMediaFile` for a just-decrypted voice message and wires
     /// its notify signals to the slider/label/play-button, the same pattern
     /// the in-app video/audio viewer's transport bar uses.
     pub(super) fn start_voice_playback(self: &Rc<Self>, state: &Rc<AttachmentState>, path: &str) {
         let Some(voice) = &state.voice else { return };
         if !crate::ui::media::playable_media(path) {
-            self.app().toast(t("This voice message is not a playable audio file"));
+            self.app()
+                .toast(t("This voice message is not a playable audio file"));
             return;
         }
         let media = gtk::MediaFile::for_filename(path);
@@ -433,14 +518,17 @@ impl ChatView {
         media.set_playing(true);
         *voice.media.borrow_mut() = Some(media);
     }
-
 }
 
 impl ChatView {
     pub(super) fn apply_progress(&self, file_id: &str, done: u64, total: u64) {
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(file_id) else { return };
-        let Some(state) = &bubble.attachment else { return };
+        let Some(bubble) = bubbles.get(file_id) else {
+            return;
+        };
+        let Some(state) = &bubble.attachment else {
+            return;
+        };
 
         state.bytes_done.set(done);
         if state.download_started_at.get() == 0 {
@@ -485,10 +573,19 @@ impl ChatView {
         }
     }
 
-    pub(super) fn apply_attachment_state(&self, file_id: &str, new_status: &str, detail: Option<String>) {
+    pub(super) fn apply_attachment_state(
+        &self,
+        file_id: &str,
+        new_status: &str,
+        detail: Option<String>,
+    ) {
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(file_id) else { return };
-        let Some(state) = &bubble.attachment else { return };
+        let Some(bubble) = bubbles.get(file_id) else {
+            return;
+        };
+        let Some(state) = &bubble.attachment else {
+            return;
+        };
 
         *state.status.borrow_mut() = new_status.to_string();
         // A retry after a failure (or of a stalled download) starts its own
@@ -533,11 +630,12 @@ impl ChatView {
             action.set_label(&action_label(new_status, state.bytes_done.get()));
         }
     }
-
 }
 
 pub(super) fn attachments_overview(view: &Rc<ChatView>) {
-    let Some(window) = view.app().window() else { return };
+    let Some(window) = view.app().window() else {
+        return;
+    };
     let conversation = view.conversation.clone();
     let window = window.clone();
 
@@ -550,12 +648,19 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
         },
         move |attachments| {
             // Disappearing files show only in the chat itself.
-            let attachments: Vec<_> = attachments.into_iter().filter(|a| a.expire_secs.is_none()).collect();
+            let attachments: Vec<_> = attachments
+                .into_iter()
+                .filter(|a| a.expire_secs.is_none())
+                .collect();
             let group = adw::PreferencesGroup::builder()
                 .title(t("Files in this conversation"))
                 .build();
             if attachments.is_empty() {
-                group.add(&adw::ActionRow::builder().title(t("Nothing shared yet")).build());
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title(t("Nothing shared yet"))
+                        .build(),
+                );
             }
             for attachment in attachments {
                 let subtitle = format!(
@@ -637,8 +742,12 @@ pub(super) fn render_voice_state(state: &AttachmentState) {
         let duration = voice.duration_ms.get().max(1) as f64 * 1000.0;
         voice.slider.set_range(0.0, duration);
         voice.slider.set_value(0.0);
-        voice.play_button.set_icon_name("media-playback-start-symbolic");
-        voice.duration_label.set_label(&util::format_duration_ms(voice.duration_ms.get() as i64));
+        voice
+            .play_button
+            .set_icon_name("media-playback-start-symbolic");
+        voice
+            .duration_label
+            .set_label(&util::format_duration_ms(voice.duration_ms.get() as i64));
     } else {
         voice.slider.set_sensitive(false);
         voice.slider.set_range(0.0, state.total_size.max(1) as f64);
@@ -647,7 +756,9 @@ pub(super) fn render_voice_state(state: &AttachmentState) {
         } else {
             0.0
         });
-        voice.play_button.set_icon_name("media-playback-start-symbolic");
+        voice
+            .play_button
+            .set_icon_name("media-playback-start-symbolic");
         voice.duration_label.set_label(&match status.as_str() {
             "failed" => t("Failed").to_string(),
             "downloading" => t("Downloading…").to_string(),
@@ -668,7 +779,9 @@ pub(super) fn render_voice_state(state: &AttachmentState) {
 /// stops on its last frame, as on Android (a looping sticker kept the whole
 /// chat redrawing).
 pub(super) fn load_sticker(state: &Rc<AttachmentState>) {
-    let Some(picture) = state.sticker.clone() else { return };
+    let Some(picture) = state.sticker.clone() else {
+        return;
+    };
     let file_id = state.file_id.clone();
     // One decode at a time: an animated sticker's frames are up to ~140 MB
     // of RGBA, and a chat full of them decoded all at once.
@@ -702,23 +815,36 @@ const MAX_STICKER_PIXELS: i64 = 2048 * 2048;
 pub(super) fn sticker_frames(file_id: &str) -> Vec<(gtk::gdk::Texture, u32)> {
     use gtk::gdk;
     match core::attachment_jxl_frames(file_id) {
-        Ok((width, height, frames)) => frames
-            .into_iter()
-            .map(|(rgba, ms)| {
-                let texture = gdk::MemoryTexture::new(
-                    width as i32,
-                    height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(rgba),
-                    width as usize * 4,
-                );
-                (texture.upcast(), ms)
-            })
-            .collect(),
-        // Not a JPEG XL (an older sticker): one still picture. The file is
+        // The core's dimensions are trusted only within the same cap as the
+        // still path, and every frame must actually hold width*height RGBA:
+        // a short frame would make GDK read past the buffer.
+        Ok((width, height, frames))
+            if width > 0
+                && height > 0
+                && i64::from(width) * i64::from(height) <= MAX_STICKER_PIXELS
+                && frames
+                    .iter()
+                    .all(|(rgba, _)| rgba.len() >= width as usize * height as usize * 4) =>
+        {
+            frames
+                .into_iter()
+                .map(|(rgba, ms)| {
+                    let texture = gdk::MemoryTexture::new(
+                        width as i32,
+                        height as i32,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &glib::Bytes::from_owned(rgba),
+                        width as usize * 4,
+                    );
+                    (texture.upcast(), ms)
+                })
+                .collect()
+        }
+        // Not a JPEG XL (an older sticker), or a JXL whose frames failed the
+        // checks above: one still picture. The file is
         // the sender's: a common format and a sticker-sized canvas only, read
         // from the header before anything is decoded.
-        Err(_) => core::attachment_plaintext_path(file_id)
+        _ => core::attachment_plaintext_path(file_id)
             .ok()
             .filter(|path| {
                 crate::ui::media::image_ok(path)

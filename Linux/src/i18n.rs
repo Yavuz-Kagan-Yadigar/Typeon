@@ -34,13 +34,18 @@ fn source(code: &str) -> Option<&'static str> {
 
 /// Swapped by the first-start language popup. Each language's table is parsed and leaked once (`LOADED`).
 static TABLE: RwLock<Option<&'static HashMap<String, String>>> = RwLock::new(None);
-static LOADED: std::sync::Mutex<Vec<(String, &'static HashMap<String, String>)>> = std::sync::Mutex::new(Vec::new());
+static LOADED: std::sync::Mutex<Vec<(String, &'static HashMap<String, String>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// The language of the desktop session, from names such as `ru_RU.UTF-8`.
 fn system_code(names: &[impl AsRef<str>]) -> &'static str {
     let first = names.first().map(|n| n.as_ref()).unwrap_or("en");
     let base = first.split(['_', '-', '.', '@']).next().unwrap_or("en");
-    LANGUAGES.iter().map(|(c, _)| *c).find(|c| c.split('-').next() == Some(base)).unwrap_or("en")
+    LANGUAGES
+        .iter()
+        .map(|(c, _)| *c)
+        .find(|c| c.split('-').next() == Some(base))
+        .unwrap_or("en")
 }
 
 /// Call before the first widget. `chosen = None` follows the system.
@@ -54,7 +59,9 @@ pub fn init(chosen: Option<&str>) -> String {
     let table = match loaded.iter().find(|(c, _)| *c == code) {
         Some((_, table)) => *table,
         None => {
-            let parsed = source(&code).and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
+            let parsed = source(&code)
+                .and_then(|json| serde_json::from_str(json).ok())
+                .unwrap_or_default();
             let table: &'static HashMap<String, String> = Box::leak(Box::new(parsed));
             loaded.push((code.clone(), table));
             table
@@ -67,15 +74,23 @@ pub fn init(chosen: Option<&str>) -> String {
 /// [`init`], plus the layout direction: Arabic mirrors the layout.
 pub fn apply(chosen: Option<&str>) -> String {
     let code = init(chosen);
-    let direction = if code == "ar" { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr };
+    let direction = if code == "ar" {
+        gtk::TextDirection::Rtl
+    } else {
+        gtk::TextDirection::Ltr
+    };
     gtk::Widget::set_default_direction(direction);
     code
 }
 
 /// Translates a fixed text.
 pub fn t(english: &'static str) -> &'static str {
-    let table: Option<&'static HashMap<String, String>> = *TABLE.read().unwrap_or_else(|e| e.into_inner());
-    table.and_then(|table| table.get(english)).map(String::as_str).unwrap_or(english)
+    let table: Option<&'static HashMap<String, String>> =
+        *TABLE.read().unwrap_or_else(|e| e.into_inner());
+    table
+        .and_then(|table| table.get(english))
+        .map(String::as_str)
+        .unwrap_or(english)
 }
 
 /// Puts `args` into `{}` (in order) or `{0}`, `{1}` (a translation can move
@@ -91,14 +106,28 @@ pub fn fill(pattern: &str, args: &[&dyn Display]) -> String {
                 out.push(c);
             }
             '{' => {
-                let index: String = std::iter::from_fn(|| chars.next_if(|d| d.is_ascii_digit())).collect();
-                chars.next_if_eq(&'}');
-                let index = index.parse().unwrap_or_else(|_| {
+                let digits: String =
+                    std::iter::from_fn(|| chars.next_if(|d| d.is_ascii_digit())).collect();
+                if chars.next_if_eq(&'}').is_none() {
+                    // Not a placeholder: emit the brace (and digits) literally
+                    // instead of silently consuming an argument.
+                    out.push('{');
+                    out.push_str(&digits);
+                    continue;
+                }
+                let index = digits.parse().unwrap_or_else(|_| {
                     next += 1;
                     next - 1
                 });
-                if let Some(arg) = args.get(index) {
-                    out.push_str(&arg.to_string());
+                match args.get(index) {
+                    Some(arg) => out.push_str(&arg.to_string()),
+                    // Out of range: keep the placeholder so a bad translation
+                    // is visible instead of silently dropping the value.
+                    None => {
+                        out.push('{');
+                        out.push_str(&digits);
+                        out.push('}');
+                    }
                 }
             }
             _ => out.push(c),
@@ -112,6 +141,25 @@ pub fn fill(pattern: &str, args: &[&dyn Display]) -> String {
 macro_rules! tf {
     ($pattern:literal $(, $arg:expr)* $(,)?) => {
         $crate::i18n::fill($crate::i18n::t($pattern), &[$(&$arg as &dyn std::fmt::Display),*])
+    };
+}
+
+/// The singular key for `n == 1`, the plural key otherwise. Both are whole
+/// sentences in the tables, so a language can word them independently;
+/// `n` itself is passed to `fill` by [`tn!`] as the first argument.
+pub fn plural(singular: &'static str, plural: &'static str, n: u64) -> &'static str {
+    t(if n == 1 { singular } else { plural })
+}
+
+/// `tn!("{} member", "{} members", count)` / `tn!("{} member · {} online",
+/// "{} members · {} online", count, online)`: the count picks the key and
+/// is also the first `{}` argument.
+macro_rules! tn {
+    ($singular:literal, $plural:literal, $n:expr $(, $arg:expr)* $(,)?) => {
+        $crate::i18n::fill(
+            $crate::i18n::plural($singular, $plural, $n as u64),
+            &[&$n as &dyn std::fmt::Display $(, &$arg as &dyn std::fmt::Display)*],
+        )
     };
 }
 
@@ -135,7 +183,8 @@ mod tests {
     #[test]
     fn every_table_parses_and_keeps_placeholders() {
         for (code, _) in &LANGUAGES[1..] {
-            let table: HashMap<String, String> = serde_json::from_str(source(code).unwrap()).unwrap();
+            let table: HashMap<String, String> =
+                serde_json::from_str(source(code).unwrap()).unwrap();
             for (key, value) in table {
                 let count = |s: &str| s.replace("{{", "").matches('{').count();
                 assert_eq!(count(&key), count(&value), "{code}: {key}");

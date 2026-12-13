@@ -100,9 +100,14 @@ impl Level {
             .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() as f32)
             .fold(0.0f32, f32::max);
         let mut noise = self.noise.lock().unwrap_or_else(|p| p.into_inner());
-        *noise = if peak < *noise { peak.max(60.0) } else { *noise + (peak - *noise) * 0.002 };
+        *noise = if peak < *noise {
+            peak.max(60.0)
+        } else {
+            *noise + (peak - *noise) * 0.002
+        };
         if peak > 1500.0 && peak > *noise * 3.2 {
-            self.speaking_until_ms.store(crate::util::now_ms() + 400, Ordering::Relaxed);
+            self.speaking_until_ms
+                .store(crate::util::now_ms() + 400, Ordering::Relaxed);
         }
     }
 }
@@ -149,9 +154,11 @@ struct Shared {
 /// an install or update rebuilds the plugin registry, which took the first
 /// video call 30 s+ to show a frame.
 pub fn prewarm() {
-    let _ = std::thread::Builder::new().name("gst-init".into()).spawn(|| {
-        local_sources_only();
-    });
+    let _ = std::thread::Builder::new()
+        .name("gst-init".into())
+        .spawn(|| {
+            local_sources_only();
+        });
 }
 
 /// Removes every URI source that can reach beyond local files and devices
@@ -159,22 +166,33 @@ pub fn prewarm() {
 /// A received media file is played by GStreamer: a stream it typefinds as a
 /// playlist or manifest must not make it fetch anything over the clearnet.
 pub fn local_sources_only() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
+    // Not `Once`: a failed `gst::init` must not consume it — the pruning is
+    // a security control and has to run once init later succeeds.
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    {
         if gst::init().is_err() {
             return;
         }
         const LOCAL: &[&str] = &["file", "pushfile", "fd", "appsrc", "v4l2"];
         let registry = gst::Registry::get();
         for feature in registry.features(gst::ElementFactory::static_type()) {
-            let Some(factory) = feature.downcast_ref::<gst::ElementFactory>() else { continue };
+            let Some(factory) = feature.downcast_ref::<gst::ElementFactory>() else {
+                continue;
+            };
             if factory.uri_type() == gst::URIType::Src
-                && factory.uri_protocols().iter().any(|p| !LOCAL.contains(&p.as_str()))
+                && factory
+                    .uri_protocols()
+                    .iter()
+                    .any(|p| !LOCAL.contains(&p.as_str()))
             {
                 registry.remove_feature(&feature);
             }
         }
-    });
+    }
+    DONE.store(true, Ordering::Relaxed);
 }
 
 pub struct CallMedia {
@@ -185,9 +203,15 @@ pub struct CallMedia {
 impl CallMedia {
     /// Starts microphone, playback and (for video calls) the camera.
     pub fn start(video: bool, frames: FrameSender) -> Result<Self, String> {
+        // Synchronous, never just the prewarm thread: whichever thread
+        // initialises GStreamer first must find the registry already pruned
+        // (`call_once` blocks concurrent callers until the pruning is done).
+        local_sources_only();
         gst::init().map_err(|e| format!("GStreamer: {e}"))?;
         // Playback first: its echo probe must exist before the DSP looks it up.
-        let playback = build_playback().map_err(|e| log::warn!("call: no audio playback: {e}")).ok();
+        // No playback means the user hears nobody: surface it instead of
+        // running a call whose speaker side silently does nothing.
+        let playback = Some(build_playback().map_err(|e| format!("no audio playback: {e}"))?);
         let shared = Arc::new(Shared {
             running: AtomicBool::new(true),
             muted: AtomicBool::new(false),
@@ -203,21 +227,39 @@ impl CallMedia {
         });
         // Built first: a failed spawn below drops it, and `Drop` stops and joins
         // the threads already running.
-        let mut media = CallMedia { shared, threads: Vec::new() };
+        let mut media = CallMedia {
+            shared,
+            threads: Vec::new(),
+        };
         {
             let s = media.shared.clone();
-            media.threads.push(std::thread::Builder::new().name("call-audio-tx".into()).spawn(move || audio_tx(s)).map_err(|e| e.to_string())?);
+            media.threads.push(
+                std::thread::Builder::new()
+                    .name("call-audio-tx".into())
+                    .spawn(move || audio_tx(s))
+                    .map_err(|e| e.to_string())?,
+            );
         }
         // Video on its own thread: a decoder build (hundreds of ms on VA-API
         // or D3D11) must not hold up the audio behind it.
         let (video_in, video_out) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
         {
             let s = media.shared.clone();
-            media.threads.push(std::thread::Builder::new().name("call-video-rx".into()).spawn(move || receive_video(s, video_out)).map_err(|e| e.to_string())?);
+            media.threads.push(
+                std::thread::Builder::new()
+                    .name("call-video-rx".into())
+                    .spawn(move || receive_video(s, video_out))
+                    .map_err(|e| e.to_string())?,
+            );
         }
         {
             let s = media.shared.clone();
-            media.threads.push(std::thread::Builder::new().name("call-rx".into()).spawn(move || receive(s, video_in)).map_err(|e| e.to_string())?);
+            media.threads.push(
+                std::thread::Builder::new()
+                    .name("call-rx".into())
+                    .spawn(move || receive(s, video_in))
+                    .map_err(|e| e.to_string())?,
+            );
         }
         if video {
             restart_camera(&media.shared);
@@ -229,9 +271,23 @@ impl CallMedia {
     /// beacon keeps running in `audio_tx`.
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
-        let mic = self.shared.mic.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mic = self
+            .shared
+            .mic
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        // Stopping a WASAPI/Pulse source can block: never on the GTK thread.
         if let Some(p) = mic {
-            let _ = p.set_state(if muted { gst::State::Null } else { gst::State::Playing });
+            let _ = std::thread::Builder::new()
+                .name("call-mic-state".into())
+                .spawn(move || {
+                    let _ = p.set_state(if muted {
+                        gst::State::Null
+                    } else {
+                        gst::State::Playing
+                    });
+                });
         }
     }
 
@@ -248,17 +304,31 @@ impl CallMedia {
     pub fn set_device(&self, input: bool, id: Option<String>) {
         choose_device(input, id);
         if input {
-            let mic = self.shared.mic.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let mic = self
+                .shared
+                .mic
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            // Same deferred pattern as the speaker side: stopping/restarting
+            // the capture pipeline can block, so it runs on a worker.
             if let Some(p) = mic {
-                let _ = p.set_state(gst::State::Null);
-                apply_device(&p, true);
-                if !self.shared.muted.load(Ordering::Relaxed) {
-                    let _ = p.set_state(gst::State::Playing);
-                }
+                let shared = self.shared.clone();
+                let _ = std::thread::Builder::new()
+                    .name("call-mic-device".into())
+                    .spawn(move || {
+                        let _ = p.set_state(gst::State::Null);
+                        apply_device(&p, true);
+                        if !shared.muted.load(Ordering::Relaxed) {
+                            let _ = p.set_state(gst::State::Playing);
+                        }
+                    });
             }
         } else if let Some(p) = &self.shared.playback {
             let Some(spk) = p.by_name("spk") else { return };
-            let Some(feed) = spk.static_pad("sink").and_then(|pad| pad.peer()) else { return };
+            let Some(feed) = spk.static_pad("sink").and_then(|pad| pad.peer()) else {
+                return;
+            };
             let p = p.clone();
             // The pipeline runs on the system clock, so the sink may restart
             // alone. Not under a running feed, though: a stopped sink answers
@@ -266,9 +336,15 @@ impl CallMedia {
             // task stops for good (silence until the call ends). Swap while
             // the feed is idle; the next buffer then prerolls the new device.
             feed.add_probe(gst::PadProbeType::IDLE, move |_, _| {
-                let _ = spk.set_state(gst::State::Null);
-                apply_device(&p, false);
-                let _ = spk.sync_state_with_parent();
+                // A state change from the streaming thread's own probe waits
+                // for that thread: hand it to the element's async queue.
+                let (spk, p) = (spk.clone(), p.clone());
+                let spk_inner = spk.clone();
+                spk.call_async(move |_| {
+                    let _ = spk_inner.set_state(gst::State::Null);
+                    apply_device(&p, false);
+                    let _ = spk_inner.sync_state_with_parent();
+                });
                 gst::PadProbeReturn::Remove
             });
         }
@@ -285,7 +361,9 @@ impl CallMedia {
         log::info!("call: camera {}", if on { "on" } else { "off" });
         self.shared.camera_on.store(on, Ordering::Relaxed);
         let shared = self.shared.clone();
-        let _ = std::thread::Builder::new().name("call-camera-restart".into()).spawn(move || restart_camera(&shared));
+        let _ = std::thread::Builder::new()
+            .name("call-camera-restart".into())
+            .spawn(move || restart_camera(&shared));
     }
 
     /// True while `slot`'s voice stands clear of its noise floor.
@@ -295,27 +373,41 @@ impl CallMedia {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&slot)
-            .is_some_and(|lane| lane.level.speaking_until_ms.load(Ordering::Relaxed) > crate::util::now_ms())
+            .is_some_and(|lane| {
+                lane.level.speaking_until_ms.load(Ordering::Relaxed) > crate::util::now_ms()
+            })
     }
 
     /// A participant left: free its decoders. Pipeline teardown can wait on
     /// streaming threads, so it runs on its own thread.
     pub fn drop_slot(&self, slot: u8) {
         // Out of the maps now: a slot reused before the thread runs must keep its new lanes.
-        let audio = self.shared.audio.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
-        let video = self.shared.video.lock().unwrap_or_else(|p| p.into_inner()).remove(&slot);
+        let audio = self
+            .shared
+            .audio
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&slot);
+        let video = self
+            .shared
+            .video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&slot);
         if audio.is_none() && video.is_none() {
             return;
         }
         let shared = self.shared.clone();
-        let _ = std::thread::Builder::new().name("call-drop-slot".into()).spawn(move || {
-            if let Some(lane) = audio {
-                remove_audio_lane(&shared, lane);
-            }
-            if let Some(mut lane) = video {
-                lane.teardown();
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("call-drop-slot".into())
+            .spawn(move || {
+                if let Some(lane) = audio {
+                    remove_audio_lane(&shared, lane);
+                }
+                if let Some(mut lane) = video {
+                    lane.teardown();
+                }
+            });
     }
 }
 
@@ -343,14 +435,33 @@ impl Drop for CallMedia {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
-        if let Some(tx) = self.shared.camera.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some(tx) = self
+            .shared
+            .camera
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
             tx.stop();
         }
-        for (_, mut lane) in self.shared.video.lock().unwrap_or_else(|p| p.into_inner()).drain() {
+        for (_, mut lane) in self
+            .shared
+            .video
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain()
+        {
             lane.teardown();
         }
         // Not `clear()`: lanes must leave the pipeline and release their mixer pads.
-        let lanes: Vec<AudioLane> = self.shared.audio.lock().unwrap_or_else(|p| p.into_inner()).drain().map(|(_, lane)| lane).collect();
+        let lanes: Vec<AudioLane> = self
+            .shared
+            .audio
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain()
+            .map(|(_, lane)| lane)
+            .collect();
         for lane in lanes {
             remove_audio_lane(&self.shared, lane);
         }
@@ -405,12 +516,16 @@ fn apply_device(p: &gst::Pipeline, input: bool) {
 /// `(device id, label)` of every microphone (`input`) or speaker the call
 /// elements of this OS can open. Monitors / loopbacks are left out.
 pub fn audio_devices(input: bool) -> Vec<(String, String)> {
+    local_sources_only();
     if gst::init().is_err() {
         return Vec::new();
     }
     let factory = DEVICE_FACTORIES[!input as usize];
     let monitor = gst::DeviceMonitor::new();
-    monitor.add_filter(Some(if input { "Audio/Source" } else { "Audio/Sink" }), None);
+    monitor.add_filter(
+        Some(if input { "Audio/Source" } else { "Audio/Sink" }),
+        None,
+    );
     if monitor.start().is_err() {
         return Vec::new();
     }
@@ -418,12 +533,19 @@ pub fn audio_devices(input: bool) -> Vec<(String, String)> {
     for d in monitor.devices() {
         let props = d.properties();
         let prop = |k: &str| props.as_ref().and_then(|p| p.get::<String>(k).ok());
-        let loopback = props.as_ref().and_then(|p| p.get::<bool>("wasapi2.device.loopback").ok()) == Some(true);
+        let loopback = props
+            .as_ref()
+            .and_then(|p| p.get::<bool>("wasapi2.device.loopback").ok())
+            == Some(true);
         if prop("device.class").as_deref() == Some("monitor") || loopback {
             continue;
         }
-        let Ok(e) = d.create_element(None) else { continue };
-        if e.factory().map_or(true, |f| f.name().as_str() != factory) || e.find_property("device").is_none() {
+        let Ok(e) = d.create_element(None) else {
+            continue;
+        };
+        if e.factory().map_or(true, |f| f.name().as_str() != factory)
+            || e.find_property("device").is_none()
+        {
             continue;
         }
         if let Some(id) = e.property::<Option<String>>("device") {
@@ -496,7 +618,11 @@ fn try_set(element: &gst::Element, name: &str, value: &str) {
 /// everything the speakers play. A silent live source keeps the mixer (and
 /// the canceller's reference) running while nobody talks.
 fn build_playback() -> Result<gst::Pipeline, String> {
-    let probe = if has("webrtcechoprobe") { "webrtcechoprobe name=echo ! " } else { "" };
+    let probe = if has("webrtcechoprobe") {
+        "webrtcechoprobe name=echo ! "
+    } else {
+        ""
+    };
     let p = launch(&format!(
         "audiomixer name=mix latency=60000000 ! audioconvert ! audioresample ! \
          audio/x-raw,format=S16LE,rate=48000,channels=1 ! {probe}audioconvert ! \
@@ -509,7 +635,8 @@ fn build_playback() -> Result<gst::Pipeline, String> {
     p.use_clock(Some(&gst::SystemClock::obtain()));
     apply_device(&p, false);
     let guard = NullOnError(Some(p.clone()));
-    p.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+    p.set_state(gst::State::Playing)
+        .map_err(|e| e.to_string())?;
     guard.release();
     Ok(p)
 }
@@ -532,7 +659,8 @@ fn audio_tx(shared: Arc<Shared>) {
     let start = |p: gst::Pipeline| -> Result<gst::Pipeline, String> {
         apply_device(&p, true);
         let guard = NullOnError(Some(p.clone()));
-        p.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+        p.set_state(gst::State::Playing)
+            .map_err(|e| e.to_string())?;
         guard.release();
         Ok(p)
     };
@@ -553,7 +681,10 @@ fn audio_tx(shared: Arc<Shared>) {
     // microphone silently died with the call still running. Degrade instead —
     // release and hand the loop to `state_only`, which keeps the presence
     // beacon going so the peers still see "me, muted".
-    let Some(sink) = pipeline.by_name("out").and_then(|e| e.downcast::<gst_app::AppSink>().ok()) else {
+    let Some(sink) = pipeline
+        .by_name("out")
+        .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+    else {
         let _ = pipeline.set_state(gst::State::Null);
         return state_only(&shared, "microphone pipeline has no appsink element");
     };
@@ -563,12 +694,17 @@ fn audio_tx(shared: Arc<Shared>) {
         let _ = pipeline.set_state(gst::State::Null);
     }
     let mut bundle: Vec<Vec<u8>> = Vec::with_capacity(PACKETS_PER_BUNDLE);
-    let mut state_at = Instant::now() - STATE_EVERY;
+    let mut state_at = Instant::now()
+        .checked_sub(STATE_EVERY)
+        .unwrap_or_else(Instant::now);
     let mut last_flags = u8::MAX;
     let (mut sent, mut log_at) = (0u32, Instant::now());
     while shared.running.load(Ordering::Relaxed) {
         if log_at.elapsed() >= Duration::from_secs(5) {
-            log::info!("call: audio tx {sent} bundles/5s, muted={}", shared.muted.load(Ordering::Relaxed));
+            log::info!(
+                "call: audio tx {sent} bundles/5s, muted={}",
+                shared.muted.load(Ordering::Relaxed)
+            );
             (sent, log_at) = (0, Instant::now());
         }
         let flags = state_flags(&shared);
@@ -578,20 +714,32 @@ fn audio_tx(shared: Arc<Shared>) {
             state_at = Instant::now();
         }
         // A NULL appsink returns at once: wait here instead of spinning.
-        if shared.muted.load(Ordering::Relaxed) {
+        // Not only when muted: a pipeline left in NULL by a failed device
+        // switch or an error would otherwise busy-spin while unmuted.
+        let pipeline_null = pipeline.current_state() == gst::State::Null;
+        if shared.muted.load(Ordering::Relaxed) || pipeline_null {
             bundle.clear();
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
-        let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else { continue };
-        let Some(buffer) = sample.buffer() else { continue };
-        let Ok(map) = buffer.map_readable() else { continue };
+        let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else {
+            continue;
+        };
+        let Some(buffer) = sample.buffer() else {
+            continue;
+        };
+        let Ok(map) = buffer.map_readable() else {
+            continue;
+        };
         bundle.push(map.as_slice().to_vec());
         if bundle.len() >= PACKETS_PER_BUNDLE {
             // Overflowed bundles (impossible today, see `pack_bundle`) come
             // back empty — skip rather than send a header-less frame.
             let frame = pack_bundle(&bundle);
-            if !frame.is_empty() && !shared.muted.load(Ordering::Relaxed) && core::call_send(KIND_AUDIO, &frame) {
+            if !frame.is_empty()
+                && !shared.muted.load(Ordering::Relaxed)
+                && core::call_send(KIND_AUDIO, &frame)
+            {
                 sent += 1;
             }
             bundle.clear();
@@ -624,10 +772,18 @@ pub fn pack_bundle(packets: &[Vec<u8>]) -> Vec<u8> {
     // header/payload disagreement is still a corrupt frame if that ever
     // changes) — refuse loudly instead.
     if packets.len() > u8::MAX as usize {
-        log::warn!("call: {} packets exceed the one-byte bundle header", packets.len());
+        log::warn!(
+            "call: {} packets exceed the one-byte bundle header",
+            packets.len()
+        );
         return Vec::new();
     }
-    let mut out = Vec::with_capacity(1 + packets.len() * 2 + packets.iter().map(Vec::len).sum::<usize>());
+    if packets.iter().any(|p| p.len() > u16::MAX as usize) {
+        log::warn!("call: a packet exceeds the u16 bundle length header");
+        return Vec::new();
+    }
+    let mut out =
+        Vec::with_capacity(1 + packets.len() * 2 + packets.iter().map(Vec::len).sum::<usize>());
     out.push(packets.len() as u8);
     for p in packets {
         out.extend_from_slice(&(p.len() as u16).to_be_bytes());
@@ -639,14 +795,23 @@ pub fn pack_bundle(packets: &[Vec<u8>]) -> Vec<u8> {
 }
 
 pub fn unpack_bundle(b: &[u8]) -> Vec<&[u8]> {
-    let Some(&n) = b.first() else { return Vec::new() };
+    let Some(&n) = b.first() else {
+        return Vec::new();
+    };
     let n = n as usize;
     let mut pos = 1 + n * 2;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let at = 1 + i * 2;
-        let Some(len) = b.get(at..at + 2).map(|l| u16::from_be_bytes([l[0], l[1]]) as usize) else { break };
-        let Some(pkt) = b.get(pos..pos + len) else { break };
+        let Some(len) = b
+            .get(at..at + 2)
+            .map(|l| u16::from_be_bytes([l[0], l[1]]) as usize)
+        else {
+            break;
+        };
+        let Some(pkt) = b.get(pos..pos + len) else {
+            break;
+        };
         out.push(pkt);
         pos += len;
     }
@@ -663,17 +828,17 @@ const AUDIO_LANE: &str = "appsrc name=src is-live=true format=time do-timestamp=
 fn add_audio_lane(shared: &Shared, slot: u8) -> Option<AudioLane> {
     let playback = shared.playback.as_ref()?;
     let mixer = playback.by_name("mix")?;
-    let bin = gst::parse::bin_from_description(
-        AUDIO_LANE,
-        true,
-    )
-    .map_err(|e| log::warn!("call: audio lane {slot}: {e}"))
-    .ok()?;
+    let bin = gst::parse::bin_from_description(AUDIO_LANE, true)
+        .map_err(|e| log::warn!("call: audio lane {slot}: {e}"))
+        .ok()?;
     let src = bin.by_name("src")?.downcast::<gst_app::AppSrc>().ok()?;
     playback.add(&bin).ok()?;
     // Failed after `add`: take the bin out again, no orphan in the playback pipeline.
     let mixer_pad = mixer.request_pad_simple("sink_%u").and_then(|pad| {
-        let linked = bin.static_pad("src").is_some_and(|out| out.link(&pad).is_ok()) && bin.sync_state_with_parent().is_ok();
+        let linked = bin
+            .static_pad("src")
+            .is_some_and(|out| out.link(&pad).is_ok())
+            && bin.sync_state_with_parent().is_ok();
         if linked {
             Some(pad)
         } else {
@@ -686,19 +851,29 @@ fn add_audio_lane(shared: &Shared, slot: u8) -> Option<AudioLane> {
         let _ = playback.remove(&bin);
         return None;
     };
-    let level = Arc::new(Level { noise: Mutex::new(400.0), speaking_until_ms: std::sync::atomic::AtomicU64::new(0) });
+    let level = Arc::new(Level {
+        noise: Mutex::new(400.0),
+        speaking_until_ms: std::sync::atomic::AtomicU64::new(0),
+    });
     {
         let level = level.clone();
-        bin.static_pad("src")?.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-            if let Some(gst::PadProbeData::Buffer(buffer)) = &info.data {
-                if let Ok(map) = buffer.map_readable() {
-                    level.track(map.as_slice());
+        bin.static_pad("src")?
+            .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(gst::PadProbeData::Buffer(buffer)) = &info.data {
+                    if let Ok(map) = buffer.map_readable() {
+                        level.track(map.as_slice());
+                    }
                 }
-            }
-            gst::PadProbeReturn::Ok
-        });
+                gst::PadProbeReturn::Ok
+            });
     }
-    Some(AudioLane { level, bin: bin.upcast(), src, mixer_pad, next_pts_ns: 0 })
+    Some(AudioLane {
+        level,
+        bin: bin.upcast(),
+        src,
+        mixer_pad,
+        next_pts_ns: 0,
+    })
 }
 
 fn remove_audio_lane(shared: &Shared, lane: AudioLane) {
@@ -715,40 +890,71 @@ fn remove_audio_lane(shared: &Shared, lane: AudioLane) {
 /// clock: a burst queues up (up to `JITTER_MAX_MS`, then is dropped), a gap
 /// re-anchors `JITTER_START_MS` ahead of now.
 fn play_audio(shared: &Shared, slot: u8, payload: &[u8]) {
-    let Some(playback) = &shared.playback else { return };
-    let Some(now) = playback.current_running_time() else { return };
+    let Some(playback) = &shared.playback else {
+        return;
+    };
+    let Some(now) = playback.current_running_time() else {
+        return;
+    };
     let now = now.nseconds();
-    let mut lanes = shared.audio.lock().unwrap_or_else(|p| p.into_inner());
-    if !lanes.contains_key(&slot) {
-        // A peer cycling the slot byte must not fan out decoder pipelines.
-        if lanes.len() >= MAX_LANES {
-            return;
-        }
-        match add_audio_lane(shared, slot) {
-            Some(l) => {
-                log::info!("call: audio lane {slot} playing");
-                lanes.insert(slot, l);
+    // Lane creation and `push_buffer` can both block (pipeline build, full
+    // appsrc queue): neither runs under the map lock, which the GTK thread
+    // takes for `is_speaking`/`drop_slot`.
+    let src = {
+        let mut lanes = shared.audio.lock().unwrap_or_else(|p| p.into_inner());
+        if !lanes.contains_key(&slot) {
+            // A peer cycling the slot byte must not fan out decoder pipelines.
+            if lanes.len() >= MAX_LANES {
+                return;
             }
-            None => return,
+            drop(lanes);
+            let Some(lane) = add_audio_lane(shared, slot) else {
+                return;
+            };
+            log::info!("call: audio lane {slot} playing");
+            let mut lanes = shared.audio.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = lanes.get_mut(&slot) {
+                // Raced with another packet for this slot: drop the duplicate.
+                let src = existing.src.clone();
+                drop(lanes);
+                remove_audio_lane(shared, lane);
+                src
+            } else {
+                let src = lane.src.clone();
+                lanes.insert(slot, lane);
+                src
+            }
+        } else {
+            lanes.get(&slot).unwrap().src.clone()
+        }
+    };
+    // PTS bookkeeping stays in the lane, under the lock; the pushes do not.
+    let mut buffers = Vec::new();
+    {
+        let mut lanes = shared.audio.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(lane) = lanes.get_mut(&slot) else {
+            return;
+        };
+        for pkt in unpack_bundle(payload) {
+            let ms = 1_000_000;
+            if lane.next_pts_ns < now + JITTER_MIN_MS * ms {
+                lane.next_pts_ns = now + JITTER_START_MS * ms;
+            }
+            if lane.next_pts_ns > now + JITTER_MAX_MS * ms {
+                continue;
+            }
+            let mut buffer = gst::Buffer::from_slice(pkt.to_vec());
+            {
+                let b = buffer.get_mut().unwrap();
+                b.set_pts(gst::ClockTime::from_nseconds(lane.next_pts_ns));
+                b.set_duration(gst::ClockTime::from_mseconds(OPUS_FRAME_MS));
+            }
+            lane.next_pts_ns += OPUS_FRAME_MS * ms;
+            buffers.push(buffer);
         }
     }
-    let lane = lanes.get_mut(&slot).unwrap();
-    for pkt in unpack_bundle(payload) {
-        let ms = 1_000_000;
-        if lane.next_pts_ns < now + JITTER_MIN_MS * ms {
-            lane.next_pts_ns = now + JITTER_START_MS * ms;
-        }
-        if lane.next_pts_ns > now + JITTER_MAX_MS * ms {
-            continue;
-        }
-        let mut buffer = gst::Buffer::from_slice(pkt.to_vec());
-        {
-            let b = buffer.get_mut().unwrap();
-            b.set_pts(gst::ClockTime::from_nseconds(lane.next_pts_ns));
-            b.set_duration(gst::ClockTime::from_mseconds(OPUS_FRAME_MS));
-        }
-        lane.next_pts_ns += OPUS_FRAME_MS * ms;
-        let _ = lane.src.push_buffer(buffer);
+    for buffer in buffers {
+        let _ = src.push_buffer(buffer);
     }
 }
 
@@ -756,7 +962,9 @@ fn play_audio(shared: &Shared, slot: u8, payload: &[u8]) {
 
 fn receive(shared: Arc<Shared>, video: std::sync::mpsc::SyncSender<Vec<u8>>) {
     while shared.running.load(Ordering::Relaxed) {
-        let Some(frame) = core::call_recv(200) else { continue };
+        let Some(frame) = core::call_recv(200) else {
+            continue;
+        };
         if frame.len() < 3 {
             continue;
         }
@@ -779,12 +987,34 @@ fn receive_video(shared: Arc<Shared>, frames: std::sync::mpsc::Receiver<Vec<u8>>
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let (slot, payload) = (frame[1], &frame[2..]);
-        let mut lanes = shared.video.lock().unwrap_or_else(|p| p.into_inner());
-        if !lanes.contains_key(&slot) && lanes.len() >= MAX_LANES {
-            continue;
-        }
-        let lane = lanes.entry(slot).or_insert_with(VideoLane::new);
+        // `feed` can build/tear down a decoder pipeline (hundreds of ms):
+        // run it on a lane taken out of the map, without holding the lock
+        // `drop_slot` needs on the GTK thread. The lane goes back only if
+        // it holds state worth keeping (a pipeline, or a keyframe/AVC/build
+        // throttle): a lane created for a frame `feed` ignored outright
+        // must not eat a MAX_LANES slot.
+        let mut lane = {
+            let mut lanes = shared.video.lock().unwrap_or_else(|p| p.into_inner());
+            if !lanes.contains_key(&slot) && lanes.len() >= MAX_LANES {
+                continue;
+            }
+            lanes.remove(&slot).unwrap_or_else(VideoLane::new)
+        };
         lane.feed(&shared, slot, payload);
+        if lane.pipeline.is_some()
+            || lane.asked_at.is_some()
+            || lane.avc_asked
+            || lane.built_at.is_some()
+        {
+            let mut lanes = shared.video.lock().unwrap_or_else(|p| p.into_inner());
+            // A lane raced in meanwhile wins (newer state); tear ours down.
+            if lanes.contains_key(&slot) {
+                drop(lanes);
+                lane.teardown();
+            } else {
+                lanes.insert(slot, lane);
+            }
+        }
     }
 }
 
@@ -792,7 +1022,17 @@ fn receive_video(shared: Arc<Shared>, frames: std::sync::mpsc::Receiver<Vec<u8>>
 
 impl VideoLane {
     fn new() -> Self {
-        VideoLane { pipeline: None, src: None, hevc: false, width: 0, height: 0, rotation: 0, asked_at: None, built_at: None, avc_asked: false }
+        VideoLane {
+            pipeline: None,
+            src: None,
+            hevc: false,
+            width: 0,
+            height: 0,
+            rotation: 0,
+            asked_at: None,
+            built_at: None,
+            avc_asked: false,
+        }
     }
 
     fn feed(&mut self, shared: &Shared, slot: u8, f: &[u8]) {
@@ -805,11 +1045,14 @@ impl VideoLane {
         let width = u16::from_be_bytes([f[2], f[3]]);
         let height = u16::from_be_bytes([f[4], f[5]]);
         if let Some(p) = &self.pipeline {
-            let failed = p.bus().and_then(|b| b.pop_filtered(&[gst::MessageType::Error])).map(|m| {
-                if let gst::MessageView::Error(e) = m.view() {
-                    log::warn!("call: video decode (slot {slot}): {}", e.error());
-                }
-            });
+            let failed = p
+                .bus()
+                .and_then(|b| b.pop_filtered(&[gst::MessageType::Error]))
+                .map(|m| {
+                    if let gst::MessageView::Error(e) = m.view() {
+                        log::warn!("call: video decode (slot {slot}): {}", e.error());
+                    }
+                });
             if failed.is_some() {
                 if self.hevc {
                     self.ask_avc(slot);
@@ -817,7 +1060,11 @@ impl VideoLane {
                 self.teardown();
             }
         }
-        let changed = self.pipeline.is_none() || hevc != self.hevc || width != self.width || height != self.height || rotation != self.rotation;
+        let changed = self.pipeline.is_none()
+            || hevc != self.hevc
+            || width != self.width
+            || height != self.height
+            || rotation != self.rotation;
         if changed {
             if !key {
                 self.ask_keyframe(slot);
@@ -825,7 +1072,10 @@ impl VideoLane {
             }
             // The sender picks these bits per frame; without a floor it could
             // make this side build a decoder pipeline on every keyframe.
-            if self.built_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            if self
+                .built_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+            {
                 return;
             }
             self.built_at = Some(Instant::now());
@@ -834,10 +1084,14 @@ impl VideoLane {
                 Ok((p, src)) => {
                     self.pipeline = Some(p);
                     self.src = Some(src);
-                    (self.hevc, self.width, self.height, self.rotation) = (hevc, width, height, rotation);
+                    (self.hevc, self.width, self.height, self.rotation) =
+                        (hevc, width, height, rotation);
                 }
                 Err(e) => {
-                    log::warn!("call: no {} decoder: {e}", if hevc { "HEVC" } else { "H.264" });
+                    log::warn!(
+                        "call: no {} decoder: {e}",
+                        if hevc { "HEVC" } else { "H.264" }
+                    );
                     if hevc {
                         self.ask_avc(slot);
                     }
@@ -848,7 +1102,10 @@ impl VideoLane {
         if let Some(src) = &self.src {
             let mut buffer = gst::Buffer::from_slice(f[6..].to_vec());
             if !key {
-                buffer.get_mut().unwrap().set_flags(gst::BufferFlags::DELTA_UNIT);
+                buffer
+                    .get_mut()
+                    .unwrap()
+                    .set_flags(gst::BufferFlags::DELTA_UNIT);
             }
             if src.push_buffer(buffer).is_err() {
                 self.teardown();
@@ -858,7 +1115,10 @@ impl VideoLane {
     }
 
     fn ask_keyframe(&mut self, slot: u8) {
-        if self.asked_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+        if self
+            .asked_at
+            .map_or(true, |t| t.elapsed() >= Duration::from_secs(1))
+        {
             self.asked_at = Some(Instant::now());
             core::call_request_keyframe(slot);
         }
@@ -881,14 +1141,32 @@ impl VideoLane {
     }
 }
 
-fn build_decoder(shared: &Shared, slot: u8, hevc: bool, rotation: u8) -> Result<(gst::Pipeline, gst_app::AppSrc), String> {
+fn build_decoder(
+    shared: &Shared,
+    slot: u8,
+    hevc: bool,
+    rotation: u8,
+) -> Result<(gst::Pipeline, gst_app::AppSrc), String> {
     let (codec, parse, decoders) = if hevc {
-        ("h265", "h265parse", ["vah265dec", "d3d11h265dec", "avdec_h265", ""])
+        (
+            "h265",
+            "h265parse",
+            ["vah265dec", "d3d11h265dec", "avdec_h265", ""],
+        )
     } else {
-        ("h264", "h264parse", ["vah264dec", "d3d11h264dec", "avdec_h264", "openh264dec"])
+        (
+            "h264",
+            "h264parse",
+            ["vah264dec", "d3d11h264dec", "avdec_h264", "openh264dec"],
+        )
     };
-    let decoder = first_available(&decoders[..decoders.iter().position(|d| d.is_empty()).unwrap_or(decoders.len())])
-        .ok_or("no decoder element")?;
+    let decoder = first_available(
+        &decoders[..decoders
+            .iter()
+            .position(|d| d.is_empty())
+            .unwrap_or(decoders.len())],
+    )
+    .ok_or("no decoder element")?;
     // Android sends the sensor rotation (clockwise degrees / 90).
     let flip = match rotation {
         1 => "videoflip video-direction=90r ! ",
@@ -903,10 +1181,17 @@ fn build_decoder(shared: &Shared, slot: u8, hevc: bool, rotation: u8) -> Result<
          caps=\"video/x-raw,format=RGBA\""
     ))?;
     let guard = NullOnError(Some(p.clone()));
-    let src = p.by_name("src").and_then(|e| e.downcast::<gst_app::AppSrc>().ok()).ok_or("appsrc")?;
-    let sink = p.by_name("out").and_then(|e| e.downcast::<gst_app::AppSink>().ok()).ok_or("appsink")?;
+    let src = p
+        .by_name("src")
+        .and_then(|e| e.downcast::<gst_app::AppSrc>().ok())
+        .ok_or("appsrc")?;
+    let sink = p
+        .by_name("out")
+        .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+        .ok_or("appsink")?;
     attach_frame_sink(&sink, Some(slot), shared.frames.clone());
-    p.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+    p.set_state(gst::State::Playing)
+        .map_err(|e| e.to_string())?;
     guard.release();
     log::info!("call: video decoder {decoder} for slot {slot}");
     Ok((p, src))
@@ -918,9 +1203,15 @@ fn attach_frame_sink(sink: &gst_app::AppSink, slot: Option<u8>, frames: FrameSen
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
                 let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { return Ok(gst::FlowSuccess::Ok) };
-                let Ok(info) = gst_video::VideoInfo::from_caps(caps) else { return Ok(gst::FlowSuccess::Ok) };
-                let Ok(map) = buffer.map_readable() else { return Ok(gst::FlowSuccess::Ok) };
+                let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else {
+                    return Ok(gst::FlowSuccess::Ok);
+                };
+                let Ok(info) = gst_video::VideoInfo::from_caps(caps) else {
+                    return Ok(gst::FlowSuccess::Ok);
+                };
+                let Ok(map) = buffer.map_readable() else {
+                    return Ok(gst::FlowSuccess::Ok);
+                };
                 let stride = info.stride()[0] as usize;
                 // Caps and buffer can disagree (renegotiation, truncated frame):
                 // a panic here would unwind through the C callback and abort.
@@ -953,17 +1244,50 @@ struct Encoder {
 /// fewer bits), hardware H.264 next, software H.264 last. `avc_only`: no HEVC.
 fn pick_encoder(avc_only: bool) -> Option<Encoder> {
     const LIST: [Encoder; 8] = [
-        Encoder { factory: "vah265enc", hevc: true, bps: false },
-        Encoder { factory: "vah265lpenc", hevc: true, bps: false },
-        Encoder { factory: "vah264enc", hevc: false, bps: false },
-        Encoder { factory: "vah264lpenc", hevc: false, bps: false },
+        Encoder {
+            factory: "vah265enc",
+            hevc: true,
+            bps: false,
+        },
+        Encoder {
+            factory: "vah265lpenc",
+            hevc: true,
+            bps: false,
+        },
+        Encoder {
+            factory: "vah264enc",
+            hevc: false,
+            bps: false,
+        },
+        Encoder {
+            factory: "vah264lpenc",
+            hevc: false,
+            bps: false,
+        },
         // Windows: Media Foundation (hardware where the GPU has it).
-        Encoder { factory: "mfh265enc", hevc: true, bps: false },
-        Encoder { factory: "mfh264enc", hevc: false, bps: false },
-        Encoder { factory: "x264enc", hevc: false, bps: false },
-        Encoder { factory: "openh264enc", hevc: false, bps: true },
+        Encoder {
+            factory: "mfh265enc",
+            hevc: true,
+            bps: false,
+        },
+        Encoder {
+            factory: "mfh264enc",
+            hevc: false,
+            bps: false,
+        },
+        Encoder {
+            factory: "x264enc",
+            hevc: false,
+            bps: false,
+        },
+        Encoder {
+            factory: "openh264enc",
+            hevc: false,
+            bps: true,
+        },
     ];
-    LIST.into_iter().find(|e| !(avc_only && e.hevc) && has(e.factory))
+    LIST.into_iter()
+        .find(|e| !(avc_only && e.hevc) && has(e.factory))
 }
 
 struct VideoTx {
@@ -999,8 +1323,13 @@ fn encoder_kbps(target: u32, caps_fps: f64, admitted_fps: f64) -> u32 {
 
 impl VideoTx {
     fn start(shared: Arc<Shared>) -> Result<Self, String> {
-        let enc = pick_encoder(shared.avc_only.load(Ordering::Relaxed)).ok_or("no H.264/HEVC encoder (VA-API, x264 or OpenH264)")?;
-        let (codec, parse) = if enc.hevc { ("h265", "h265parse") } else { ("h264", "h264parse") };
+        let enc = pick_encoder(shared.avc_only.load(Ordering::Relaxed))
+            .ok_or("no H.264/HEVC encoder (VA-API, x264 or OpenH264)")?;
+        let (codec, parse) = if enc.hevc {
+            ("h265", "h265parse")
+        } else {
+            ("h264", "h264parse")
+        };
         let (w, h) = (tuning::WIDTH, tuning::HEIGHT);
         // Development/testing: e.g. TYPEON_CAMERA_SRC=videotestsrc.
         let camera = std::env::var("TYPEON_CAMERA_SRC").unwrap_or_else(|_| CAMERA.into());
@@ -1009,7 +1338,10 @@ impl VideoTx {
         let camera = match camera.trim() {
             "videotestsrc" => "videotestsrc is-live=true pattern=ball",
             name @ ("v4l2src" | "pipewiresrc" | "mfvideosrc") => name,
-            _ => return Err("TYPEON_CAMERA_SRC must be one of v4l2src, videotestsrc, pipewiresrc or mfvideosrc".into()),
+            _ => return Err(
+                "TYPEON_CAMERA_SRC must be one of v4l2src, videotestsrc, pipewiresrc or mfvideosrc"
+                    .into(),
+            ),
         };
         let pipeline = launch(&format!(
             "{camera} ! videoconvert ! videoscale ! videorate max-rate={fps} drop-only=true ! \
@@ -1028,7 +1360,13 @@ impl VideoTx {
         let set_bitrate = {
             let encoder = encoder.clone();
             let bps = enc.bps;
-            move |k: u32| try_set(&encoder, "bitrate", &(if bps { k * 1000 } else { k }).to_string())
+            move |k: u32| {
+                try_set(
+                    &encoder,
+                    "bitrate",
+                    &(if bps { k * 1000 } else { k }).to_string(),
+                )
+            }
         };
         set_bitrate(kbps(tuning::START_KBPS));
         let gop = (tuning::MAX_FPS * tuning::KEYFRAME_INTERVAL_S).to_string();
@@ -1077,15 +1415,29 @@ impl VideoTx {
             let gate = gate.clone();
             let pad = encoder.static_pad("sink").ok_or("encoder pad")?;
             pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
-                let Some(gst::PadProbeData::Buffer(buffer)) = &info.data else { return gst::PadProbeReturn::Ok };
+                let Some(gst::PadProbeData::Buffer(buffer)) = &info.data else {
+                    return gst::PadProbeReturn::Ok;
+                };
                 let mut g = gate.lock().unwrap_or_else(|p| p.into_inner());
-                if admit(&mut g, pad, buffer) { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop }
+                if admit(&mut g, pad, buffer) {
+                    gst::PadProbeReturn::Ok
+                } else {
+                    gst::PadProbeReturn::Drop
+                }
             });
         }
-        let preview = pipeline.by_name("preview").and_then(|e| e.downcast::<gst_app::AppSink>().ok()).ok_or("preview")?;
+        let preview = pipeline
+            .by_name("preview")
+            .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+            .ok_or("preview")?;
         attach_frame_sink(&preview, None, shared.frames.clone());
-        let out = pipeline.by_name("out").and_then(|e| e.downcast::<gst_app::AppSink>().ok()).ok_or("appsink")?;
-        pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+        let out = pipeline
+            .by_name("out")
+            .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+            .ok_or("appsink")?;
+        pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|e| e.to_string())?;
         log::info!("call: video encoder {} {}x{}", enc.factory, w, h);
 
         let running = Arc::new(AtomicBool::new(true));
@@ -1189,7 +1541,11 @@ impl VideoTx {
                 .map_err(|e| e.to_string())?
         };
         guard.release();
-        Ok(VideoTx { pipeline, running, thread: Some(thread) })
+        Ok(VideoTx {
+            pipeline,
+            running,
+            thread: Some(thread),
+        })
     }
 
     fn stop(mut self) {
@@ -1231,7 +1587,10 @@ fn admit(g: &mut Gate, pad: &gst::Pad, buffer: &gst::Buffer) -> bool {
     g.last_sent = Some(now);
     let interval = Duration::from_millis(1000 / g.fps.max(1) as u64);
     let floor = now.checked_sub(interval / 2).unwrap_or(now);
-    g.next_due = Some(g.next_due.map_or(now + interval, |t| (t + interval).max(floor)));
+    g.next_due = Some(
+        g.next_due
+            .map_or(now + interval, |t| (t + interval).max(floor)),
+    );
     g.admitted += 1;
     true
 }
@@ -1257,7 +1616,12 @@ fn moved(a: &[u8], b: &[u8]) -> bool {
         return true;
     }
     let need = (a.len() / tuning::CHANGE_FRACTION).max(4);
-    a.iter().zip(b).filter(|(x, y)| (**x as i32 - **y as i32).unsigned_abs() > tuning::CHANGE_LEVEL).take(need).count() >= need
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| (**x as i32 - **y as i32).unsigned_abs() > tuning::CHANGE_LEVEL)
+        .take(need)
+        .count()
+        >= need
 }
 
 #[cfg(test)]
@@ -1266,8 +1630,16 @@ mod tests {
 
     #[test]
     fn encoder_budget_follows_admitted_frames() {
-        assert_eq!(encoder_kbps(180, 24.0, 24.0), 180, "every frame admitted: no change");
-        assert_eq!(encoder_kbps(180, 24.0, 6.0), 720, "a quarter admitted: four times the bitrate");
+        assert_eq!(
+            encoder_kbps(180, 24.0, 24.0),
+            180,
+            "every frame admitted: no change"
+        );
+        assert_eq!(
+            encoder_kbps(180, 24.0, 6.0),
+            720,
+            "a quarter admitted: four times the bitrate"
+        );
         assert_eq!(encoder_kbps(40, 30.0, 0.0), 320, "capped at 8x");
         assert_eq!(encoder_kbps(180, 24.0, 30.0), 180, "never below the target");
     }
@@ -1279,11 +1651,15 @@ mod tests {
         assert_eq!(&b[..7], &[3, 0, 3, 0, 0, 1, 44]);
         let back: Vec<Vec<u8>> = unpack_bundle(&b).into_iter().map(<[u8]>::to_vec).collect();
         assert_eq!(back, packets);
-        assert!(unpack_bundle(&b[..5]).is_empty(), "truncated bundle yields nothing past the cut");
+        assert!(
+            unpack_bundle(&b[..5]).is_empty(),
+            "truncated bundle yields nothing past the cut"
+        );
     }
 
     #[test]
     fn pipelines_parse() {
+        local_sources_only();
         gst::init().unwrap();
         gst::parse::bin_from_description(AUDIO_LANE, true).expect("audio lane");
     }

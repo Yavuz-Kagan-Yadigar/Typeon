@@ -79,7 +79,8 @@ pub fn start(app: &Rc<App>, host: &adw::ToastOverlay) {
                 }
                 Ok(vault)
             },
-            move |result| match result {
+            move |result| {
+                match result {
                 Ok(vault) => finish_boot(&app_after, &host_after, vault),
                 Err(false) => fatal(
                     &app_after,
@@ -98,6 +99,7 @@ pub fn start(app: &Rc<App>, host: &adw::ToastOverlay) {
                      damaged — remove the data directory and link this device again."),
                     false,
                 ),
+            }
             },
         );
     });
@@ -112,10 +114,18 @@ fn prompt_language(app: &Rc<App>, host: &adw::ToastOverlay) {
     let dropdown = gtk::DropDown::from_strings(&names);
     dropdown.set_hexpand(true);
     let system = i18n::init(None);
-    let index = i18n::LANGUAGES.iter().position(|(code, _)| *code == system).unwrap_or(0);
+    let index = i18n::LANGUAGES
+        .iter()
+        .position(|(code, _)| *code == system)
+        .unwrap_or(0);
     dropdown.set_selected(index as u32);
-    let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).build();
-    row.append(&gtk::Image::from_icon_name("preferences-desktop-locale-symbolic"));
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    row.append(&gtk::Image::from_icon_name(
+        "preferences-desktop-locale-symbolic",
+    ));
     row.append(&dropdown);
 
     let dialog = adw::MessageDialog::new(Some(&window), Some(t("Language")), None);
@@ -126,7 +136,9 @@ fn prompt_language(app: &Rc<App>, host: &adw::ToastOverlay) {
     dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     let (app, host) = (app.clone(), host.clone());
     dialog.connect_response(None, move |_, _| {
-        let Some((code, _)) = i18n::LANGUAGES.get(dropdown.selected() as usize) else { return };
+        let Some((code, _)) = i18n::LANGUAGES.get(dropdown.selected() as usize) else {
+            return;
+        };
         {
             let mut prefs = app.prefs.borrow_mut();
             prefs.language = Some(code.to_string());
@@ -164,9 +176,7 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
     // Desktops are secondary devices only (owner decision): no new account and
     // no recovery-file restore here, both would make this computer a primary
     // that the other devices then depend on while it is switched off.
-    let link = gtk::Button::builder()
-        .label(t("Link to my phone"))
-        .build();
+    let link = gtk::Button::builder().label(t("Link to my phone")).build();
     link.add_css_class("suggested-action");
     link.add_css_class("pill");
 
@@ -196,10 +206,10 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
     let page = adw::StatusPage::builder()
         .icon_name("system-users-symbolic")
         .title(t("Welcome to Typeon"))
-        .description(
-            t("This computer joins the account on your phone as a linked device. Create the \
-             account on the phone first."),
-        )
+        .description(t(
+            "This computer joins the account on your phone as a linked device. Create the \
+             account on the phone first.",
+        ))
         .child(&clamped)
         .build();
 
@@ -213,7 +223,9 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
             } else {
                 text.trim().to_string()
             };
-            (name, passphrase_row.text().to_string())
+            // WipeOnDrop: the passphrase never sits in a plain String that
+            // is freed unwiped.
+            (name, WipeOnDrop(passphrase_row.text().to_string()))
         }
     };
 
@@ -223,7 +235,10 @@ fn welcome_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         link.connect_clicked(move |button| {
             let (name, passphrase) = read_fields();
             // Empty = no passphrase (keyring only); a set one must pass the rules.
-            if let Some(problem) = (!passphrase.is_empty()).then(|| crate::ui::widgets::password_problem(&passphrase)).flatten() {
+            if let Some(problem) = (!passphrase.is_empty())
+                .then(|| crate::ui::widgets::password_problem(&passphrase))
+                .flatten()
+            {
                 host.add_toast(adw::Toast::new(problem));
                 return;
             }
@@ -293,8 +308,10 @@ fn start_fresh_identity(
     let core_name = name.clone();
     app::run_in_background(
         move || -> Result<([u8; 32], Vec<u8>), String> {
-            let storage_key = open_fresh_database(&data_dir).ok_or(t("Could not open the database."))?;
-            core::create_identity(&core_name).map_err(|error| tf!("Could not create device keys: {}", error))?;
+            let storage_key =
+                open_fresh_database(&data_dir).ok_or(t("Could not open the database."))?;
+            core::create_identity(&core_name)
+                .map_err(|error| tf!("Could not create device keys: {}", error))?;
             let bundle = core::take_pending_secret_bundle();
             if bundle.is_empty() {
                 return Err(t("The core returned no key bundle — nothing was saved.").to_string());
@@ -489,12 +506,16 @@ fn finish_boot(app: &Rc<App>, host: &adw::ToastOverlay, vault: Vault) {
     app::run_in_background(
         // Bridges first. Fails closed: a bridge mode that cannot be set never starts a direct connection.
         move || {
-            core::set_tor_transport(&tor_snowflake, &tor_obfs4, tor_always_bridge).map_err(|e| tf!("Tor bridges: {}", e))?;
+            core::set_tor_transport(&tor_snowflake, &tor_obfs4, tor_always_bridge)
+                .map_err(|e| tf!("Tor bridges: {}", e))?;
             core::start_network(node_mode, tor_enabled)
         },
         move |result| {
             if let Err(error) = result {
-                app.toast(&tf!("Network start failed: {}. Restart Typeon to try again.", error));
+                app.toast(&tf!(
+                    "Network start failed: {}. Restart Typeon to try again.",
+                    error
+                ));
             }
             core::set_history_storage_limit_bytes(storage_limit);
             app.refresh_caches();
@@ -555,13 +576,35 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         .build();
     link_text.add_css_class("monospace");
     link_text.add_css_class("caption");
-    let copy = gtk::Button::builder().label(t("Copy link code")).halign(gtk::Align::Center).build();
+    let copy = gtk::Button::builder()
+        .label(t("Copy link code"))
+        .halign(gtk::Align::Center)
+        .build();
     {
         let link_text = link_text.clone();
-        copy.connect_clicked(move |button| button.clipboard().set_text(&link_text.label()));
+        copy.connect_clicked(move |button| {
+            // The link code is a bearer secret while its window is valid:
+            // mark it so clipboard managers do not record/preview it (same as
+            // `dialogs::show_own_code`).
+            let value = link_text.label();
+            let text = gtk::gdk::ContentProvider::for_value(&value.to_value());
+            let hint = gtk::gdk::ContentProvider::for_bytes(
+                "x-kde-passwordManagerHint",
+                &glib::Bytes::from_static(b"secret"),
+            );
+            let _ = button
+                .clipboard()
+                .set_content(Some(&gtk::gdk::ContentProvider::new_union(&[text, hint])));
+        });
     }
-    let text_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).visible(false).build();
-    text_box.append(&gtk::Label::new(Some(t("No camera? Enter this code on your phone instead:"))));
+    let text_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .visible(false)
+        .build();
+    text_box.append(&gtk::Label::new(Some(t(
+        "No camera? Enter this code on your phone instead:",
+    ))));
     text_box.append(&link_text);
     text_box.append(&copy);
 
@@ -580,11 +623,11 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
 
     let page = adw::StatusPage::builder()
         .title(t("Scan this from your phone"))
-        .description(
-            t("On the device that already has your account, open Typeon → Settings → Linked \
+        .description(t(
+            "On the device that already has your account, open Typeon → Settings → Linked \
              devices → Link a device, and scan this code. Your phone keeps its secret key; this \
-             computer gets its own."),
-        )
+             computer gets its own.",
+        ))
         .child(&content)
         .build();
 
@@ -609,7 +652,12 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
         // link window, as Android does when its link screen is left, and drop
         // the code. Mapped again, a fresh one is drawn.
         {
-            let (qr_slot, built_at, shown, text_box) = (qr_slot.clone(), built_at.clone(), shown.clone(), text_box.clone());
+            let (qr_slot, built_at, shown, text_box) = (
+                qr_slot.clone(),
+                built_at.clone(),
+                shown.clone(),
+                text_box.clone(),
+            );
             page.connect_unmap(move |_| {
                 built_at.set(0);
                 shown.borrow_mut().clear();
@@ -630,7 +678,8 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
             if attempts.get() >= 60 && shown.borrow().is_empty() {
                 return glib::ControlFlow::Break;
             }
-            let due = built_at.get() == 0 || crate::util::now_ms().saturating_sub(built_at.get()) >= QR_REFRESH_MS;
+            let due = built_at.get() == 0
+                || crate::util::now_ms().saturating_sub(built_at.get()) >= QR_REFRESH_MS;
             if !page.is_mapped() || !due || in_flight.replace(true) {
                 return glib::ControlFlow::Continue;
             }
@@ -647,14 +696,16 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
             app::run_in_background(
                 || {
                     let payload = core::build_device_link_request();
-                    let code = if payload.is_empty() { String::new() } else { core::device_link_code(&payload) };
-                    // Debug builds only: lets a test approve the link from adb
-                    // (Android debug `debug_qr_hex`) without a camera.
-                    #[cfg(debug_assertions)]
-                    if !payload.is_empty() && std::env::var_os("TYPEON_DEBUG_LINK").is_some() {
-                        eprintln!("LINK_QR_HEX={}", payload.iter().map(|b| format!("{b:02x}")).collect::<String>());
-                    }
-                    let text = if payload.is_empty() { String::new() } else { core::device_link_request_text() };
+                    let code = if payload.is_empty() {
+                        String::new()
+                    } else {
+                        core::device_link_code(&payload)
+                    };
+                    let text = if payload.is_empty() {
+                        String::new()
+                    } else {
+                        core::device_link_request_text()
+                    };
                     (payload, code, text)
                 },
                 move |(payload, code, text)| {
@@ -669,10 +720,10 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
                         if shown.borrow().is_empty() {
                             attempts.set(attempts.get() + 1);
                             if attempts.get() >= 60 {
-                                status.set_label(
-                                    t("The network is not reachable yet — no listening address was \
-                                     established. Check your connection, then restart Typeon."),
-                                );
+                                status.set_label(t(
+                                    "The network is not reachable yet — no listening address was \
+                                     established. Check your connection, then restart Typeon.",
+                                ));
                             }
                         }
                         return;
@@ -724,24 +775,31 @@ fn link_page(app: &Rc<App>, host: &adw::ToastOverlay) -> gtk::Widget {
             app::run_in_background(
                 || {
                     let secondary = core::is_secondary_device();
-                    (secondary, if secondary { core::own_identity_id().ok() } else { None })
+                    (
+                        secondary,
+                        if secondary {
+                            core::own_identity_id().ok()
+                        } else {
+                            None
+                        },
+                    )
                 },
                 move |(secondary, identity_id)| {
-                in_flight.set(false);
-                if !secondary {
-                    return;
-                }
-                if let Some(identity_id) = identity_id {
-                    *app.own_identity_id.borrow_mut() = identity_id;
-                }
-                {
-                    let mut prefs = app.prefs.borrow_mut();
-                    prefs.awaiting_link = false;
-                    prefs.save();
-                }
-                app.refresh_caches();
-                app.toast(t("This computer is now linked to your account."));
-                ui::window::build_main(&app, &host);
+                    in_flight.set(false);
+                    if !secondary {
+                        return;
+                    }
+                    if let Some(identity_id) = identity_id {
+                        *app.own_identity_id.borrow_mut() = identity_id;
+                    }
+                    {
+                        let mut prefs = app.prefs.borrow_mut();
+                        prefs.awaiting_link = false;
+                        prefs.save();
+                    }
+                    app.refresh_caches();
+                    app.toast(t("This computer is now linked to your account."));
+                    ui::window::build_main(&app, &host);
                 },
             );
             glib::ControlFlow::Continue

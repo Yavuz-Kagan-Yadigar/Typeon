@@ -36,7 +36,120 @@ thread_local! {
 
 /// Marker left by a failed Windows install, so that version is not retried daily.
 fn failed_marker(version: &str) -> PathBuf {
-    dir().join(format!("failed-{version}"))
+    // `version` also arrives as the first token of the core's status file:
+    // never let it become a path. Anything that is not a strict version
+    // maps to a single inert name.
+    if valid_version(version) {
+        dir().join(format!("failed-{version}"))
+    } else {
+        dir().join("failed-invalid")
+    }
+}
+
+/// Strict semver-ish version: optional `v`, dotted numeric core, optional
+/// `-prerelease` and `+build`, dot-separated alphanumeric segments only.
+fn parse_version(version: &str) -> Option<(Vec<u64>, Option<String>)> {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if version.is_empty() || version.len() > 64 {
+        return None;
+    }
+    let has_build = version.contains('+');
+    let (without_build, build) = version.split_once('+').unwrap_or((version, ""));
+    if build.contains('+') || (has_build && build.is_empty()) {
+        return None;
+    }
+    let version = without_build;
+    let segments_ok = |s: &str| {
+        !s.is_empty()
+            && s.split('.').all(|seg| {
+                !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    let (core, prerelease) = version.split_once('-').unwrap_or((version, ""));
+    // A second '-' belongs to the prerelease (segments may contain '-'), so
+    // only the first split matters.
+    let mut numbers = Vec::new();
+    for part in core.split('.') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        numbers.push(part.parse::<u64>().ok()?);
+    }
+    if numbers.is_empty() || numbers.len() > 4 {
+        return None;
+    }
+    if version.contains('-') && !segments_ok(prerelease) {
+        return None;
+    }
+    if has_build && !segments_ok(build) {
+        return None;
+    }
+    Some((
+        numbers,
+        version.contains('-').then(|| prerelease.to_string()),
+    ))
+}
+
+fn valid_version(version: &str) -> bool {
+    parse_version(version).is_some()
+}
+
+/// Semver-ish ordering: numeric core, release beats prerelease, prerelease
+/// segments compared numerically where both are numeric.
+fn cmp_version(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let (a_core, a_pre) = parse_version(a)?;
+    let (b_core, b_pre) = parse_version(b)?;
+    let len = a_core.len().max(b_core.len()).max(3);
+    for i in 0..len {
+        let ord = a_core
+            .get(i)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&b_core.get(i).copied().unwrap_or(0));
+        if ord != Ordering::Equal {
+            return Some(ord);
+        }
+    }
+    match (&a_pre, &b_pre) {
+        (None, None) => Some(Ordering::Equal),
+        (None, Some(_)) => Some(Ordering::Greater),
+        (Some(_), None) => Some(Ordering::Less),
+        (Some(x), Some(y)) => {
+            let mut xs = x.split('.');
+            let mut ys = y.split('.');
+            loop {
+                match (xs.next(), ys.next()) {
+                    (None, None) => return Some(Ordering::Equal),
+                    (None, Some(_)) => return Some(Ordering::Less),
+                    (Some(_), None) => return Some(Ordering::Greater),
+                    (Some(s), Some(t)) => {
+                        let ord = match (s.parse::<u64>(), t.parse::<u64>()) {
+                            (Ok(s), Ok(t)) => s.cmp(&t),
+                            _ => s.cmp(t),
+                        };
+                        if ord != Ordering::Equal {
+                            return Some(ord);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The core marks a download `ready` only after signature/hash verification;
+/// the install layer re-checks that plus monotonicity instead of trusting
+/// the returned path alone.
+fn verified_ready() -> bool {
+    let raw = std::fs::read_to_string(dir().join("status")).unwrap_or_default();
+    raw.trim().split_once(' ').map(|(_, state)| state.trim()) == Some("ready")
+}
+
+fn installable(version: &str) -> bool {
+    valid_version(version)
+        && cmp_version(version, env!("CARGO_PKG_VERSION")) == Some(std::cmp::Ordering::Greater)
+        && verified_ready()
 }
 
 /// The only builds with an installer path. A plain `cargo run` must never replace itself.
@@ -63,7 +176,9 @@ pub fn start(app: &Rc<App>) {
 const STALE: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn modified(name: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(dir().join(name)).and_then(|m| m.modified()).ok()
+    std::fs::metadata(dir().join(name))
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// True while a check or download is running: the settings row shows a spinner.
@@ -71,7 +186,9 @@ pub fn busy() -> bool {
     let raw = std::fs::read_to_string(dir().join("status")).unwrap_or_default();
     let state = raw.trim().split_once(' ').map(|(_, s)| s).unwrap_or("");
     (state == "checking" || state.starts_with("downloading"))
-        && modified("status").and_then(|m| m.elapsed().ok()).is_some_and(|age| age < STALE)
+        && modified("status")
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age < STALE)
 }
 
 /// "Last check: <date time>" from the `checked` stamp the core touches when a check ends.
@@ -90,7 +207,9 @@ pub fn status_text() -> String {
     let installed = env!("CARGO_PKG_VERSION");
     let raw = std::fs::read_to_string(dir().join("status")).unwrap_or_default();
     let raw = raw.trim();
-    let (github, state) = raw.split_once(' ').unwrap_or((if raw.is_empty() { "-" } else { raw }, ""));
+    let (github, state) = raw
+        .split_once(' ')
+        .unwrap_or((if raw.is_empty() { "-" } else { raw }, ""));
     let word = if raw.is_empty() {
         t("Not checked yet").to_string()
     } else if state == "checking" && busy() {
@@ -104,11 +223,17 @@ pub fn status_text() -> String {
     } else if github == installed {
         t("Up to date").to_string()
     } else if failed_marker(github).exists() {
-        tf!("Installing {} failed. Typeon waits for a newer release.", github)
+        tf!(
+            "Installing {} failed. Typeon waits for a newer release.",
+            github
+        )
     } else if state == "waiting" {
         t("New release is still being built").to_string()
     } else if state == "ready" {
         t("Downloaded, installing").to_string()
+    } else if !github.is_empty() && github != "-" {
+        // A known version with an unknown/absent state is not "up to date".
+        tf!("Update available: {}", github).to_string()
     } else {
         t("Up to date").to_string()
     };
@@ -120,15 +245,32 @@ pub fn tick(app: &Rc<App>) {
     if let Some((version, path)) = PENDING.with(|p| p.borrow_mut().take()) {
         return install(app, version, path);
     }
+    // One check in flight: the hourly timer, "Check now" and the beta switch
+    // must not overlap `check_blocking` calls.
+    static IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
     let app = app.clone();
     app::run_in_background(
-        || p2p_messenger::update::check_blocking(&dir().to_string_lossy(), env!("CARGO_PKG_VERSION"), ASSET, false, true),
-        move |result| match result {
-            Ok(Some((version, path))) => install(&app, version, path),
-            Ok(None) => {}
-            Err(error) => {
-                log::warn!("update check: {error}");
-                note_error(&error);
+        || {
+            p2p_messenger::update::check_blocking(
+                &dir().to_string_lossy(),
+                env!("CARGO_PKG_VERSION"),
+                ASSET,
+                false,
+                true,
+            )
+        },
+        move |result| {
+            IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+            match result {
+                Ok(Some((version, path))) => install(&app, version, path),
+                Ok(None) => {}
+                Err(error) => {
+                    log::warn!("update check: {error}");
+                    note_error(&error);
+                }
             }
         },
     );
@@ -145,6 +287,13 @@ fn note_error(error: &str) {
 }
 
 fn install(app: &Rc<App>, version: String, path: PathBuf) {
+    // Install-layer gate (all routes go through here or `install_now`):
+    // a strictly newer, strictly valid version whose download the core
+    // verified (`ready`), nothing else.
+    if !installable(&version) {
+        log::warn!("update: refusing to install {version}: not a verified newer release");
+        return;
+    }
     if crate::ui::call::active() {
         PENDING.with(|p| *p.borrow_mut() = Some((version, path)));
         return;
@@ -191,6 +340,11 @@ fn ask_restart(app: &Rc<App>, version: &str) {
 }
 
 fn install_now(app: &Rc<App>, version: String, path: PathBuf) {
+    // The restart toast reaches here without passing `install` again.
+    if !installable(&version) {
+        log::warn!("update: refusing to install {version}: not a verified newer release");
+        return;
+    }
     log::info!("update: installing {version} from {}", path.display());
     let app = app.clone();
     app::run_in_background(
@@ -211,21 +365,40 @@ fn platform_install(bundle: &Path, _version: &str) -> Result<(), String> {
     use std::process::Command;
     // The installation this sandbox runs from: a user install must not ask for root, a system one has to.
     let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
-    let scope = if info.lines().any(|l| l.starts_with("app-path=/var/") || l.starts_with("app-path=/usr/")) {
+    let scope = if info
+        .lines()
+        .any(|l| l.starts_with("app-path=/var/") || l.starts_with("app-path=/usr/"))
+    {
         "--system"
     } else {
         "--user"
     };
     let commit = || {
         Command::new("flatpak-spawn")
-            .args(["--host", "flatpak", "info", scope, "--show-commit", "com.p2p.messenger.Typeon"])
+            .args([
+                "--host",
+                "flatpak",
+                "info",
+                scope,
+                "--show-commit",
+                "com.p2p.messenger.Typeon",
+            ])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
     };
     let before = commit();
     let status = Command::new("flatpak-spawn")
-        .args(["--host", "flatpak", "install", scope, "-y", "--noninteractive", "--reinstall", "--bundle"])
+        .args([
+            "--host",
+            "flatpak",
+            "install",
+            scope,
+            "-y",
+            "--noninteractive",
+            "--reinstall",
+            "--bundle",
+        ])
         .arg(bundle)
         .status()
         .map_err(|e| format!("flatpak-spawn: {e}"))?;
@@ -257,7 +430,10 @@ fn platform_install(zip: &Path, version: &str) -> Result<(), String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // ...\Typeon\bin\typeon.exe; the zip holds the same `Typeon\` tree.
-    let root = exe.parent().and_then(Path::parent).ok_or(t("no install dir"))?;
+    let root = exe
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(t("no install dir"))?;
     // Unpacked under Program Files, say: the copy would fail after this process quit.
     let probe = root.join(".typeon-update-probe");
     std::fs::write(&probe, b"").map_err(|e| tf!("install folder is not writable: {}", e))?;
@@ -290,7 +466,14 @@ fn platform_install(zip: &Path, version: &str) -> Result<(), String> {
         bg = crate::win::BACKGROUND_ARG,
     );
     std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("powershell: {e}"))?;

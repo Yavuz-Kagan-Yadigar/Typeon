@@ -11,7 +11,11 @@ pub(super) fn group_members(view: &Rc<ChatView>) {
     // Online state takes the core lock: read it off the GTK thread first.
     let (gid, view) = (group_id.clone(), view.clone());
     app::run_in_background(
-        move || core::group_online_members(&gid).into_iter().collect::<HashSet<String>>(),
+        move || {
+            core::group_online_members(&gid)
+                .into_iter()
+                .collect::<HashSet<String>>()
+        },
         move |online| show_group_members(&view, online),
     );
 }
@@ -20,7 +24,9 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
     let Conversation::Group { group_id, .. } = &view.conversation else {
         return;
     };
-    let Some(window) = view.app().window() else { return };
+    let Some(window) = view.app().window() else {
+        return;
+    };
 
     let group_summary = view
         .app()
@@ -32,7 +38,11 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
     let Some(summary) = group_summary else { return };
     let name = summary.name.clone();
 
-    let online_count = summary.member_identity_ids.iter().filter(|id| online.contains(*id)).count();
+    let online_count = summary
+        .member_identity_ids
+        .iter()
+        .filter(|id| online.contains(*id))
+        .count();
     let list = adw::PreferencesGroup::builder()
         .title(t("Members"))
         .description(tf!("{} online", online_count).as_str())
@@ -65,7 +75,10 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
         dot.add_css_class(if is_online { "success" } else { "dim-label" });
         row.add_prefix(&dot);
         if *identity == summary.founder_identity_id {
-            let tag = gtk::Label::builder().label(t("Founder")).valign(gtk::Align::Center).build();
+            let tag = gtk::Label::builder()
+                .label(t("Founder"))
+                .valign(gtk::Align::Center)
+                .build();
             tag.add_css_class("caption-heading");
             tag.add_css_class("accent");
             row.add_suffix(&tag);
@@ -82,23 +95,43 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
             let group_id = group_id.clone();
             let identity = identity.clone();
             let (list_weak, row_weak) = (list.downgrade(), row.downgrade());
+            let member_name = display_name.clone();
             remove.connect_clicked(move |_| {
                 let (group_id, identity, view) = (group_id.clone(), identity.clone(), view.clone());
                 let (list, row) = (list_weak.clone(), row_weak.clone());
-                crate::app::run_in_background(
-                    move || core::remove_from_group(&group_id, &identity),
-                    move |removed| {
-                        if removed {
-                            if let (Some(list), Some(row)) = (list.upgrade(), row.upgrade()) {
-                                list.remove(&row);
-                            }
-                            view.app().toast(t("Member removed."));
-                            view.app().refresh_caches();
-                        } else {
-                            view.app().toast(t("Could not remove that member."));
-                        }
+                let (accept_group, accept_identity, accept_view) =
+                    (group_id.clone(), identity.clone(), view.clone());
+                let (accept_list, accept_row) = (list.clone(), row.clone());
+                dialogs::confirm(
+                    view.app(),
+                    t("Remove this member?"),
+                    &tf!("{} will be removed from this group.", member_name),
+                    t("Remove"),
+                    true,
+                    move || {
+                        let (done_group, done_identity) =
+                            (accept_group.clone(), accept_identity.clone());
+                        let (done_view, done_list, done_row) =
+                            (accept_view.clone(), accept_list.clone(), accept_row.clone());
+                        crate::app::run_in_background(
+                            move || core::remove_from_group(&done_group, &done_identity),
+                            move |removed| {
+                                if removed {
+                                    if let (Some(list), Some(row)) =
+                                        (done_list.upgrade(), done_row.upgrade())
+                                    {
+                                        list.remove(&row);
+                                    }
+                                    done_view.app().toast(t("Member removed."));
+                                    done_view.app().refresh_caches();
+                                } else {
+                                    done_view.app().toast(t("Could not remove that member."));
+                                }
+                            },
+                        );
                     },
                 );
+                let _ = (group_id, identity, view, list, row);
             });
             row.add_suffix(&remove);
         }
@@ -123,22 +156,48 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
             let (view, group_id, row) = (view.clone(), group_id.clone(), rename.downgrade());
             let current = name.clone();
             rename_button.connect_clicked(move |_| {
-                let (app, view, group_id, row) = (view.app().clone(), view.clone(), group_id.clone(), row.clone());
-                dialogs::prompt(&app, t("Rename group"), "", t("Group name"), &current, t("Rename"), move |new_name| {
-                    let (view, group_id, row, shown) = (view.clone(), group_id.clone(), row.clone(), new_name.clone());
-                    app::run_in_background(
-                        move || core::rename_group(&group_id, &new_name),
-                        move |result| match result {
-                            Ok(()) => {
-                                if let Some(row) = row.upgrade() {
-                                    row.set_subtitle(glib::markup_escape_text(&shown).as_str());
+                let (app, view, group_id, row) = (
+                    view.app().clone(),
+                    view.clone(),
+                    group_id.clone(),
+                    row.clone(),
+                );
+                dialogs::prompt(
+                    &app,
+                    t("Rename group"),
+                    "",
+                    t("Group name"),
+                    &current,
+                    t("Rename"),
+                    move |new_name| {
+                        let (view, group_id, row, shown) = (
+                            view.clone(),
+                            group_id.clone(),
+                            row.clone(),
+                            new_name.clone(),
+                        );
+                        app::run_in_background(
+                            move || core::rename_group(&group_id, &new_name),
+                            move |result| match result {
+                                Ok(()) => {
+                                    if let Some(row) = row.upgrade() {
+                                        row.set_subtitle(glib::markup_escape_text(&shown).as_str());
+                                        if let Some(window) =
+                                            row.root().and_downcast::<gtk::Window>()
+                                        {
+                                            window.set_title(Some(&shown));
+                                        }
+                                    }
+                                    view.refresh_subtitle();
+                                    view.app().refresh_caches();
                                 }
-                                view.app().refresh_caches();
-                            }
-                            Err(error) => view.app().toast(&tf!("Could not rename the group: {}", error)),
-                        },
-                    );
-                });
+                                Err(error) => view
+                                    .app()
+                                    .toast(&tf!("Could not rename the group: {}", error)),
+                            },
+                        );
+                    },
+                );
             });
         }
         rename.add_suffix(&rename_button);
@@ -201,7 +260,9 @@ pub(super) fn group_invite(view: &Rc<ChatView>) {
     let Conversation::Group { group_id, .. } = &view.conversation else {
         return;
     };
-    let Some(window) = view.app().window() else { return };
+    let Some(window) = view.app().window() else {
+        return;
+    };
 
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -220,44 +281,41 @@ pub(super) fn group_invite(view: &Rc<ChatView>) {
     let view = view.clone();
     let rows_list = list.clone();
 
-    app::run_in_background(
-        core::list_contacts,
-        move |contacts| {
-            for contact in contacts {
-                if already.contains(&contact.identity_id) {
-                    continue;
-                }
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&contact.display_name).as_str())
-                    .activatable(true)
-                    .build();
+    app::run_in_background(core::list_contacts, move |contacts| {
+        for contact in contacts {
+            if already.contains(&contact.identity_id) {
+                continue;
+            }
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&contact.display_name).as_str())
+                .activatable(true)
+                .build();
+            let view = view.clone();
+            let group_id = group_id.clone();
+            let identity = contact.identity_id.clone();
+            row.connect_activated(move |row| {
                 let view = view.clone();
                 let group_id = group_id.clone();
-                let identity = contact.identity_id.clone();
-                row.connect_activated(move |row| {
-                    let view = view.clone();
-                    let group_id = group_id.clone();
-                    let identity = identity.clone();
-                    let row = row.clone();
-                    // Sending the invitation takes the shared core lock — off
-                    // the GTK thread, so a slow poll round cannot stall it.
-                    crate::app::run_in_background(
-                        move || core::invite_to_group(&group_id, &identity),
-                        move |invited| {
-                            if invited {
-                                view.app().toast(t("Invitation sent."));
-                                view.app().refresh_caches();
-                                row.set_sensitive(false);
-                            } else {
-                                view.app().toast(t("Could not invite that contact."));
-                            }
-                        },
-                    );
-                });
-                rows_list.append(&row);
-            }
-        },
-    );
+                let identity = identity.clone();
+                let row = row.clone();
+                // Sending the invitation takes the shared core lock — off
+                // the GTK thread, so a slow poll round cannot stall it.
+                crate::app::run_in_background(
+                    move || core::invite_to_group(&group_id, &identity),
+                    move |invited| {
+                        if invited {
+                            view.app().toast(t("Invitation sent."));
+                            view.app().refresh_caches();
+                            row.set_sensitive(false);
+                        } else {
+                            view.app().toast(t("Could not invite that contact."));
+                        }
+                    },
+                );
+            });
+            rows_list.append(&row);
+        }
+    });
 
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -292,9 +350,14 @@ pub(super) fn group_picture(view: &Rc<ChatView>) {
     let Conversation::Group { group_id, .. } = &view.conversation else {
         return;
     };
-    let Some(window) = view.app().window() else { return };
+    let Some(window) = view.app().window() else {
+        return;
+    };
 
-    let dialog = gtk::FileDialog::builder().modal(false).title(t("Choose a group picture")).build();
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
+        .title(t("Choose a group picture"))
+        .build();
     let view = view.clone();
     let group_id = group_id.clone();
     dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {

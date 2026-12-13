@@ -6,19 +6,23 @@
 //! UI calls it today. Pruning the unused ones would make the next feature look as if it needs core changes when it does not.
 #![allow(dead_code)]
 
+use p2p_messenger::api;
 pub use p2p_messenger::{
     ArchivedMessage, AttachmentSummary, ContactSummary, DeviceAlertInfo, GroupSummary,
     PendingMessageSummary,
 };
-use p2p_messenger::api;
 use serde::Deserialize;
 
 /// The facade signals failure with a `"Error: ..."` prefix (the JNI convention). Everything above this module wants a `Result`.
 fn parse(value: String) -> Result<String, String> {
-    match value.strip_prefix("Error: ") {
-        Some(message) => Err(message.to_string()),
-        None => Ok(value),
+    // Accept a bare "Error" / "Error:msg" too, not only "Error: msg":
+    // anything else would be treated as a successful payload.
+    if let Some(rest) = value.strip_prefix("Error") {
+        if rest.is_empty() || rest.starts_with(':') || rest.starts_with(' ') {
+            return Err(rest.trim_start_matches([':', ' ']).to_string());
+        }
     }
+    Ok(value)
 }
 
 /// `Ok`-only calls whose success payload is the literal `"OK"`.
@@ -29,7 +33,11 @@ fn parse_unit(value: String) -> Result<(), String> {
 fn parse_list<T: for<'de> Deserialize<'de>>(json: String) -> Vec<T> {
     // An "Error: ..." reply or bad JSON is logged, not silently shown as "empty".
     serde_json::from_str(&json).unwrap_or_else(|e| {
-        let head: String = if json.starts_with("Error") { json.chars().take(120).collect() } else { String::new() };
+        let head: String = if json.starts_with("Error") {
+            json.chars().take(120).collect()
+        } else {
+            String::new()
+        };
         log::warn!("core list reply unparsable ({e}) {head}");
         Vec::new()
     })
@@ -39,7 +47,11 @@ fn parse_list<T: for<'de> Deserialize<'de>>(json: String) -> Vec<T> {
 fn parse_or_default<T: for<'de> Deserialize<'de> + Default>(json: String, what: &str) -> T {
     serde_json::from_str(&json).unwrap_or_else(|e| {
         // Only an error reply is echoed: a payload can carry names or text.
-        let head: String = if json.starts_with("Error") { json.chars().take(120).collect() } else { String::new() };
+        let head: String = if json.starts_with("Error") {
+            json.chars().take(120).collect()
+        } else {
+            String::new()
+        };
         log::warn!("core {what} reply unparsable ({e}) {head}");
         T::default()
     })
@@ -115,7 +127,26 @@ pub fn has_stored_identity() -> bool {
     api::has_stored_identity()
 }
 
+/// This desktop binding is a secondary device only: as soon as this device
+/// has been adopted by the primary, primary-authority operations are refused
+/// here (the phone decides them), whatever the core would answer. Signs are
+/// kept (`Err` / empty / `-1`) so existing callers fail through their usual
+/// error path instead of a changed signature.
+fn primary_refused(what: &str) -> Option<String> {
+    if is_secondary_device() {
+        Some(tf!(
+            "{} is not available on this device: Typeon desktop is a secondary device — use your phone (the primary device).",
+            what
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn create_identity(device_name: &str) -> Result<String, String> {
+    if let Some(error) = primary_refused("Creating an identity") {
+        return Err(error);
+    }
     parse(api::create_identity(device_name))
 }
 
@@ -153,6 +184,11 @@ pub fn own_identity_id() -> Result<String, String> {
 }
 
 pub fn export_recovery(passphrase: &str) -> Vec<u8> {
+    // Signature returns bytes, not a Result: an empty vec is the refusal
+    // (callers already report empty as a failed export).
+    if primary_refused("Exporting a recovery file").is_some() {
+        return Vec::new();
+    }
     api::export_recovery(passphrase)
 }
 
@@ -233,7 +269,6 @@ pub fn poll_network() -> Vec<String> {
 pub fn notify_network_changed() {
     api::notify_network_changed();
 }
-
 
 /// Whether the link is metered (cellular) or not. The core coalesces its radio windows differently there (see `P2PCore::set_metered`).
 pub fn set_metered(metered: bool) {
@@ -316,6 +351,9 @@ pub fn list_linked_devices() -> Vec<LinkedDevice> {
 }
 
 pub fn revoke_linked_device(fingerprint: &str) -> Result<(), String> {
+    if let Some(error) = primary_refused("Revoking a linked device") {
+        return Err(error);
+    }
     parse_unit(api::revoke_linked_device(fingerprint))
 }
 
@@ -400,7 +438,10 @@ pub fn trust_contact(contact_id: &str) -> Result<(), String> {
 
 /// Hands group founder role to another member.
 pub fn transfer_group_founder(group_id: &str, new_founder_identity_id: &str) -> Result<(), String> {
-    parse_unit(api::transfer_group_founder(group_id, new_founder_identity_id))
+    parse_unit(api::transfer_group_founder(
+        group_id,
+        new_founder_identity_id,
+    ))
 }
 
 /// This device's account name — what contacts see. Empty when there is no
@@ -412,6 +453,10 @@ pub fn display_name() -> String {
 /// Sends `AccountDeleted` to every contact and sibling; devices notified, or
 /// `-1` on failure.
 pub fn delete_account() -> i64 {
+    // `-1` is this function's failure return everywhere.
+    if primary_refused("Deleting the account").is_some() {
+        return -1;
+    }
     api::delete_account()
 }
 
@@ -454,7 +499,13 @@ pub fn send_message(
     reply_preview: Option<String>,
     expire_secs: Option<u32>,
 ) -> Result<SendReceipt, String> {
-    parse_receipt(api::send_message(target, text, reply_to_id, reply_preview, expire_secs))
+    parse_receipt(api::send_message(
+        target,
+        text,
+        reply_to_id,
+        reply_preview,
+        expire_secs,
+    ))
 }
 
 pub fn edit_message(target: &str, message_id: &str, new_text: &str) -> Result<SendReceipt, String> {
@@ -466,7 +517,11 @@ pub fn react_to_message(target: &str, message_id: &str, emoji: &str) -> Result<S
     parse(api::react_to_message(target, message_id, emoji))
 }
 
-pub fn react_to_group_message(group_id: &str, local_id: &str, emoji: &str) -> Result<String, String> {
+pub fn react_to_group_message(
+    group_id: &str,
+    local_id: &str,
+    emoji: &str,
+) -> Result<String, String> {
     parse(api::react_to_group_message(group_id, local_id, emoji))
 }
 
@@ -516,7 +571,11 @@ pub fn message_history_before(
 }
 
 /// Global search; `filters` is `{"from","has","in","after_ms","before_ms"}` (each optional). Hits, newest first.
-pub fn search_messages(query: &str, filters: &serde_json::Value, limit: u32) -> Vec<serde_json::Value> {
+pub fn search_messages(
+    query: &str,
+    filters: &serde_json::Value,
+    limit: u32,
+) -> Vec<serde_json::Value> {
     parse_list(api::search_messages(query, &filters.to_string(), limit))
 }
 
@@ -615,11 +674,7 @@ pub fn send_group_message(
     ))
 }
 
-pub fn edit_group_message(
-    group_id: &str,
-    local_id: &str,
-    new_text: &str,
-) -> Result<(), String> {
+pub fn edit_group_message(group_id: &str, local_id: &str, new_text: &str) -> Result<(), String> {
     parse_unit(api::edit_group_message(group_id, local_id, new_text))
 }
 
@@ -678,7 +733,13 @@ pub fn prepare_and_send_file(
 }
 
 /// Lossless JPEG XL of an RGBA image (see `util::prepare_outgoing`).
-pub fn encode_jxl_lossless(rgba: &mut [u8], width: u32, height: u32, has_alpha: bool, out_path: &str) -> Result<(), String> {
+pub fn encode_jxl_lossless(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    has_alpha: bool,
+    out_path: &str,
+) -> Result<(), String> {
     api::encode_jxl_lossless(rgba, width, height, has_alpha, out_path)
 }
 
@@ -740,7 +801,11 @@ pub fn list_attachments_before(
     before_ms: u64,
     limit: usize,
 ) -> Vec<AttachmentSummary> {
-    parse_list(api::list_attachments_before(peer_fingerprint, before_ms, limit))
+    parse_list(api::list_attachments_before(
+        peer_fingerprint,
+        before_ms,
+        limit,
+    ))
 }
 
 /// The group counterpart of `list_attachments_before`.
@@ -749,7 +814,9 @@ pub fn list_group_attachments_before(
     before_ms: u64,
     limit: usize,
 ) -> Vec<AttachmentSummary> {
-    parse_list(api::list_group_attachments_before(group_id, before_ms, limit))
+    parse_list(api::list_group_attachments_before(
+        group_id, before_ms, limit,
+    ))
 }
 
 /// A complete JPEG XL attachment's frames: (width, height, [(RGBA, ms)]).
@@ -812,7 +879,11 @@ pub fn list_seen_by(message_id: &str) -> Vec<SeenEntry> {
 
 /// `ArchivedMessage.seen_by` (empty when the row carries no marks).
 pub fn parse_seen_by(json: String) -> Vec<SeenEntry> {
-    if json.is_empty() { Vec::new() } else { parse_list(json) }
+    if json.is_empty() {
+        Vec::new()
+    } else {
+        parse_list(json)
+    }
 }
 
 /// One recipient person in "Delivery info". `state`: "read", "delivered" or "waiting"
@@ -887,7 +958,10 @@ pub struct PruneStats {
 }
 
 pub fn chat_prune_stats(kind: &str, id: &str, before_ms: i64) -> PruneStats {
-    parse_or_default(api::chat_prune_stats(kind, id, before_ms), "chat_prune_stats")
+    parse_or_default(
+        api::chat_prune_stats(kind, id, before_ms),
+        "chat_prune_stats",
+    )
 }
 
 pub fn prune_chat_before(kind: &str, id: &str, before_ms: i64) -> Result<(), String> {
@@ -914,7 +988,12 @@ pub fn import_sticker_rgba(rgba: Vec<u8>, width: u32, height: u32) -> Result<Str
 }
 
 /// `target` is a device fingerprint, or a group id when `group` is set.
-pub fn send_sticker(target: &str, group: bool, sticker_id: &str, reply_to: Option<(String, String, Option<String>)>) -> Result<String, String> {
+pub fn send_sticker(
+    target: &str,
+    group: bool,
+    sticker_id: &str,
+    reply_to: Option<(String, String, Option<String>)>,
+) -> Result<String, String> {
     let (peer, gid) = if group { ("", target) } else { (target, "") };
     parse(api::send_sticker(peer, gid, sticker_id, reply_to))
 }
@@ -950,7 +1029,9 @@ pub fn list_sticker_folders() -> Vec<StickerFolder> {
 
 /// Returns the new folder's id.
 pub fn create_sticker_folder(name: &str) -> Result<i64, String> {
-    parse(api::create_sticker_folder(name))?.parse().map_err(|e| tf!("bad folder id: {}", e))
+    parse(api::create_sticker_folder(name))?
+        .parse()
+        .map_err(|e| tf!("bad folder id: {}", e))
 }
 
 pub fn rename_sticker_folder(id: i64, name: &str) -> Result<(), String> {
@@ -1042,8 +1123,16 @@ pub fn set_archive_root_key(key: &[u8]) -> bool {
 /// from server" button. Scrolling never asks the server. `chat_key`: the peer
 /// device fingerprint, or the group id; `before_timestamp`: the oldest message
 /// on screen (ms), 0 = from the newest.
-pub fn fetch_server_history(chat_key: &str, is_group: bool, before_timestamp: i64) -> Result<(), String> {
-    parse_unit(api::fetch_server_history(chat_key, is_group, before_timestamp))
+pub fn fetch_server_history(
+    chat_key: &str,
+    is_group: bool,
+    before_timestamp: i64,
+) -> Result<(), String> {
+    parse_unit(api::fetch_server_history(
+        chat_key,
+        is_group,
+        before_timestamp,
+    ))
 }
 
 /// Downloads the entire server-side archive — for a device set up from a
@@ -1185,8 +1274,17 @@ pub fn call_backlog() -> usize {
 // --- shared whiteboard (one board per chat: `group_id` "" = the 1:1 with `peer`) ---
 
 /// New stroke ids, 8 bytes each.
-pub fn whiteboard_add_stroke(peer: &str, group_id: &str, page: u8, shade: u8, width: u8, points: &[u8]) -> Result<Vec<u8>, String> {
-    let hex = parse(api::whiteboard_add_stroke(peer, group_id, page, shade, width, points))?;
+pub fn whiteboard_add_stroke(
+    peer: &str,
+    group_id: &str,
+    page: u8,
+    shade: u8,
+    width: u8,
+    points: &[u8],
+) -> Result<Vec<u8>, String> {
+    let hex = parse(api::whiteboard_add_stroke(
+        peer, group_id, page, shade, width, points,
+    ))?;
     // Not `str` slicing: a non-ASCII reply would panic on a char boundary.
     hex::decode(&hex).map_err(|e| e.to_string())
 }

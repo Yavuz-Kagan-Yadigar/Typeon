@@ -61,7 +61,10 @@ impl Event {
     }
 
     pub fn flag(&self, key: &str) -> bool {
-        self.value.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+        self.value
+            .get(key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 }
 
@@ -185,7 +188,9 @@ impl App {
         // Persist in prefs.
         {
             let mut prefs = self.prefs.borrow_mut();
-            prefs.custom_fonts.insert(id.clone(), display_name.to_string());
+            prefs
+                .custom_fonts
+                .insert(id.clone(), display_name.to_string());
             prefs.active_custom_font_id = Some(id.clone());
             prefs.save();
         }
@@ -200,7 +205,9 @@ impl App {
             prefs.active_custom_font_id = id.map(String::from);
             prefs.save();
         }
-        self.font_manager.borrow_mut().set_active(id.map(String::from));
+        self.font_manager
+            .borrow_mut()
+            .set_active(id.map(String::from));
     }
 
     /// Get all custom fonts sorted by id (oldest first).
@@ -223,7 +230,10 @@ impl App {
 
     // --- event bus ---
 
-    /// Registers `handler` for the lifetime of `owner`. Tying it to a widget
+    /// Registers `handler` for the lifetime of `owner`. Capture `Weak`
+    /// references to the owner (or its widgets) in `handler`: a strong
+    /// capture keeps the owner alive forever through this listener list
+    /// (App -> listener -> widget) and the listener then never dies. Tying it to a widget
     /// rather than handing back a guard means a view that gets popped off the
     /// navigation stack cannot leave a stale listener firing into freed state.
     pub fn subscribe(
@@ -261,21 +271,23 @@ impl App {
         // and tell the user once per process.
         if kind == "core_panic" {
             log::error!("core caught a panic (see the core log)");
-                        // On Android the service restarts a dead core. Here the window would keep looking alive while sends, receives and downloads sat
-                        // silently dead until a manual restart. So the failure is shown, once per process and prominently.
+            // On Android the service restarts a dead core. Here the window would keep looking alive while sends, receives and downloads sat
+            // silently dead until a manual restart. So the failure is shown, once per process and prominently.
             if !self.core_panic_reported.replace(true) {
                 post_notification(
                     &self.application,
                     "core-panic",
                     "Typeon",
-                    t("The messaging core hit an internal error and stopped working. \
-                     Please restart Typeon."),
+                    t(
+                        "The messaging core hit an internal error and stopped working. \
+                     Please restart Typeon.",
+                    ),
                     gio::NotificationPriority::Urgent,
                 );
-                self.toast(
-                    t("The messaging core hit an internal error and stopped working. \
-                     Please restart Typeon."),
-                );
+                self.toast(t(
+                    "The messaging core hit an internal error and stopped working. \
+                     Please restart Typeon.",
+                ));
             }
             return;
         }
@@ -354,7 +366,9 @@ impl App {
                         },
                         move |result| {
                             if let Err(error) = result {
-                                eprintln!("typeon: could not erase data dir after remote unlink: {error}");
+                                eprintln!(
+                                    "typeon: could not erase data dir after remote unlink: {error}"
+                                );
                             }
                             app_quit.quit();
                         },
@@ -364,11 +378,11 @@ impl App {
                     let dialog = adw::MessageDialog::new(
                         Some(&window),
                         Some(t("This device was unlinked")),
-                        Some(
-                            t("Your account removed this device. Its local identity, messages and \
+                        Some(t(
+                            "Your account removed this device. Its local identity, messages and \
                              attachments have been erased from this computer. Your other devices \
-                             keep working."),
-                        ),
+                             keep working.",
+                        )),
                     );
                     dialog.add_response("ok", t("OK"));
                     dialog.set_default_response(Some("ok"));
@@ -389,9 +403,7 @@ impl App {
             "read_state_sync" => {
                 let conversation = event.string("conversation");
                 let read_at = event.number("read_at");
-                self.prefs
-                    .borrow_mut()
-                    .mark_read_at(&conversation, read_at);
+                self.prefs.borrow_mut().mark_read_at(&conversation, read_at);
                 // the chat list was corrected but a
                 // notification already on screen for that conversation was
                 // left standing, so reading a chat on the phone left the
@@ -403,7 +415,11 @@ impl App {
             "message" => {
                 let peer = event.string("peer");
                 if !peer.is_empty() {
-                    self.notify_if_away(&peer, &self.contact_name(&peer), &shown_text(event, event.string("text")));
+                    self.notify_if_away(
+                        &peer,
+                        &self.contact_name(&peer),
+                        &shown_text(event, event.string("text")),
+                    );
                 }
             }
             // A new drawing (the core sets "new" only for someone else's strokes, not erases).
@@ -417,10 +433,23 @@ impl App {
                     }
                 };
                 // One notice per chat per 2 minutes while someone keeps drawing.
-                let recent = self.whiteboard_notified.borrow().get(&conv).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(120));
+                let recent = self
+                    .whiteboard_notified
+                    .borrow()
+                    .get(&conv)
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(120));
                 if !conv.is_empty() && !recent {
-                    self.whiteboard_notified.borrow_mut().insert(conv.clone(), std::time::Instant::now());
-                    self.notify_if_away_text(&conv, &format!("wb:{}", conv), "Typeon", &tf!("New drawing from {}", name), t("New drawing"), gio::NotificationPriority::Normal);
+                    self.whiteboard_notified
+                        .borrow_mut()
+                        .insert(conv.clone(), std::time::Instant::now());
+                    self.notify_if_away_text(
+                        &conv,
+                        &format!("wb:{}", conv),
+                        "Typeon",
+                        &tf!("New drawing from {}", name),
+                        t("New drawing"),
+                        gio::NotificationPriority::Normal,
+                    );
                 }
             }
             "group_message" => {
@@ -428,22 +457,36 @@ impl App {
                 if !group_id.is_empty() {
                     let title = self.group_name(&group_id);
                     let sender = self.identity_name(&event.string("sender_identity_id"));
-                    if event.value.get("mentions_me").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if event
+                        .value
+                        .get("mentions_me")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
                         let title = tf!("{} mentioned you in {}", sender, title);
-                        self.notify_if_away_as(&format!("group:{}", group_id), &title, &shown_text(event, event.string("text")), true);
+                        self.notify_if_away_as(
+                            &format!("group:{}", group_id),
+                            &title,
+                            &shown_text(event, event.string("text")),
+                            true,
+                        );
                     } else {
-                        let body = format!("{}: {}", sender, shown_text(event, event.string("text")));
+                        let body =
+                            format!("{}: {}", sender, shown_text(event, event.string("text")));
                         self.notify_if_away(&format!("group:{}", group_id), &title, &body);
                     }
                 }
             }
             // Attachments notify too, so a photo never arrives without an alert.
             "file_offer" => {
-                let label = shown_text(event, util::attachment_label(
-                    &event.string("mime_type"),
-                    &event.string("file_name"),
-                    event.flag("sticker"),
-                ));
+                let label = shown_text(
+                    event,
+                    util::attachment_label(
+                        &event.string("mime_type"),
+                        &event.string("file_name"),
+                        event.flag("sticker"),
+                    ),
+                );
                 match event.optional("group_id") {
                     Some(group_id) => {
                         let title = self.group_name(&group_id);
@@ -470,7 +513,11 @@ impl App {
                 self.notify_always(
                     &format!("device-alert:{who}:{code}"),
                     t("Unverified device"),
-                    &tf!("{} is writing from a device you have not verified ({}).", who, util::ltr(&code)),
+                    &tf!(
+                        "{} is writing from a device you have not verified ({}).",
+                        who,
+                        util::ltr(&code)
+                    ),
                 );
             }
             "pairing_failed" => {
@@ -486,14 +533,24 @@ impl App {
                 }
             }
             "history_restore_incomplete" => {
-                self.toast(t("The server did not send all of the history. Try again later."));
+                self.toast(t(
+                    "The server did not send all of the history. Try again later.",
+                ));
             }
             "account_deleted" => {
                 let name = event.string("display_name");
-                let name = if name.is_empty() { self.contact_name(&event.string("peer")) } else { name };
+                let name = if name.is_empty() {
+                    self.contact_name(&event.string("peer"))
+                } else {
+                    name
+                };
                 let body = tf!("{} deleted their account", name);
                 self.toast(&body);
-                self.notify_always(&format!("account-deleted:{}", event.string("peer")), "Typeon", &body);
+                self.notify_always(
+                    &format!("account-deleted:{}", event.string("peer")),
+                    "Typeon",
+                    &body,
+                );
             }
             "handshake_failed" => {
                 let who = self.contact_name(&event.string("peer"));
@@ -505,7 +562,10 @@ impl App {
             // A rejected group update is shown to the user.
             "group_update_failed" => {
                 let name = self.group_name(&event.string("group_id"));
-                self.toast(&tf!("{}: a group update was rejected and not applied.", name));
+                self.toast(&tf!(
+                    "{}: a group update was rejected and not applied.",
+                    name
+                ));
             }
             "device_change" | "device_linked" | "group_updated" | "member_left"
             | "profile_update" => {
@@ -557,8 +617,18 @@ impl App {
     fn notify_always(self: &Rc<Self>, id: &str, title: &str, body: &str) {
         // Same setting as message notifications: no names on a lock screen.
         let hide = self.prefs.borrow().hide_notification_content;
-        let (title, body) = if hide { ("Typeon", t("Security notice")) } else { (title, body) };
-        post_notification(&self.application, id, title, body, gio::NotificationPriority::High);
+        let (title, body) = if hide {
+            ("Typeon", t("Security notice"))
+        } else {
+            (title, body)
+        };
+        post_notification(
+            &self.application,
+            id,
+            title,
+            body,
+            gio::NotificationPriority::High,
+        );
     }
 
     fn notify_if_away(self: &Rc<Self>, conversation_id: &str, title: &str, body: &str) {
@@ -566,18 +636,47 @@ impl App {
     }
 
     /// `mention`: a group message that @mentions me, shown at high priority.
-    fn notify_if_away_as(self: &Rc<Self>, conversation_id: &str, title: &str, body: &str, mention: bool) {
+    fn notify_if_away_as(
+        self: &Rc<Self>,
+        conversation_id: &str,
+        title: &str,
+        body: &str,
+        mention: bool,
+    ) {
         let body = util::quote_plain(body);
-        let priority = if mention { gio::NotificationPriority::High } else { gio::NotificationPriority::Normal };
+        let priority = if mention {
+            gio::NotificationPriority::High
+        } else {
+            gio::NotificationPriority::Normal
+        };
         // The setting hides who wrote and what: the title is a contact or group name.
-        let hidden = if mention { t("You were mentioned in a group") } else { t("New message") };
+        let hidden = if mention {
+            t("You were mentioned in a group")
+        } else {
+            t("New message")
+        };
         // One notification id per conversation, so a burst of messages
         // replaces itself instead of stacking up a wall of popups.
-        self.notify_if_away_text(conversation_id, conversation_id, title, &body, hidden, priority);
+        self.notify_if_away_text(
+            conversation_id,
+            conversation_id,
+            title,
+            &body,
+            hidden,
+            priority,
+        );
     }
 
     /// `conversation_id` decides "already looking at it"; `notification_id` is the replace slot.
-    fn notify_if_away_text(self: &Rc<Self>, conversation_id: &str, notification_id: &str, title: &str, body: &str, hidden_body: &str, priority: gio::NotificationPriority) {
+    fn notify_if_away_text(
+        self: &Rc<Self>,
+        conversation_id: &str,
+        notification_id: &str,
+        title: &str,
+        body: &str,
+        hidden_body: &str,
+        priority: gio::NotificationPriority,
+    ) {
         let is_open = self
             .active_conversation
             .borrow()
@@ -593,7 +692,11 @@ impl App {
         if is_open && is_focused && !self.locked.get() {
             return;
         }
-        let (title, body) = if self.prefs.borrow().hide_notification_content { ("Typeon", hidden_body) } else { (title, body) };
+        let (title, body) = if self.prefs.borrow().hide_notification_content {
+            ("Typeon", hidden_body)
+        } else {
+            (title, body)
+        };
         post_notification(&self.application, notification_id, title, body, priority);
     }
 
@@ -604,7 +707,9 @@ impl App {
         run_in_background(
             || (core::list_contacts(), core::list_groups()),
             move |(contacts, groups)| {
-                app.prefs.borrow_mut().prune_conversations(&contacts, &groups);
+                app.prefs
+                    .borrow_mut()
+                    .prune_conversations(&contacts, &groups);
                 *app.contacts.borrow_mut() = contacts;
                 *app.groups.borrow_mut() = groups;
             },
@@ -614,10 +719,19 @@ impl App {
     /// Contacts are keyed by identity, but events carry a device fingerprint,
     /// so this checks the active device of each contact. A fingerprint we have
     /// no contact for falls back to its short form.
+    /// `base` with this identity's local nickname next to it, when one is
+    /// set (`"Ada · ada"`). The single place display names gain nicknames.
+    pub fn with_nickname(&self, identity_id: &str, base: &str) -> String {
+        match self.prefs.borrow().nickname(identity_id) {
+            Some(nick) if !nick.is_empty() && nick != base => format!("{base} · {nick}"),
+            _ => base.to_string(),
+        }
+    }
+
     pub fn contact_name(&self, fingerprint: &str) -> String {
         for contact in self.contacts.borrow().iter() {
             if contact.active_device_fingerprint.as_deref() == Some(fingerprint) {
-                return contact.display_name.clone();
+                return self.with_nickname(&contact.identity_id, &contact.display_name);
             }
         }
         util::short_fingerprint(fingerprint)
@@ -632,10 +746,33 @@ impl App {
         }
         for contact in self.contacts.borrow().iter() {
             if contact.identity_id == identity_id {
-                return contact.display_name.clone();
+                return self.with_nickname(&contact.identity_id, &contact.display_name);
             }
         }
         util::short_fingerprint(identity_id)
+    }
+
+    /// Reports the unread-chat count to the tray: the tooltip on Windows
+    /// (`win::set_tray_unread`); on Linux there is no tray in this client
+    /// (the window hides in the background), so the count goes in the
+    /// window title instead.
+    pub fn set_tray_unread(&self, count: u32) {
+        #[cfg(windows)]
+        crate::win::set_tray_unread(count);
+        #[cfg(not(windows))]
+        {
+            if let Some(window) = self.window() {
+                let title = if count == 0 {
+                    "Typeon".to_string()
+                } else {
+                    crate::i18n::fill(
+                        crate::i18n::t("Typeon · {} unread"),
+                        &[&count as &dyn std::fmt::Display],
+                    )
+                };
+                window.set_title(Some(&title));
+            }
+        }
     }
 
     pub fn group_name(&self, group_id: &str) -> String {
@@ -673,14 +810,19 @@ impl App {
     /// minimised, not behind the idle lock and not idle. Read receipts are
     /// only sent while this holds.
     pub fn is_watching(&self) -> bool {
-        if self.locked.get() || util::now_ms().saturating_sub(self.last_input.get()) >= IDLE_LOCK_MS {
+        if self.locked.get() || util::now_ms().saturating_sub(self.last_input.get()) >= IDLE_LOCK_MS
+        {
             return false;
         }
         self.window().is_some_and(|window| {
             let minimized = window
                 .surface()
                 .and_downcast::<gtk::gdk::Toplevel>()
-                .is_some_and(|toplevel| toplevel.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
+                .is_some_and(|toplevel| {
+                    toplevel
+                        .state()
+                        .contains(gtk::gdk::ToplevelState::MINIMIZED)
+                });
             window.is_visible() && window.is_active() && !minimized
         })
     }
@@ -694,7 +836,10 @@ pub const IDLE_LOCK_MS: u64 = 10 * 60 * 1000;
 /// the main loop. Also drives the periodic name-cache refresh.
 pub fn start_poll_loop(app: &Rc<App>) {
     crate::update::start(app);
-    let (sender, receiver) = async_channel::bounded::<Vec<String>>(64);
+    // Generous buffer: `send_blocking` below would otherwise stall this
+    // thread (and with it the swarm) whenever the GTK loop is busy in a
+    // modal dialog or a heavy rebuild.
+    let (sender, receiver) = async_channel::bounded::<Vec<String>>(1024);
 
     std::thread::spawn(move || loop {
         // A remote unlink (`self_revoked`) deletes the whole data directory;
@@ -706,14 +851,32 @@ pub fn start_poll_loop(app: &Rc<App>) {
         // This call is not just a mailbox drain — it is what advances the
         // swarm, retries pending messages and services downloads, so it has to
         // run on every tick even when nothing comes back.
-        let events = core::poll_network();
+        // This thread is the only thing advancing the core; a panic here
+        // must not kill it silently (window alive, sends/receives dead).
+        // Report it exactly like a core-caught panic and keep polling.
+        let events = match std::panic::catch_unwind(core::poll_network) {
+            Ok(events) => events,
+            Err(_) => {
+                log::error!("poll round panicked; continuing (see the core log)");
+                if sender
+                    .try_send(vec![r#"{"type":"core_panic"}"#.to_string()])
+                    .is_err()
+                {
+                    // The dispatcher reports it to the user once per process.
+                    let _ = sender.send_blocking(vec![r#"{"type":"core_panic"}"#.to_string()]);
+                }
+                Vec::new()
+            }
+        };
         if !events.is_empty() && sender.send_blocking(events).is_err() {
             // Receiver gone: the app is shutting down.
             break;
         }
         // Returns early on swarm activity or when the UI touches the core
         // (e.g. a sent message), so traffic is not held back to the next tick.
-        core::wait_for_network_activity(1000);
+        if std::panic::catch_unwind(|| core::wait_for_network_activity(1000)).is_err() {
+            log::error!("wait_for_network_activity panicked; continuing");
+        }
     });
 
     let dispatcher = app.clone();
@@ -745,7 +908,10 @@ pub fn start_poll_loop(app: &Rc<App>) {
     let inactive_since = Cell::new(0u64);
     let saver = app.clone();
     glib::timeout_add_seconds_local(10, move || {
-        let active = saver.window().map(|window| window.is_active()).unwrap_or(false);
+        let active = saver
+            .window()
+            .map(|window| window.is_active())
+            .unwrap_or(false);
         let now = util::now_ms();
         if active {
             inactive_since.set(0);
@@ -754,7 +920,9 @@ pub fn start_poll_loop(app: &Rc<App>) {
             }
         } else if inactive_since.get() == 0 {
             inactive_since.set(now);
-        } else if !power_saving.get() && now.saturating_sub(inactive_since.get()) >= POWER_SAVE_AFTER_IDLE_MS {
+        } else if !power_saving.get()
+            && now.saturating_sub(inactive_since.get()) >= POWER_SAVE_AFTER_IDLE_MS
+        {
             power_saving.set(true);
             set_power_save(true);
         }
@@ -837,7 +1005,11 @@ pub fn set_metered(metered: bool) {
 
 /// A disappearing message's content never goes into a notification (it would outlive the message there).
 fn shown_text(event: &Event, text: String) -> String {
-    if event.number("expire_secs") > 0 { t("Disappearing message").to_string() } else { text }
+    if event.number("expire_secs") > 0 {
+        t("Disappearing message").to_string()
+    } else {
+        text
+    }
 }
 
 /// One desktop notification, replacing any earlier one with the same `id`.
@@ -893,4 +1065,3 @@ pub fn run_in_background<T: Send + 'static>(
         }
     });
 }
-

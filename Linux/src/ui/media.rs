@@ -78,7 +78,13 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
     }
     header.pack_end(&save);
 
-    if util::is_image(mime) && image_ok(path).is_some() {
+    // Header checked once here; `image_pane` reuses the result.
+    let image_size = if util::is_image(mime) {
+        image_ok(path)
+    } else {
+        None
+    };
+    if image_size.is_some() {
         let copy = gtk::Button::builder()
             .icon_name("edit-copy-symbolic")
             .tooltip_text(t("Copy image"))
@@ -88,10 +94,12 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
         copy.connect_clicked(move |button| {
             let (app, path, clipboard) = (app.clone(), path.clone(), button.clipboard());
             crate::app::run_in_background(
-                move || gtk::gdk::Texture::from_filename(&path),
+                // Decoded with gdk-pixbuf on the worker (pure decoding is
+                // thread-safe); the GdkTexture is built on the main thread.
+                move || decode_rgba(&path).ok_or_else(|| "cannot decode this image".to_string()),
                 move |result| match result {
-                    Ok(texture) => {
-                        clipboard.set_texture(&texture);
+                    Ok(rgba) => {
+                        clipboard.set_texture(&rgba_texture(&rgba));
                         app.toast(t("Image copied"));
                     }
                     Err(error) => app.toast(&tf!("Could not copy the image: {}", error)),
@@ -102,7 +110,7 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
     }
 
     let (content, media): (gtk::Widget, Option<gtk::MediaFile>) = if util::is_image(mime) {
-        (image_pane(path), None)
+        (image_pane(path, image_size), None)
     } else {
         let (pane, media) = playback_pane(app, path, util::is_video(mime));
         (pane, Some(media))
@@ -136,7 +144,10 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
 /// header only; used by both the viewer and the Copy button.
 pub(crate) fn image_ok(path: &str) -> Option<(i32, i32)> {
     gdk_pixbuf::Pixbuf::file_info(path).and_then(|(format, width, height)| {
-        let known = matches!(format.name().as_deref(), Some("jpeg" | "png" | "gif" | "webp"));
+        let known = matches!(
+            format.name().as_deref(),
+            Some("jpeg" | "png" | "gif" | "webp")
+        );
         (known && width as i64 * height as i64 <= MAX_IMAGE_PIXELS).then_some((width, height))
     })
 }
@@ -163,6 +174,66 @@ pub fn playable_media(path: &str) -> bool {
         || (n >= 2 && h[0] == 0xFF && h[1] & 0xE0 == 0xE0)
 }
 
+/// Decodes an image to tightly packed RGBA with gdk-pixbuf. GDK/GTK objects
+/// are not thread-safe, so callers run this on a worker and only build the
+/// `gdk::Texture` from the result on the main thread.
+fn decode_rgba(path: &str) -> Option<(i32, i32, Vec<u8>)> {
+    let pixbuf = gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    decode_rgba_pixbuf(&pixbuf)
+}
+
+/// Tightly packed RGBA from an already decoded pixbuf (see `decode_rgba`).
+/// `pub(crate)`: the sticker loader decodes on a worker thread and sends
+/// these plain tuples to the main thread (a `Pixbuf` is not `Send`).
+pub(crate) fn decode_rgba_pixbuf(pixbuf: &gdk_pixbuf::Pixbuf) -> Option<(i32, i32, Vec<u8>)> {
+    let (width, height) = (pixbuf.width(), pixbuf.height());
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let channels = pixbuf.n_channels();
+    if channels != 3 && channels != 4 {
+        return None;
+    }
+    let stride = pixbuf.rowstride() as usize;
+    let pixels = pixbuf.pixel_bytes()?;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    // The last row may lack the rowstride padding in `pixel_bytes`.
+    for y in 0..height as usize {
+        let row = pixels.get(y * stride..((y + 1) * stride).min(pixels.len()))?;
+        if channels == 4 {
+            rgba.extend_from_slice(row.get(..width as usize * 4)?);
+        } else {
+            for px in row.get(..width as usize * 3)?.chunks_exact(3) {
+                rgba.extend_from_slice(px);
+                rgba.push(255);
+            }
+        }
+    }
+    (rgba.len() == width as usize * height as usize * 4).then_some((width, height, rgba))
+}
+
+/// Texture from a pixbuf decoded on a worker thread. Main thread only.
+pub(crate) fn texture_from_pixbuf(pixbuf: &gdk_pixbuf::Pixbuf) -> Option<gtk::gdk::Texture> {
+    decode_rgba_pixbuf(pixbuf).map(|rgba| rgba_texture(&rgba))
+}
+
+/// Texture from plain RGBA decoded on a worker thread. Main thread only.
+pub(crate) fn texture_from_rgba(rgba: &(i32, i32, Vec<u8>)) -> gtk::gdk::Texture {
+    rgba_texture(rgba)
+}
+
+/// Builds the texture for `decode_rgba`'s output. Main thread only.
+fn rgba_texture((width, height, rgba): &(i32, i32, Vec<u8>)) -> gtk::gdk::Texture {
+    gtk::gdk::MemoryTexture::new(
+        *width,
+        *height,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(rgba.clone()),
+        *width as usize * 4,
+    )
+    .upcast()
+}
+
 /// A photo, scrollable to pan and mouse-wheel-scrollable to zoom.
 /// The picture is given an explicit size in image pixels scaled by the
 /// current zoom, rather than living at `hexpand`/`vexpand`+`Contain` as a
@@ -170,15 +241,17 @@ pub fn playable_media(path: &str) -> bool {
 /// (and, here, the drag-to-pan below) once its child's natural size exceeds
 /// the viewport, so the size request *is* what makes zooming past 100%
 /// scrollable at all.
-fn image_pane(path: &str) -> gtk::Widget {
+fn image_pane(path: &str, size: Option<(i32, i32)>) -> gtk::Widget {
     // Header only, nothing is decoded here. The file is the sender's: the
     // decoder is picked from its content, so only the common formats are let
     // through, and a canvas large enough to exhaust memory is refused.
-    let Some((natural_w, natural_h)) = image_ok(path) else {
+    let Some((natural_w, natural_h)) = size else {
         return adw::StatusPage::builder()
             .icon_name("dialog-warning-symbolic")
             .title(t("Cannot show this image here"))
-            .description(t("Its format is not supported or it is too large. Use \"Save a copy\"."))
+            .description(t(
+                "Its format is not supported or it is too large. Use \"Save a copy\".",
+            ))
             .build()
             .upcast();
     };
@@ -188,10 +261,10 @@ fn image_pane(path: &str) -> gtk::Widget {
     {
         let (picture, path) = (picture.downgrade(), path.to_string());
         crate::app::run_in_background(
-            move || gtk::gdk::Texture::from_filename(&path).ok(),
-            move |texture| {
-                if let (Some(picture), Some(texture)) = (picture.upgrade(), texture) {
-                    picture.set_paintable(Some(&texture));
+            move || decode_rgba(&path),
+            move |rgba| {
+                if let (Some(picture), Some(rgba)) = (picture.upgrade(), rgba) {
+                    picture.set_paintable(Some(&rgba_texture(&rgba)));
                 }
             },
         );
@@ -238,7 +311,10 @@ fn image_pane(path: &str) -> gtk::Widget {
         let scroller = scroller.clone();
         let drag_origin = drag_origin.clone();
         drag.connect_drag_begin(move |_, _, _| {
-            drag_origin.set((scroller.hadjustment().value(), scroller.vadjustment().value()));
+            drag_origin.set((
+                scroller.hadjustment().value(),
+                scroller.vadjustment().value(),
+            ));
         });
     }
     {
@@ -308,11 +384,11 @@ fn playback_pane(app: &Rc<App>, path: &str, is_video: bool) -> (gtk::Widget, gtk
     let missing = adw::StatusPage::builder()
         .icon_name("dialog-warning-symbolic")
         .title(t("Cannot play this here"))
-        .description(
-            t("No GTK media backend is installed, so audio and video cannot be played inside \
+        .description(t(
+            "No GTK media backend is installed, so audio and video cannot be played inside \
              Typeon. Install one — on openSUSE the GStreamer backend ships with GTK's media \
-             module — or use the button below to open the file in your usual player."),
-        )
+             module — or use the button below to open the file in your usual player.",
+        ))
         .build();
     let open_external = gtk::Button::builder()
         .label(t("Open externally"))
@@ -396,10 +472,17 @@ fn transport_bar(media: &gtk::MediaFile) -> gtk::Widget {
     seek.set_range(0.0, 1.0);
 
     // ScaleButton, not VolumeButton: VolumeButton is deprecated since GTK 4.10.
-    let volume = gtk::ScaleButton::new(0.0, 1.0, 0.02, &[
-        "audio-volume-muted-symbolic", "audio-volume-high-symbolic",
-        "audio-volume-low-symbolic", "audio-volume-medium-symbolic",
-    ]);
+    let volume = gtk::ScaleButton::new(
+        0.0,
+        1.0,
+        0.02,
+        &[
+            "audio-volume-muted-symbolic",
+            "audio-volume-high-symbolic",
+            "audio-volume-low-symbolic",
+            "audio-volume-medium-symbolic",
+        ],
+    );
     volume.set_value(media.volume());
 
     {
@@ -446,7 +529,10 @@ fn transport_bar(media: &gtk::MediaFile) -> gtk::Widget {
             seek.set_value(timestamp as f64);
             elapsed.set_label(&util::format_duration_us(timestamp));
             let duration = media.duration().max(0);
-            remaining.set_label(&format!("-{}", util::format_duration_us((duration - timestamp).max(0))));
+            remaining.set_label(&format!(
+                "-{}",
+                util::format_duration_us((duration - timestamp).max(0))
+            ));
         });
     }
     {
@@ -470,10 +556,9 @@ fn transport_bar(media: &gtk::MediaFile) -> gtk::Widget {
 
 fn is_safe_to_launch(path: &str) -> bool {
     const DOCUMENTS: &[&str] = &[
-        "pdf", "txt", "md", "csv", "rtf", "odt", "ods", "odp", "doc", "docx", "xls", "xlsx",
-        "ppt", "pptx", "epub", "zip", "7z", "tar", "gz", "xz", "bz2",
-        "jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "webm", "mkv", "mov", "mp3", "m4a",
-        "ogg", "opus", "wav", "flac", "aac",
+        "pdf", "txt", "md", "csv", "rtf", "odt", "ods", "odp", "doc", "docx", "xls", "xlsx", "ppt",
+        "pptx", "epub", "zip", "7z", "tar", "gz", "xz", "bz2", "jpg", "jpeg", "png", "gif", "webp",
+        "heic", "mp4", "webm", "mkv", "mov", "mp3", "m4a", "ogg", "opus", "wav", "flac", "aac",
     ];
     std::path::Path::new(path)
         .extension()
@@ -486,7 +571,9 @@ fn launch_externally(app: &Rc<App>, path: &str) {
     // The viewer's "open with the system application" button lands here too,
     // and the MIME type is only the sender's claim — so check again.
     if !is_safe_to_launch(path) {
-        app.toast(t("This file type is not opened directly. Use \"Save a copy\"."));
+        app.toast(t(
+            "This file type is not opened directly. Use \"Save a copy\".",
+        ));
         return;
     }
     // The other program runs outside Typeon and outside Tor: a document can
@@ -497,16 +584,20 @@ fn launch_externally(app: &Rc<App>, path: &str) {
     crate::ui::dialogs::confirm(
         app,
         t("Open in another application?"),
-        t("The file opens in your system's default application, which does not use Tor. A \
+        t(
+            "The file opens in your system's default application, which does not use Tor. A \
          document can load content from the internet and reveal your network address to its \
-         author. Only open files from people you trust."),
+         author. Only open files from people you trust.",
+        ),
         t("Open"),
         false,
         move || {
             let uri = gio::File::for_path(&path).uri();
             if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err() {
-                app_for_launch
-                    .toast(&tf!("No application is registered for this file. It is at {}", path));
+                app_for_launch.toast(&tf!(
+                    "No application is registered for this file. It is at {}",
+                    path
+                ));
             }
         },
     );
@@ -534,14 +625,21 @@ pub fn save_copy(app: &Rc<App>, path: &str, suggested_name: &str) {
     // dialog as a directory component.
     let suggested_name: String = suggested_name
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | '\0') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let suggested_name = if suggested_name.trim_matches('.').trim().is_empty() {
         "file"
     } else {
         suggested_name.as_str()
     };
-    let dialog = gtk::FileDialog::builder().modal(false)
+    let dialog = gtk::FileDialog::builder()
+        .modal(false)
         .title(t("Save a copy"))
         .initial_name(suggested_name)
         .build();
@@ -563,7 +661,10 @@ pub fn save_copy(app: &Rc<App>, path: &str, suggested_name: &str) {
                 // covers an overwritten file, which keeps its old mode.
                 let mut input = std::fs::File::open(&source)?;
                 let mut output = crate::util::owner_only(
-                    std::fs::OpenOptions::new().write(true).create(true).truncate(true),
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true),
                 )
                 .open(&target)?;
                 let _ = crate::util::set_mode(&target, 0o600);

@@ -205,13 +205,15 @@ pub fn load(dir: &Path, passphrase: &str) -> Result<Vault, String> {
     let payload = &raw[HEADER_LEN..];
 
     let profile = dir.to_string_lossy().to_string();
-    let wallet_key = keyring::load_key(&profile)?.map(Zeroizing::new).ok_or_else(|| {
-        tf!(
+    let wallet_key = keyring::load_key(&profile)?
+        .map(Zeroizing::new)
+        .ok_or_else(|| {
+            tf!(
             "{} no longer holds this device's vault key. Without it the vault cannot be opened \
              — link this computer to your account again.",
             keyring_name()
         )
-    })?;
+        })?;
 
     let mut body = {
         let mut key = derive_key(&wallet_key, passphrase, salt)?;
@@ -249,7 +251,9 @@ pub fn change_passphrase(dir: &Path, vault: &Vault, new_passphrase: &str) -> Res
 /// probe found nothing.
 fn keyring_name() -> &'static str {
     // Cached by the startup probe: this only formats an error message.
-    keyring::detected().unwrap_or(keyring::Backend::Unknown).display_name()
+    keyring::detected()
+        .unwrap_or(keyring::Backend::Unknown)
+        .display_name()
 }
 
 /// Folds the wallet key and the optional passphrase into one AEAD key. The
@@ -283,14 +287,33 @@ fn derive_key(wallet_key: &[u8; 32], passphrase: &str, salt: &[u8]) -> Result<[u
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::fs::OpenOptions;
 
+    // Fail closed before any secret byte is written: on Windows `owner_only`
+    // is a no-op and privacy rests on the directory's ACL, so the parent
+    // directory (the target may not exist yet) must be private. On Unix the
+    // data directory is 0700, which passes the same check.
+    let check = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(path);
+    if !crate::util::is_private(check) {
+        return Err(t("refusing to store secrets in a directory other users can read").to_string());
+    }
+
     // Write a temp file and rename it over: truncating in place means a crash
     // or power loss mid-write leaves a half vault and the identity is gone.
     // a temp name of its own per write (pid + random): a shared ".tmp" name
     // would let two threads writing the same file (the archive key) rename
     // each other's half-written file in. `create_new` (O_EXCL)
     // still refuses a planted symlink.
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("bad file name")?;
-    let tmp = path.with_file_name(format!("{name}.{}.{:016x}.tmp", std::process::id(), OsRng.next_u64()));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("bad file name")?;
+    let tmp = path.with_file_name(format!(
+        "{name}.{}.{:016x}.tmp",
+        std::process::id(),
+        OsRng.next_u64()
+    ));
     let mut file = crate::util::owner_only(OpenOptions::new().write(true).create_new(true))
         .open(&tmp)
         .map_err(|e| e.to_string())?;
@@ -314,9 +337,14 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     // (Windows cannot open a directory as a file; NTFS journals the rename.)
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        std::fs::File::open(parent)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())?;
+        // The rename already landed; a filesystem that refuses directory
+        // fsync must not turn a successful save into a reported failure.
+        if let Err(e) = std::fs::File::open(parent).and_then(|d| d.sync_all()) {
+            log::warn!(
+                "could not fsync the directory after writing {}: {e}",
+                path.display()
+            );
+        }
     }
     Ok(())
 }
@@ -365,7 +393,10 @@ fn remember_archive_seal(vault: &Vault) {
 }
 
 fn archive_cipher() -> Result<ChaCha20Poly1305, String> {
-    let key = Zeroizing::new((*ARCHIVE_SEAL.lock().unwrap_or_else(|e| e.into_inner())).ok_or(t("the vault is not open"))?);
+    let key = Zeroizing::new(
+        (*ARCHIVE_SEAL.lock().unwrap_or_else(|e| e.into_inner()))
+            .ok_or(t("the vault is not open"))?,
+    );
     ChaCha20Poly1305::new_from_slice(&*key).map_err(|_| t("bad archive key").to_string())
 }
 
@@ -377,7 +408,9 @@ pub fn load_archive_key(dir: &Path) -> Result<Option<[u8; 32]>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    if raw.len() < ARCHIVE_MAGIC.len() + NONCE_LEN + 32 || !raw.starts_with(ARCHIVE_MAGIC) {
+    // 32-byte key + 16-byte AEAD tag: a shorter file is damaged, not merely
+    // unopenable.
+    if raw.len() < ARCHIVE_MAGIC.len() + NONCE_LEN + 32 + 16 || !raw.starts_with(ARCHIVE_MAGIC) {
         return Err(t("the archive key file is damaged").into());
     }
     let cipher = archive_cipher()?;
@@ -399,7 +432,9 @@ pub fn store_archive_key(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     let mut nonce_bytes = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher.encrypt(nonce, key.as_slice()).map_err(|_| t("archive key seal failed"))?;
+    let ciphertext = cipher
+        .encrypt(nonce, key.as_slice())
+        .map_err(|_| t("archive key seal failed"))?;
 
     let mut out = Vec::with_capacity(ARCHIVE_MAGIC.len() + NONCE_LEN + ciphertext.len());
     out.extend_from_slice(ARCHIVE_MAGIC);
@@ -408,31 +443,33 @@ pub fn store_archive_key(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     write_private(&archive_path(dir), &out)
 }
 
-/// Generates the archive root key if there is none yet, and returns the key
-/// in force.
+/// Returns the archive root key in force: the stored one, or the one a
+/// sibling device sent to the core (stored here for next time).
 ///
 /// Called only when the user turns on server-side history, never at first
-/// launch — a device that invented its own key before hearing from a sibling
-/// would upload an archive its other devices could not read.
+/// launch. A desktop is a secondary device, so it never mints its own root
+/// key: one it invented before hearing from a sibling would split the
+/// server archive between the devices. With no key received yet this is an
+/// error, not a cue to generate one.
 pub fn ensure_archive_key(dir: &Path) -> Result<[u8; 32], String> {
+    // Serialize the read-then-store: two concurrent callers must not race
+    // (both would store/store-check against a half-written file).
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     // An unreadable key is an error: replacing it would make the server
     // archive unreadable for every other device of this identity.
     if let Some(existing) = load_archive_key(dir)? {
         return Ok(existing);
     }
-    // H-09, as Android's `ArchiveKeyManager.ensureCreated`: a key a sibling
-    // sent may be in the core but not on disk yet: keep that one. A linked
-    // device never makes its own: it would replace the sibling's key and
-    // split the archive between the devices.
+    // A key a sibling sent may be in the core but not on disk yet: keep that
+    // one. Receipt only — load/store of a received key; minting is the
+    // primary phone's job, never this desktop's.
     if let Some(key) = crate::core::archive_root_key() {
         store_archive_key(dir, &key)?;
         return Ok(key);
     }
-    if crate::core::is_secondary_device() {
-        return Err(t("waiting for the archive key from your other device; try again once it has synced").to_string());
-    }
-    let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    store_archive_key(dir, &key)?;
-    Ok(key)
+    Err(
+        t("waiting for the archive key from your other device; try again once it has synced")
+            .to_string(),
+    )
 }

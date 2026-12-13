@@ -66,9 +66,9 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     if !crate::audio::is_available() {
         // No capture backend (ffmpeg on Linux, GStreamer on Windows) — say so rather than failing on click.
         record.set_sensitive(false);
-        record.set_tooltip_text(Some(
-            t("Voice messages need ffmpeg installed (it captures through PipeWire)."),
-        ));
+        record.set_tooltip_text(Some(t(
+            "Voice messages need ffmpeg installed (it captures through PipeWire).",
+        )));
     } else {
         let view = Rc::downgrade(view);
         let record_time = record_time.clone();
@@ -159,27 +159,61 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
             // A remote clipboard lists mime types only; this adds the GTypes they read as.
             let formats = clipboard.formats().union_deserialize_types();
             let files = formats.contains_type(gtk::gdk::FileList::static_type());
-            let picture = formats.contains_type(gtk::gdk::Texture::static_type()) && !formats.contains_type(glib::Type::STRING);
+            let picture = formats.contains_type(gtk::gdk::Texture::static_type())
+                && !formats.contains_type(glib::Type::STRING);
             if !files && !picture {
                 return;
             }
             text_view.stop_signal_emission_by_name("paste-clipboard");
             let weak = weak.clone();
             if files {
-                clipboard.read_value_async(gtk::gdk::FileList::static_type(), glib::Priority::DEFAULT, gio::Cancellable::NONE, move |result| {
-                    let (Some(view), Some(list)) = (weak.upgrade(), result.ok().and_then(|v| v.get::<gtk::gdk::FileList>().ok())) else { return };
-                    view.send_files(list.files().iter().filter_map(|file| file.path()).collect());
-                });
+                clipboard.read_value_async(
+                    gtk::gdk::FileList::static_type(),
+                    glib::Priority::DEFAULT,
+                    gio::Cancellable::NONE,
+                    move |result| {
+                        let (Some(view), Some(list)) = (
+                            weak.upgrade(),
+                            result.ok().and_then(|v| v.get::<gtk::gdk::FileList>().ok()),
+                        ) else {
+                            return;
+                        };
+                        view.send_files(
+                            list.files().iter().filter_map(|file| file.path()).collect(),
+                        );
+                    },
+                );
             } else {
                 clipboard.read_texture_async(gio::Cancellable::NONE, move |result| {
-                    let (Some(view), Ok(Some(texture))) = (weak.upgrade(), result) else { return };
+                    let (Some(view), Ok(Some(texture))) = (weak.upgrade(), result) else {
+                        return;
+                    };
                     // In the plaintext cache: `send_attachment` removes it once sent, the lock page sweeps leftovers.
-                    let path = crate::data_directory().join("attachments/plain_cache").join(format!("paste-{}.png", util::now_ms()));
+                    let path = crate::data_directory()
+                        .join("attachments/plain_cache")
+                        .join(format!("paste-{}.png", util::now_ms()));
                     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-                    match texture.save_to_png(&path) {
-                        Ok(()) => view.send_files(vec![path]),
-                        Err(error) => view.app().toast(&tf!("Could not paste the picture: {}", error)),
-                    }
+                    // PNG encoding a large picture froze every window on the
+                    // GTK thread: encode on a worker, send files from its callback.
+                    let weak = Rc::downgrade(&view);
+                    let work_path = path.clone();
+                    crate::app::run_in_background(
+                        move || texture.save_to_png(&work_path),
+                        move |result| {
+                            let Some(view) = weak.upgrade() else {
+                                if result.is_ok() {
+                                    remove_plain_cache_temp(&path);
+                                }
+                                return;
+                            };
+                            match result {
+                                Ok(()) => view.send_files(vec![path]),
+                                Err(error) => view
+                                    .app()
+                                    .toast(&tf!("Could not paste the picture: {}", error)),
+                            }
+                        },
+                    );
                 });
             }
         });
@@ -195,22 +229,76 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     bar
 }
 
+/// Removes `path` only when it is one of our own temporary copies in the
+/// plaintext cache (a pasted picture); a picked/dropped user file stays.
+fn remove_plain_cache_temp(path: &std::path::Path) {
+    if path.starts_with(crate::data_directory().join("attachments/plain_cache")) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Scrubs an outgoing file exactly like `send_attachment` does and also
+/// reports whether the result still carries metadata the core does not strip
+/// (so the caller must ask before sending). Shared with forwards.
+pub(super) fn prepare_outgoing_checked(
+    source: &std::path::Path,
+    file_name: &str,
+    mime: &str,
+    hi_res: bool,
+    tmp_dir: &std::path::Path,
+) -> (std::path::PathBuf, String, String, bool) {
+    let (sent, file_name, mime) = util::prepare_outgoing(source, file_name, mime, hi_res, tmp_dir);
+    // Judged by content, not the extension: the core strips only
+    // JPEG/PNG/JPEG XL/WebP; any other media left as it is asks first.
+    let unscrubbed = sent == source
+        && !util::core_scrubs_magic(source)
+        && (util::is_video(&mime)
+            || (util::is_image(&mime) && mime != "image/svg+xml")
+            || util::media_magic(source));
+    (sent, file_name, mime, unscrubbed)
+}
+
 impl ChatView {
     /// The "+" menu: one row per action, icon on the left and label on the right.
     pub(super) fn compose_menu(self: &Rc<Self>, anchor: &gtk::Button) {
-        let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).build();
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
         let popover = gtk::Popover::builder().child(&list).build();
         popover.set_parent(anchor);
         popover.connect_closed(|popover| {
             let popover = popover.clone();
             glib::idle_add_local_once(move || popover.unparent());
         });
-        let disappear_label = if self.disappear_mode.get() > 0 { t("Turn off disappearing") } else { t("Disappearing messages") };
-        let schedule_label = if self.schedule_armed.get() > 0 { t("Turn off scheduling") } else { t("Schedule message") };
+        let disappear_label = if self.disappear_mode.get() > 0 {
+            t("Turn off disappearing")
+        } else {
+            t("Disappearing messages")
+        };
+        let schedule_label = if self.schedule_armed.get() > 0 {
+            t("Turn off scheduling")
+        } else {
+            t("Schedule message")
+        };
         let mut items: Vec<(&str, &str, Box<dyn Fn(&Rc<Self>, &gtk::Button)>)> = vec![
-            ("mail-attachment-symbolic", t("File"), Box::new(|view, _| view.pick_attachment())),
-            (super::disappear::burn_icon(anchor), disappear_label, Box::new(|view, anchor| view.toggle_disappear(anchor))),
-            ("appointment-new-symbolic", schedule_label, Box::new(|view, anchor| view.toggle_schedule(anchor))),
+            (
+                "mail-attachment-symbolic",
+                t("File"),
+                Box::new(|view, _| view.pick_attachment()),
+            ),
+            (
+                super::disappear::burn_icon(anchor),
+                disappear_label,
+                Box::new(|view, anchor| view.toggle_disappear(anchor)),
+            ),
+            (
+                "appointment-new-symbolic",
+                schedule_label,
+                Box::new(|view, anchor| view.toggle_schedule(anchor)),
+            ),
         ];
         // Saved messages never leave my devices: nothing to time.
         if self.conversation.is_saved() {
@@ -222,7 +310,8 @@ impl ChatView {
             content.append(&gtk::Label::builder().label(label).xalign(0.0).build());
             let button = gtk::Button::builder().child(&content).build();
             button.add_css_class("flat");
-            let (view, popover, anchor) = (Rc::downgrade(self), popover.downgrade(), anchor.clone());
+            let (view, popover, anchor) =
+                (Rc::downgrade(self), popover.downgrade(), anchor.clone());
             button.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
@@ -246,12 +335,23 @@ impl ChatView {
             app::run_in_background(move || core::arm_schedule(&peer, &group, 0), |_| {});
             return;
         }
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8)
-            .margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
-        let title = gtk::Label::builder().label(t("Schedule message")).xalign(0.0).build();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        let title = gtk::Label::builder()
+            .label(t("Schedule message"))
+            .xalign(0.0)
+            .build();
         title.add_css_class("heading");
         let calendar = gtk::Calendar::new();
-        let soon = glib::DateTime::now_local().ok().and_then(|now| now.add_hours(1).ok());
+        let soon = glib::DateTime::now_local()
+            .ok()
+            .and_then(|now| now.add_hours(1).ok());
         let hour = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
         let minute = gtk::SpinButton::with_range(0.0, 59.0, 1.0);
         if let Some(soon) = &soon {
@@ -266,11 +366,17 @@ impl ChatView {
                 glib::Propagation::Stop
             });
         }
-        let clock = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
+        let clock = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .build();
         clock.append(&hour);
         clock.append(&gtk::Label::new(Some(":")));
         clock.append(&minute);
-        let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
+        let buttons = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::End)
+            .build();
         let go = gtk::Button::builder().label(t("Schedule")).build();
         go.add_css_class("suggested-action");
         buttons.append(&go);
@@ -285,16 +391,25 @@ impl ChatView {
             glib::idle_add_local_once(move || popover.unparent());
         });
         {
-            let (view, popover, anchor) = (Rc::downgrade(self), popover.downgrade(), anchor.clone());
+            let (view, popover, anchor) =
+                (Rc::downgrade(self), popover.downgrade(), anchor.clone());
             go.connect_clicked(move |_| {
                 let Some(view) = view.upgrade() else { return };
                 let day = calendar.date();
-                let at = glib::DateTime::from_local(day.year(), day.month(), day.day_of_month(), hour.value() as i32, minute.value() as i32, 0.0)
-                    .map(|at| at.to_unix() as u64 * 1000)
-                    .unwrap_or(0);
+                let at = glib::DateTime::from_local(
+                    day.year(),
+                    day.month(),
+                    day.day_of_month(),
+                    hour.value() as i32,
+                    minute.value() as i32,
+                    0.0,
+                )
+                .map(|at| at.to_unix() as u64 * 1000)
+                .unwrap_or(0);
                 let ahead = at.saturating_sub(util::now_ms());
                 if ahead < 60_000 {
-                    view.app().toast(t("Pick a time at least a minute from now."));
+                    view.app()
+                        .toast(t("Pick a time at least a minute from now."));
                     return;
                 }
                 if ahead > 30 * 24 * 3600 * 1000 {
@@ -306,13 +421,19 @@ impl ChatView {
                 }
                 let (peer, group) = view.chat_keys();
                 let anchor = anchor.clone();
-                app::run_in_background(move || core::arm_schedule(&peer, &group, at), move |result| match result {
-                    Ok(()) => {
-                        view.set_schedule(&anchor, at);
-                        view.app().toast(&tf!("Everything you send in this chat now goes out at {}.", util::format_bubble_time(at)));
-                    }
-                    Err(error) => view.app().toast(&tf!("Could not schedule: {}", error)),
-                });
+                app::run_in_background(
+                    move || core::arm_schedule(&peer, &group, at),
+                    move |result| match result {
+                        Ok(()) => {
+                            view.set_schedule(&anchor, at);
+                            view.app().toast(&tf!(
+                                "Everything you send in this chat now goes out at {}.",
+                                util::format_bubble_time(at)
+                            ));
+                        }
+                        Err(error) => view.app().toast(&tf!("Could not schedule: {}", error)),
+                    },
+                );
             });
         }
         popover.popup();
@@ -358,6 +479,8 @@ impl ChatView {
         // Explicit, even 0: the core then sends exactly what this bubble shows.
         let mode = self.disappear_mode.get();
         let expire_secs = Some(mode).filter(|secs| *secs > 0);
+        // Not loaded yet: `None` lets the core stamp the chat's mode (an explicit 0 would send without a timer).
+        let mode_arg = self.disappear_loaded.get().then_some(mode);
 
         // Composer clears first; the core call runs off the GTK thread and the
         // bubble appears on its result. A failed send puts the text back.
@@ -373,7 +496,11 @@ impl ChatView {
         let reply_id_entry = reply_id.clone();
         let make_entry = move |id: String, status: String| {
             // A scheduled one sits at its due time; a disappearing one counts from then (core scheduled.rs).
-            let start = if armed > 0 && status == "scheduled" { armed } else { now };
+            let start = if armed > 0 && status == "scheduled" {
+                armed
+            } else {
+                now
+            };
             Entry {
                 id,
                 mine: true,
@@ -419,7 +546,16 @@ impl ChatView {
                 // One worker for every send, so quick messages reach the core
                 // (and the peer) in the order they were typed.
                 serial_in_background(
-                    move || core::send_message(&fingerprint, &sent_text, reply_id, preview_for_core, Some(mode)).map(|r| (r.message_id, r.status)),
+                    move || {
+                        core::send_message(
+                            &fingerprint,
+                            &sent_text,
+                            reply_id,
+                            preview_for_core,
+                            mode_arg,
+                        )
+                        .map(|r| (r.message_id, r.status))
+                    },
                     move |result| {
                         let result = result.map(|(id, status)| make_entry(id, status));
                         done(view, result, text);
@@ -448,7 +584,15 @@ impl ChatView {
                 let sent_text = text.clone();
                 serial_in_background(
                     move || {
-                        core::send_group_message(&group_id, &sent_text, reply_id, preview_for_core, reply_sender_for_core, mentions, Some(mode))
+                        core::send_group_message(
+                            &group_id,
+                            &sent_text,
+                            reply_id,
+                            preview_for_core,
+                            reply_sender_for_core,
+                            mentions,
+                            mode_arg,
+                        )
                     },
                     move |result| {
                         // A group send fans out to every member; the core reports
@@ -464,7 +608,11 @@ impl ChatView {
 
     /// Restores the composer to its idle look. Shared so stop, discard and
     /// failure paths cannot drift apart and leave the bar stuck mid-recording.
-    pub(super) fn reset_recording_ui(button: &gtk::Button, timer: &gtk::Label, cancel: &gtk::Button) {
+    pub(super) fn reset_recording_ui(
+        button: &gtk::Button,
+        timer: &gtk::Label,
+        cancel: &gtk::Button,
+    ) {
         button.set_icon_name("audio-input-microphone-symbolic");
         button.remove_css_class("destructive-action");
         button.add_css_class("flat");
@@ -579,71 +727,90 @@ impl ChatView {
                 let app = view.app().clone();
                 let conversation = view.conversation.clone();
                 let send_view = view.clone();
-                view.prompt_attachment_caption(false, move |caption, _| {
-                    let view = send_view.clone();
-                    let app = app.clone();
-                    let conversation = conversation.clone();
-                    let reply_id = reply_id.clone();
-                    let reply_preview = reply_preview.clone();
-                    let reply_sender = reply_sender.clone();
-                    let path = path.clone();
-                    app.toast(t("Sending voice message…"));
-                    app::run_in_background(
-                        move || {
-                            let source = path.to_string_lossy().to_string();
-                            let name = format!("voice-{}.ogg", crate::util::now_ms());
-                            let outcome = match &conversation {
-                                Conversation::Direct { fingerprint, .. } => core::prepare_and_send_file(
-                                    fingerprint,
-                                    &source,
-                                    &name,
-                                    "audio/ogg",
-                                    None,
-                                    Some(duration_ms),
-                                    caption,
-                                    reply_id,
-                                    reply_preview,
-                                )
-                                .map(|receipt| receipt.message_id),
-                                Conversation::Group { group_id, .. } => core::prepare_and_send_group_file(
-                                    group_id,
-                                    &source,
-                                    &name,
-                                    "audio/ogg",
-                                    None,
-                                    Some(duration_ms),
-                                    caption,
-                                    reply_id,
-                                    reply_preview,
-                                    reply_sender,
-                                ),
-                            };
-                            // The core copies and encrypts the file, so the raw capture is
-                            // no longer needed either way.
-                            let _ = std::fs::remove_file(&path);
-                            outcome.map(|id| super::history::sent_attachment_entry(&conversation, &id))
-                        },
-                        move |result| match result {
-                            Ok(entry) => {
-                                view.clear_reply();
-                                view.show_sent_attachment(entry);
-                            }
-                            Err(error) => app.toast(&tf!("Voice message failed: {}", error)),
-                        },
-                    );
-                });
+                let cancel_path = path.clone();
+                view.prompt_attachment_caption(
+                    false,
+                    move |caption, _| {
+                        let view = send_view.clone();
+                        let app = app.clone();
+                        let conversation = conversation.clone();
+                        let reply_id = reply_id.clone();
+                        let reply_preview = reply_preview.clone();
+                        let reply_sender = reply_sender.clone();
+                        let path = path.clone();
+                        app.toast(t("Sending voice message…"));
+                        app::run_in_background(
+                            move || {
+                                let source = path.to_string_lossy().to_string();
+                                let name = format!("voice-{}.ogg", crate::util::now_ms());
+                                let outcome = match &conversation {
+                                    Conversation::Direct { fingerprint, .. } => {
+                                        core::prepare_and_send_file(
+                                            fingerprint,
+                                            &source,
+                                            &name,
+                                            "audio/ogg",
+                                            None,
+                                            Some(duration_ms),
+                                            caption,
+                                            reply_id,
+                                            reply_preview,
+                                        )
+                                        .map(|receipt| receipt.message_id)
+                                    }
+                                    Conversation::Group { group_id, .. } => {
+                                        core::prepare_and_send_group_file(
+                                            group_id,
+                                            &source,
+                                            &name,
+                                            "audio/ogg",
+                                            None,
+                                            Some(duration_ms),
+                                            caption,
+                                            reply_id,
+                                            reply_preview,
+                                            reply_sender,
+                                        )
+                                    }
+                                };
+                                // The core copies and encrypts the file, so on success the
+                                // raw capture is no longer needed; keep it on failure.
+                                if outcome.is_ok() {
+                                    let _ = std::fs::remove_file(&path);
+                                }
+                                outcome.map(|id| {
+                                    super::history::sent_attachment_entry(&conversation, &id)
+                                })
+                            },
+                            move |result| match result {
+                                Ok(entry) => {
+                                    view.clear_reply();
+                                    view.show_sent_attachment(entry);
+                                }
+                                Err(error) => app.toast(&tf!("Voice message failed: {}", error)),
+                            },
+                        );
+                    },
+                    move || {
+                        let _ = std::fs::remove_file(&cancel_path);
+                    },
+                );
             },
         );
     }
 
-        /// Asks for an optional caption right before a file or voice message is sent (same design as Android
-        /// `ChatActivity.promptAttachmentCaption`). There is no separate step for the reply. If the screen already holds an active
-        /// reply (see `reply_to`), the attachment is sent with it. This dialog asks only for the caption. There is deliberately no
-        /// real "cancel" path: the file is already chosen or recorded, and "Skip" keeps sending with an empty caption (the same
-        /// behaviour as on Android).
-    pub(super) fn prompt_attachment_caption(self: &Rc<Self>, offer_hi_res: bool, on_confirm: impl FnOnce(String, bool) + 'static) {
+    /// Asks for an optional caption right before a file or voice message is sent (same design as Android
+    /// `ChatActivity.promptAttachmentCaption`). If the screen holds an active reply (see `reply_to`), the attachment is sent with it. This dialog asks only for the caption. "Skip" sends
+    /// with an empty caption; "Cancel", Escape and closing the dialog do not send and run `on_cancel` (the caller
+    /// deletes its temporary voice/paste file there).
+    pub(super) fn prompt_attachment_caption(
+        self: &Rc<Self>,
+        offer_hi_res: bool,
+        on_confirm: impl FnOnce(String, bool) + 'static,
+        on_cancel: impl FnOnce() + 'static,
+    ) {
         let Some(window) = self.app().window() else {
-            on_confirm(String::new(), false);
+            on_cancel();
             return;
         };
         let field = gtk::Entry::builder()
@@ -660,17 +827,25 @@ impl ChatView {
         } else {
             dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&field)));
         }
+        dialog.add_response("cancel", t("Cancel"));
         dialog.add_response("skip", t("Skip"));
         dialog.add_response("send", t("Send"));
         dialog.set_default_response(Some("send"));
-        dialog.set_close_response("skip");
+        dialog.set_close_response("cancel");
         dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
-                // The standard pattern that bridges the `Fn` that `connect_response` expects with the `FnOnce` we have (the voice
-                // recording's finisher: `Recording::finish` CONSUMES `self`, so the closure wrapping it cannot be called more than once):
-                // put the `FnOnce` in a `RefCell<Option<_>>`. When the signal fires (in practice only once), `take()` takes it out and
-                // calls it. A second firing (which should not happen) is a silent no-op.
+        // The standard pattern that bridges the `Fn` that `connect_response` expects with the `FnOnce` we have (the voice
+        // recording's finisher: `Recording::finish` CONSUMES `self`, so the closure wrapping it cannot be called more than once):
+        // put the `FnOnce` in a `RefCell<Option<_>>`. When the signal fires (in practice only once), `take()` takes it out and
+        // calls it. A second firing (which should not happen) is a silent no-op.
         let on_confirm = std::cell::RefCell::new(Some(on_confirm));
+        let on_cancel = std::cell::RefCell::new(Some(on_cancel));
         dialog.connect_response(None, move |_, response| {
+            if response == "cancel" {
+                if let Some(f) = on_cancel.borrow_mut().take() {
+                    f();
+                }
+                return;
+            }
             let caption = if response == "send" {
                 field.text().to_string().trim().to_string()
             } else {
@@ -684,8 +859,13 @@ impl ChatView {
     }
 
     pub(super) fn pick_attachment(self: &Rc<Self>) {
-        let Some(window) = self.app().window() else { return };
-        let dialog = gtk::FileDialog::builder().modal(false).title(t("Send a file")).build();
+        let Some(window) = self.app().window() else {
+            return;
+        };
+        let dialog = gtk::FileDialog::builder()
+            .modal(false)
+            .title(t("Send a file"))
+            .build();
         let view = self.clone();
         dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
             let Ok(file) = result else { return };
@@ -694,18 +874,82 @@ impl ChatView {
         });
     }
 
-    /// Picked, pasted or dropped files: one asks for a caption first, several go without.
+    /// Picked, pasted or dropped files: one asks for a caption first; several
+    /// are listed in a confirmation dialog before anything is sent.
     pub(super) fn send_files(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
         let paths: Vec<_> = paths.into_iter().filter(|path| path.is_file()).collect();
         if let [path] = paths.as_slice() {
-            let (view, path) = (self.clone(), path.clone());
-            let offer_hi_res = path.file_name().is_some_and(|name| util::is_image(&util::guess_mime(&name.to_string_lossy())));
-            self.prompt_attachment_caption(offer_hi_res, move |caption, hi_res| view.send_attachment(&path, caption, hi_res));
+            let (view, path, cancel_path) = (self.clone(), path.clone(), path.clone());
+            let offer_hi_res = path
+                .file_name()
+                .is_some_and(|name| util::is_image(&util::guess_mime(&name.to_string_lossy())));
+            self.prompt_attachment_caption(
+                offer_hi_res,
+                move |caption, hi_res| view.send_attachment(&path, caption, hi_res),
+                move || remove_plain_cache_temp(&cancel_path),
+            );
             return;
         }
-        for path in &paths {
-            self.send_attachment(path, String::new(), false);
+        if paths.is_empty() {
+            return;
         }
+        let Some(window) = self.app().window() else {
+            for path in &paths {
+                remove_plain_cache_temp(path);
+            }
+            return;
+        };
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.to_string_lossy().to_string())
+            })
+            .collect();
+        let body = format!(
+            "{}\n\n{}",
+            names.join("\n"),
+            t("These files will be sent now.")
+        );
+        let dialog = adw::MessageDialog::new(
+            Some(&window),
+            Some(&tn!("Send {} file?", "Send {} files?", paths.len())),
+            Some(&body),
+        );
+        dialog.add_response("cancel", t("Cancel"));
+        dialog.add_response("send", t("Send"));
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+        let view = self.clone();
+        let paths = std::rc::Rc::new(paths);
+        let send_paths = paths.clone();
+        let on_send = std::cell::RefCell::new(Some(move || {
+            let queue = std::rc::Rc::new(std::cell::RefCell::new(
+                send_paths
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::VecDeque<_>>(),
+            ));
+            view.send_attachment_queue(queue);
+        }));
+        let on_cancel = std::cell::RefCell::new(Some(move || {
+            for path in paths.iter() {
+                remove_plain_cache_temp(path);
+            }
+        }));
+        dialog.connect_response(None, move |_, response| {
+            if response == "send" {
+                if let Some(f) = on_send.borrow_mut().take() {
+                    f();
+                }
+                let _ = on_cancel.borrow_mut().take();
+            } else if let Some(f) = on_cancel.borrow_mut().take() {
+                f();
+            }
+        });
+        dialog.present();
     }
 
     /// Remembers the composer text; it is stored as the draft once typing pauses for a second.
@@ -716,7 +960,10 @@ impl ChatView {
         self.draft_gen.set(generation);
         let view = Rc::downgrade(self);
         glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-            if let Some(view) = view.upgrade().filter(|view| view.draft_gen.get() == generation) {
+            if let Some(view) = view
+                .upgrade()
+                .filter(|view| view.draft_gen.get() == generation)
+            {
                 view.save_draft();
             }
         });
@@ -724,60 +971,104 @@ impl ChatView {
 
     /// Stores unsaved composer text as this chat's draft (blank clears it); the chat list shows it.
     pub(super) fn save_draft(&self) {
-        let Some(text) = self.draft_dirty.borrow_mut().take() else { return };
-        let text = if text.trim().is_empty() { String::new() } else { text };
+        let Some(text) = self.draft_dirty.borrow_mut().take() else {
+            return;
+        };
+        let text = if text.trim().is_empty() {
+            String::new()
+        } else {
+            text
+        };
         let (chat, main) = (self.conversation.chat_id(), self.main.clone());
         // In order with the other writes: a quick send's clear must not be overtaken by the draft before it.
-        serial_in_background(move || core::set_draft(&chat, &text), move |result| {
-            if let Err(error) = result {
-                log::warn!("draft not saved: {error}");
-            }
-            main.refresh_chats();
-        });
+        serial_in_background(
+            move || core::set_draft(&chat, &text),
+            move |result| {
+                if let Err(error) = result {
+                    log::warn!("draft not saved: {error}");
+                }
+                main.refresh_chats();
+            },
+        );
     }
 
     /// Puts the stored draft into an empty composer.
     pub(super) fn load_draft(self: &Rc<Self>) {
         let chat = self.conversation.chat_id();
         let view = Rc::downgrade(self);
-        app::run_in_background(move || core::draft(&chat), move |text| {
-            let Some(view) = view.upgrade() else { return };
-            let buffer = view.composer.buffer();
-            if text.is_empty() || buffer.char_count() > 0 {
-                return;
-            }
-            buffer.set_text(&text);
-            view.draft_dirty.borrow_mut().take();
-        });
+        app::run_in_background(
+            move || core::draft(&chat),
+            move |text| {
+                let Some(view) = view.upgrade() else { return };
+                let buffer = view.composer.buffer();
+                if text.is_empty() || buffer.char_count() > 0 {
+                    return;
+                }
+                buffer.set_text(&text);
+                view.draft_dirty.borrow_mut().take();
+            },
+        );
     }
 
-    pub(super) fn send_attachment(self: &Rc<Self>, path: &std::path::Path, caption: String, hi_res: bool) {
+    pub(super) fn send_attachment(
+        self: &Rc<Self>,
+        path: &std::path::Path,
+        caption: String,
+        hi_res: bool,
+    ) {
+        self.send_attachment_then(path, caption, hi_res, None);
+    }
+
+    /// Sends queued batch attachments one at a time (see `send_files`):
+    /// each file's prep/send finishes before the next starts, so a batch
+    /// neither encrypts everything at once nor stacks metadata dialogs.
+    fn send_attachment_queue(
+        self: &Rc<Self>,
+        queue: Rc<std::cell::RefCell<std::collections::VecDeque<std::path::PathBuf>>>,
+    ) {
+        let Some(path) = queue.borrow_mut().pop_front() else {
+            return;
+        };
+        let (view, next) = (self.clone(), queue.clone());
+        self.send_attachment_then(
+            &path,
+            String::new(),
+            false,
+            Some(Box::new(move || view.send_attachment_queue(next))),
+        );
+    }
+
+    fn send_attachment_then(
+        self: &Rc<Self>,
+        path: &std::path::Path,
+        caption: String,
+        hi_res: bool,
+        on_done: Option<Box<dyn FnOnce()>>,
+    ) {
+        let done = std::rc::Rc::new(std::cell::RefCell::new(on_done));
+        if self.account_deleted.get() {
+            remove_plain_cache_temp(path);
+            if let Some(f) = done.borrow_mut().take() {
+                f();
+            }
+            return;
+        }
         let file_name = path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| "file".to_string());
         let mime = util::guess_mime(&file_name);
         let source = path.to_path_buf();
-
-        // Photos travel with a small cover so the receiver sees something
-        // before downloading. Video previews would need a decoder we do not
-        // ship, so those go without — the receiver still gets a file card.
-        // Decoded in the worker below, never on the GTK thread.
         let want_preview = util::is_image(&mime);
-
-                // See the `prompt_attachment_caption` doc. If the screen already holds an active reply (the
-                // same logic as a text message, see `send_message`), the attachment goes with it.
         let reply = self.reply_to.borrow().clone();
         let (reply_id, reply_preview, reply_sender) = match reply {
             Some((id, preview, sender)) => (Some(id), Some(preview), sender),
             None => (None, None, None),
         };
-
         let conversation = self.conversation.clone();
         let view = self.clone();
         let app = self.app().clone();
         app.toast(&tf!("Encrypting {}…", file_name));
-
         // Encryption rewrites the whole file; on a 4 GB attachment this is very
         // much not instant.
         app::run_in_background(
@@ -788,69 +1079,122 @@ impl ChatView {
                     None
                 };
                 let tmp_dir = crate::data_directory().join("attachments/plain_cache");
-                let (sent, file_name, mime) = util::prepare_outgoing(&source, &file_name, &mime, hi_res, &tmp_dir);
-                // Judged by content, not the extension: the core strips only
-                // JPEG/PNG/JPEG XL/WebP; any other media left as it is asks first.
-                let unscrubbed = sent == source
-                    && !util::core_scrubs_magic(&source)
-                    && (util::is_video(&mime)
-                        || (util::is_image(&mime) && mime != "image/svg+xml")
-                        || util::media_magic(&source));
+                let (sent, file_name, mime, unscrubbed) =
+                    prepare_outgoing_checked(&source, &file_name, &mime, hi_res, &tmp_dir);
                 (preview, sent, source, file_name, mime, unscrubbed)
             },
             move |(preview, sent, source, file_name, mime, unscrubbed)| {
                 let app_for_send = app.clone();
+                let done_send = done.clone();
+                let (sent_keep, source_keep) = (sent.clone(), source.clone());
                 let send = move || {
                     app::run_in_background(
                         move || {
                             let sent_path = sent.to_string_lossy().to_string();
                             let outcome = match &conversation {
-                                Conversation::Direct { fingerprint, .. } => core::prepare_and_send_file(
-                                    fingerprint, &sent_path, &file_name, &mime, preview, None,
-                                    caption, reply_id, reply_preview,
-                                )
-                                .map(|receipt| receipt.message_id),
-                                Conversation::Group { group_id, .. } => core::prepare_and_send_group_file(
-                                    group_id, &sent_path, &file_name, &mime, preview, None,
-                                    caption, reply_id, reply_preview, reply_sender,
-                                ),
+                                Conversation::Direct { fingerprint, .. } => {
+                                    core::prepare_and_send_file(
+                                        fingerprint,
+                                        &sent_path,
+                                        &file_name,
+                                        &mime,
+                                        preview,
+                                        None,
+                                        caption,
+                                        reply_id,
+                                        reply_preview,
+                                    )
+                                    .map(|receipt| receipt.message_id)
+                                }
+                                Conversation::Group { group_id, .. } => {
+                                    core::prepare_and_send_group_file(
+                                        group_id,
+                                        &sent_path,
+                                        &file_name,
+                                        &mime,
+                                        preview,
+                                        None,
+                                        caption,
+                                        reply_id,
+                                        reply_preview,
+                                        reply_sender,
+                                    )
+                                }
                             };
                             if sent != source {
                                 let _ = std::fs::remove_file(&sent);
                             }
                             // A pasted picture is our own temporary copy.
-                            if source.starts_with(crate::data_directory().join("attachments/plain_cache")) {
+                            if source.starts_with(
+                                crate::data_directory().join("attachments/plain_cache"),
+                            ) {
                                 let _ = std::fs::remove_file(&source);
                             }
-                            outcome.map(|id| super::history::sent_attachment_entry(&conversation, &id))
+                            outcome
+                                .map(|id| super::history::sent_attachment_entry(&conversation, &id))
                         },
-                        move |result| match result {
-                            // The bubble is built from the archive row, as a
-                            // restart would show it; no full reload.
-                            Ok(entry) => {
-                                view.clear_reply();
-                                view.show_sent_attachment(entry);
+                        move |result| {
+                            match result {
+                                // The bubble is built from the archive row, as a
+                                // restart would show it; no full reload.
+                                Ok(entry) => {
+                                    view.clear_reply();
+                                    view.show_sent_attachment(entry);
+                                }
+                                Err(error) => {
+                                    app_for_send.toast(&tf!("Could not send the file: {}", error))
+                                }
                             }
-                            Err(error) => app_for_send.toast(&tf!("Could not send the file: {}", error)),
+                            if let Some(f) = done_send.borrow_mut().take() {
+                                f();
+                            }
                         },
                     );
                 };
                 if unscrubbed {
                     // Same contract as Android: never send location and device
-                    // metadata without asking.
-                    let send = std::cell::RefCell::new(Some(send));
-                    dialogs::confirm(
-                        &app,
-                        t("Send with metadata?"),
-                        t("The metadata (location, device, time) of this file could not be removed. Send it anyway?"),
-                        t("Send anyway"),
-                        true,
+                    // metadata without asking. Declining removes the prepared
+                    // temp copy instead of leaving it in `plain_cache`.
+                    let cleanup = {
+                        let (sent, source, done) = (sent_keep.clone(), source_keep.clone(), done.clone());
                         move || {
-                            if let Some(send) = send.borrow_mut().take() {
-                                send();
+                            if sent != source {
+                                let _ = std::fs::remove_file(&sent);
                             }
-                        },
-                    );
+                            if let Some(f) = done.borrow_mut().take() {
+                                f();
+                            }
+                        }
+                    };
+                    match app.window() {
+                        Some(window) => {
+                            let dialog = adw::MessageDialog::new(
+                                Some(&window),
+                                Some(t("Send with metadata?")),
+                                Some(t("The metadata (location, device, time) of this file could not be removed. Send it anyway?")),
+                            );
+                            dialog.add_response("cancel", t("Cancel"));
+                            dialog.add_response("accept", t("Send anyway"));
+                            dialog.set_default_response(Some("cancel"));
+                            dialog.set_close_response("cancel");
+                            dialog.set_response_appearance(
+                                "accept",
+                                adw::ResponseAppearance::Destructive,
+                            );
+                            let send = std::cell::RefCell::new(Some(send));
+                            dialog.connect_response(None, move |_, response| {
+                                if response == "accept" {
+                                    if let Some(send) = send.borrow_mut().take() {
+                                        send();
+                                    }
+                                } else {
+                                    cleanup();
+                                }
+                            });
+                            dialog.present();
+                        }
+                        None => cleanup(),
+                    }
                 } else {
                     send();
                 }
@@ -891,16 +1235,23 @@ impl ChatView {
                 view.import_sticker();
             });
         }
-        let fetch = gtk::Button::builder().label(t("Fetch stickers from phone")).build();
+        let fetch = gtk::Button::builder()
+            .label(t("Fetch stickers from phone"))
+            .build();
         {
             let (app, popover) = (self.app().clone(), popover.clone());
             fetch.connect_clicked(move |_| {
                 popover.popdown();
                 let app = app.clone();
-                app::run_in_background(core::request_stickers_from_phone, move |result| match result {
-                    Ok(()) => app.toast(t("Asked your phone: stickers arrive in the background")),
-                    Err(error) => app.toast(&tf!("Could not ask your phone: {}", error)),
-                });
+                app::run_in_background(
+                    core::request_stickers_from_phone,
+                    move |result| match result {
+                        Ok(()) => {
+                            app.toast(t("Asked your phone: stickers arrive in the background"))
+                        }
+                        Err(error) => app.toast(&tf!("Could not ask your phone: {}", error)),
+                    },
+                );
             });
         }
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -937,7 +1288,9 @@ impl ChatView {
         {
             let (view, weak) = (self.clone(), Rc::downgrade(&picker));
             keys.connect_key_pressed(move |_, key, _, _| {
-                let Some(picker) = weak.upgrade() else { return glib::Propagation::Proceed };
+                let Some(picker) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
                 if key == gtk::gdk::Key::Escape && picker.folder.borrow().is_some() {
                     picker.folder.replace(None);
                     view.fill_sticker_picker(&picker);
@@ -979,21 +1332,37 @@ impl ChatView {
                 let (view, weak) = (self.clone(), weak.clone());
                 new.connect_clicked(move |_| {
                     let (view_for_name, weak) = (view.clone(), weak.clone());
-                    dialogs::prompt(view.app(), t("New folder"), "", t("Folder name"), "", t("Create"), move |name| {
-                        let (view, weak) = (view_for_name.clone(), weak.clone());
-                        app::run_in_background(move || core::create_sticker_folder(&name), move |result| match result {
-                            Ok(_) => {
-                                view.app().toast(t("Folder created"));
-                                view.refill_sticker_picker(&weak);
-                            }
-                            Err(error) => view.app().toast(&tf!("Could not create the folder: {}", error)),
-                        });
-                    });
+                    dialogs::prompt(
+                        view.app(),
+                        t("New folder"),
+                        "",
+                        t("Folder name"),
+                        "",
+                        t("Create"),
+                        move |name| {
+                            let (view, weak) = (view_for_name.clone(), weak.clone());
+                            app::run_in_background(
+                                move || core::create_sticker_folder(&name),
+                                move |result| match result {
+                                    Ok(_) => {
+                                        view.app().toast(t("Folder created"));
+                                        view.refill_sticker_picker(&weak);
+                                    }
+                                    Err(error) => view
+                                        .app()
+                                        .toast(&tf!("Could not create the folder: {}", error)),
+                                },
+                            );
+                        },
+                    );
                 });
                 picker.header.append(&new);
             }
             Some(folder) => {
-                let back = gtk::Button::builder().label(format!("‹ {}", folder.name)).hexpand(true).build();
+                let back = gtk::Button::builder()
+                    .label(format!("‹ {}", folder.name))
+                    .hexpand(true)
+                    .build();
                 {
                     let (view, weak) = (self.clone(), weak.clone());
                     back.connect_clicked(move |_| {
@@ -1007,20 +1376,36 @@ impl ChatView {
                     let (view, weak, folder) = (self.clone(), weak.clone(), folder.clone());
                     rename.connect_clicked(move |_| {
                         let (view_for_name, weak, id) = (view.clone(), weak.clone(), folder.id);
-                        dialogs::prompt(view.app(), t("Rename folder"), "", t("Folder name"), &folder.name, t("Rename"), move |name| {
-                            let (view, weak, shown) = (view_for_name.clone(), weak.clone(), name.clone());
-                            app::run_in_background(move || core::rename_sticker_folder(id, &name), move |result| match result {
-                                Ok(()) => {
-                                    if let Some(picker) = weak.upgrade() {
-                                        if let Some(open) = picker.folder.borrow_mut().as_mut() {
-                                            open.name = shown;
+                        dialogs::prompt(
+                            view.app(),
+                            t("Rename folder"),
+                            "",
+                            t("Folder name"),
+                            &folder.name,
+                            t("Rename"),
+                            move |name| {
+                                let (view, weak, shown) =
+                                    (view_for_name.clone(), weak.clone(), name.clone());
+                                app::run_in_background(
+                                    move || core::rename_sticker_folder(id, &name),
+                                    move |result| match result {
+                                        Ok(()) => {
+                                            if let Some(picker) = weak.upgrade() {
+                                                if let Some(open) =
+                                                    picker.folder.borrow_mut().as_mut()
+                                                {
+                                                    open.name = shown;
+                                                }
+                                            }
+                                            view.refill_sticker_picker(&weak);
                                         }
-                                    }
-                                    view.refill_sticker_picker(&weak);
-                                }
-                                Err(error) => view.app().toast(&tf!("Could not rename the folder: {}", error)),
-                            });
-                        });
+                                        Err(error) => view
+                                            .app()
+                                            .toast(&tf!("Could not rename the folder: {}", error)),
+                                    },
+                                );
+                            },
+                        );
                     });
                 }
                 let delete = gtk::Button::builder().label(t("Delete folder")).build();
@@ -1029,19 +1414,34 @@ impl ChatView {
                     let (view, weak, folder) = (self.clone(), weak.clone(), folder.clone());
                     delete.connect_clicked(move |_| {
                         let (view_for_delete, weak, id) = (view.clone(), weak.clone(), folder.id);
-                        let body = tf!("The folder \"{}\" is removed. Its stickers stay.", folder.name);
-                        dialogs::confirm(view.app(), t("Delete this folder?"), &body, t("Delete"), true, move || {
-                            let (view, weak) = (view_for_delete.clone(), weak.clone());
-                            app::run_in_background(move || core::delete_sticker_folder(id), move |result| match result {
-                                Ok(()) => {
-                                    if let Some(picker) = weak.upgrade() {
-                                        picker.folder.replace(None);
-                                    }
-                                    view.refill_sticker_picker(&weak);
-                                }
-                                Err(error) => view.app().toast(&tf!("Could not delete the folder: {}", error)),
-                            });
-                        });
+                        let body = tf!(
+                            "The folder \"{}\" is removed. Its stickers stay.",
+                            folder.name
+                        );
+                        dialogs::confirm(
+                            view.app(),
+                            t("Delete this folder?"),
+                            &body,
+                            t("Delete"),
+                            true,
+                            move || {
+                                let (view, weak) = (view_for_delete.clone(), weak.clone());
+                                app::run_in_background(
+                                    move || core::delete_sticker_folder(id),
+                                    move |result| match result {
+                                        Ok(()) => {
+                                            if let Some(picker) = weak.upgrade() {
+                                                picker.folder.replace(None);
+                                            }
+                                            view.refill_sticker_picker(&weak);
+                                        }
+                                        Err(error) => view
+                                            .app()
+                                            .toast(&tf!("Could not delete the folder: {}", error)),
+                                    },
+                                );
+                            },
+                        );
                     });
                 }
                 picker.header.append(&back);
@@ -1053,22 +1453,40 @@ impl ChatView {
         // Listed and decoded off the GTK thread: the list takes the core
         // lock, and a big GIF froze the window.
         // ponytail: the grid shows an animated sticker's first frame.
-        let (tx, rx) = async_channel::unbounded::<StickerLoad>();
+        // Bounded: the producer stops decoding ahead of the UI instead of
+        // queueing the whole library (textures included) in memory.
+        let (tx, rx) = async_channel::bounded::<StickerLoad>(8);
         let shown = open.as_ref().map(|f| f.id);
         std::thread::spawn(move || {
             let folders = core::list_sticker_folders();
-            let only: Option<HashSet<String>> =
-                shown.map(|id| folders.iter().find(|f| f.id == id).map(|f| f.stickers.iter().cloned().collect()).unwrap_or_default());
-            let stickers: Vec<core::StickerEntry> =
-                core::list_stickers().into_iter().filter(|s| only.as_ref().map_or(true, |only| only.contains(&s.id))).collect();
+            let only: Option<HashSet<String>> = shown.map(|id| {
+                folders
+                    .iter()
+                    .find(|f| f.id == id)
+                    .map(|f| f.stickers.iter().cloned().collect())
+                    .unwrap_or_default()
+            });
+            let stickers: Vec<core::StickerEntry> = core::list_stickers()
+                .into_iter()
+                .filter(|s| only.as_ref().map_or(true, |only| only.contains(&s.id)))
+                .collect();
+            // Decoded to plain RGBA on this worker (a Pixbuf is not Send);
+            // the GdkTexture is built on the main thread when the cell is
+            // created.
             let load = |sticker: &core::StickerEntry| {
-                let path = if sticker.animated { core::sticker_first_frame(&sticker.id) } else { core::sticker_plain_path(&sticker.id) };
-                path.ok().and_then(|p| gtk::gdk::Texture::from_filename(p).ok())
+                let path = if sticker.animated {
+                    core::sticker_first_frame(&sticker.id)
+                } else {
+                    core::sticker_plain_path(&sticker.id)
+                };
+                path.ok()
+                    .and_then(|p| gtk::gdk_pixbuf::Pixbuf::from_file(p).ok())
+                    .and_then(|pb| crate::ui::media::decode_rgba_pixbuf(&pb))
             };
             // Folder previews: the first four stickers of each folder, in grid
             // order. Decoded once; the grid below reuses them.
-            let mut decoded: HashMap<String, Option<gtk::gdk::Texture>> = HashMap::new();
-            let mut previews: Vec<Vec<gtk::gdk::Texture>> = Vec::new();
+            let mut decoded: HashMap<String, Option<(i32, i32, Vec<u8>)>> = HashMap::new();
+            let mut previews: Vec<Vec<(i32, i32, Vec<u8>)>> = Vec::new();
             if shown.is_none() {
                 for folder in &folders {
                     let mut textures = Vec::new();
@@ -1076,22 +1494,33 @@ impl ChatView {
                         if textures.len() == 4 {
                             break;
                         }
-                        if let Some(texture) = decoded.entry(sticker.id.clone()).or_insert_with(|| load(sticker)) {
+                        if let Some(texture) = decoded
+                            .entry(sticker.id.clone())
+                            .or_insert_with(|| load(sticker))
+                        {
                             textures.push(texture.clone());
                         }
                     }
                     previews.push(textures);
                 }
             }
-            if tx.send_blocking(StickerLoad::Folders(folders, previews)).is_err() {
+            if tx
+                .send_blocking(StickerLoad::Folders(folders, previews))
+                .is_err()
+            {
                 return;
             }
             if stickers.is_empty() {
                 let _ = tx.send_blocking(StickerLoad::Empty);
             }
             for sticker in stickers {
-                let texture = decoded.remove(&sticker.id).unwrap_or_else(|| load(&sticker));
-                if tx.send_blocking(StickerLoad::Sticker(sticker.id, sticker.favorite, texture)).is_err() {
+                let texture = decoded
+                    .remove(&sticker.id)
+                    .unwrap_or_else(|| load(&sticker));
+                if tx
+                    .send_blocking(StickerLoad::Sticker(sticker.id, sticker.favorite, texture))
+                    .is_err()
+                {
                     break; // popover closed or refilled
                 }
             }
@@ -1116,19 +1545,35 @@ impl ChatView {
                             Some(_) => {}
                             None => {
                                 for (i, folder) in folders.iter().enumerate() {
-                                    let textures = previews.get(i).map(Vec::as_slice).unwrap_or_default();
-                                    picker.grid.append(&view.sticker_folder_cell(&picker, folder, textures));
+                                    let textures: Vec<gtk::gdk::Texture> = previews
+                                        .get(i)
+                                        .map(|px| {
+                                            px.iter()
+                                                .map(crate::ui::media::texture_from_rgba)
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    picker.grid.append(
+                                        &view.sticker_folder_cell(&picker, folder, &textures),
+                                    );
                                 }
                             }
                         }
                         picker.folders.replace(folders);
                     }
                     StickerLoad::Empty => {
-                        let text = if open.is_some() { t("No stickers in this folder") } else { t("No stickers yet") };
+                        let text = if open.is_some() {
+                            t("No stickers in this folder")
+                        } else {
+                            t("No stickers yet")
+                        };
                         picker.grid.append(&gtk::Label::new(Some(text)));
                     }
-                    StickerLoad::Sticker(id, favorite, Some(texture)) => {
-                        picker.grid.append(&view.sticker_cell(&picker, id, favorite, &texture));
+                    StickerLoad::Sticker(id, favorite, Some(rgba)) => {
+                        let texture = crate::ui::media::texture_from_rgba(&rgba);
+                        picker
+                            .grid
+                            .append(&view.sticker_cell(&picker, id, favorite, &texture));
                     }
                     StickerLoad::Sticker(_, _, None) => {}
                 }
@@ -1157,7 +1602,10 @@ impl ChatView {
             icon.set_size_request(64, 64);
             child.set_child(Some(&icon));
         } else {
-            let grid = gtk::Grid::builder().row_homogeneous(true).column_homogeneous(true).build();
+            let grid = gtk::Grid::builder()
+                .row_homogeneous(true)
+                .column_homogeneous(true)
+                .build();
             grid.set_size_request(64, 64);
             for (i, texture) in previews.iter().enumerate() {
                 let picture = gtk::Picture::for_paintable(texture);
@@ -1169,7 +1617,10 @@ impl ChatView {
             label.add_css_class("osd");
         }
         child.add_overlay(&label);
-        let button = gtk::Button::builder().child(&child).tooltip_text(folder.name.as_str()).build();
+        let button = gtk::Button::builder()
+            .child(&child)
+            .tooltip_text(folder.name.as_str())
+            .build();
         button.set_size_request(64, 64);
         let (view, weak, folder) = (self.clone(), Rc::downgrade(picker), folder.clone());
         button.connect_clicked(move |_| {
@@ -1181,7 +1632,13 @@ impl ChatView {
     }
 
     /// A sticker: click sends, right click opens its menu.
-    fn sticker_cell(self: &Rc<Self>, picker: &Rc<StickerPopover>, id: String, favorite: bool, texture: &gtk::gdk::Texture) -> gtk::Button {
+    fn sticker_cell(
+        self: &Rc<Self>,
+        picker: &Rc<StickerPopover>,
+        id: String,
+        favorite: bool,
+        texture: &gtk::gdk::Texture,
+    ) -> gtk::Button {
         let picture = gtk::Picture::for_paintable(texture);
         picture.set_size_request(64, 64);
         picture.set_content_fit(gtk::ContentFit::Contain);
@@ -1194,12 +1651,17 @@ impl ChatView {
                 view.send_sticker(&id);
             });
         }
-        let right = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
+        let right = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_SECONDARY)
+            .build();
         {
-            let (view, weak, button_ref) = (self.clone(), Rc::downgrade(picker), button.downgrade());
+            let (view, weak, button_ref) =
+                (self.clone(), Rc::downgrade(picker), button.downgrade());
             let favorite = Rc::new(Cell::new(favorite));
             right.connect_pressed(move |_, _, x, y| {
-                let (Some(picker), Some(button)) = (weak.upgrade(), button_ref.upgrade()) else { return };
+                let (Some(picker), Some(button)) = (weak.upgrade(), button_ref.upgrade()) else {
+                    return;
+                };
                 view.sticker_menu(&picker, &button, &id, &favorite, x, y);
             });
         }
@@ -1225,12 +1687,25 @@ impl ChatView {
         // The cell leaves the grid: deleted, or taken out of the shown folder.
         let hide = {
             let button = button.clone();
-            move || button.parent().unwrap_or_else(|| button.clone().upcast()).set_visible(false)
+            move || {
+                button
+                    .parent()
+                    .unwrap_or_else(|| button.clone().upcast())
+                    .set_visible(false)
+            }
         };
 
-        let fav = crate::ui::widgets::menu_item("starred-symbolic", if favorite.get() { t("Unfavorite") } else { t("Favorite") });
+        let fav = crate::ui::widgets::menu_item(
+            "starred-symbolic",
+            if favorite.get() {
+                t("Unfavorite")
+            } else {
+                t("Favorite")
+            },
+        );
         {
-            let (id, favorite, menu, app) = (id.to_string(), favorite.clone(), menu.clone(), app.clone());
+            let (id, favorite, menu, app) =
+                (id.to_string(), favorite.clone(), menu.clone(), app.clone());
             fav.connect_clicked(move |_| {
                 menu.popdown();
                 let want = !favorite.get();
@@ -1249,7 +1724,13 @@ impl ChatView {
 
         let to_folder = crate::ui::widgets::menu_item("folder-symbolic", t("Add to folder…"));
         {
-            let (view, picker, button, id, menu) = (self.clone(), picker.clone(), button.clone(), id.to_string(), menu.clone());
+            let (view, picker, button, id, menu) = (
+                self.clone(),
+                picker.clone(),
+                button.clone(),
+                id.to_string(),
+                menu.clone(),
+            );
             to_folder.connect_clicked(move |_| {
                 menu.popdown();
                 view.sticker_folder_menu(&picker, &button, &id);
@@ -1258,7 +1739,8 @@ impl ChatView {
         items.append(&to_folder);
 
         if let Some(folder) = picker.folder.borrow().clone() {
-            let out = crate::ui::widgets::menu_item("list-remove-symbolic", t("Remove from folder"));
+            let out =
+                crate::ui::widgets::menu_item("list-remove-symbolic", t("Remove from folder"));
             let (id, menu, app, hide) = (id.to_string(), menu.clone(), app.clone(), hide.clone());
             out.connect_clicked(move |_| {
                 menu.popdown();
@@ -1267,7 +1749,10 @@ impl ChatView {
                     move || core::remove_stickers_from_folder(folder.id, &ids),
                     move |result| match result {
                         Ok(()) => hide(),
-                        Err(error) => app.toast(&tf!("Could not remove the sticker from the folder: {}", error)),
+                        Err(error) => app.toast(&tf!(
+                            "Could not remove the sticker from the folder: {}",
+                            error
+                        )),
                     },
                 );
             });
@@ -1281,16 +1766,25 @@ impl ChatView {
             delete.connect_clicked(move |_| {
                 menu.popdown();
                 let (id, app, hide) = (id.clone(), app.clone(), hide.clone());
-                dialogs::confirm(&app.clone(), t("Delete this sticker?"), t("It is removed from all your devices."), t("Delete"), true, move || {
-                    let (id, app, hide) = (id.clone(), app.clone(), hide.clone());
-                    app::run_in_background(
-                        move || core::delete_sticker(&id),
-                        move |result| match result {
-                            Ok(()) => hide(),
-                            Err(error) => app.toast(&tf!("Could not delete the sticker: {}", error)),
-                        },
-                    );
-                });
+                dialogs::confirm(
+                    &app.clone(),
+                    t("Delete this sticker?"),
+                    t("It is removed from all your devices."),
+                    t("Delete"),
+                    true,
+                    move || {
+                        let (id, app, hide) = (id.clone(), app.clone(), hide.clone());
+                        app::run_in_background(
+                            move || core::delete_sticker(&id),
+                            move |result| match result {
+                                Ok(()) => hide(),
+                                Err(error) => {
+                                    app.toast(&tf!("Could not delete the sticker: {}", error))
+                                }
+                            },
+                        );
+                    },
+                );
             });
         }
         items.append(&delete);
@@ -1298,15 +1792,26 @@ impl ChatView {
     }
 
     /// "Add to folder…": every folder, then "New folder…".
-    fn sticker_folder_menu(self: &Rc<Self>, picker: &Rc<StickerPopover>, button: &gtk::Button, id: &str) {
+    fn sticker_folder_menu(
+        self: &Rc<Self>,
+        picker: &Rc<StickerPopover>,
+        button: &gtk::Button,
+        id: &str,
+    ) {
         let (menu, items) = crate::ui::widgets::menu_popover();
         menu.set_parent(button);
         menu.connect_closed(|menu| menu.unparent());
         let app = self.app().clone();
         let add = {
-            let (id, app, view, weak) = (id.to_string(), app.clone(), self.clone(), Rc::downgrade(picker));
+            let (id, app, view, weak) = (
+                id.to_string(),
+                app.clone(),
+                self.clone(),
+                Rc::downgrade(picker),
+            );
             move |folder_id: i64, name: String| {
-                let (ids, app, view, weak) = (vec![id.clone()], app.clone(), view.clone(), weak.clone());
+                let (ids, app, view, weak) =
+                    (vec![id.clone()], app.clone(), view.clone(), weak.clone());
                 app::run_in_background(
                     move || core::add_stickers_to_folder(folder_id, &ids),
                     move |result| match result {
@@ -1315,14 +1820,17 @@ impl ChatView {
                             // The folder cell's count and preview are read at fill time.
                             view.refill_sticker_picker(&weak);
                         }
-                        Err(error) => app.toast(&tf!("Could not add the sticker to the folder: {}", error)),
+                        Err(error) => {
+                            app.toast(&tf!("Could not add the sticker to the folder: {}", error))
+                        }
                     },
                 );
             }
         };
         for folder in picker.folders.borrow().iter() {
             let item = crate::ui::widgets::menu_item("folder-symbolic", &folder.name);
-            let (add, menu, folder_id, name) = (add.clone(), menu.clone(), folder.id, folder.name.clone());
+            let (add, menu, folder_id, name) =
+                (add.clone(), menu.clone(), folder.id, folder.name.clone());
             item.connect_clicked(move |_| {
                 menu.popdown();
                 add(folder_id, name.clone());
@@ -1335,14 +1843,27 @@ impl ChatView {
             new.connect_clicked(move |_| {
                 menu.popdown();
                 let (add, app_for_create) = (add.clone(), app.clone());
-                dialogs::prompt(&app, t("New folder"), "", t("Folder name"), "", t("Create"), move |name| {
-                    let (add, app) = (add.clone(), app_for_create.clone());
-                    let folder_name = name.clone();
-                    app::run_in_background(move || core::create_sticker_folder(&name), move |result| match result {
-                        Ok(folder_id) => add(folder_id, folder_name),
-                        Err(error) => app.toast(&tf!("Could not create the folder: {}", error)),
-                    });
-                });
+                dialogs::prompt(
+                    &app,
+                    t("New folder"),
+                    "",
+                    t("Folder name"),
+                    "",
+                    t("Create"),
+                    move |name| {
+                        let (add, app) = (add.clone(), app_for_create.clone());
+                        let folder_name = name.clone();
+                        app::run_in_background(
+                            move || core::create_sticker_folder(&name),
+                            move |result| match result {
+                                Ok(folder_id) => add(folder_id, folder_name),
+                                Err(error) => {
+                                    app.toast(&tf!("Could not create the folder: {}", error))
+                                }
+                            },
+                        );
+                    },
+                );
             });
         }
         items.append(&new);
@@ -1368,19 +1889,27 @@ impl ChatView {
                     view.clear_reply();
                     view.show_sent_attachment(entry);
                 }
-                Err(error) => view.app().toast(&tf!("Could not send the sticker: {}", error)),
+                Err(error) => view
+                    .app()
+                    .toast(&tf!("Could not send the sticker: {}", error)),
             },
         );
     }
 
     pub(super) fn import_sticker(self: &Rc<Self>) {
-        let Some(window) = self.app().window() else { return };
+        let Some(window) = self.app().window() else {
+            return;
+        };
         let filter = gtk::FileFilter::new();
         filter.set_name(Some(t("Pictures")));
         filter.add_pixbuf_formats();
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
-        let dialog = gtk::FileDialog::builder().modal(false).title(t("Add a sticker")).filters(&filters).build();
+        let dialog = gtk::FileDialog::builder()
+            .modal(false)
+            .title(t("Add a sticker"))
+            .filters(&filters)
+            .build();
         let app = self.app().clone();
         dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
             let Ok(file) = result else { return };
@@ -1423,7 +1952,6 @@ impl ChatView {
             }
         }
     }
-
 }
 
 // --- live updates ---
@@ -1438,7 +1966,11 @@ pub(super) fn bg_serial(job: impl FnOnce() + Send + 'static) {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         std::thread::spawn(move || {
             while let Ok(job) = rx.recv() {
-                job();
+                // A panicking job must not kill the only serial worker:
+                // every later typing/read-receipt job would queue forever.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                    log::warn!("bg_serial job panicked; worker continues");
+                }
             }
         });
         tx
@@ -1473,9 +2005,15 @@ pub(super) fn mentioned_ids(text: &str, candidates: &[(String, String)]) -> Vec<
         let hits: Vec<&(String, String)> = candidates
             .iter()
             .filter(|(_, name)| {
+                // Case-insensitive match ("@anna" mentions Anna), still
+                // requiring a word boundary after the name so e-mail-like
+                // text ("anna@example.com" for a member named Ann) differs.
                 !name.is_empty()
-                    && rest.starts_with(name.as_str())
-                    && !rest[name.len()..].chars().next().is_some_and(char::is_alphanumeric)
+                    && rest.to_lowercase().starts_with(&name.to_lowercase())
+                    && !rest
+                        .get(name.len()..)
+                        .and_then(|tail| tail.chars().next())
+                        .is_some_and(char::is_alphanumeric)
             })
             .collect();
         let longest = hits.iter().map(|(_, name)| name.len()).max();
@@ -1502,8 +2040,10 @@ pub(super) struct StickerPopover {
 
 /// What the sticker loader thread sends, in this order.
 enum StickerLoad {
-    /// The folders and, at the top level, each folder's preview pictures.
-    Folders(Vec<core::StickerFolder>, Vec<Vec<gtk::gdk::Texture>>),
+    /// The folders and, at the top level, each folder's preview pictures
+    /// (plain RGBA decoded on the loader thread; textures are built on the
+    /// main thread from them).
+    Folders(Vec<core::StickerFolder>, Vec<Vec<(i32, i32, Vec<u8>)>>),
     Empty,
-    Sticker(String, bool, Option<gtk::gdk::Texture>),
+    Sticker(String, bool, Option<(i32, i32, Vec<u8>)>),
 }

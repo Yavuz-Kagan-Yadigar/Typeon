@@ -29,10 +29,10 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
     let empty = adw::StatusPage::builder()
         .icon_name("contact-new-symbolic")
         .title(t("No contacts"))
-        .description(
-            t("Contacts pair face to face. Use \"My contact code\" in the menu and have the other \
-             person scan or paste it — or paste theirs with \"Add contact\"."),
-        )
+        .description(t(
+            "Contacts pair face to face. Use \"My contact code\" in the menu and have the other \
+             person scan or paste it — or paste theirs with \"Add contact\".",
+        ))
         .build();
 
     let stack = gtk::Stack::new();
@@ -69,7 +69,8 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
     let query = Rc::new(RefCell::new(String::new()));
     // Core reads (contacts, blocked ids, safety codes) happen off the GTK
     // thread into `data`; typing in the search box only re-filters it.
-    let data: Rc<RefCell<Vec<(core::ContactSummary, bool, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let data: Rc<RefCell<Vec<(core::ContactSummary, bool, String)>>> =
+        Rc::new(RefCell::new(Vec::new()));
     // Rows re-read the list after their own actions (block, trust, ...).
     // Weak here, owned by the event subscription below (see `chats::build`).
     let refresh_cell: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
@@ -93,9 +94,19 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                 if !needle.is_empty() && !contact.display_name.to_lowercase().contains(&needle) {
                     continue;
                 }
-                list.append(&build_row(&main, contact, *blocked, code.clone(), refresh.clone()));
+                list.append(&build_row(
+                    &main,
+                    contact,
+                    *blocked,
+                    code.clone(),
+                    refresh.clone(),
+                ));
             }
-            stack.set_visible_child_name(if list.first_child().is_none() { "empty" } else { "list" });
+            stack.set_visible_child_name(if list.first_child().is_none() {
+                "empty"
+            } else {
+                "list"
+            });
         })
     };
     let refresh: Rc<dyn Fn()> = {
@@ -108,7 +119,12 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
             if pending.replace(true) {
                 return;
             }
-            let (render, data, generation, pending) = (render.clone(), data.clone(), generation.clone(), pending.clone());
+            let (render, data, generation, pending) = (
+                render.clone(),
+                data.clone(),
+                generation.clone(),
+                pending.clone(),
+            );
             glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
                 pending.set(false);
                 let mine = generation.get() + 1;
@@ -158,7 +174,9 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
         let container = container.downgrade();
         glib::timeout_add_seconds_local(30, move || {
             // Torn down -> stop; hidden (other tab / minimized) -> skip.
-            let Some(container) = container.upgrade() else { return glib::ControlFlow::Break };
+            let Some(container) = container.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             if container.is_mapped() {
                 refresh();
             }
@@ -190,7 +208,10 @@ fn build_row(
     safety_code: String,
     refresh: Rc<dyn Fn()>,
 ) -> gtk::ListBoxRow {
-    let fingerprint = contact.active_device_fingerprint.clone().unwrap_or_default();
+    let fingerprint = contact
+        .active_device_fingerprint
+        .clone()
+        .unwrap_or_default();
     let ready = !fingerprint.is_empty();
 
     let subtitle = if !ready {
@@ -203,13 +224,20 @@ fn build_row(
         util::short_fingerprint(&contact.identity_id)
     };
 
-    let avatar = adw::Avatar::new(40, Some(&contact.display_name), true);
-    if let Some(texture) = contact.avatar_hex.as_deref().and_then(util::texture_from_hex) {
+    let shown_name = main
+        .app
+        .with_nickname(&contact.identity_id, &contact.display_name);
+    let avatar = adw::Avatar::new(40, Some(&shown_name), true);
+    if let Some(texture) = contact
+        .avatar_hex
+        .as_deref()
+        .and_then(util::texture_from_hex)
+    {
         avatar.set_custom_image(Some(&texture));
     }
 
     let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(&contact.display_name).as_str())
+        .title(glib::markup_escape_text(&shown_name).as_str())
         .subtitle(glib::markup_escape_text(&subtitle).as_str())
         .activatable(ready)
         .build();
@@ -217,10 +245,10 @@ fn build_row(
 
     if contact.added_via_group {
         let warning = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        warning.set_tooltip_text(Some(
-            t("This contact was introduced by a group founder. Verify their safety number in \
-             person before treating it as authenticated."),
-        ));
+        warning.set_tooltip_text(Some(t(
+            "This contact was introduced by a group founder. Verify their safety number in \
+             person before treating it as authenticated.",
+        )));
         row.add_suffix(&warning);
     }
 
@@ -237,7 +265,7 @@ fn build_row(
         row.add_suffix(&mark);
     } else {
         let block = gtk::Button::builder()
-            .icon_name("avatar-default-symbolic")
+            .icon_name("action-unavailable-symbolic")
             .tooltip_text(t("Block this person"))
             .valign(gtk::Align::Center)
             .build();
@@ -310,13 +338,20 @@ fn build_row(
                     let dialog = adw::MessageDialog::new(Some(&window), Some(&name), None);
                     dialog.set_extra_child(Some(&list));
                     dialog.add_response("close", t("Close"));
+                    let reverting = std::rc::Rc::new(std::cell::Cell::new(false));
                     switch.connect_active_notify(move |row| {
+                        if reverting.replace(false) {
+                            return; // our own revert below, not a user toggle
+                        }
                         let (id, on, app) = (identity_id.clone(), row.is_active(), app.clone());
+                        let (row, reverting) = (row.clone(), reverting.clone());
                         crate::app::run_in_background(
                             move || core::set_contact_lan_direct(&id, on),
                             move |result| {
                                 if let Err(error) = result {
                                     app.toast(&error);
+                                    reverting.set(true);
+                                    row.set_active(!on);
                                 }
                             },
                         );
@@ -362,7 +397,8 @@ fn build_row(
                     "You met {} through a group, not face to face.\n\nSecurity code: {}\n\n\
                      Compare it with them over a different channel — a call, or in person. \
                      If it matches, the keys are genuinely theirs.",
-                    name, util::ltr(&safety_code)
+                    name,
+                    util::ltr(&safety_code)
                 )
             };
             dialogs::confirm(
@@ -391,13 +427,91 @@ fn build_row(
         row.add_suffix(&trust);
     }
 
+    // Local nickname for this contact (prefs only, never sent). The prompt
+    // dialog is the existing text-entry pattern (it does not submit an
+    // empty text, so a nickname once set can only be replaced here).
+    {
+        let nick = gtk::Button::builder()
+            .icon_name("edit-symbolic")
+            .tooltip_text(t("Set nickname"))
+            .valign(gtk::Align::Center)
+            .build();
+        nick.add_css_class("flat");
+        let app = main.app.clone();
+        let identity_id = contact.identity_id.clone();
+        let current = app
+            .prefs
+            .borrow()
+            .nickname(&identity_id)
+            .unwrap_or("")
+            .to_string();
+        let refresh = refresh.clone();
+        nick.connect_clicked(move |_| {
+            let app_inner = app.clone();
+            let identity_id = identity_id.clone();
+            let refresh = refresh.clone();
+            dialogs::prompt(
+                &app,
+                t("Nickname"),
+                t("Shown next to this contact's name on this device only."),
+                t("Nickname"),
+                &current,
+                t("Save"),
+                move |text| {
+                    app_inner
+                        .prefs
+                        .borrow_mut()
+                        .set_nickname(&identity_id, &text);
+                    app_inner.refresh_caches();
+                    refresh();
+                },
+            );
+        });
+        row.add_suffix(&nick);
+    }
+
+    // The safety code for anyone not already shown one by the trust dialog
+    // above (group-added contacts): `core::contact_safety_code`.
+    if !contact.added_via_group {
+        let safety = gtk::Button::builder()
+            .icon_name("security-high-symbolic")
+            .tooltip_text(t("Safety number"))
+            .valign(gtk::Align::Center)
+            .build();
+        safety.add_css_class("flat");
+        let app = main.app.clone();
+        let identity_id = contact.identity_id.clone();
+        let name = contact.display_name.clone();
+        safety.connect_clicked(move |_| {
+            let (app, identity_id, name) = (app.clone(), identity_id.clone(), name.clone());
+            crate::app::run_in_background(
+                move || core::contact_safety_code(&identity_id),
+                move |code| {
+                    let Some(window) = app.window() else { return };
+                    let body = if code.is_empty() {
+                        tf!("No safety number is known for {} yet.", name)
+                    } else {
+                        tf!(
+                            "Safety number: {}\n\nCompare it with {} over a different channel — a call, or in person. If it matches, the keys are genuinely theirs.",
+                            util::ltr(&code), name
+                        )
+                    };
+                    let dialog = adw::MessageDialog::new(Some(&window), Some(t("Safety number")), Some(&body));
+                    dialog.add_response("close", t("Close"));
+                    dialog.present();
+                },
+            );
+        });
+        row.add_suffix(&safety);
+    }
+
     if ready {
         let main = main.clone();
         let conversation = Conversation::Direct {
             fingerprint,
             contact_id: contact.contact_id.clone(),
             identity_id: contact.identity_id.clone(),
-            name: contact.display_name.clone(),
+            name: shown_name.clone(),
         };
         row.connect_activated(move |_| main.open_conversation(conversation.clone()));
     }

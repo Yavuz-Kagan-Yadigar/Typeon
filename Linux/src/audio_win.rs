@@ -18,32 +18,114 @@ pub struct Recording {
     started_at: u64,
 }
 
-const ELEMENTS: [&str; 6] = ["wasapi2src", "audioconvert", "audioresample", "opusenc", "oggmux", "filesink"];
+const ELEMENTS: [&str; 6] = [
+    "wasapi2src",
+    "audioconvert",
+    "audioresample",
+    "opusenc",
+    "oggmux",
+    "filesink",
+];
+
+/// A fresh recording path no other local process can predict or pre-plant:
+/// pid + 64 random bits, created with `create_new` (the empty file is ours,
+/// so the filesink below overwrites our own file, never a planted link).
+/// Mirrors `audio::fresh_recording_path`; that helper is private to its
+/// module, so it cannot be reused from here.
+fn fresh_recording_path() -> Result<PathBuf, String> {
+    use rand::{rngs::OsRng, RngCore};
+    let dir = crate::data_directory().join("attachments/plain_cache");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for _ in 0..16 {
+        let path = dir.join(format!(
+            "voice-{}.{:016x}.ogg",
+            std::process::id(),
+            OsRng.next_u64()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(t("could not create a recording file").to_string())
+}
 
 /// Whether voice messages are possible at all on this machine.
 pub fn is_available() -> bool {
-    gst::init().is_ok() && ELEMENTS.iter().all(|f| gst::ElementFactory::find(f).is_some())
+    crate::call_media::local_sources_only();
+    gst::init().is_ok()
+        && ELEMENTS
+            .iter()
+            .all(|f| gst::ElementFactory::find(f).is_some())
 }
 
 impl Recording {
     /// Starts capturing to a temporary file.
     pub fn start() -> Result<Self, String> {
+        crate::call_media::local_sources_only();
         gst::init().map_err(|e| format!("GStreamer: {e}"))?;
-        let path = crate::data_directory()
-            .join("attachments/plain_cache")
-            .join(format!("voice-{}.ogg", crate::util::now_ms()));
-        // Forward slashes: the launch parser treats backslashes as escapes.
-        let location = path.to_string_lossy().replace('\\', "/");
-        // Mono speech at 24 kbit/s, like the Linux ffmpeg command.
-        let desc = format!(
-            "wasapi2src ! audioconvert ! audioresample ! audio/x-raw,channels=1,rate=48000 ! \
-             opusenc bitrate=24000 audio-type=voice ! oggmux ! filesink location=\"{location}\""
-        );
-        let pipeline = gst::parse::launch(&desc)
-            .map_err(|e| e.to_string())?
-            .downcast::<gst::Pipeline>()
-            .map_err(|_| "not a pipeline".to_string())?;
-        pipeline.set_state(gst::State::Playing).map_err(|_| t("recording failed — is a microphone connected?").to_string())?;
+        let path = fresh_recording_path()?;
+        // Built from elements, never a launch string: the output path goes
+        // through the `location` property, so no path byte (quote, backslash)
+        // can ever be parsed as pipeline syntax.
+        let make = |name: &str| {
+            gst::ElementFactory::make(name)
+                .build()
+                .map_err(|e| format!("{name}: {e}"))
+        };
+        let src = make("wasapi2src")?;
+        let convert = make("audioconvert")?;
+        let resample = make("audioresample")?;
+        let capsfilter = make("capsfilter")?;
+        // Mono 48 kHz speech at 24 kbit/s, like the Linux ffmpeg command.
+        if capsfilter.find_property("caps").is_some() {
+            let caps = gst::Caps::builder("audio/x-raw")
+                .field("channels", 1)
+                .field("rate", 48000)
+                .build();
+            capsfilter.set_property("caps", caps);
+        }
+        let opusenc = make("opusenc")?;
+        if opusenc.find_property("bitrate").is_some() {
+            opusenc.set_property("bitrate", 24000u32);
+        }
+        if opusenc.find_property("audio-type").is_some() {
+            opusenc.set_property_from_str("audio-type", "voice");
+        }
+        let mux = make("oggmux")?;
+        let sink = make("filesink")?;
+        let location = path.to_string_lossy().into_owned();
+        sink.set_property("location", location.as_str());
+        let pipeline = gst::Pipeline::new(None);
+        for element in [
+            &src,
+            &convert,
+            &resample,
+            &capsfilter,
+            &opusenc,
+            &mux,
+            &sink,
+        ] {
+            pipeline.add(element).map_err(|e| e.to_string())?;
+        }
+        if !src.link(&convert)
+            || !convert.link(&resample)
+            || !resample.link(&capsfilter)
+            || !capsfilter.link(&opusenc)
+            || !opusenc.link(&mux)
+            || !mux.link(&sink)
+        {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(t("recording failed — is a microphone connected?").to_string());
+        }
+        pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|_| t("recording failed — is a microphone connected?").to_string())?;
         let started_at = crate::util::now_ms();
         // Hard cap: a recording nobody stops must not run forever (ffmpeg `-t 600`).
         let weak = pipeline.downgrade();
@@ -58,7 +140,11 @@ impl Recording {
                 p.send_event(gst::event::Eos::new());
             }
         });
-        Ok(Self { pipeline, path, started_at })
+        Ok(Self {
+            pipeline,
+            path,
+            started_at,
+        })
     }
 
     /// Milliseconds captured so far — drives the on-screen timer.
@@ -73,7 +159,10 @@ impl Recording {
         self.pipeline.send_event(gst::event::Eos::new());
         let mut error = None;
         if let Some(bus) = self.pipeline.bus() {
-            match bus.timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]) {
+            match bus.timed_pop_filtered(
+                gst::ClockTime::from_seconds(5),
+                &[gst::MessageType::Eos, gst::MessageType::Error],
+            ) {
                 Some(msg) => {
                     if let gst::MessageView::Error(e) = msg.view() {
                         error = Some(e.error().to_string());

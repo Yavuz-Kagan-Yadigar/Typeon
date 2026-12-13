@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Portable Windows package built NATIVELY under MSYS2 CLANG64 (the Linux
 # cross-build uses package.sh). Run from an "MSYS2 CLANG64" shell after
 #   cargo build --release      (and optionally  cargo build --release --features console
@@ -6,11 +6,16 @@
 # Output: Linux/target/windows-package/Typeon and Linux/target/typeon-windows-<ver>.zip
 # Layout follows the MSYS2 prefix (bin/, lib/, share/) so GLib, GTK and
 # GStreamer find their data relative to their DLLs with no env variables.
-set -eu
+set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 SYS=${MSYSTEM_PREFIX:-/clang64}
 VER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)
+# VER goes into zip/rm paths below: require strict X.Y.Z before any rm/zip use.
+if ! [[ $VER =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "invalid version '$VER' in $ROOT/Cargo.toml (expected ^[0-9]+\\.[0-9]+\\.[0-9]+$)" >&2
+    exit 1
+fi
 OUT="$ROOT/target/windows-package/Typeon"
 
 [ -f "$ROOT/target/release/typeon.exe" ] || { echo "missing target/release/typeon.exe: run cargo build --release"; exit 1; }
@@ -24,13 +29,10 @@ if [ -f "$ROOT/target/console/release/typeon.exe" ]; then
     cp "$ROOT/target/console/release/typeon.exe" "$OUT/bin/typeon-debug.exe"
 fi
 cp "$SYS/bin/ffmpeg.exe" "$OUT/bin/"   # video metadata strip (util.rs)
-# Tor bridges (core tor.rs looks next to typeon.exe). From tools/fetch-pt-binaries.sh; without them
-# Snowflake / obfs4 show "not available in this build".
-if [ -f "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" ]; then   # obfs4 + snowflake
-    cp "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" "$OUT/bin/"
-else
-    echo "warning: pt-bin/windows-x86_64/lyrebird.exe missing (run tools/fetch-pt-binaries.sh)" >&2
-fi
+# Tor bridges (core tor.rs looks next to typeon.exe), from tools/fetch-pt-binaries.sh.
+# obfs4 + snowflake: missing lyrebird.exe fails the release build.
+[ -f "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" ] || { echo "error: pt-bin/windows-x86_64/lyrebird.exe missing (run tools/fetch-pt-binaries.sh)" >&2; exit 1; }
+cp "$ROOT/../pt-bin/windows-x86_64/lyrebird.exe" "$OUT/bin/"
 
 # GStreamer plugins the app uses: calls (call_media.rs), voice messages
 # (audio_win.rs) and GtkMediaFile playback (GstPlay inside GTK).
@@ -39,11 +41,8 @@ volume opus ogg videoconvertscale videorate videofilter videotestsrc wasapi wasa
 mediafoundation d3d11 d3d12 libav openh264 webrtcdsp videoparsersbad audioparsers isomp4
 matroska playback typefindfunctions autodetect pbtypes gio id3demux"
 for p in $PLUGINS; do
-    if [ -f "$SYS/lib/gstreamer-1.0/libgst$p.dll" ]; then
-        cp "$SYS/lib/gstreamer-1.0/libgst$p.dll" "$OUT/lib/gstreamer-1.0/"
-    else
-        echo "warning: gstreamer plugin $p not found"
-    fi
+    [ -f "$SYS/lib/gstreamer-1.0/libgst$p.dll" ] || { echo "error: gstreamer plugin libgst$p.dll missing from $SYS/lib/gstreamer-1.0/" >&2; exit 1; }
+    cp "$SYS/lib/gstreamer-1.0/libgst$p.dll" "$OUT/lib/gstreamer-1.0/"
 done
 mkdir -p "$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders"
 cp "$SYS/lib/gdk-pixbuf-2.0/2.10.0/loaders/pixbufloader_svg.dll" "$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
@@ -51,19 +50,22 @@ cp "$SYS/lib/gdk-pixbuf-2.0/2.10.0/loaders/pixbufloader_svg.dll" "$OUT/lib/gdk-p
 # Every DLL any of the above imports that lives in the sysroot (system DLLs
 # are skipped: they are not in $SYS/bin). Repeat until nothing new appears.
 deps() { llvm-objdump -p "$1" | sed -n 's/^ *DLL Name: //p'; }
-todo=$(find "$OUT" -name '*.exe' -o -name '*.dll')
-while [ -n "$todo" ]; do
-    next=""
-    for f in $todo; do
-        for d in $(deps "$f"); do
+# NUL/newline-safe walk (see package.sh).
+todo=()
+while IFS= read -r -d '' f; do todo+=("$f"); done < <(find "$OUT" \( -name '*.exe' -o -name '*.dll' \) -print0)
+while [ "${#todo[@]}" -gt 0 ]; do
+    next=()
+    for f in "${todo[@]}"; do
+        while IFS= read -r d; do
+            [ -n "$d" ] || continue
             src=$(find "$SYS/bin" -maxdepth 1 -iname "$d" | head -n1)
             if [ -n "$src" ] && [ ! -e "$OUT/bin/$(basename "$src")" ]; then
                 cp "$src" "$OUT/bin/"
-                next="$next $OUT/bin/$(basename "$src")"
+                next+=("$OUT/bin/$(basename "$src")")
             fi
-        done
+        done < <(deps "$f")
     done
-    todo=$next
+    todo=("${next[@]}")
 done
 # gspawn helpers are started by name, never imported.
 cp "$SYS"/bin/gspawn-win64-*.exe "$OUT/bin/" 2>/dev/null || true
@@ -89,5 +91,10 @@ CACHE
 
 ZIP="$ROOT/target/typeon-windows-$VER.zip"
 rm -f "$ZIP"
-powershell.exe -NoProfile -Command "Compress-Archive -Path '$(cygpath -w "$OUT")' -DestinationPath '$(cygpath -w "$ZIP")' -CompressionLevel Optimal"
+# Windows paths reach PowerShell through the environment, never interpolated
+# into the command string (a quote/backslash in a path must not break/inject it).
+export TYPEON_WIN_OUT_WIN TYPEON_WIN_ZIP_WIN
+TYPEON_WIN_OUT_WIN=$(cygpath -w "$OUT")
+TYPEON_WIN_ZIP_WIN=$(cygpath -w "$ZIP")
+powershell.exe -NoProfile -Command 'Compress-Archive -Path $env:TYPEON_WIN_OUT_WIN -DestinationPath $env:TYPEON_WIN_ZIP_WIN -CompressionLevel Optimal'
 du -sh "$OUT" "$ZIP"

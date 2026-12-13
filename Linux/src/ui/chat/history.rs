@@ -28,14 +28,17 @@ impl ChatView {
                 // Keep a reader of old messages where they are; only a view
                 // already at the bottom follows to the newest.
                 let adjustment = view.scroller.vadjustment();
-                let distance_from_bottom = adjustment.upper() - adjustment.page_size() - adjustment.value();
+                let distance_from_bottom =
+                    adjustment.upper() - adjustment.page_size() - adjustment.value();
                 let at_bottom = distance_from_bottom < 80.0;
                 view.show_page(page);
                 if at_bottom {
                     view.scroll_to_bottom();
                 } else {
                     glib::idle_add_local_once(move || {
-                        adjustment.set_value(adjustment.upper() - adjustment.page_size() - distance_from_bottom);
+                        adjustment.set_value(
+                            adjustment.upper() - adjustment.page_size() - distance_from_bottom,
+                        );
                     });
                 }
             },
@@ -55,9 +58,12 @@ impl ChatView {
             {
                 let message_id = message_id.clone();
                 move || {
-                    let around = core::history_around(&conversation.chat_id(), &message_id, PAGE_SIZE / 2);
-                    let messages: Vec<core::ArchivedMessage> = serde_json::from_value(around["messages"].clone()).unwrap_or_default();
-                    let files: Vec<core::AttachmentSummary> = serde_json::from_value(around["attachments"].clone()).unwrap_or_default();
+                    let around =
+                        core::history_around(&conversation.chat_id(), &message_id, PAGE_SIZE / 2);
+                    let messages: Vec<core::ArchivedMessage> =
+                        serde_json::from_value(around["messages"].clone()).unwrap_or_default();
+                    let files: Vec<core::AttachmentSummary> =
+                        serde_json::from_value(around["attachments"].clone()).unwrap_or_default();
                     if messages.is_empty() && files.is_empty() {
                         return None;
                     }
@@ -65,7 +71,11 @@ impl ChatView {
                         Conversation::Direct { fingerprint, .. } => fingerprint.clone(),
                         Conversation::Group { .. } => String::new(),
                     };
-                    let mut entries: Vec<Entry> = messages.iter().enumerate().map(|(i, m)| message_entry(m, &own_identity, i)).collect();
+                    let mut entries: Vec<Entry> = messages
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| message_entry(m, &own_identity, i))
+                        .collect();
                     entries.extend(files.iter().map(|a| attachment_entry(a, &peer)));
                     let page = Page {
                         entries,
@@ -80,7 +90,8 @@ impl ChatView {
                     return;
                 }
                 let Some((mut page, cut_below)) = found else {
-                    view.app().toast(t("This message is no longer on this device."));
+                    view.app()
+                        .toast(t("This message is no longer on this device."));
                     view.reload();
                     return;
                 };
@@ -101,7 +112,9 @@ impl ChatView {
                         // reloaded the newest page at once and threw the jump away.
                         let view = Rc::downgrade(&view);
                         glib::idle_add_local_once(move || {
-                            if let Some(view) = view.upgrade().filter(|v| v.load_gen.get() == generation) {
+                            if let Some(view) =
+                                view.upgrade().filter(|v| v.load_gen.get() == generation)
+                            {
                                 view.trimmed_bottom.set(cut_below);
                             }
                         });
@@ -149,7 +162,12 @@ impl ChatView {
             Conversation::Direct { fingerprint, .. } => (fingerprint.clone(), false),
             Conversation::Group { group_id, .. } => (group_id.clone(), true),
         };
-        let before = self.order.borrow().first().map(|(key, _)| *key).unwrap_or(0);
+        let before = self
+            .order
+            .borrow()
+            .first()
+            .map(|(key, _)| *key)
+            .unwrap_or(0);
         self.fetch_history.set_sensitive(false);
         self.fetch_history.set_label(t("Requested…"));
         let view = self.clone();
@@ -162,7 +180,14 @@ impl ChatView {
                 }
                 // No reply (server offline, nothing older): the button comes back.
                 Ok(()) => {
-                    glib::timeout_add_local_once(std::time::Duration::from_secs(20), move || view.reset_fetch_history());
+                    // Weak: a strong capture keeps the whole view alive for
+                    // 20 s after the user navigated away.
+                    let weak = std::rc::Rc::downgrade(&view);
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(20), move || {
+                        if let Some(view) = weak.upgrade() {
+                            view.reset_fetch_history();
+                        }
+                    });
                 }
             },
         );
@@ -191,12 +216,16 @@ impl ChatView {
         }
         let order = self.order.borrow();
         let bubbles = self.bubbles.borrow();
+        self.empty_label.set_visible(bubbles.is_empty());
         let mut previous: Option<(u64, gtk::Widget)> = None;
         for (key, id) in order.iter() {
-            let Some(bubble) = bubbles.get(id) else { continue };
+            let Some(bubble) = bubbles.get(id) else {
+                continue;
+            };
             if util::is_new_day(previous.as_ref().map_or(0, |(day, _)| *day), *key) {
                 let separator = day_separator(*key);
-                self.messages.insert_child_after(&separator, previous.as_ref().map(|(_, root)| root));
+                self.messages
+                    .insert_child_after(&separator, previous.as_ref().map(|(_, root)| root));
             }
             previous = Some((*key, bubble.root.clone()));
         }
@@ -261,11 +290,12 @@ impl ChatView {
                 // next layout pass (positions are stale until then).
                 let adjustment = view.scroller.vadjustment();
                 // A bubble, not a day separator: those are rebuilt below.
-                let anchor = view
-                    .order
-                    .borrow()
-                    .first()
-                    .and_then(|(_, id)| view.bubbles.borrow().get(id).map(|bubble| bubble.root.clone()));
+                let anchor = view.order.borrow().first().and_then(|(_, id)| {
+                    view.bubbles
+                        .borrow()
+                        .get(id)
+                        .map(|bubble| bubble.root.clone())
+                });
                 let offset = anchor
                     .as_ref()
                     .and_then(|row| row.compute_bounds(&view.messages))
@@ -321,12 +351,12 @@ impl ChatView {
         }
         // The search index refers to bubble ids; keep only what survived, so
         // a match jump can never land on a removed bubble.
-        self.search_matches.borrow_mut().retain(|id| {
-            !evicted.iter().any(|gone| gone == id)
-        });
-        self.search_lower.borrow_mut().retain(|id, _| {
-            !evicted.iter().any(|gone| gone == id)
-        });
+        self.search_matches
+            .borrow_mut()
+            .retain(|id| !evicted.iter().any(|gone| gone == id));
+        self.search_lower
+            .borrow_mut()
+            .retain(|id, _| !evicted.iter().any(|gone| gone == id));
 
         // Trailing separators lost the bubbles they introduced.
         while let Some(last) = self.messages.last_child() {
@@ -405,7 +435,11 @@ pub(super) fn fetch_page(
         }
     };
     for attachment in listed {
-        rows.push((attachment.created_at, true, attachment_entry(&attachment, &peer_fingerprint)));
+        rows.push((
+            attachment.created_at,
+            true,
+            attachment_entry(&attachment, &peer_fingerprint),
+        ));
     }
 
     // Keep the newest PAGE_SIZE of texts and files together. What is cut off
@@ -417,17 +451,27 @@ pub(super) fn fetch_page(
     }
 
     let mut oldest_attachment = 0u64;
+    let mut oldest_text = 0u64;
     let mut entries = Vec::with_capacity(rows.len());
     for (clock, is_file, entry) in rows {
-        let cursor = if is_file { &mut oldest_attachment } else { &mut oldest };
+        let cursor = if is_file {
+            &mut oldest_attachment
+        } else {
+            &mut oldest_text
+        };
         if *cursor == 0 || clock < *cursor {
             *cursor = clock;
         }
         entries.push(entry);
     }
-    // No text kept (a page of files only): the texts not on screen are all
-    // older than the oldest file kept, so page them from there.
-    if oldest == 0 {
+    // No text kept (a files-only page, also when paging from a non-zero
+    // cursor): the texts not on screen continue below the oldest file
+    // kept, so advance the text cursor there instead of repeating the
+    // same empty text query on every page. With a text page, the cursor
+    // is the oldest text kept.
+    if oldest_text > 0 {
+        oldest = oldest_text;
+    } else if oldest_attachment > 0 && (oldest == 0 || oldest_attachment < oldest) {
         oldest = oldest_attachment;
     }
 
@@ -439,7 +483,11 @@ pub(super) fn fetch_page(
 }
 
 /// One archived text message as a timeline entry; `index` keys a row without a message id.
-pub(super) fn message_entry(message: &core::ArchivedMessage, own_identity: &str, index: usize) -> Entry {
+pub(super) fn message_entry(
+    message: &core::ArchivedMessage,
+    own_identity: &str,
+    index: usize,
+) -> Entry {
     let sender_identity = message.sender_identity_id.clone().unwrap_or_default();
     let mine = message.direction == "sent"
         || (!sender_identity.is_empty() && sender_identity == own_identity);
@@ -466,7 +514,11 @@ pub(super) fn message_entry(message: &core::ArchivedMessage, own_identity: &str,
         deleted: message.is_deleted,
         edited: message.is_edited,
         attachment: None,
-        seen_by: if mine { core::parse_seen_by(message.seen_by.clone()) } else { Vec::new() },
+        seen_by: if mine {
+            core::parse_seen_by(message.seen_by.clone())
+        } else {
+            Vec::new()
+        },
         reactions: message.reactions.clone(),
         expire: message.expire_secs.zip(message.expire_at_ms),
         relayed_by: message.relayed_by.clone(),
@@ -478,15 +530,19 @@ pub(super) fn message_entry(message: &core::ArchivedMessage, own_identity: &str,
 /// reads: off the GTK thread.
 pub(super) fn sent_attachment_entry(conversation: &Conversation, id: &str) -> Option<Entry> {
     let (rows, peer) = match conversation {
-        Conversation::Direct { fingerprint, .. } => {
-            (core::list_attachments_before(fingerprint, u64::MAX, 5), fingerprint.clone())
-        }
-        Conversation::Group { group_id, .. } => {
-            (core::list_group_attachments_before(group_id, u64::MAX, 5), String::new())
-        }
+        Conversation::Direct { fingerprint, .. } => (
+            core::list_attachments_before(fingerprint, u64::MAX, 5),
+            fingerprint.clone(),
+        ),
+        Conversation::Group { group_id, .. } => (
+            core::list_group_attachments_before(group_id, u64::MAX, 5),
+            String::new(),
+        ),
     };
     let row = rows.iter().find(|row| row.file_id == id).or_else(|| {
-        rows.iter().filter(|row| row.direction == "sent").max_by_key(|row| row.created_at)
+        rows.iter()
+            .filter(|row| row.direction == "sent")
+            .max_by_key(|row| row.created_at)
     })?;
     Some(attachment_entry(row, &peer))
 }
@@ -502,7 +558,10 @@ fn newest_seen(entries: &[Entry]) -> Option<(String, Vec<core::SeenEntry>)> {
 
 /// One archive attachment row as a timeline entry — the core keeps the files
 /// in their own table, but the user sees them inside the conversation.
-pub(super) fn attachment_entry(attachment: &core::AttachmentSummary, peer_fingerprint: &str) -> Entry {
+pub(super) fn attachment_entry(
+    attachment: &core::AttachmentSummary,
+    peer_fingerprint: &str,
+) -> Entry {
     let sender_identity = attachment.sender_identity_id.clone().unwrap_or_default();
     // In a group the file belongs to the member who sent it, so the row
     // carries that member's device; in a 1:1 the conversation key is it.
@@ -517,10 +576,17 @@ pub(super) fn attachment_entry(attachment: &core::AttachmentSummary, peer_finger
         sender_identity,
         text: attachment.caption.clone(),
         // The sender's send time, or `created_at` when the row has none: the same clock as texts.
-        order_key: if attachment.sent_at_ms > 0 { attachment.sent_at_ms } else { attachment.created_at },
+        order_key: if attachment.sent_at_ms > 0 {
+            attachment.sent_at_ms
+        } else {
+            attachment.created_at
+        },
         // Only "scheduled" is shown on a file (`format_meta`); its other send states stay unmarked.
         status: attachment.send_status.clone().filter(|s| s == "scheduled"),
-        reply_preview: attachment.reply_to_preview.clone().filter(|p| !p.is_empty()),
+        reply_preview: attachment
+            .reply_to_preview
+            .clone()
+            .filter(|p| !p.is_empty()),
         reply_sender: attachment.reply_to_sender_identity_id.clone(),
         reply_id: attachment.reply_to_message_id.clone(),
         deleted: false,

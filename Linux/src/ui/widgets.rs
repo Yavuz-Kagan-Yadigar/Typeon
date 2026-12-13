@@ -10,7 +10,11 @@ use adw::prelude::*;
 /// registering and naming an action for each one, with nothing gained.
 pub fn menu_item(icon_name: &str, label: &str) -> gtk::Button {
     let icon = gtk::Image::from_icon_name(icon_name);
-    let text = gtk::Label::builder().label(label).xalign(0.0).hexpand(true).build();
+    let text = gtk::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
 
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -80,14 +84,21 @@ pub fn password_problem(passphrase: &str) -> Option<&'static str> {
 /// passphrase being typed. An empty entry shows the rules.
 pub fn password_meter(entry: &impl IsA<gtk::Editable>) -> gtk::Box {
     use crate::i18n::t;
-    let bar = gtk::LevelBar::builder().min_value(0.0).max_value(4.0).build();
+    let bar = gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(4.0)
+        .build();
     // The default offsets (low 0.25, high 0.75, full 1) are for a 0..1 bar: here
     // every level from Weak up would show the "full" colour.
     bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_LOW, 1.0);
     bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_HIGH, 3.0);
     bar.add_offset_value(gtk::LEVEL_BAR_OFFSET_FULL, 4.0);
     let rules = t("At least 8 characters, with lowercase and uppercase letters and a symbol.");
-    let label = gtk::Label::builder().label(rules).xalign(0.0).wrap(true).build();
+    let label = gtk::Label::builder()
+        .label(rules)
+        .xalign(0.0)
+        .wrap(true)
+        .build();
     label.add_css_class("dim-label");
     label.add_css_class("caption");
     {

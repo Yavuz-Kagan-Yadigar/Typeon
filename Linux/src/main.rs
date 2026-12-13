@@ -12,7 +12,10 @@
 
 // Windows release: a GUI program, no console window next to it. Debug builds
 // and the `console` feature keep it so `RUST_LOG=info` output is visible.
-#![cfg_attr(all(windows, not(debug_assertions), not(feature = "console")), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "console")),
+    windows_subsystem = "windows"
+)]
 
 #[macro_use]
 mod i18n;
@@ -47,15 +50,31 @@ fn main() -> glib::ExitCode {
     // server diagnostics were dropped silently. The desktop had no
     // equivalent of the logcat output on Android.
     // Debug builds default to `warn`, release builds log nothing. `RUST_LOG=info` shows more in either.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if cfg!(debug_assertions) { "warn" } else { "off" })).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        if cfg!(debug_assertions) {
+            "warn"
+        } else {
+            "off"
+        },
+    ))
+    .init();
 
     // GTK closures unwind into C and abort; leave a trace before that happens.
     // (Only the file and line are written, never the panic message.)
     std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
         eprintln!("typeon: panic at {location}");
         let log = glib::user_data_dir().join("typeon").join("crash.log");
-        if let Ok(mut file) = util::owner_only(std::fs::OpenOptions::new().create(true).append(true)).open(log) {
+        // The hook can run before `activate` creates the data directory.
+        if let Some(parent) = log.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) =
+            util::owner_only(std::fs::OpenOptions::new().create(true).append(true)).open(log)
+        {
             use std::io::Write;
             let _ = writeln!(file, "{} panic at {location}", util::now_ms());
         }
@@ -115,10 +134,21 @@ fn restart() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let spawned = match std::env::var("FLATPAK_ID") {
         Ok(id) => std::process::Command::new("flatpak-spawn")
-            .args(["--host", &format!("--env={RESTART_ENV}=1"), "flatpak", "run", &id])
+            .args([
+                "--host",
+                &format!("--env={RESTART_ENV}=1"),
+                "flatpak",
+                "run",
+                &id,
+            ])
             .args(&args)
             .spawn(),
-        Err(_) => std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).env(RESTART_ENV, "1").spawn()),
+        Err(_) => std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(&args)
+                .env(RESTART_ENV, "1")
+                .spawn()
+        }),
     };
     if let Err(e) = spawned {
         log::warn!("restart failed: {e}");
@@ -140,8 +170,15 @@ fn sweep_plain_cache(data_dir: &std::path::Path) {
 static INSTANCE_LOCK: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
 fn lock_data_dir(data_dir: &std::path::Path) -> bool {
-    if INSTANCE_LOCK.lock().map_or(false, |l| l.is_some()) {
-        return true;
+    // Fail closed: only a definitively acquired lock lets startup proceed.
+    // Any error opening or locking the file aborts (the caller shows the
+    // blocking error) — two cores on one data directory would corrupt the
+    // archive, so a lock we could not prove we hold must not pass.
+    {
+        let held = INSTANCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_some() {
+            return true;
+        }
     }
     let file = match std::fs::OpenOptions::new()
         .create(true)
@@ -152,20 +189,19 @@ fn lock_data_dir(data_dir: &std::path::Path) -> bool {
         Ok(file) => file,
         Err(error) => {
             eprintln!("typeon: no instance lock: {error}");
-            return true;
+            return false;
         }
     };
     match file.try_lock() {
         Ok(()) => {
-            if let Ok(mut l) = INSTANCE_LOCK.lock() {
-                *l = Some(file);
-            }
+            let mut l = INSTANCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            *l = Some(file);
             true
         }
         Err(std::fs::TryLockError::WouldBlock) => false,
         Err(std::fs::TryLockError::Error(error)) => {
             eprintln!("typeon: no instance lock: {error}");
-            true
+            false
         }
     }
 }
@@ -179,7 +215,9 @@ pub(crate) fn erase_data_dir(data_dir: &std::path::Path) -> std::io::Result<()> 
         l.take();
     }
     fn remove_files(dir: &std::path::Path) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             // `file_type` does not follow symlinks: a link is unlinked, never walked.
@@ -282,173 +320,173 @@ fn activate(application: &adw::Application) {
     splash.present();
     let application_owned = application.clone();
     app::run_in_background(keyring::ensure_available, move |probe| {
-    // Only the probe is guarded: a later activate (window closed) builds again.
-    STARTING.store(false, std::sync::atomic::Ordering::Release);
-    let _hold = hold;
-    let application = &application_owned;
-    // The splash has served its purpose — closed on the happy and the error
-    // path alike (the UI-test early returns close it first thing, too).
-    splash.close();
-    let backend = match probe {
-        Ok(backend) => backend,
-        Err(reason) => {
-            eprintln!("typeon: {} — {}", reason.heading(), reason.detail());
-            show_blocking_error(application, &reason.heading(), &reason.detail());
-            return;
+        // Only the probe is guarded: a later activate (window closed) builds again.
+        STARTING.store(false, std::sync::atomic::Ordering::Release);
+        let _hold = hold;
+        let application = &application_owned;
+        // The splash has served its purpose — closed on the happy and the error
+        // path alike (the UI-test early returns close it first thing, too).
+        splash.close();
+        let backend = match probe {
+            Ok(backend) => backend,
+            Err(reason) => {
+                eprintln!("typeon: {} — {}", reason.heading(), reason.detail());
+                show_blocking_error(application, &reason.heading(), &reason.detail());
+                return;
+            }
+        };
+
+        // The database is encrypted under a key from the vault, so it is opened
+        // in `ui::onboarding`, once the vault is.
+
+        let preferences = prefs::Prefs::load(&data_dir);
+        let app = app::App::new(application.clone(), data_dir, preferences, backend);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title("Typeon")
+            .default_width(1080)
+            .default_height(720)
+            .build();
+
+        let toasts = adw::ToastOverlay::new();
+        window.set_content(Some(&toasts));
+
+        *app.window.borrow_mut() = Some(window.clone());
+        *app.toasts.borrow_mut() = Some(toasts.clone());
+
+        // Android flushes the delivery-retry queue whenever the app comes to the
+        // foreground (`P2PApplication`). The desktop equivalent is the window
+        // becoming active. Without it, anything waiting on the exponential backoff
+        // can sit for up to two minutes even though the user is right there with a
+        // working connection — which is exactly what "sync arrives very late"
+        // feels like.
+        window.connect_is_active_notify(|window| {
+            if window.is_active() {
+                // Takes the core lock (a poll round can hold it for seconds):
+                // never on the GTK thread, and one at a time.
+                static BUSY: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    std::thread::spawn(|| {
+                        core::retry_all_pending_now();
+                        BUSY.store(false, std::sync::atomic::Ordering::Release);
+                    });
+                }
+            }
+        });
+
+        // Deferred read-state must not be lost on exit. `application.quit()`
+        // (SIGTERM, self-update, menu Quit) emits no close-request, so the flush
+        // and sweep run at shutdown, on every platform.
+        {
+            let app = app.clone();
+            application.connect_shutdown(move |_| {
+                app.prefs.borrow_mut().flush();
+                sweep_plain_cache(&app.data_dir);
+            });
         }
-    };
-
-    // The database is encrypted under a key from the vault, so it is opened
-    // in `ui::onboarding`, once the vault is.
-
-    let preferences = prefs::Prefs::load(&data_dir);
-    let app = app::App::new(application.clone(), data_dir, preferences, backend);
-
-    let window = adw::ApplicationWindow::builder()
-        .application(application)
-        .title("Typeon")
-        .default_width(1080)
-        .default_height(720)
-        .build();
-
-    let toasts = adw::ToastOverlay::new();
-    window.set_content(Some(&toasts));
-
-    *app.window.borrow_mut() = Some(window.clone());
-    *app.toasts.borrow_mut() = Some(toasts.clone());
-
-
-    // Android flushes the delivery-retry queue whenever the app comes to the
-    // foreground (`P2PApplication`). The desktop equivalent is the window
-    // becoming active. Without it, anything waiting on the exponential backoff
-    // can sit for up to two minutes even though the user is right there with a
-    // working connection — which is exactly what "sync arrives very late"
-    // feels like.
-    window.connect_is_active_notify(|window| {
-        if window.is_active() {
-            // Takes the core lock (a poll round can hold it for seconds):
-            // never on the GTK thread, and one at a time.
-            static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                std::thread::spawn(|| {
-                    core::retry_all_pending_now();
-                    BUSY.store(false, std::sync::atomic::Ordering::Release);
+        // Windows: closing the window keeps Typeon running in the tray (the tray
+        // icon in win.rs; a click on it presents this hidden window). Quit is in
+        // the main menu; the close-time work then runs at shutdown.
+        #[cfg(windows)]
+        {
+            window.set_hide_on_close(true);
+            std::mem::forget(application.hold());
+            {
+                let app = app.clone();
+                window.connect_close_request(move |_| {
+                    app.prefs.borrow_mut().flush();
+                    glib::Propagation::Proceed
+                });
+            }
+            application.connect_shutdown(|_| win::remove_tray());
+            // Our own tray icon (Open / Quit menu), there from the start. GLib's
+            // notification backend adds its icon only when a notification shows.
+            {
+                let window = window.clone();
+                let application = application.clone();
+                let app = app.clone();
+                win::install_tray(move |action| match action {
+                    win::TrayAction::Open => window.present(),
+                    win::TrayAction::Quit => application.quit(),
+                    // Logoff / shutdown: the process is killed once this returns,
+                    // so the shutdown work runs here, synchronously.
+                    win::TrayAction::EndSession => {
+                        // Runs inside a Win32 dispatch: never panic on a live borrow.
+                        if let Ok(mut prefs) = app.prefs.try_borrow_mut() {
+                            prefs.flush();
+                        }
+                        sweep_plain_cache(&app.data_dir);
+                        core::announce_offline();
+                        win::remove_tray();
+                    }
                 });
             }
         }
-    });
 
-    // Deferred read-state must not be lost on exit. `application.quit()`
-    // (SIGTERM, self-update, menu Quit) emits no close-request, so the flush
-    // and sweep run at shutdown, on every platform.
-    {
-        let app = app.clone();
-        application.connect_shutdown(move |_| {
-            app.prefs.borrow_mut().flush();
-            sweep_plain_cache(&app.data_dir);
+        // Peers stop dialing this device until it connects again (phones kept
+        // building Tor circuits to a closed desktop). The goodbye can wait for
+        // the core lock and then up to 2.5 s: hide the windows first, so Quit
+        // does not look stuck.
+        application.connect_shutdown(|application| {
+            for window in application.windows() {
+                window.set_visible(false);
+            }
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.flush();
+            }
+            core::announce_offline();
         });
-    }
-    // Windows: closing the window keeps Typeon running in the tray (the tray
-    // icon in win.rs; a click on it presents this hidden window). Quit is in
-    // the main menu; the close-time work then runs at shutdown.
-    #[cfg(windows)]
-    {
-        window.set_hide_on_close(true);
-        std::mem::forget(application.hold());
+        // Session logout sends SIGTERM: quit cleanly, so the goodbye goes out.
+        #[cfg(unix)]
         {
-            let app = app.clone();
-            window.connect_close_request(move |_| {
-                app.prefs.borrow_mut().flush();
-                glib::Propagation::Proceed
-            });
-        }
-        application.connect_shutdown(|_| win::remove_tray());
-        // Our own tray icon (Open / Quit menu), there from the start. GLib's
-        // notification backend adds its icon only when a notification shows.
-        {
-            let window = window.clone();
             let application = application.clone();
-            let app = app.clone();
-            win::install_tray(move |action| match action {
-                win::TrayAction::Open => window.present(),
-                win::TrayAction::Quit => application.quit(),
-                // Logoff / shutdown: the process is killed once this returns,
-                // so the shutdown work runs here, synchronously.
-                win::TrayAction::EndSession => {
-                    // Runs inside a Win32 dispatch: never panic on a live borrow.
-                    if let Ok(mut prefs) = app.prefs.try_borrow_mut() {
-                        prefs.flush();
-                    }
-                    sweep_plain_cache(&app.data_dir);
-                    core::announce_offline();
-                    win::remove_tray();
-                }
+            glib::unix_signal_add_local(15 /* SIGTERM */, move || {
+                application.quit();
+                glib::ControlFlow::Break
             });
         }
-    }
 
-    // Peers stop dialing this device until it connects again (phones kept
-    // building Tor circuits to a closed desktop). The goodbye can wait for
-    // the core lock and then up to 2.5 s: hide the windows first, so Quit
-    // does not look stuck.
-    application.connect_shutdown(|application| {
-        for window in application.windows() {
-            window.set_visible(false);
+        ui::settings::apply_theme(&app);
+        #[cfg(windows)]
+        let hidden = START_HIDDEN.swap(false, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let hidden = false;
+        if !hidden {
+            window.present();
         }
-        if let Some(display) = gtk::gdk::Display::default() {
-            display.flush();
-        }
-        core::announce_offline();
-    });
-    // Session logout sends SIGTERM: quit cleanly, so the goodbye goes out.
-    #[cfg(unix)]
-    {
-        let application = application.clone();
-        glib::unix_signal_add_local(15 /* SIGTERM */, move || {
-            application.quit();
-            glib::ControlFlow::Break
-        });
-    }
 
-    ui::settings::apply_theme(&app);
-    #[cfg(windows)]
-    let hidden = START_HIDDEN.swap(false, std::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(windows))]
-    let hidden = false;
-    if !hidden {
-        window.present();
-    }
+        // Development aid: render a conversation's worth of sample bubbles without
+        // needing a linked device and a real peer. Bubble sizing is fiddly enough
+        // (see `chat::BUBBLE_MAX_WIDTH`) to be worth being able to look at directly.
+        //   TYPEON_UI_TEST=bubbles TYPEON_ALLOW_MULTIPLE=1 typeon
+        #[cfg(debug_assertions)]
+        match std::env::var("TYPEON_UI_TEST").as_deref() {
+            Ok("bubbles") => {
+                toasts.set_child(Some(&ui::chat::demo_bubbles()));
+                return;
+            }
+            Ok("settings") => {
+                ui::settings::present(&app);
+                return;
+            }
+            Ok("prompt") => {
+                // Exercises `widgets::dialog_field`, the same spacing the unlock
+                // prompt uses.
+                ui::dialogs::add_contact(&app);
+                return;
+            }
+            Ok("settings-appearance") => {
+                ui::settings::present_page(&app, Some("appearance"));
+                return;
+            }
+            _ => {}
+        }
 
-    // Development aid: render a conversation's worth of sample bubbles without
-    // needing a linked device and a real peer. Bubble sizing is fiddly enough
-    // (see `chat::BUBBLE_MAX_WIDTH`) to be worth being able to look at directly.
-    //   TYPEON_UI_TEST=bubbles TYPEON_ALLOW_MULTIPLE=1 typeon
-    #[cfg(debug_assertions)]
-    match std::env::var("TYPEON_UI_TEST").as_deref() {
-        Ok("bubbles") => {
-            toasts.set_child(Some(&ui::chat::demo_bubbles()));
-            return;
-        }
-        Ok("settings") => {
-            ui::settings::present(&app);
-            return;
-        }
-        Ok("prompt") => {
-            // Exercises `widgets::dialog_field`, the same spacing the unlock
-            // prompt uses.
-            ui::dialogs::add_contact(&app);
-            return;
-        }
-        Ok("settings-appearance") => {
-            ui::settings::present_page(&app, Some("appearance"));
-            return;
-        }
-        _ => {}
-    }
-
-    // Decides between first-run linking, resuming an unfinished pairing, and
-    // going straight to the main window.
-    ui::onboarding::start(&app, &toasts);
+        // Decides between first-run linking, resuming an unfinished pairing, and
+        // going straight to the main window.
+        ui::onboarding::start(&app, &toasts);
     });
 }
 

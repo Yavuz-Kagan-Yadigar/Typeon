@@ -7,6 +7,11 @@
 flatpak --user install -y flathub org.gnome.Platform//49 org.gnome.Sdk//49 \
         org.freedesktop.Sdk.Extension.rust-stable//25.08 org.flatpak.Builder
 
+# Stage the allowlisted sources FIRST (see "Source staging" below). The
+# manifest builds from <repo>/typeon-stage, NOT from the worktree, so this
+# step is mandatory and must be re-run after every source change.
+Linux/packaging/stage-sources.sh    # default output: <repo>/typeon-stage
+
 # Build and write to a local ostree repo
 cd Linux/packaging
 flatpak run org.flatpak.Builder --user --force-clean --disable-rofiles-fuse \
@@ -43,8 +48,8 @@ Settings → Network → Tor connection needs the PT client `lyrebird` (it does 
 `tools/fetch-pt-binaries.sh` once: it downloads the tor-expert-bundle named by `TB_VERSION` from
 `archive.torproject.org` (which keeps every version), checks its sha256 pin (see the script's header to
 move to a new version), puts `lyrebird` in `pt-bin/linux-x86_64/` (gitignored), and the manifest installs
-it next to `/app/bin/typeon`. Release CI fails a Flatpak without it.
-Without it the build still succeeds and those modes show "not available in this build".
+it next to `/app/bin/typeon`. **The manifest now fails the build if `lyrebird` is missing** — a release
+without obfs4/Snowflake cannot ship silently (the Windows `package.sh`/`package-msys2.sh` do the same).
 
 ### Why Flatpak (not AppImage or RPM)
 
@@ -63,13 +68,12 @@ Without it the build still succeeds and those modes show "not available in this 
 | Permission | Reason |
 |---|---|
 | `--share=network` | libp2p + Tor. The app has no function without a network. |
-| `--share=ipc` | X11 shared memory for the fallback-x11 window. |
-| `--socket=wayland` / `--socket=fallback-x11` | GTK4 window. |
-| `--device=all` | Camera for video calls. Flatpak has no camera-only device type (there is no v4l2 type), so this also exposes other device nodes. |
+| `--socket=wayland` | GTK4 window. The manifest is Wayland/session-bus based: no `--socket=fallback-x11` and no `--share=ipc` (X11 shared memory) any more. |
+| `--device=dri` | GPU (VA-API video encode/decode). Camera must go through the camera portal (`pipewiresrc`) for video calls; direct `v4l2src` access needs `--device=all`, which is no longer granted. |
 | `--socket=pulseaudio` | Voice message recording and playback, call audio. |
 | `--talk-name=org.freedesktop.secrets` | **Required.** The vault key lives in the system keyring, and the app does not start without a keyring (see `src/keyring.rs`). KDE Wallet and GNOME Keyring both provide this name. |
 | `--talk-name=org.kde.secretservicecompat` / `org.kde.kwalletd6` / `org.kde.kwalletd5` / `org.gnome.keyring` | The real keyring backend names (see trap 1 below). |
-| `--talk-name=org.freedesktop.Flatpak` | Self-update through `flatpak-spawn --host`. This lets the app run host commands: a sandbox hole. |
+| ~~`--talk-name=org.freedesktop.Flatpak`~~ | **Removed.** It let the sandboxed app run host commands via `flatpak-spawn --host` (a sandbox hole). **Self-update via `flatpak-spawn --host` therefore no longer works** in the Flatpak build; updates are user-mediated (`flatpak install`/system update, or a new bundle). |
 
 The build runs `cargo build --release --locked`.
 
@@ -92,8 +96,13 @@ artifact, and an offline build fails at that step.
 ### Signing — read this
 
 Gradle leaves the release APK **unsigned**. `./sign-release.sh` signs it with the private
-key in `~/.config/typeon-signing` (v3 lineage), never with the repo's `app/debug.keystore`,
-which is only for debug builds. Keeping one key matters. If the signing key changed, Android would
+key in `~/.config/typeon-signing` as the v3 lineage's next signer (rotation lineage).
+The repo's tracked `app/debug.keystore` is the **old first signer of that lineage**
+(pre-rotation installs only; new installs accept the private key via the lineage) — it is
+not the release key, and the release key never leaves `~/.config/typeon-signing`.
+`sign-release.sh` asserts the printed signer cert SHA-256 equals the
+`TYPEON_RELEASE_CERT_SHA256` env pin (no hash is pinned in this repo; unset/invalid refuses).
+Keeping one key matters. If the signing key changed, Android would
 treat the app as a different application, refuse to install over it, and the user would
 have to uninstall first. That deletes the identity, ratchet sessions, the message archive,
 and on the server app the **onion identity**. Once the onion address changes, every client
@@ -112,8 +121,41 @@ its real name. The Flatpak D-Bus proxy hides names it does not allow from the
 `ListActivatableNames` result, so all four backend names need `--talk-name` (the
 `BACKEND_NAMES` list).
 
-**2. Keep `Linux/packaging` on the `skip` list.** The source is `../..`, so without the skip
-the manifest is inside the copied tree and every manifest edit invalidates the build cache.
+**2. Stage sources with the allowlist; never point the manifest at the worktree.**
+The manifest's source is `../../typeon-stage` (relative to `Linux/packaging/`), a tree built
+by `stage-sources.sh` in this directory. It replaces the old setup — `path: ../..` plus a
+`skip:` denylist — where the whole developer worktree was copied into the sandbox and a new
+private path leaked into the build source until someone remembered to skip it. Staging is an
+allowlist, so **a path that is not listed is never copied**, whatever it is called.
+
+What `stage-sources.sh` stages (repo-relative layout preserved, because the Cargo path deps
+are relative):
+
+| Staged path | Why the Linux build needs it |
+|---|---|
+| `Linux/` (minus `packaging/`, `target/`, `target-sdk/`) | the client: `Cargo.toml`/`Cargo.lock`, `src/`, `data/`, `build.rs` |
+| `Linux/patched/jpegxl-src/` (inside the above) | `[patch]` crate in `Linux/Cargo.toml`, incl. its vendored `libjxl/` C++ source |
+| `p2p_messenger_android/app/src/main/cpp/rust/` | the protocol core, path dep `p2p_messenger_core` (`Linux/Cargo.toml`); incl. `vendor/{tor-hsservice,tor-netdir,tor-chanmgr,tor-circmgr,tor-ptmgr}` (`[patch]` crates) |
+| `typeon-crypto/` | the core's own path dep (`rust/Cargo.toml`: `../../../../../../typeon-crypto`) |
+| `pt-bin/linux-x86_64/lyrebird` | gitignored Tor PT binary; copied specially, staging fails if it is missing (`tools/fetch-pt-binaries.sh`) |
+
+Excluded by construction: `.git`, `.claude/`, `reviews/`, `trafficvis/`, `inspection-*/`,
+`Mesaj*`/`Pil*`/`Test-Bulgulari*`, `dist/`, `HANDOFF*.md`, every `target*/` and `.flatpak-builder/`
+cache, and `Linux/packaging/` itself (so manifest edits do not invalidate the Flatpak source hash).
+
+Caveats:
+
+- **Re-run `stage-sources.sh` after every source change.** The staged tree is a snapshot;
+  without re-staging, flatpak-builder builds stale sources.
+- Git mode copies tracked files (`git ls-files --cached`) with working-tree contents, so
+  unstaged edits to tracked files are included but **untracked files in the allowlisted dirs
+  are not** — the script warns about them; `git add` first. Without git it falls back to
+  `cp -a` of the listed dirs with build outputs pruned.
+- **The build is still online.** There is no `cargo vendor` tree for the Linux deps
+  (`Linux/vendor/` does not exist; the core's `vendor/` is only the five patched arti crates),
+  so cargo still needs `--share=network` to fetch crates inside the sandbox. Vendoring
+  (`cargo vendor` + a checked-in/cached vendor dir + `.cargo/config.toml`) is the future step
+  that would let the network be switched off; until then, say the build is online.
 
 ## Known limits
 
@@ -124,5 +166,9 @@ the manifest is inside the copied tree and every manifest edit invalidates the b
   The right way: link the Flatpak to your account as a new secondary device by QR.
 - Theme: libadwaita does not follow the system GTK theme. Inside the sandbox it falls back
   to Adwaita instead of Breeze-Dark. Cosmetic.
+- No in-app self-update: `--talk-name=org.freedesktop.Flatpak` was removed (see the
+  permissions table), so Flatpak updates are user-mediated.
+- Video-call camera needs the camera portal: only `--device=dri` is granted now, so direct
+  `v4l2src` camera capture is unavailable until calls use `pipewiresrc`.
 - Voice messages call `ffmpeg`. The GNOME 49 Platform runtime provides `/usr/bin/ffmpeg`
   (7.1.3), so no extra module is needed.

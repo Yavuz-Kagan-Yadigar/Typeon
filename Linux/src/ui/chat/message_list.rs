@@ -29,12 +29,44 @@ impl ChatView {
         }
         // My scheduled message not due yet is listed only in the outbox; its bubble comes in at the due time.
         let now = util::now_ms();
-        if entry.mine && entry.status.as_deref() == Some("scheduled") && entry.order_key > now && !self.bubbles.borrow().contains_key(&entry.id) {
+        if entry.mine
+            && entry.status.as_deref() == Some("scheduled")
+            && entry.order_key > now
+            && !self.bubbles.borrow().contains_key(&entry.id)
+        {
+            if self.cancelled_scheduled.borrow().contains(&entry.id) {
+                return;
+            }
+            // GLib timeouts are 32-bit milliseconds (~49 days): wait in
+            // chunks, re-entering this branch until the due time arrives.
             let view = Rc::downgrade(self);
-            glib::timeout_add_local_once(std::time::Duration::from_millis(entry.order_key - now + 500), move || {
-                if let Some(view) = view.upgrade() {
-                    view.insert_entry(entry, false);
+            let chunk_ms = (entry.order_key - now + 500).min(30 * 24 * 3600 * 1000);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(chunk_ms), move || {
+                let Some(view) = view.upgrade() else { return };
+                if view.cancelled_scheduled.borrow().contains(&entry.id) {
+                    return; // cancelled from the outbox meanwhile
                 }
+                if entry.order_key > util::now_ms() {
+                    view.insert_entry(entry, false); // reschedules the next chunk
+                    return;
+                }
+                // Due: re-check the core outbox. Gone from it but not
+                // cancelled here means the core sent it (its event will
+                // reconcile the bubble); still queued means insert now.
+                let (peer, group) = view.chat_keys();
+                let id = entry.id.clone();
+                crate::app::run_in_background(
+                    move || {
+                        core::list_outbox(&peer, &group)
+                            .iter()
+                            .any(|i| i["id"].as_str() == Some(id.as_str()))
+                    },
+                    move |still_queued| {
+                        if still_queued && !view.cancelled_scheduled.borrow().contains(&entry.id) {
+                            view.insert_entry(entry, false);
+                        }
+                    },
+                );
             });
             return;
         }
@@ -44,8 +76,16 @@ impl ChatView {
             let deleted = {
                 let mut current = existing.entry.borrow_mut();
                 let deleted = current.deleted || entry.deleted;
-                let seen_by = if entry.seen_by.is_empty() { current.seen_by.clone() } else { entry.seen_by.clone() };
-                let reactions = if entry.reactions.is_empty() { current.reactions.clone() } else { entry.reactions.clone() };
+                let seen_by = if entry.seen_by.is_empty() {
+                    current.seen_by.clone()
+                } else {
+                    entry.seen_by.clone()
+                };
+                let reactions = if entry.reactions.is_empty() {
+                    current.reactions.clone()
+                } else {
+                    entry.reactions.clone()
+                };
                 *current = entry.clone();
                 current.deleted = deleted;
                 current.seen_by = seen_by;
@@ -63,7 +103,11 @@ impl ChatView {
             };
             *existing.status.borrow_mut() = status.clone();
             existing.entry.borrow_mut().status = status.clone();
-            existing.meta.set_markup(&format_meta(entry.order_key, status.as_deref(), entry.edited));
+            existing.meta.set_markup(&format_meta(
+                entry.order_key,
+                status.as_deref(),
+                entry.edited,
+            ));
             // Shared borrows only, so these are safe under the lookup above.
             // A stale copy of a deleted message must not bring its text back.
             if deleted {
@@ -83,11 +127,11 @@ impl ChatView {
             return;
         }
 
-                // The position a message will go to (and so which bubble counts as the one before it) must be known BEFORE
-                // `build_bubble`, because the group state affects the bubble's OWN top corners. Only the PREVIOUS bubble is looked
-                // at. If an out-of-order (late) message lands between, the group state of the bubble after it is not recomputed in
-                // this pass (see the "cheap method" note at the top of `chat/mod.rs`). A rare edge case. The common case, appending at the
-                // end, is handled exactly.
+        // The position a message will go to (and so which bubble counts as the one before it) must be known BEFORE
+        // `build_bubble`, because the group state affects the bubble's OWN top corners. Only the PREVIOUS bubble is looked
+        // at. If an out-of-order (late) message lands between, the group state of the bubble after it is not recomputed in
+        // this pass (see the "cheap method" note at the top of `chat/mod.rs`). A rare edge case. The common case, appending at the
+        // end, is handled exactly.
         let order = self.order.borrow();
         let position = order
             .iter()
@@ -162,7 +206,8 @@ impl ChatView {
                     .get(&order[position - 1].1)
                     .map(|previous| previous.root.clone())
             };
-            self.messages.insert_child_after(&bubble.root, after.as_ref());
+            self.messages
+                .insert_child_after(&bubble.root, after.as_ref());
         }
 
         order.insert(position, (entry.order_key, entry.id.clone()));
@@ -226,7 +271,9 @@ impl ChatView {
         // `order` is sorted top to bottom: the first bubble whose bottom is
         // below the top edge is the top visible one.
         // `try_borrow`: a scroll can fire while a bubble insert holds them.
-        let (Ok(bubbles), Ok(order)) = (self.bubbles.try_borrow(), self.order.try_borrow()) else { return };
+        let (Ok(bubbles), Ok(order)) = (self.bubbles.try_borrow(), self.order.try_borrow()) else {
+            return;
+        };
         let top_key = {
             order.iter().find_map(|(key, id)| {
                 let bounds = bubbles.get(id)?.root.compute_bounds(&self.scroller)?;
@@ -235,7 +282,8 @@ impl ChatView {
         };
         drop((bubbles, order));
         let Some(key) = top_key else { return };
-        self.date_pill_label.set_label(&util::format_day_separator(key));
+        self.date_pill_label
+            .set_label(&util::format_day_separator(key));
         self.date_pill.set_reveal_child(true);
         if let Some(source) = self.date_pill_hide.take() {
             source.remove();
@@ -261,10 +309,25 @@ impl ChatView {
         if height <= 0.0 {
             return;
         }
-        for bubble in self.bubbles.borrow().values() {
-            let Some(bounds) = bubble.skin.compute_bounds(&self.scroller) else { continue };
+        // `order` is sorted top to bottom: stop once past the viewport
+        // instead of measuring every live bubble on every scroll tick.
+        // `try_borrow`: a pass must not panic when an insert holds the map;
+        // the scheduled pass right behind it re-runs the whole thing.
+        let (Ok(bubbles), Ok(order)) = (self.bubbles.try_borrow(), self.order.try_borrow()) else {
+            return;
+        };
+        for (_, id) in order.iter() {
+            let Some(bubble) = bubbles.get(id) else {
+                continue;
+            };
+            let Some(bounds) = bubble.skin.compute_bounds(&self.scroller) else {
+                continue;
+            };
             let mid = bounds.y() + bounds.height() / 2.0;
-            if mid < -200.0 || mid > height + 200.0 {
+            if mid > height + 200.0 {
+                break;
+            }
+            if mid < -200.0 {
                 continue;
             }
             let step = ((mid / height).clamp(0.0, 1.0) * (SHADE_STEPS - 1) as f32).round() as i32;
@@ -299,7 +362,13 @@ impl ChatView {
         }
         if let Some(relayer) = entry.relayed_by.as_ref().filter(|_| self.is_group()) {
             let relayed = gtk::Label::builder()
-                .label(tf!("Relayed by {} · unverified", self.app().identity_name(relayer)).as_str())
+                .label(
+                    tf!(
+                        "Relayed by {} · unverified",
+                        self.app().identity_name(relayer)
+                    )
+                    .as_str(),
+                )
                 .xalign(0.0)
                 .build();
             relayed.add_css_class("caption");
@@ -319,7 +388,11 @@ impl ChatView {
                 Some(name) => format!("↩ {}: {}", name, util::preview_text(preview, 80)),
                 None => format!("↩ {}", util::preview_text(preview, 80)),
             };
-            let reply = gtk::Label::builder().label(quoted.as_str()).xalign(0.0).wrap(true).build();
+            let reply = gtk::Label::builder()
+                .label(quoted.as_str())
+                .xalign(0.0)
+                .wrap(true)
+                .build();
             reply.add_css_class("caption");
             reply.add_css_class("dim-label");
             if let Some(target) = entry.reply_id.clone() {
@@ -332,7 +405,10 @@ impl ChatView {
         // block of its own, like on the phone: darker rounded box over the text.
         let (forwarded, own_text) = util::split_forwarded(&entry.text);
         if forwarded && !entry.deleted && !hidden {
-            let label = gtk::Label::builder().label(t("↪ Forwarded")).xalign(0.0).build();
+            let label = gtk::Label::builder()
+                .label(t("↪ Forwarded"))
+                .xalign(0.0)
+                .build();
             label.add_css_class("caption");
             label.add_css_class("dim-label");
             label.add_css_class("forwarded-label");
@@ -359,7 +435,9 @@ impl ChatView {
         {
             let view = Rc::downgrade(self);
             text.connect_activate_link(move |_, uri| {
-                let Some(target) = uri.strip_prefix(crate::util::QUOTE_LINK) else { return glib::Propagation::Proceed };
+                let Some(target) = uri.strip_prefix(crate::util::QUOTE_LINK) else {
+                    return glib::Propagation::Proceed;
+                };
                 if let Some(view) = view.upgrade() {
                     view.scroll_to_message(target);
                 }
@@ -432,7 +510,11 @@ impl ChatView {
         let (overlay, skin) = place_bubble(&column, entry.mine);
         if !hidden && entry.attachment.as_ref().is_some_and(|a| a.sticker) {
             skin.remove_css_class("bubble");
-            skin.remove_css_class(if entry.mine { "bubble-mine" } else { "bubble-theirs" });
+            skin.remove_css_class(if entry.mine {
+                "bubble-mine"
+            } else {
+                "bubble-theirs"
+            });
         }
         if expire_label.is_some() {
             skin.add_css_class("disappear");
@@ -458,8 +540,14 @@ impl ChatView {
             let id = entry.id.clone();
             gesture.connect_pressed(move |gesture, _, x, y| {
                 let Some(view) = view.upgrade() else { return };
-                let Some(anchor) = gesture.widget().and_downcast::<gtk::Box>() else { return };
-                let current = view.bubbles.borrow().get(&id).map(|bubble| bubble.entry.borrow().clone());
+                let Some(anchor) = gesture.widget().and_downcast::<gtk::Box>() else {
+                    return;
+                };
+                let current = view
+                    .bubbles
+                    .borrow()
+                    .get(&id)
+                    .map(|bubble| bubble.entry.borrow().clone());
                 if let Some(entry) = current {
                     view.bubble_menu(&anchor, &entry, x, y);
                 }
@@ -478,8 +566,14 @@ impl ChatView {
                     return;
                 }
                 let Some(view) = view.upgrade() else { return };
-                let Some(anchor) = gesture.widget().and_downcast::<gtk::Box>() else { return };
-                let current = view.bubbles.borrow().get(&id).map(|bubble| bubble.entry.borrow().clone());
+                let Some(anchor) = gesture.widget().and_downcast::<gtk::Box>() else {
+                    return;
+                };
+                let current = view
+                    .bubbles
+                    .borrow()
+                    .get(&id)
+                    .map(|bubble| bubble.entry.borrow().clone());
                 if let Some(entry) = current.filter(|entry| !entry.deleted) {
                     view.quick_reactions(&anchor, &entry);
                 }
@@ -529,7 +623,11 @@ impl ChatView {
             let (wa, wb) = (previous.skin.width(), current.skin.width());
             if wa == 0 || wb == 0 {
                 tries.set(tries.get() + 1);
-                return if tries.get() < 50 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break };
+                return if tries.get() < 50 {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                };
             }
             if (wa - wb).abs() < SEAM_NOTCH_MIN_DELTA {
                 // Same width: the open side is only slightly rounded.
@@ -541,18 +639,32 @@ impl ChatView {
             // Fillet and the wider bubble's outer corner share one radius and
             // sit side by side along the step, so both together must fit in
             // the step (2r <= delta) and in the narrow bubble's height.
-            let narrow_height = if wa > wb { current.skin.height() } else { previous.skin.height() };
+            let narrow_height = if wa > wb {
+                current.skin.height()
+            } else {
+                previous.skin.height()
+            };
             let r = seam_radius((wa - wb).abs(), narrow_height);
             let (host, narrow, valign, corner) = if wa > wb {
                 // Upper is wider: the lower one's open top corner is square.
                 current.skin.add_css_class(&format!("sq-t{o}"));
                 previous.skin.add_css_class(&format!("rd-b{o}-{r}"));
-                (&current, &current, gtk::Align::Start, if current.mine { "bl" } else { "br" })
+                (
+                    &current,
+                    &current,
+                    gtk::Align::Start,
+                    if current.mine { "bl" } else { "br" },
+                )
             } else {
                 // Lower is wider: the upper one's open bottom corner is square.
                 previous.skin.add_css_class(&format!("sq-b{o}"));
                 current.skin.add_css_class(&format!("rd-t{o}-{r}"));
-                (&previous, &previous, gtk::Align::End, if current.mine { "tl" } else { "tr" })
+                (
+                    &previous,
+                    &previous,
+                    gtk::Align::End,
+                    if current.mine { "tl" } else { "tr" },
+                )
             };
             let Some(bounds) = narrow.skin.compute_bounds(&host.overlay) else {
                 return glib::ControlFlow::Break;
@@ -561,18 +673,28 @@ impl ChatView {
                 .width_request(r)
                 .height_request(r)
                 .valign(valign)
-                .halign(if current.mine { gtk::Align::End } else { gtk::Align::Start })
+                .halign(if current.mine {
+                    gtk::Align::End
+                } else {
+                    gtk::Align::Start
+                })
                 .can_target(false)
                 .build();
             // Physical sides for `halign` and the start/end margin below.
             widget.set_direction(gtk::TextDirection::Ltr);
             widget.add_css_class(&format!("fillet-{corner}-{r}"));
             // Colour follows the host bubble's shade (see `update_shading`).
-            let step = if host.shade.get() >= 0 { host.shade.get() } else { SHADE_STEPS / 2 };
+            let step = if host.shade.get() >= 0 {
+                host.shade.get()
+            } else {
+                SHADE_STEPS / 2
+            };
             widget.add_css_class(&format!("fshade-{colour}-{step}"));
             host.fillets.borrow_mut().push((widget.clone(), colour));
             if current.mine {
-                widget.set_margin_end((host.overlay.width() as f32 - bounds.x()).round().max(0.0) as i32);
+                widget.set_margin_end(
+                    (host.overlay.width() as f32 - bounds.x()).round().max(0.0) as i32
+                );
             } else {
                 widget.set_margin_start((bounds.x() + bounds.width()).round().max(0.0) as i32);
             }
@@ -580,7 +702,6 @@ impl ChatView {
             glib::ControlFlow::Break
         });
     }
-
 }
 
 impl ChatView {
@@ -654,9 +775,9 @@ pub(super) fn place_bubble(column: &gtk::Box, mine: bool) -> (gtk::Overlay, gtk:
     // Only this widget's own `halign`; its children keep the language's direction.
     clamp.set_direction(gtk::TextDirection::Ltr);
 
-        // Each bubble sits inside an `Overlay`. It is normally empty and keeps the child's (Clamp) size and alignment exactly, at
-        // no extra cost. It is here so that `mark_group_seam` can later add a small notch to this bubble, when it is found to be in
-        // the same group as a NEXT message.
+    // Each bubble sits inside an `Overlay`. It is normally empty and keeps the child's (Clamp) size and alignment exactly, at
+    // no extra cost. It is here so that `mark_group_seam` can later add a small notch to this bubble, when it is found to be in
+    // the same group as a NEXT message.
     let overlay = gtk::Overlay::builder().child(&clamp).build();
     (overlay, skin)
 }
@@ -674,7 +795,10 @@ pub(super) fn display_text(entry: &Entry) -> String {
     if entry.deleted {
         glib::markup_escape_text(t("Message deleted")).to_string()
     } else if entry.expire.is_some() {
-        format!("<i>{}</i>", glib::markup_escape_text(t("Disappearing message, view on primary device")))
+        format!(
+            "<i>{}</i>",
+            glib::markup_escape_text(t("Disappearing message, view on primary device"))
+        )
     } else {
         let text = crate::util::split_forwarded(&entry.text).1;
         crate::util::quote_markup(crate::util::split_leading_quote(text).1)

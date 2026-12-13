@@ -189,7 +189,7 @@ impl ChatView {
                     self.refresh_seen(id);
                 }
             }
-            (_, "seen") => {
+            (_, "seen") if self.event_belongs_here(event) => {
                 let id = nonempty_or(
                     event.optional("group_message_local_id"),
                     event.string("message_id"),
@@ -206,7 +206,9 @@ impl ChatView {
             (Conversation::Group { group_id, .. }, "typing")
                 if event.optional("group_id").as_deref() == Some(group_id.as_str()) =>
             {
-                let who = self.app().identity_name(&event.string("sender_identity_id"));
+                let who = self
+                    .app()
+                    .identity_name(&event.string("sender_identity_id"));
                 self.show_typing(event.flag("is_typing"), Some(who));
             }
 
@@ -307,10 +309,10 @@ impl ChatView {
             // one now reloads unconditionally; an addressed one (the server
             // archive restore) still has to match.
             (_, "history_backfilled") => {
-                let unaddressed = event.optional("group_id").is_none()
-                    && event.string("peer").is_empty();
-                self.reset_fetch_history();
+                let unaddressed =
+                    event.optional("group_id").is_none() && event.string("peer").is_empty();
                 if unaddressed || self.event_belongs_here(event) {
+                    self.reset_fetch_history();
                     self.reload();
                 }
             }
@@ -348,10 +350,16 @@ impl ChatView {
                 entry.text = new_text.to_string();
                 entry.edited = true;
             }
-            bubble.text.set_markup(&display_text(&bubble.entry.borrow()));
+            bubble
+                .text
+                .set_markup(&display_text(&bubble.entry.borrow()));
             self.search_lower.borrow_mut().clear();
             bubble.edited.set(true);
-            bubble.meta.set_markup(&format_meta(bubble.order_key, bubble.status.borrow().as_deref(), true));
+            bubble.meta.set_markup(&format_meta(
+                bubble.order_key,
+                bubble.status.borrow().as_deref(),
+                true,
+            ));
         }
     }
 
@@ -363,13 +371,17 @@ impl ChatView {
                 let mut child = column.first_child();
                 while let Some(widget) = child {
                     child = widget.next_sibling();
-                    if widget.has_css_class("forwarded-label") || widget.has_css_class("quote-block") {
+                    if widget.has_css_class("forwarded-label")
+                        || widget.has_css_class("quote-block")
+                    {
                         widget.set_visible(false);
                     }
                 }
             }
             bubble.entry.borrow_mut().deleted = true;
-            bubble.text.set_markup(&glib::markup_escape_text(t("Message deleted")));
+            bubble
+                .text
+                .set_markup(&glib::markup_escape_text(t("Message deleted")));
             self.search_lower.borrow_mut().clear();
             bubble.text.add_css_class("dim-label");
             bubble.text.set_visible(true);
@@ -386,7 +398,9 @@ impl ChatView {
 
     pub(super) fn apply_status(&self, id: &str, status: &str) {
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(id) else { return };
+        let Some(bubble) = bubbles.get(id) else {
+            return;
+        };
         if !bubble.mine {
             return;
         }
@@ -400,15 +414,22 @@ impl ChatView {
         }
         *bubble.status.borrow_mut() = Some(status.to_string());
         bubble.entry.borrow_mut().status = Some(status.to_string());
-        bubble
-            .meta
-            .set_markup(&format_meta(bubble.order_key, Some(status), bubble.edited.get()));
+        bubble.meta.set_markup(&format_meta(
+            bubble.order_key,
+            Some(status),
+            bubble.edited.get(),
+        ));
     }
 
     /// A seen receipt for one of my messages: the core has stored it, so
     /// the full viewer list is read back (off the GTK thread).
     pub(super) fn refresh_seen(self: &Rc<Self>, id: &str) {
-        if !self.bubbles.borrow().get(id).is_some_and(|bubble| bubble.mine) {
+        if !self
+            .bubbles
+            .borrow()
+            .get(id)
+            .is_some_and(|bubble| bubble.mine)
+        {
             return;
         }
         let (view, id) = (self.clone(), id.to_string());
@@ -426,12 +447,18 @@ impl ChatView {
             return;
         }
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(id) else { return };
+        let Some(bubble) = bubbles.get(id) else {
+            return;
+        };
         if !bubble.mine || bubble.entry.borrow().deleted {
             return;
         }
         let previous = self.seen_shown.borrow().clone();
-        if let Some(shown) = previous.as_deref().filter(|shown| *shown != id).and_then(|shown| bubbles.get(shown)) {
+        if let Some(shown) = previous
+            .as_deref()
+            .filter(|shown| *shown != id)
+            .and_then(|shown| bubbles.get(shown))
+        {
             if shown.order_key > bubble.order_key {
                 return;
             }
@@ -445,7 +472,12 @@ impl ChatView {
         for viewer in &viewers[hidden..] {
             let name = self.app().identity_name(&viewer.identity_id);
             let avatar = adw::Avatar::new(16, Some(&name), true);
-            if let Some(texture) = self.app().identity_avatar(&viewer.identity_id).as_deref().and_then(util::texture_from_hex) {
+            if let Some(texture) = self
+                .app()
+                .identity_avatar(&viewer.identity_id)
+                .as_deref()
+                .and_then(util::texture_from_hex)
+            {
                 avatar.set_custom_image(Some(&texture));
             }
             row.append(&avatar);
@@ -480,8 +512,18 @@ impl ChatView {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                let Some(window) = view.app().window() else { return };
-                let dialog = adw::MessageDialog::new(Some(&window), Some(t("Seen by")), Some(if body.is_empty() { t("Nobody yet") } else { body.as_str() }));
+                let Some(window) = view.app().window() else {
+                    return;
+                };
+                let dialog = adw::MessageDialog::new(
+                    Some(&window),
+                    Some(t("Seen by")),
+                    Some(if body.is_empty() {
+                        t("Nobody yet")
+                    } else {
+                        body.as_str()
+                    }),
+                );
                 dialog.add_response("close", t("Close"));
                 dialog.set_close_response("close");
                 dialog.present();
@@ -505,13 +547,17 @@ impl ChatView {
         });
         self.typing_indicator.set_reveal_child(true);
 
-        let view = self.clone();
+        // Weak: a strong capture would keep the whole view (and its
+        // bubbles) alive after the chat was closed, for the full timeout.
+        let view = Rc::downgrade(self);
         let source = glib::timeout_add_seconds_local(TYPING_INDICATOR_TIMEOUT_S, move || {
+            let Some(view) = view.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             view.typing_indicator.set_reveal_child(false);
             *view.typing_clear_source.borrow_mut() = None;
             glib::ControlFlow::Break
         });
         *self.typing_clear_source.borrow_mut() = Some(source);
     }
-
 }

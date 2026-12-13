@@ -38,6 +38,20 @@ pub struct Prefs {
     pub read_state: HashMap<String, u64>,
     /// Conversation ids pinned to the top of the chat list (same key form).
     pub pinned: HashSet<String>,
+    /// Conversation keys (contact id / `"group:<id>"`) archived out of the
+    /// chat list; shown again behind the "Show archived" toggle.
+    pub archived: HashSet<String>,
+    /// Conversation keys manually marked unread (same key form as `archived`).
+    pub unread_marks: HashSet<String>,
+    /// Identity id -> local nickname shown next to the contact's name.
+    pub nicknames: HashMap<String, String>,
+    /// Closing the window hides it (to the tray on Windows, to the
+    /// background on Linux) instead of quitting. Default on: the behaviour
+    /// the desktop clients have always had.
+    pub minimize_to_tray: bool,
+    /// `"balanced"` or `"more_awake"` — stored on this device; the core
+    /// honouring it is a separate core change.
+    pub power_profile: String,
     /// UI language code (see `i18n::LANGUAGES`); `None` follows the system.
     pub language: Option<String>,
     /// `None` follows the desktop's light/dark preference.
@@ -104,6 +118,11 @@ impl Default for Prefs {
             history_storage_limit_bytes: DEFAULT_HISTORY_LIMIT_BYTES,
             read_state: HashMap::new(),
             pinned: HashSet::new(),
+            archived: HashSet::new(),
+            unread_marks: HashSet::new(),
+            nicknames: HashMap::new(),
+            minimize_to_tray: true,
+            power_profile: "balanced".to_string(),
             language: None,
             dark_mode: None,
             accent_color: None,
@@ -144,6 +163,9 @@ impl Prefs {
                 Prefs::default()
             }
         };
+        // A hand-edited file must not smuggle out-of-range scales in.
+        prefs.text_scale = prefs.text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX);
+        prefs.ui_scale = prefs.ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
         prefs.path = path;
         prefs
     }
@@ -153,21 +175,17 @@ impl Prefs {
         if self.path.as_os_str().is_empty() {
             return false;
         }
-        let Ok(text) = serde_json::to_string_pretty(self) else { return false };
+        let Ok(text) = serde_json::to_string_pretty(self) else {
+            return false;
+        };
         // A failed write must not take the app down: the worst case is a
-        // setting that does not survive a restart. tmp + fsync + rename so
-        // a crash cannot leave a torn file (= silent reset to defaults).
-        let tmp = self.path.with_extension("json.tmp");
-        let result = (|| {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
-        })();
-        if let Err(e) = result {
+        // setting that does not survive a restart. `write_private` writes an
+        // owner-only temp file (unpredictable name, `create_new`) + fsync +
+        // rename, so a crash cannot leave a torn file (= silent reset to
+        // defaults), and the Tor bridge lines in this file are not left in a
+        // predictably-named, world-readable temp file.
+        if let Err(e) = crate::secrets::write_private(&self.path, text.as_bytes()) {
             log::warn!("settings.json not saved: {e}");
-            let _ = std::fs::remove_file(&tmp);
             return false;
         }
         true
@@ -182,6 +200,51 @@ impl Prefs {
             self.pinned.insert(conversation_id.to_string());
         } else {
             self.pinned.remove(conversation_id);
+        }
+        self.save();
+    }
+
+    pub fn is_archived(&self, key: &str) -> bool {
+        self.archived.contains(key)
+    }
+
+    pub fn set_archived(&mut self, key: &str, archived: bool) {
+        if archived {
+            self.archived.insert(key.to_string());
+        } else {
+            self.archived.remove(key);
+        }
+        self.save();
+    }
+
+    pub fn is_unread_marked(&self, key: &str) -> bool {
+        self.unread_marks.contains(key)
+    }
+
+    pub fn set_unread_marked(&mut self, key: &str, marked: bool) {
+        if marked {
+            self.unread_marks.insert(key.to_string());
+        } else {
+            self.unread_marks.remove(key);
+        }
+        self.save();
+    }
+
+    pub fn nickname(&self, identity_id: &str) -> Option<&str> {
+        self.nicknames
+            .get(identity_id)
+            .map(String::as_str)
+            .filter(|n| !n.is_empty())
+    }
+
+    /// An empty nickname clears it. Local display only: never sent out.
+    pub fn set_nickname(&mut self, identity_id: &str, nickname: &str) {
+        let nickname = nickname.trim();
+        if nickname.is_empty() {
+            self.nicknames.remove(identity_id);
+        } else {
+            self.nicknames
+                .insert(identity_id.to_string(), nickname.to_string());
         }
         self.save();
     }
@@ -205,21 +268,55 @@ impl Prefs {
     /// Drops read marks and pins of conversations that no longer exist, so
     /// this plaintext file does not keep deleted contacts' fingerprints and
     /// group ids. An empty list is not trusted: a failed core read returns one.
-    pub fn prune_conversations(&mut self, contacts: &[crate::core::ContactSummary], groups: &[crate::core::GroupSummary]) {
+    pub fn prune_conversations(
+        &mut self,
+        contacts: &[crate::core::ContactSummary],
+        groups: &[crate::core::GroupSummary],
+    ) {
         let (contacts_known, groups_known) = (!contacts.is_empty(), !groups.is_empty());
         let group_live = |key: &str| {
-            key.strip_prefix("group:").map(|id| !groups_known || groups.iter().any(|g| g.group_id == id))
+            key.strip_prefix("group:")
+                .map(|id| !groups_known || groups.iter().any(|g| g.group_id == id))
         };
-        let before = (self.read_state.len(), self.pinned.len());
+        let before = (
+            self.read_state.len(),
+            self.pinned.len(),
+            self.archived.len(),
+            self.unread_marks.len(),
+            self.nicknames.len(),
+        );
         self.read_state.retain(|key, _| {
             group_live(key.as_str()).unwrap_or_else(|| {
-                !contacts_known || contacts.iter().any(|c| c.active_device_fingerprint.as_deref() == Some(key.as_str()))
+                !contacts_known
+                    || contacts
+                        .iter()
+                        .any(|c| c.active_device_fingerprint.as_deref() == Some(key.as_str()))
             })
         });
         self.pinned.retain(|key| {
-            group_live(key.as_str()).unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+            group_live(key.as_str())
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
         });
-        if (self.read_state.len(), self.pinned.len()) != before {
+        self.archived.retain(|key| {
+            group_live(key.as_str())
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+        });
+        self.unread_marks.retain(|key| {
+            group_live(key.as_str())
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+        });
+        if contacts_known {
+            self.nicknames
+                .retain(|id, _| contacts.iter().any(|c| c.identity_id == *id));
+        }
+        if (
+            self.read_state.len(),
+            self.pinned.len(),
+            self.archived.len(),
+            self.unread_marks.len(),
+            self.nicknames.len(),
+        ) != before
+        {
             self.dirty = true;
         }
     }
@@ -230,7 +327,10 @@ impl Prefs {
         if conversation_id.is_empty() || timestamp_ms == 0 {
             return;
         }
-        let entry = self.read_state.entry(conversation_id.to_string()).or_insert(0);
+        let entry = self
+            .read_state
+            .entry(conversation_id.to_string())
+            .or_insert(0);
         if timestamp_ms > *entry {
             *entry = timestamp_ms;
             self.dirty = true;

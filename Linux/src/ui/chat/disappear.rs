@@ -33,8 +33,13 @@ thread_local! {
 
 /// `(timer seconds, expiry ms)` of a live message event; None for an ordinary message.
 pub(super) fn event_expiry(event: &Event) -> Option<(u32, u64)> {
-    let secs = u32::try_from(event.number("expire_secs")).ok().filter(|s| *s > 0)?;
-    let at = nonzero_or(event.number("expire_at_ms"), util::now_ms() + secs as u64 * 1000);
+    let secs = u32::try_from(event.number("expire_secs"))
+        .ok()
+        .filter(|s| *s > 0)?;
+    let at = nonzero_or(
+        event.number("expire_at_ms"),
+        util::now_ms() + secs as u64 * 1000,
+    );
     Some((secs, at))
 }
 
@@ -50,7 +55,7 @@ pub(super) fn format_left(ms: u64) -> String {
         0..=59 => tf!("⏱ {} s", s),
         60..=3599 => tf!("⏱ {} min", s.div_ceil(60)),
         3600..=86_399 => tf!("⏱ {} h", s.div_ceil(3600)),
-        _ => tf!("⏱ {} days", s.div_ceil(86_400)),
+        _ => tn!("⏱ {} day", "⏱ {} days", s.div_ceil(86_400)),
     }
 }
 
@@ -75,12 +80,12 @@ pub(super) fn load_disappear_mode(view: &Rc<ChatView>) {
         move |secs| {
             if let Some(view) = weak.upgrade() {
                 view.disappear_mode.set(secs);
+                view.disappear_loaded.set(true);
                 view.show_send_mode();
             }
         },
     );
 }
-
 
 /// The burning-letter icon (disappearing mode), written once into a cache folder the icon theme searches:
 /// GTK recolours it like the stock symbolic icons, in the Flatpak and on Windows alike.
@@ -91,7 +96,12 @@ pub(super) fn burn_icon(button: &impl IsA<gtk::Widget>) -> &'static str {
         let dir = glib::user_cache_dir().join("typeon").join("icons");
         // Done only once written: a failed write is tried again on the next call.
         if std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(dir.join(format!("{NAME}.svg")), include_str!("../../../data/typeon-mail-burn-symbolic.svg")))
+            .and_then(|_| {
+                std::fs::write(
+                    dir.join(format!("{NAME}.svg")),
+                    include_str!("../../../data/typeon-mail-burn-symbolic.svg"),
+                )
+            })
             .is_ok()
         {
             DONE.with(|d| d.set(true));
@@ -106,7 +116,13 @@ impl ChatView {
     /// pill holding the two icons.
     pub(super) fn show_send_mode(&self) {
         let button = &self.send_button;
-        let label = disappear_stops().iter().find(|(s, _)| *s == self.disappear_mode.get()).map(|(_, l)| *l);
+        // A mode set from the phone may not be one of the local stops
+        // (e.g. 45 s): any non-zero mode still shows the burn icon.
+        let label = disappear_stops()
+            .iter()
+            .find(|(s, _)| *s == self.disappear_mode.get())
+            .map(|(_, l)| *l)
+            .or_else(|| (self.disappear_mode.get() > 0).then_some(""));
         let at = self.schedule_armed.get();
         button.remove_css_class("send-pair");
         match (&label, at > 0) {
@@ -122,8 +138,12 @@ impl ChatView {
             (None, false) => button.set_icon_name("document-send-symbolic"),
         }
         match (label, at > 0) {
-            (Some(label), _) => button.set_tooltip_text(Some(&tf!("Send · disappears {} after it is read", label))),
-            (None, true) => button.set_tooltip_text(Some(&tf!("Scheduled: {}", util::format_bubble_time(at)))),
+            (Some(label), _) => {
+                button.set_tooltip_text(Some(&tf!("Send · disappears {} after it is read", label)))
+            }
+            (None, true) => {
+                button.set_tooltip_text(Some(&tf!("Scheduled: {}", util::format_bubble_time(at))))
+            }
             (None, false) => button.set_tooltip_text(Some(t("Send"))),
         }
     }
@@ -148,18 +168,16 @@ impl ChatView {
         }
     }
 
-    /// Sets the chat's mode (0 = off). Turned on with text typed: that goes out now, disappearing.
+    /// Sets the chat's mode (0 = off). Sending stays with the Send button.
     fn set_disappear_mode(self: &Rc<Self>, secs: u32) {
         self.disappear_mode.set(secs);
+        self.disappear_loaded.set(true);
         self.show_send_mode();
         let (peer, group) = self.chat_keys();
         bg_serial(move || core::set_disappear_mode(&peer, &group, secs));
-        if secs > 0 && self.composer.buffer().char_count() > 0 {
-            self.send();
-        }
     }
 
-    /// The picker (mode off only, see `toggle_disappear`): a slider over `disappear_stops`, Turn on (and send what is typed).
+    /// The picker (mode off only, see `toggle_disappear`): a slider over `disappear_stops`, Turn on.
     fn pick_disappear_mode(self: &Rc<Self>, anchor: &gtk::Button) {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -170,12 +188,23 @@ impl ChatView {
             .margin_end(8)
             .width_request(280)
             .build();
-        let title = gtk::Label::builder().label(t("Disappearing messages")).xalign(0.0).build();
+        let title = gtk::Label::builder()
+            .label(t("Disappearing messages"))
+            .xalign(0.0)
+            .build();
         title.add_css_class("heading");
         let stop = LAST_STOP.with(Cell::get).min(disappear_stops().len() - 1);
-        let value = gtk::Label::builder().label(disappear_stops()[stop].1).xalign(0.0).build();
+        let value = gtk::Label::builder()
+            .label(disappear_stops()[stop].1)
+            .xalign(0.0)
+            .build();
         value.add_css_class("disappear-time");
-        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, (disappear_stops().len() - 1) as f64, 1.0);
+        let scale = gtk::Scale::with_range(
+            gtk::Orientation::Horizontal,
+            0.0,
+            (disappear_stops().len() - 1) as f64,
+            1.0,
+        );
         scale.set_draw_value(false);
         scale.set_round_digits(0);
         for i in 0..disappear_stops().len() {
@@ -197,7 +226,10 @@ impl ChatView {
             .build();
         hint.add_css_class("caption");
         hint.add_css_class("dim-label");
-        let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
+        let buttons = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::End)
+            .build();
         let on = gtk::Button::builder().label(t("Turn on")).build();
         on.add_css_class("suggested-action");
         buttons.append(&on);
@@ -241,7 +273,9 @@ impl ChatView {
         let last_step = Cell::new(-1);
         let last_second = Cell::new(0u64);
         glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-            let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
+            let Some(view) = view.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             if !view.messages.is_mapped() || !view.disappear_step(&last_step, &last_second) {
                 view.disappear_ticking.set(false);
                 return glib::ControlFlow::Break;
@@ -255,16 +289,24 @@ impl ChatView {
         let now = util::now_ms();
         let t = (glib::monotonic_time() / 1000 % 1600) as f64 / 1600.0;
         // Animations off: the edge ring stays at full strength.
-        let pulse = if crate::theme::animations_enabled() { 0.5 - 0.5 * (2.0 * std::f64::consts::PI * t).cos() } else { 1.0 };
+        let pulse = if crate::theme::animations_enabled() {
+            0.5 - 0.5 * (2.0 * std::f64::consts::PI * t).cos()
+        } else {
+            1.0
+        };
         let step = (pulse * (DISAPPEAR_PULSE_STEPS - 1) as f64).round() as i32;
         let old_step = last_step.replace(step);
         let new_second = last_second.replace(now / 1000) != now / 1000;
         let watched = self.is_watched();
         let (mut any, mut started, mut gone) = (false, false, Vec::new());
         for (id, bubble) in self.bubbles.borrow().iter() {
-            let Some(label) = &bubble.expire_label else { continue };
+            let Some(label) = &bubble.expire_label else {
+                continue;
+            };
             let mut entry = bubble.entry.borrow_mut();
-            let Some((secs, mut at)) = entry.expire else { continue };
+            let Some((secs, mut at)) = entry.expire else {
+                continue;
+            };
             if entry.deleted {
                 // Deleted by hand: a plain placeholder from now on.
                 entry.expire = None;
@@ -274,9 +316,16 @@ impl ChatView {
                 continue;
             }
             any = true;
-            // On screen now: a received message starts counting down (the core does the same, see `start_disappear_countdown`).
+            // Actually in the viewport now: a received message starts
+            // counting down (the core does the same, see
+            // `start_disappear_countdown`). A bubble scrolled away must not
+            // start vanishing unseen.
             let full = now + secs as u64 * 1000;
-            if watched && !bubble.mine && at > full {
+            let in_viewport = bubble
+                .root
+                .compute_bounds(&self.scroller)
+                .is_some_and(|b| b.y() + b.height() > 0.0 && b.y() < self.scroller.height() as f32);
+            if watched && in_viewport && !bubble.mine && at > full {
                 at = full;
                 entry.expire = Some((secs, at));
                 started = true;
@@ -306,7 +355,9 @@ impl ChatView {
     /// Slides a bubble off to its own side, then drops it. Its row is gone from the archive too (or will be on the core's next
     /// sweep), so nothing brings it back.
     pub(super) fn slide_out(self: &Rc<Self>, id: &str) {
-        let Some(bubble) = self.bubbles.borrow_mut().remove(id) else { return };
+        let Some(bubble) = self.bubbles.borrow_mut().remove(id) else {
+            return;
+        };
         stop_voice(&bubble);
         {
             let mut order = self.order.borrow_mut();
@@ -323,9 +374,17 @@ impl ChatView {
         self.search_matches.borrow_mut().retain(|i| i != id);
         self.search_lower.borrow_mut().remove(id);
         let root = bubble.root.clone();
-        root.add_css_class(if bubble.mine { "msg-gone-mine" } else { "msg-gone" });
+        root.add_css_class(if bubble.mine {
+            "msg-gone-mine"
+        } else {
+            "msg-gone"
+        });
         let view = Rc::downgrade(self);
-        let delay = if crate::theme::animations_enabled() { 320 } else { 0 };
+        let delay = if crate::theme::animations_enabled() {
+            320
+        } else {
+            0
+        };
         glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
             let Some(view) = view.upgrade() else { return };
             if root.parent().is_some() {

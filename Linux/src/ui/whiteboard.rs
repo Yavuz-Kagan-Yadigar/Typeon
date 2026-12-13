@@ -140,7 +140,12 @@ fn hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 }
 
 fn css_hex((r, g, b): (f64, f64, f64)) -> String {
-    format!("#{:02x}{:02x}{:02x}", (r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (r * 255.0) as u8,
+        (g * 255.0) as u8,
+        (b * 255.0) as u8
+    )
 }
 
 /// id(8) shade(1) author(1) width(1) count(u16 LE) points(u16 LE x,y).
@@ -149,7 +154,7 @@ fn parse_page(blob: &[u8]) -> Vec<Stroke> {
     let mut at = 0;
     while blob.len() - at >= 13 {
         let id = blob[at..at + 8].to_vec();
-        let (shade, author, width) = (blob[at + 8], blob[at + 9], blob[at + 10]);
+        let (shade, author, width) = (blob[at + 8], blob[at + 9], blob[at + 10].min(MAX_PEN_WIDTH));
         let count = u16::from_le_bytes([blob[at + 11], blob[at + 12]]) as usize;
         at += 13;
         if count == 0 || blob.len() - at < count * 4 {
@@ -165,33 +170,51 @@ fn parse_page(blob: &[u8]) -> Vec<Stroke> {
             })
             .collect();
         at += count * 4;
-        out.push(Stroke { id, shade, author, width, points });
+        out.push(Stroke {
+            id,
+            shade,
+            author,
+            width,
+            points,
+        });
     }
     out
 }
 
 fn point_bytes(stroke: &Stroke) -> Vec<u8> {
-    stroke
-        .points
-        .iter()
-        .flat_map(|(x, y)| [(*x as u16).to_le_bytes(), (*y as u16).to_le_bytes()].concat())
-        .collect()
+    let mut out = Vec::with_capacity(stroke.points.len() * 4);
+    for (x, y) in &stroke.points {
+        out.extend_from_slice(&(*x as u16).to_le_bytes());
+        out.extend_from_slice(&(*y as u16).to_le_bytes());
+    }
+    out
 }
 
 fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len2 = dx * dx + dy * dy;
-    let t = if len2 == 0.0 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) };
+    let t = if len2 == 0.0 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    };
     ((p.0 - (a.0 + t * dx)).powi(2) + (p.1 - (a.1 + t * dy)).powi(2)).sqrt()
 }
 
 fn near(stroke: &Stroke, p: (f64, f64)) -> bool {
     let pts = &stroke.points;
+    if pts.is_empty() {
+        return false;
+    }
     (0..pts.len()).any(|i| {
         let (a, b) = (pts[i], pts[(i + 1).min(pts.len() - 1)]);
         // Cheap bounding-box reject before the exact distance.
         let r = ERASER_RADIUS;
-        if p.0 < a.0.min(b.0) - r || p.0 > a.0.max(b.0) + r || p.1 < a.1.min(b.1) - r || p.1 > a.1.max(b.1) + r {
+        if p.0 < a.0.min(b.0) - r
+            || p.0 > a.0.max(b.0) + r
+            || p.1 < a.1.min(b.1) - r
+            || p.1 > a.1.max(b.1) + r
+        {
             return false;
         }
         segment_distance(p, a, b) < r
@@ -205,8 +228,14 @@ fn paint_strokes(cr: &gtk::cairo::Context, strokes: &[&Stroke], participants: us
     for s in strokes {
         let (r, g, b) = color_of(s.author as usize, participants, s.shade);
         cr.set_source_rgb(r, g, b);
-        cr.set_line_width(if s.width == 0 { DEFAULT_PEN_WIDTH } else { s.width } as f64);
-        let Some(first) = s.points.first() else { continue };
+        cr.set_line_width(if s.width == 0 {
+            DEFAULT_PEN_WIDTH
+        } else {
+            s.width
+        } as f64);
+        let Some(first) = s.points.first() else {
+            continue;
+        };
         cr.move_to(first.0, first.1);
         for p in &s.points[1..] {
             cr.line_to(p.0, p.1);
@@ -227,39 +256,74 @@ fn layout(w: f64, h: f64) -> (f64, f64, f64) {
 
 impl Board {
     pub fn new(app: &Rc<App>, peer: &str, group_id: &str) -> Self {
-        let area = gtk::DrawingArea::builder().hexpand(true).content_height(320).build();
+        let area = gtk::DrawingArea::builder()
+            .hexpand(true)
+            .content_height(320)
+            .build();
         area.add_css_class("card");
-        let legend = gtk::Label::builder().xalign(0.0).wrap(true).use_markup(true).build();
+        let legend = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .use_markup(true)
+            .build();
         legend.add_css_class("caption");
         let page_label = gtk::Label::new(Some("1/1"));
         page_label.set_width_chars(6);
-        let prev_page = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text(t("Previous page")).build();
-        let next_page = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text(t("Next page")).build();
+        let prev_page = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text(t("Previous page"))
+            .build();
+        let next_page = gtk::Button::builder()
+            .icon_name("go-next-symbolic")
+            .tooltip_text(t("Next page"))
+            .build();
 
         let toggle = gtk::ToggleButton::builder()
             .icon_name("document-edit-symbolic")
             .tooltip_text(t("Whiteboard"))
             .build();
-        let pen = gtk::ToggleButton::builder().icon_name("document-edit-symbolic").tooltip_text(t("Pen")).active(true).build();
-        let eraser = gtk::ToggleButton::builder().icon_name("edit-clear-symbolic").tooltip_text(t("Eraser")).build();
+        let pen = gtk::ToggleButton::builder()
+            .icon_name("document-edit-symbolic")
+            .tooltip_text(t("Pen"))
+            .active(true)
+            .build();
+        let eraser = gtk::ToggleButton::builder()
+            .icon_name("edit-clear-symbolic")
+            .tooltip_text(t("Eraser"))
+            .build();
         eraser.set_group(Some(&pen));
         let mut swatches: Vec<gtk::ToggleButton> = Vec::new();
         for _ in 0..3 {
-            let swatch = gtk::ToggleButton::builder().label("⬤").tooltip_text(t("Colour")).build();
+            let swatch = gtk::ToggleButton::builder()
+                .label("⬤")
+                .tooltip_text(t("Colour"))
+                .build();
             if let Some(first) = swatches.first() {
                 swatch.set_group(Some(first));
             }
             swatches.push(swatch);
         }
         swatches[1].set_active(true);
-        let undo_button = gtk::Button::builder().icon_name("edit-undo-symbolic").tooltip_text(t("Undo")).sensitive(false).build();
-        let redo_button = gtk::Button::builder().icon_name("edit-redo-symbolic").tooltip_text(t("Redo")).sensitive(false).build();
+        let undo_button = gtk::Button::builder()
+            .icon_name("edit-undo-symbolic")
+            .tooltip_text(t("Undo"))
+            .sensitive(false)
+            .build();
+        let redo_button = gtk::Button::builder()
+            .icon_name("edit-redo-symbolic")
+            .tooltip_text(t("Redo"))
+            .sensitive(false)
+            .build();
         let root = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .reveal_child(false)
             .build();
 
-        let window = gtk::Window::builder().title(t("Whiteboard")).default_width(960).default_height(720).build();
+        let window = gtk::Window::builder()
+            .title(t("Whiteboard"))
+            .default_width(960)
+            .default_height(720)
+            .build();
         window.set_application(Some(&app.application));
         window.set_child(Some(&root));
         let inner = Rc::new(Inner {
@@ -363,14 +427,21 @@ impl Inner {
         column.append(&self.legend);
         column.append(&self.area);
 
-        let pages = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).build();
+        let pages = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
         let (prev, next) = (self.prev_page.clone(), self.next_page.clone());
-        let size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, MAX_PEN_WIDTH as f64, 1.0);
+        let size =
+            gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, MAX_PEN_WIDTH as f64, 1.0);
         size.set_value(DEFAULT_PEN_WIDTH as f64);
         size.set_draw_value(false);
         size.set_hexpand(true);
         size.set_tooltip_text(Some(t("Pen size")));
-        let pdf = gtk::Button::builder().label("PDF").tooltip_text(t("Save this page as PDF")).build();
+        let pdf = gtk::Button::builder()
+            .label("PDF")
+            .tooltip_text(t("Save this page as PDF"))
+            .build();
         pages.append(&prev);
         pages.append(&self.page_label);
         pages.append(&next);
@@ -378,7 +449,10 @@ impl Inner {
         pages.append(&pdf);
         column.append(&pages);
 
-        let tools = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(6).build();
+        let tools = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
         tools.append(&self.pen);
         tools.append(&self.eraser);
         for swatch in &self.swatches {
@@ -550,7 +624,10 @@ impl Inner {
     /// View pixels → board units, then pen or eraser.
     fn touch(self: &Rc<Self>, vx: f64, vy: f64) {
         let (scale, ox, oy) = layout(self.area.width() as f64, self.area.height() as f64);
-        let p = (((vx - ox) / scale).clamp(0.0, WIDTH), ((vy - oy) / scale).clamp(0.0, HEIGHT));
+        let p = (
+            ((vx - ox) / scale).clamp(0.0, WIDTH),
+            ((vy - oy) / scale).clamp(0.0, HEIGHT),
+        );
         let erasing = self.state.borrow().erasing;
         if erasing {
             self.erase_at(p);
@@ -604,7 +681,12 @@ impl Inner {
     fn add_stroke(self: &Rc<Self>, stroke: Stroke) {
         let page = self.state.borrow().page;
         // The step is stored with empty ids and filled in when the core answers.
-        self.remember(Step { page, strokes: vec![stroke.clone()], ids: Vec::new(), live: true });
+        self.remember(Step {
+            page,
+            strokes: vec![stroke.clone()],
+            ids: Vec::new(),
+            live: true,
+        });
         let (peer, gid) = (self.peer.clone(), self.group_id.clone());
         let bytes = point_bytes(&stroke);
         let (shade, width) = (stroke.shade, stroke.width);
@@ -623,17 +705,13 @@ impl Inner {
                             // erased while the add was still in flight?
                             // Do not resurrect it — record the id in the
                             // erase step and send the erase now.
-                            let erased = st
-                                .erased_pending
-                                .iter()
-                                .any(|(entry_page, p)| {
-                                    *entry_page == page && p.points == stroke.points
-                                });
+                            let erased = st.erased_pending.iter().any(|(entry_page, p)| {
+                                *entry_page == page && p.points == stroke.points
+                            });
                             if erased {
-                                st.erased_pending
-                                    .retain(|(entry_page, p)| {
-                                        !(*entry_page == page && p.points == stroke.points)
-                                    });
+                                st.erased_pending.retain(|(entry_page, p)| {
+                                    !(*entry_page == page && p.points == stroke.points)
+                                });
                                 if !ids.is_empty() {
                                     if let Some(step) = st.undo.iter_mut().rev().find(|s| {
                                         !s.live
@@ -651,12 +729,12 @@ impl Inner {
                                         let _ = core::whiteboard_erase(&peer, &gid, &ids);
                                     });
                                 }
-                            } else if let Some(step) = st
-                                .undo
-                                .iter_mut()
-                                .rev()
-                                .find(|s| s.ids.is_empty() && s.live && s.page == page && s.strokes.iter().any(|a| a.points == stroke.points))
-                            {
+                            } else if let Some(step) = st.undo.iter_mut().rev().find(|s| {
+                                s.ids.is_empty()
+                                    && s.live
+                                    && s.page == page
+                                    && s.strokes.iter().any(|a| a.points == stroke.points)
+                            }) {
                                 step.ids = ids.clone();
                             }
                             if !erased && st.page == page {
@@ -675,7 +753,10 @@ impl Inner {
                         Err(_) => {
                             // This add's own step only: other adds may be in flight.
                             if let Some(at) = st.undo.iter().rposition(|s| {
-                                s.ids.is_empty() && s.live && s.page == page && s.strokes.iter().any(|a| a.points == stroke.points)
+                                s.ids.is_empty()
+                                    && s.live
+                                    && s.page == page
+                                    && s.strokes.iter().any(|a| a.points == stroke.points)
                             }) {
                                 st.undo.remove(at);
                             }
@@ -708,7 +789,8 @@ impl Inner {
             {
                 return;
             }
-            let (hit, keep): (Vec<Stroke>, Vec<Stroke>) = st.strokes.drain(..).partition(|s| near(s, p));
+            let (hit, keep): (Vec<Stroke>, Vec<Stroke>) =
+                st.strokes.drain(..).partition(|s| near(s, p));
             st.strokes = keep;
             // a pending stroke has no id yet (the add is still in
             // flight), so it cannot be erased by id now. Remember it and
@@ -733,7 +815,12 @@ impl Inner {
         // like any erased stroke) — see `flip`.
         let mut all = hit;
         all.extend(pending_hit);
-        self.remember(Step { page, strokes: all, ids: ids.clone(), live: false });
+        self.remember(Step {
+            page,
+            strokes: all,
+            ids: ids.clone(),
+            live: false,
+        });
         // Live hits have ids to erase now; a pending-only erase catches up in
         // `add_stroke`'s ack. Sending an empty id list would be a
         // pointless core round trip.
@@ -763,15 +850,36 @@ impl Inner {
         }
         let copy = {
             let mut st = self.state.borrow_mut();
-            let popped = if undo { st.undo.pop_back() } else { st.redo.pop_back() };
+            let popped = if undo {
+                st.undo.pop_back()
+            } else {
+                st.redo.pop_back()
+            };
             popped.map(|s| {
-                let copy = Step { page: s.page, strokes: s.strokes.clone(), ids: s.ids.clone(), live: s.live };
-                if undo { st.redo.push_back(s) } else { st.undo.push_back(s) };
+                let copy = Step {
+                    page: s.page,
+                    strokes: s.strokes.clone(),
+                    ids: s.ids.clone(),
+                    live: s.live,
+                };
+                if undo {
+                    st.redo.push_back(s)
+                } else {
+                    st.undo.push_back(s)
+                };
                 copy
             })
         };
         self.style_history();
-        let Some(Step { page, strokes, ids, live }) = copy else { return };
+        let Some(Step {
+            page,
+            strokes,
+            ids,
+            live,
+        }) = copy
+        else {
+            return;
+        };
         let (peer, gid) = (self.peer.clone(), self.group_id.clone());
         let me = self.clone();
         // A restored step that re-adds strokes: its ack (below) cancels any
@@ -795,8 +903,15 @@ impl Inner {
                     strokes
                         .iter()
                         .flat_map(|s| {
-                            core::whiteboard_add_stroke(&peer, &gid, page, s.shade, s.width, &point_bytes(s))
-                                .unwrap_or_default()
+                            core::whiteboard_add_stroke(
+                                &peer,
+                                &gid,
+                                page,
+                                s.shade,
+                                s.width,
+                                &point_bytes(s),
+                            )
+                            .unwrap_or_default()
                         })
                         .collect::<Vec<u8>>()
                 }
@@ -807,12 +922,15 @@ impl Inner {
                     // the restore went out, so the erase remembered
                     // for those shapes must not fire on the ack.
                     if !restored_points.is_empty() {
-                        st.erased_pending.retain(|(_, p)| {
-                            !restored_points.iter().any(|pts| *pts == p.points)
-                        });
+                        st.erased_pending
+                            .retain(|(_, p)| !restored_points.iter().any(|pts| *pts == p.points));
                     }
                     // The step now sits at the back of the opposite stack.
-                    let other = if undo { st.redo.back_mut() } else { st.undo.back_mut() };
+                    let other = if undo {
+                        st.redo.back_mut()
+                    } else {
+                        st.undo.back_mut()
+                    };
                     if let Some(s) = other.filter(|s| s.ids == expect_ids) {
                         if !live {
                             s.ids = new_ids;
@@ -919,8 +1037,11 @@ impl Inner {
 
     fn update_unread(&self) {
         let unseen = self.state.borrow().unread != 0;
-        self.toggle
-            .set_tooltip_text(Some(if unseen { t("Whiteboard — new drawing") } else { t("Whiteboard") }));
+        self.toggle.set_tooltip_text(Some(if unseen {
+            t("Whiteboard — new drawing")
+        } else {
+            t("Whiteboard")
+        }));
         if unseen {
             self.toggle.add_css_class("accent");
             self.toggle.add_css_class("wb-blink");
@@ -942,7 +1063,10 @@ impl Inner {
             }
         };
         blink(&self.prev_page, st.unread & before != 0);
-        blink(&self.next_page, st.unread & !before & !(1u32 << st.page) != 0);
+        blink(
+            &self.next_page,
+            st.unread & !before & !(1u32 << st.page) != 0,
+        );
         self.page_label.set_text(&format!(
             "{}/{}{}",
             st.page as u32 + 1,
@@ -987,36 +1111,67 @@ impl Inner {
             let st = self.state.borrow();
             (st.strokes.clone(), st.names.len().max(2), st.page)
         };
-        let dialog = gtk::FileDialog::builder().modal(false)
+        let dialog = gtk::FileDialog::builder()
+            .modal(false)
             .title(t("Save whiteboard page"))
             .initial_name(format!("whiteboard-{}.pdf", page as u32 + 1))
             .build();
         let window = anchor.root().and_downcast::<gtk::Window>();
         let me = self.clone();
-        dialog.save(window.as_ref(), gtk::gio::Cancellable::NONE, move |result| {
-            let Ok(file) = result else { return };
-            let Some(path) = file.path() else { return };
-            let ok = (|| -> Result<(), gtk::cairo::Error> {
-                // A whiteboard page is private conversation content: the file
-                // is created owner-only before Cairo opens it, and an existing
-                // one is clamped. Best effort: FAT/exFAT cannot do chmod.
-                let _ = crate::util::owner_only(std::fs::OpenOptions::new().write(true).create(true).truncate(true))
-                    .open(&path);
-                let _ = crate::util::set_mode(&path, 0o600);
-                let surface = gtk::cairo::PdfSurface::new(WIDTH, HEIGHT, &path)?;
-                let cr = gtk::cairo::Context::new(&surface)?;
-                cr.set_source_rgb(0.0, 0.0, 0.0);
-                cr.paint()?;
-                let refs: Vec<&Stroke> = strokes.iter().collect();
-                paint_strokes(&cr, &refs, participants);
-                surface.finish();
-                Ok(())
-            })()
-            .is_ok();
-            if !ok {
-                let _ = std::fs::remove_file(&path);
-            }
-            me.app.toast(if ok { t("Page saved as PDF") } else { t("Could not save the PDF") });
-        });
+        dialog.save(
+            window.as_ref(),
+            gtk::gio::Cancellable::NONE,
+            move |result| {
+                let Ok(file) = result else { return };
+                let Some(path) = file.path() else { return };
+                let me = me.clone();
+                let result_path = path.clone();
+                run_in_background(
+                    move || {
+                        // Painting and writing a whole page is real IO/CPU: never
+                        // on the GTK thread.
+                        (|| -> bool {
+                            // A whiteboard page is private conversation content: the file
+                            // is created owner-only before Cairo opens it, and an existing
+                            // one is clamped. Best effort: FAT/exFAT cannot do chmod.
+                            let _ = crate::util::owner_only(
+                                std::fs::OpenOptions::new()
+                                    .write(true)
+                                    .create(true)
+                                    .truncate(true),
+                            )
+                            .open(&path);
+                            let _ = crate::util::set_mode(&path, 0o600);
+                            let surface = match gtk::cairo::PdfSurface::new(WIDTH, HEIGHT, &path) {
+                                Ok(surface) => surface,
+                                Err(_) => return false,
+                            };
+                            let cr = match gtk::cairo::Context::new(&surface) {
+                                Ok(cr) => cr,
+                                Err(_) => return false,
+                            };
+                            cr.set_source_rgb(0.0, 0.0, 0.0);
+                            if cr.paint().is_err() {
+                                return false;
+                            }
+                            let refs: Vec<&Stroke> = strokes.iter().collect();
+                            paint_strokes(&cr, &refs, participants);
+                            surface.finish();
+                            true
+                        })()
+                    },
+                    move |ok| {
+                        if !ok {
+                            let _ = std::fs::remove_file(&result_path);
+                        }
+                        me.app.toast(if ok {
+                            t("Page saved as PDF")
+                        } else {
+                            t("Could not save the PDF")
+                        });
+                    },
+                );
+            },
+        );
     }
 }

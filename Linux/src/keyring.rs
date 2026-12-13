@@ -137,8 +137,8 @@ pub fn detected() -> Option<Backend> {
 pub fn ensure_available() -> Result<Backend, Unavailable> {
     let connection =
         Connection::session().map_err(|error| Unavailable::NoSessionBus(error.to_string()))?;
-    let dbus =
-        DBusProxy::new(&connection).map_err(|error| Unavailable::NoSessionBus(error.to_string()))?;
+    let dbus = DBusProxy::new(&connection)
+        .map_err(|error| Unavailable::NoSessionBus(error.to_string()))?;
 
     let installed = installed_backend(&dbus);
 
@@ -212,23 +212,37 @@ pub fn load_key(data_dir: &str) -> Result<Option<[u8; 32]>, String> {
         .search_items(attributes(data_dir))
         .map_err(|error| tf!("could not search the wallet: {}", error))?;
 
-    let Some(item) = items.first() else {
+    if items.is_empty() {
         return Ok(None);
-    };
-    // The collection is unlocked above, but an individual item can carry its
-    // own lock; reading a locked one fails in a way that looks like data loss.
-    item.ensure_unlocked()
-        .map_err(|error| tf!("the vault key entry stayed locked: {}", error))?;
-    let mut secret = item
-        .get_secret()
-        .map_err(|error| tf!("could not read the vault key: {}", error))?;
-
-    let key: Result<[u8; 32], String> = secret
-        .as_slice()
-        .try_into()
-        .map_err(|_| t("the stored vault key is not 32 bytes").to_string());
-    secret.zeroize();
-    key.map(Some)
+    }
+    // Try every match: a stale entry that is not (or no longer) the 32-byte
+    // key must not shadow a valid one. The collection is unlocked above,
+    // but an individual item can carry its own lock.
+    let mut first_error: Option<String> = None;
+    for item in &items {
+        let attempt = (|| -> Result<[u8; 32], String> {
+            item.ensure_unlocked()
+                .map_err(|error| tf!("the vault key entry stayed locked: {}", error))?;
+            let mut secret = item
+                .get_secret()
+                .map_err(|error| tf!("could not read the vault key: {}", error))?;
+            let key: Result<[u8; 32], String> = secret
+                .as_slice()
+                .try_into()
+                .map_err(|_| t("the stored vault key is not 32 bytes").to_string());
+            secret.zeroize();
+            key
+        })();
+        match attempt {
+            Ok(key) => return Ok(Some(key)),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| t("no usable vault key entry").to_string()))
 }
 
 pub fn store_key(data_dir: &str, key: &[u8; 32]) -> Result<(), String> {
@@ -256,11 +270,23 @@ pub fn delete_key(data_dir: &str) -> Result<(), String> {
     let items = collection
         .search_items(attributes(data_dir))
         .map_err(|error| tf!("could not search the wallet: {}", error))?;
+    // Try every item: stopping at the first failure would leave the other
+    // entries (and their secrets) in the wallet.
+    let mut first_error: Option<String> = None;
     for item in &items {
-        item.delete()
-            .map_err(|error| tf!("could not remove the vault key: {}", error))?;
+        if let Err(error) = item
+            .delete()
+            .map_err(|error| tf!("could not remove the vault key: {}", error))
+        {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
     }
-    Ok(())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn connect<'a>() -> Result<SecretService<'a>, String> {

@@ -28,7 +28,11 @@ pub fn active() -> bool {
 
 /// Whether `window` is the call window (kept visible over the idle lock).
 pub fn is_call_window(window: &gtk::Window) -> bool {
-    CURRENT.with(|c| c.borrow().as_ref().is_some_and(|ui| ui.window.upcast_ref::<gtk::Window>() == window))
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|ui| ui.window.upcast_ref::<gtk::Window>() == window)
+    })
 }
 
 struct Tile {
@@ -59,6 +63,9 @@ struct CallUi {
     media: RefCell<Option<CallMedia>>,
     /// `CallMedia::start` is running on a worker.
     media_pending: Cell<bool>,
+    /// A media start already failed (and toasted) in this call: do not
+    /// retry pipeline creation on every 500 ms render.
+    media_failed: Cell<bool>,
     /// Bumped by `stop_media`: a start that finishes under an older value is stale.
     media_gen: Cell<u32>,
     state: RefCell<String>,
@@ -106,7 +113,9 @@ pub fn place(app: &Rc<App>, conversation: &Conversation, video: bool) {
         }
         // A call that ended before any poll saw it leaves idle == idle, and
         // `render` never closes the window: ask once now that it exists.
-        let Ok(s) = gio::spawn_blocking(core::call_state).await else { return };
+        let Ok(s) = gio::spawn_blocking(core::call_state).await else {
+            return;
+        };
         if ui.closing.get() {
             return;
         }
@@ -123,22 +132,38 @@ pub fn on_event(app: &Rc<App>, event: &Event) {
     if event.string("action") != "invite" || CURRENT.with(|c| c.borrow().is_some()) {
         return;
     }
-    let video = event.value.get("video").and_then(|v| v.as_bool()).unwrap_or(false);
+    let video = event
+        .value
+        .get("video")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let ui = CallUi::open(app, video);
     // Start as "incoming" so a caller who cancels before the first poll still
     // takes the normal end-and-close path instead of idle == idle.
     ui.state.replace("incoming".into());
     ui.seen.set(true);
     let name = event.string("name");
-    ui.title.set_text(if app.locked.get() { t("Typeon is locked") } else { name.as_str() });
-    ui.status.set_text(if video { t("Incoming video call") } else { t("Incoming voice call") });
+    ui.title.set_text(if app.locked.get() {
+        t("Typeon is locked")
+    } else {
+        name.as_str()
+    });
+    ui.status.set_text(if video {
+        t("Incoming video call")
+    } else {
+        t("Incoming voice call")
+    });
     // Same setting as message notifications: no caller name on a lock screen.
     let hide = app.prefs.borrow().hide_notification_content || app.locked.get();
     crate::app::post_notification(
         &app.application,
         "call",
         if hide { "Typeon" } else { name.as_str() },
-        if video { t("Incoming video call") } else { t("Incoming voice call") },
+        if video {
+            t("Incoming video call")
+        } else {
+            t("Incoming voice call")
+        },
         gio::NotificationPriority::Urgent,
     );
 }
@@ -194,18 +219,40 @@ impl CallUi {
         stage.set_margin_end(12);
         stage.set_margin_top(12);
 
-        let mute = gtk::ToggleButton::builder().icon_name("microphone-sensitivity-high-symbolic").tooltip_text(t("Mute")).build();
-        let speaker = gtk::ToggleButton::builder().icon_name("audio-volume-high-symbolic").tooltip_text(t("Mute speaker")).build();
+        let mute = gtk::ToggleButton::builder()
+            .icon_name("microphone-sensitivity-high-symbolic")
+            .tooltip_text(t("Mute"))
+            .build();
+        let speaker = gtk::ToggleButton::builder()
+            .icon_name("audio-volume-high-symbolic")
+            .tooltip_text(t("Mute speaker"))
+            .build();
         let audio = gtk::Box::new(gtk::Orientation::Horizontal, 18);
         audio.set_visible(false);
         audio.append(&device_pill(&mute, true));
         audio.append(&device_pill(&speaker, false));
-        let camera = gtk::ToggleButton::builder().icon_name("camera-video-symbolic").tooltip_text(t("Camera")).active(true).visible(false).build();
-        let accept = gtk::Button::builder().icon_name("call-start-symbolic").tooltip_text(t("Answer")).visible(false).build();
+        let camera = gtk::ToggleButton::builder()
+            .icon_name("camera-video-symbolic")
+            .tooltip_text(t("Camera"))
+            .active(true)
+            .visible(false)
+            .build();
+        let accept = gtk::Button::builder()
+            .icon_name("call-start-symbolic")
+            .tooltip_text(t("Answer"))
+            .visible(false)
+            .build();
         accept.add_css_class("call-accept");
-        let hangup = gtk::Button::builder().icon_name("call-stop-symbolic").tooltip_text(t("Hang up")).build();
+        let hangup = gtk::Button::builder()
+            .icon_name("call-stop-symbolic")
+            .tooltip_text(t("Hang up"))
+            .build();
         hangup.add_css_class("call-hangup");
-        for b in [camera.upcast_ref::<gtk::Widget>(), accept.upcast_ref(), hangup.upcast_ref()] {
+        for b in [
+            camera.upcast_ref::<gtk::Widget>(),
+            accept.upcast_ref(),
+            hangup.upcast_ref(),
+        ] {
             b.add_css_class("circular");
             b.add_css_class("call-button");
         }
@@ -241,6 +288,7 @@ impl CallUi {
             tiles: RefCell::new(HashMap::new()),
             media: RefCell::new(None),
             media_pending: Cell::new(false),
+            media_failed: Cell::new(false),
             media_gen: Cell::new(0),
             state: RefCell::new("idle".into()),
             video: Cell::new(video),
@@ -255,8 +303,15 @@ impl CallUi {
         ui.accept.connect_clicked(move |b| {
             b.set_sensitive(false);
             if weak.upgrade().is_some() {
-                glib::spawn_future_local(async {
-                    let _ = gio::spawn_blocking(core::accept_call).await;
+                let b = b.clone();
+                glib::spawn_future_local(async move {
+                    // Still ringing after a failed accept: allow answering again.
+                    if !gio::spawn_blocking(core::accept_call)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        b.set_sensitive(true);
+                    }
                 });
             }
         });
@@ -272,7 +327,11 @@ impl CallUi {
             if let Some(m) = ui.media.borrow().as_ref() {
                 m.set_muted(b.is_active());
             }
-            b.set_icon_name(if b.is_active() { "microphone-disabled-symbolic" } else { "microphone-sensitivity-high-symbolic" });
+            b.set_icon_name(if b.is_active() {
+                "microphone-disabled-symbolic"
+            } else {
+                "microphone-sensitivity-high-symbolic"
+            });
         });
         let weak = Rc::downgrade(&ui);
         ui.speaker.connect_toggled(move |b| {
@@ -280,12 +339,20 @@ impl CallUi {
             if let Some(m) = ui.media.borrow().as_ref() {
                 m.set_speaker_muted(b.is_active());
             }
-            b.set_icon_name(if b.is_active() { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" });
+            b.set_icon_name(if b.is_active() {
+                "audio-volume-muted-symbolic"
+            } else {
+                "audio-volume-high-symbolic"
+            });
         });
         let actions = gio::SimpleActionGroup::new();
         for (input, name) in [(true, "mic"), (false, "speaker")] {
             let current = crate::call_media::chosen_device(input).unwrap_or_default();
-            let action = gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &current.to_variant());
+            let action = gio::SimpleAction::new_stateful(
+                name,
+                Some(glib::VariantTy::STRING),
+                &current.to_variant(),
+            );
             let weak = Rc::downgrade(&ui);
             action.connect_change_state(move |a, v| {
                 let Some(v) = v else { return };
@@ -308,8 +375,13 @@ impl CallUi {
                 m.set_camera(b.is_active());
                 b.set_active(m.camera_on());
             }
-            ui.self_view.set_visible(b.is_active() && !ui.app.locked.get());
-            b.set_icon_name(if b.is_active() { "camera-video-symbolic" } else { "camera-disabled-symbolic" });
+            ui.self_view
+                .set_visible(b.is_active() && !ui.app.locked.get());
+            b.set_icon_name(if b.is_active() {
+                "camera-video-symbolic"
+            } else {
+                "camera-disabled-symbolic"
+            });
         });
         // Closing the window any other way than Hang up must not leave a
         // zombie call ringing or holding the microphone on the other side.
@@ -328,7 +400,9 @@ impl CallUi {
         // stack queries that then render out of order.
         let in_flight = Rc::new(Cell::new(false));
         glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
-            let Some(ui) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let Some(ui) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             if ui.closing.get() {
                 return glib::ControlFlow::Break;
             }
@@ -355,7 +429,11 @@ impl CallUi {
         if self.closing.get() {
             return;
         }
-        let new = if s.state.is_empty() { "idle" } else { s.state.as_str() };
+        let new = if s.state.is_empty() {
+            "idle"
+        } else {
+            s.state.as_str()
+        };
         if new != "idle" {
             self.seen.set(true);
             if self.media.borrow().is_none() && !self.starting.get() {
@@ -380,7 +458,11 @@ impl CallUi {
         match new {
             "outgoing" => self.status.set_text(t("Calling…")),
             "incoming" => {
-                self.status.set_text(if self.video.get() { t("Incoming video call") } else { t("Incoming voice call") });
+                self.status.set_text(if self.video.get() {
+                    t("Incoming video call")
+                } else {
+                    t("Incoming voice call")
+                });
                 // No ringtone file in the runtime: the display bell, every 2 s.
                 let n = self.ring_beeps.get() + 1;
                 self.ring_beeps.set(n);
@@ -395,7 +477,8 @@ impl CallUi {
                     Some(m) if m.relay_links > 0 => t("via server"),
                     _ => t("connecting"),
                 };
-                self.status.set_text(&format!("{:02}:{:02} · {}", secs / 60, secs % 60, path));
+                self.status
+                    .set_text(&format!("{:02}:{:02} · {}", secs / 60, secs % 60, path));
                 self.sync_tiles(s);
             }
             _ => {}
@@ -403,10 +486,12 @@ impl CallUi {
         let incoming = new == "incoming";
         let active = new == "active";
         if incoming && locked {
-            self.status.set_text(t("Incoming call · unlock Typeon to answer"));
+            self.status
+                .set_text(t("Incoming call · unlock Typeon to answer"));
         }
         self.accept.set_visible(incoming && !locked);
-        self.hangup.set_tooltip_text(Some(if incoming { t("Decline") } else { t("Hang up") }));
+        self.hangup
+            .set_tooltip_text(Some(if incoming { t("Decline") } else { t("Hang up") }));
         self.audio.set_visible(active);
         self.camera.set_visible(active && self.video.get());
     }
@@ -443,7 +528,10 @@ impl CallUi {
     }
 
     fn start_media(self: &Rc<Self>) {
-        if self.media.borrow().is_some() || self.media_pending.replace(true) {
+        if self.media.borrow().is_some()
+            || self.media_failed.get()
+            || self.media_pending.replace(true)
+        {
             return;
         }
         let (tx, rx) = async_channel::bounded::<Frame>(8);
@@ -451,29 +539,33 @@ impl CallUi {
         let weak = Rc::downgrade(self);
         // Building the pipelines and opening the camera takes long enough to
         // freeze every window: done on a worker, installed here.
-        crate::app::run_in_background(move || CallMedia::start(video, tx), move |result| {
-            let Some(ui) = weak.upgrade().filter(|ui| ui.media_gen.get() == generation) else {
-                if let Ok(media) = result {
-                    std::thread::spawn(move || drop(media));
-                }
-                return;
-            };
-            ui.media_pending.set(false);
-            match result {
-                Ok(media) => {
-                    ui.self_view.set_visible(media.camera_on());
-                    ui.camera.set_active(media.camera_on());
-                    media.set_muted(ui.mute.is_active());
-                    media.set_speaker_muted(ui.speaker.is_active());
-                    *ui.media.borrow_mut() = Some(media);
-                }
-                Err(e) => {
-                    ui.app.toast(&tf!("Audio/video unavailable: {}", e));
+        crate::app::run_in_background(
+            move || CallMedia::start(video, tx),
+            move |result| {
+                let Some(ui) = weak.upgrade().filter(|ui| ui.media_gen.get() == generation) else {
+                    if let Ok(media) = result {
+                        std::thread::spawn(move || drop(media));
+                    }
                     return;
+                };
+                ui.media_pending.set(false);
+                match result {
+                    Ok(media) => {
+                        ui.self_view.set_visible(media.camera_on());
+                        ui.camera.set_active(media.camera_on());
+                        media.set_muted(ui.mute.is_active());
+                        media.set_speaker_muted(ui.speaker.is_active());
+                        *ui.media.borrow_mut() = Some(media);
+                    }
+                    Err(e) => {
+                        ui.media_failed.set(true);
+                        ui.app.toast(&tf!("Audio/video unavailable: {}", e));
+                        return;
+                    }
                 }
-            }
-            ui.run_frames(rx);
-        });
+                ui.run_frames(rx);
+            },
+        );
     }
 
     fn run_frames(self: &Rc<Self>, rx: async_channel::Receiver<Frame>) {
@@ -528,7 +620,11 @@ impl CallUi {
             .filter_map(|p| p.slot.map(|slot| (slot, p)))
             .collect();
         let mut tiles = self.tiles.borrow_mut();
-        let gone: Vec<u8> = tiles.keys().filter(|k| !live.contains_key(k)).copied().collect();
+        let gone: Vec<u8> = tiles
+            .keys()
+            .filter(|k| !live.contains_key(k))
+            .copied()
+            .collect();
         for slot in gone {
             if let Some(tile) = tiles.remove(&slot) {
                 self.grid.remove(&tile.root);
@@ -549,7 +645,8 @@ impl CallUi {
                 self.grid.insert(&tile.root, -1);
                 tile
             });
-            tile.name.set_text(if locked { "" } else { p.name.as_str() });
+            tile.name
+                .set_text(if locked { "" } else { p.name.as_str() });
             // Muted participants get a mic-off icon before their name.
             tile.mic_off.set_visible(p.muted);
             let showing_video = self.video.get() && !p.video_off && !locked;
@@ -561,12 +658,24 @@ impl CallUi {
                     tile.avatar.set_text(None);
                     tile.avatar.set_custom_image(None::<&gdk::Paintable>);
                 }
-            } else if *tile.peer.borrow() != p.peer {
-                *tile.peer.borrow_mut() = p.peer.clone();
+            } else if *tile.peer.borrow() != format!("{}|{}", p.peer, p.name) {
+                *tile.peer.borrow_mut() = format!("{}|{}", p.peer, p.name);
                 tile.avatar.set_text(Some(&p.name));
-                let picture = self.app.contacts.borrow().iter()
-                    .find(|c| c.active_device_fingerprint.as_deref().is_some_and(|f| f == p.peer || f == p.fp))
-                    .and_then(|c| c.avatar_hex.as_deref().and_then(crate::util::texture_from_hex));
+                let picture = self
+                    .app
+                    .contacts
+                    .borrow()
+                    .iter()
+                    .find(|c| {
+                        c.active_device_fingerprint
+                            .as_deref()
+                            .is_some_and(|f| f == p.peer || f == p.fp)
+                    })
+                    .and_then(|c| {
+                        c.avatar_hex
+                            .as_deref()
+                            .and_then(crate::util::texture_from_hex)
+                    });
                 tile.avatar.set_custom_image(picture.as_ref());
             }
         }
@@ -581,7 +690,8 @@ impl CallUi {
             }
         }
         // Two or more remote people: a 2-wide grid rather than a tall column.
-        self.grid.set_min_children_per_line(if tiles.len() >= 2 { 2 } else { 1 });
+        self.grid
+            .set_min_children_per_line(if tiles.len() >= 2 { 2 } else { 1 });
     }
 
     fn hang_up(self: &Rc<Self>) {
@@ -640,7 +750,14 @@ fn new_tile(video: bool) -> Tile {
     root.add_overlay(&label);
     root.add_css_class("call-tile");
     root.set_size_request(240, 180);
-    Tile { root, picture, name, mic_off, avatar, peer: RefCell::new(String::new()) }
+    Tile {
+        root,
+        picture,
+        name,
+        mic_off,
+        avatar,
+        peer: RefCell::new(String::new()),
+    }
 }
 
 /// Pill: the round `toggle` (mute) on the left, the rest of the surface shows
@@ -648,9 +765,17 @@ fn new_tile(video: bool) -> Tile {
 /// the pick goes to the `call.mic` / `call.speaker` action.
 fn device_pill(toggle: &gtk::ToggleButton, input: bool) -> gtk::Box {
     let action = if input { "call.mic" } else { "call.speaker" };
-    let name = gtk::Label::builder().label(t("System default")).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(16).build();
+    let name = gtk::Label::builder()
+        .label(t("System default"))
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(16)
+        .build();
     name.add_css_class("heading");
-    let status = gtk::Label::builder().label(if input { t("On") } else { t("Sound on") }).xalign(0.0).build();
+    let status = gtk::Label::builder()
+        .label(if input { t("On") } else { t("Sound on") })
+        .xalign(0.0)
+        .build();
     status.add_css_class("caption");
     status.add_css_class("dim-label");
     let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -672,12 +797,18 @@ fn device_pill(toggle: &gtk::ToggleButton, input: bool) -> gtk::Box {
         let (name, known) = (name.clone(), known.clone());
         move || {
             let label = match crate::call_media::chosen_device(input) {
-                Some(id) => known.borrow().iter().find(|(i, _)| *i == id).map(|(_, l)| l.clone()).unwrap_or(id),
+                Some(id) => known
+                    .borrow()
+                    .iter()
+                    .find(|(i, _)| *i == id)
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or(id),
                 None => t("System default").to_string(),
             };
             name.set_label(&label);
         }
     };
+    show_name();
     if let Some(popover) = surface.popover() {
         // Listed on every open: headsets come and go mid-call.
         popover.connect_show({
@@ -685,16 +816,22 @@ fn device_pill(toggle: &gtk::ToggleButton, input: bool) -> gtk::Box {
             // Enumerating starts a GStreamer device monitor: off the GTK thread.
             move |_| {
                 let (menu, known, show_name) = (menu.clone(), known.clone(), show_name.clone());
-                crate::app::run_in_background(move || crate::call_media::audio_devices(input), move |devices| {
-                    menu.remove_all();
-                    *known.borrow_mut() = devices;
-                    show_name();
-                    for (id, label) in std::iter::once((String::new(), t("System default").to_string())).chain(known.borrow().iter().cloned()) {
-                        let item = gio::MenuItem::new(Some(&label), None);
-                        item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
-                        menu.append_item(&item);
-                    }
-                });
+                crate::app::run_in_background(
+                    move || crate::call_media::audio_devices(input),
+                    move |devices| {
+                        menu.remove_all();
+                        *known.borrow_mut() = devices;
+                        show_name();
+                        for (id, label) in
+                            std::iter::once((String::new(), t("System default").to_string()))
+                                .chain(known.borrow().iter().cloned())
+                        {
+                            let item = gio::MenuItem::new(Some(&label), None);
+                            item.set_action_and_target_value(Some(action), Some(&id.to_variant()));
+                            menu.append_item(&item);
+                        }
+                    },
+                );
             }
         });
         popover.connect_closed(move |_| show_name());
@@ -736,6 +873,10 @@ fn install_css() {
          .call-hangup { background: #d32f2f; color: white; }",
     );
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
     }
 }

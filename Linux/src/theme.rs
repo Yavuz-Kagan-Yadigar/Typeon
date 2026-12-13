@@ -119,7 +119,7 @@ impl Palette {
     fn tertiary(&self, tone: f64) -> String {
         hsl_to_hex(self.hue + 60.0, self.chroma * 0.50, tone / 100.0)
     }
-        /// Near-grey, faintly tinted by the seed. Material 3 surfaces are never pure grey.
+    /// Near-grey, faintly tinted by the seed. Material 3 surfaces are never pure grey.
     fn neutral(&self, tone: f64) -> String {
         hsl_to_hex(self.hue, self.chroma * 0.05, tone / 100.0)
     }
@@ -149,18 +149,38 @@ pub struct Appearance {
 }
 
 impl Appearance {
-    pub fn from_prefs(prefs: &Prefs, dark: bool, base_font_pt: f64, custom_font_family: Option<String>) -> Self {
+    pub fn from_prefs(
+        prefs: &Prefs,
+        dark: bool,
+        base_font_pt: f64,
+        custom_font_family: Option<String>,
+    ) -> Self {
         let hc = prefs.high_contrast;
-        let seed = prefs.accent_color.clone().unwrap_or_else(|| DEFAULT_SEED.to_string());
-        let (hc_bg, hc_fg) = if dark { ("#000000".to_string(), high_contrast_accent(&seed)) } else { ("#ffffff".to_string(), "#000000".to_string()) };
+        let seed = prefs
+            .accent_color
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SEED.to_string());
+        let (hc_bg, hc_fg) = if dark {
+            ("#000000".to_string(), high_contrast_accent(&seed))
+        } else {
+            ("#ffffff".to_string(), "#000000".to_string())
+        };
         Self {
             dark,
             seed: prefs
                 .accent_color
                 .clone()
                 .unwrap_or_else(|| DEFAULT_SEED.to_string()),
-            background: if hc { Some(hc_bg) } else { prefs.background_color.clone() },
-            foreground: if hc { Some(hc_fg) } else { prefs.foreground_color.clone() },
+            background: if hc {
+                Some(hc_bg)
+            } else {
+                prefs.background_color.clone()
+            },
+            foreground: if hc {
+                Some(hc_fg)
+            } else {
+                prefs.foreground_color.clone()
+            },
             text_scale: prefs.text_scale,
             base_font_pt,
             font_family: prefs.font_family.clone(),
@@ -224,14 +244,20 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     let error = palette.error(if dark { 80.0 } else { 40.0 });
     let on_error = palette.error(if dark { 20.0 } else { 100.0 });
 
-    let surface = appearance
-        .background
-        .clone()
-        .unwrap_or_else(|| palette.neutral(if dark { 6.0 } else { 98.0 }));
-    let on_surface = appearance
-        .foreground
-        .clone()
-        .unwrap_or_else(|| palette.neutral(if dark { 90.0 } else { 10.0 }));
+    // User colours reach `@define-color` verbatim below: only a real hex
+    // colour may pass, anything else falls back to the palette default.
+    let validated = |value: &Option<String>, fallback: String| match value.as_deref() {
+        Some(colour) if hex_to_rgb(colour).is_some() => colour.to_string(),
+        _ => fallback,
+    };
+    let surface = validated(
+        &appearance.background,
+        palette.neutral(if dark { 6.0 } else { 98.0 }),
+    );
+    let on_surface = validated(
+        &appearance.foreground,
+        palette.neutral(if dark { 90.0 } else { 10.0 }),
+    );
 
     // Container tones. When the user picks their own background these are
     // derived *from it* — otherwise a custom colour would sit as an island in
@@ -240,8 +266,8 @@ pub fn stylesheet(appearance: &Appearance) -> String {
         match appearance.background.as_deref().and_then(hex_to_rgb) {
             Some((r, g, b)) => {
                 let (hue, saturation, lightness) = rgb_to_hsl(r, g, b);
-                                // Containers step towards the viewer: lighter on dark, darker
-                                // on light, as Material 3's surface-container roles do.
+                // Containers step towards the viewer: lighter on dark, darker
+                // on light, as Material 3's surface-container roles do.
                 let step = if dark { 0.035 } else { -0.030 };
                 (
                     hsl_to_hex(hue, saturation, lightness - step),
@@ -280,34 +306,37 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     // Build the CSS font-family stack: custom font first (loaded at runtime),
     // then the user's chosen generic family, falling back to system default.
     // User-chosen values go inside CSS strings: escape `\` and `"`, drop newlines.
-    let css_str = |v: &str| v.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ");
+    let css_str = |v: &str| {
+        v.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\n', '\r'], " ")
+    };
     let custom_font_escaped = appearance.custom_font_family.as_deref().map(css_str);
-    let font_family_css = match (&custom_font_escaped, &appearance.font_family) {
-        (Some(custom), Some(generic)) => format!(
-            "    font-family: \"{custom}\", {generic};\n"
-        ),
-        (Some(custom), None) => format!(
-            "    font-family: \"{custom}\";\n"
-        ),
-        (None, Some(generic)) => format!(
-            "    font-family: {generic};\n"
-        ),
+    let generic_font_escaped = appearance.font_family.as_deref().map(css_str);
+    let font_family_css = match (&custom_font_escaped, &generic_font_escaped) {
+        (Some(custom), Some(generic)) => format!("    font-family: \"{custom}\", \"{generic}\";\n"),
+        (Some(custom), None) => format!("    font-family: \"{custom}\";\n"),
+        (None, Some(generic)) => format!("    font-family: \"{generic}\";\n"),
         (None, None) => String::new(),
     };
     // GTK resolves url() against the stylesheet's own location, which for a
     // string-loaded provider is nowhere — so the path has to be absolute and
     // fully qualified.
-    let wallpaper = match appearance.wallpaper.as_ref().filter(|_| !appearance.high_contrast) {
+    let wallpaper = match appearance
+        .wallpaper
+        .as_ref()
+        .filter(|_| !appearance.high_contrast)
+    {
         Some(path) => {
             // A real file URI: `file://C:\...` is not one, and `#` or `%` in
             // a raw path would break it on any platform.
             let uri = gtk::gio::prelude::FileExt::uri(&gtk::gio::File::for_path(path));
             let uri = css_str(uri.as_str());
             format!(
-            // Braces are doubled ONCE, not twice: this inner `format!` emits the
-            // final text, which the outer one then inserts verbatim without a
-            // second round of brace processing.
-            ".chat-messages {{\n    background-image: url(\"{uri}\");\n    \
+                // Braces are doubled ONCE, not twice: this inner `format!` emits the
+                // final text, which the outer one then inserts verbatim without a
+                // second round of brace processing.
+                ".chat-messages {{\n    background-image: url(\"{uri}\");\n    \
              background-size: cover;\n    background-position: center;\n}}\n"
             )
         }
@@ -325,7 +354,9 @@ pub fn stylesheet(appearance: &Appearance) -> String {
             ("bl", "bottom-left", "left bottom"),
             ("br", "bottom-right", "right bottom"),
         ] {
-            rd_css.push_str(&format!(".bubble.rd-{corner}-{r} {{ border-{prop}-radius: {r}px; }}\n"));
+            rd_css.push_str(&format!(
+                ".bubble.rd-{corner}-{r} {{ border-{prop}-radius: {r}px; }}\n"
+            ));
             fillet_css.push_str(&format!(
                 ".fillet-{corner}-{r} {{ background-image: radial-gradient(circle at {at}, transparent {}px, currentColor {r}px); }}\n",
                 r - 1
@@ -335,7 +366,10 @@ pub fn stylesheet(appearance: &Appearance) -> String {
     // Screen-space shade steps (see message_list.rs `update_shading`): white tint at the
     // top reaching well down the screen, black tint only near the bottom.
     // Bubbles take `background-color`; fillets use `color` (currentColor fill).
-    for (role, base) in [("mine", "@m3_primary_container"), ("theirs", "@m3_surface_high")] {
+    for (role, base) in [
+        ("mine", "@m3_primary_container"),
+        ("theirs", "@m3_surface_high"),
+    ] {
         for n in 0..24 {
             let t = n as f64 / 23.0;
             let colour = if appearance.high_contrast {
@@ -345,14 +379,16 @@ pub fn stylesheet(appearance: &Appearance) -> String {
             } else {
                 format!("mix({base}, black, {:.3})", 0.45 * (t - 0.65) / 0.35)
             };
-            fillet_css.push_str(&format!(".bubble-{role}.shade-{n} {{ background-color: {colour}; }}\n"));
+            fillet_css.push_str(&format!(
+                ".bubble-{role}.shade-{n} {{ background-color: {colour}; }}\n"
+            ));
             fillet_css.push_str(&format!(".fshade-{role}-{n} {{ color: {colour}; }}\n"));
         }
     }
     // Disappearing-message edge: an accent ring that fades in and out (see ui/chat/disappear.rs `disappear_step`).
     let steps = crate::ui::chat::DISAPPEAR_PULSE_STEPS;
     for n in 0..steps {
-        let alpha = 0.25 + 0.75 * n as f64 / (steps - 1) as f64;
+        let alpha = 0.25 + 0.75 * n as f64 / (steps.saturating_sub(1)).max(1) as f64;
         fillet_css.push_str(&format!(".bubble.disappear.dpulse-{n} {{ box-shadow: inset 0 0 0 2px alpha(@m3_primary, {alpha:.2}); }}\n"));
     }
     let high_contrast_css = if appearance.high_contrast {

@@ -20,7 +20,9 @@ impl ChatView {
             .borrow()
             .iter()
             .filter(|(_, id)| {
-                let Some(bubble) = bubbles.get(id) else { return false };
+                let Some(bubble) = bubbles.get(id) else {
+                    return false;
+                };
                 cache
                     .entry(id.clone())
                     .or_insert_with(|| bubble.text.text().to_lowercase())
@@ -68,7 +70,9 @@ impl ChatView {
         count.set_label(&tf!("{} of {}", index + 1, total));
 
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(&id) else { return };
+        let Some(bubble) = bubbles.get(&id) else {
+            return;
+        };
         bubble.root.add_css_class("bubble-match");
         self.scroll_into_view(&bubble.root);
     }
@@ -90,14 +94,17 @@ impl ChatView {
     pub(super) fn scroll_to_message(&self, id: &str) {
         let bubbles = self.bubbles.borrow();
         let Some(bubble) = bubbles.get(id) else {
-            self.app().toast(t("Original message isn't loaded. Scroll up to find it."));
+            self.app()
+                .toast(t("Original message isn't loaded. Scroll up to find it."));
             return;
         };
         let root = bubble.root.clone();
         root.add_css_class("bubble-match");
         self.follow_bottom.set(false);
         self.scroll_into_view(&root);
-        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || root.remove_css_class("bubble-match"));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            root.remove_css_class("bubble-match")
+        });
     }
 
     fn scroll_into_view(&self, root: &gtk::Widget) {
@@ -109,7 +116,9 @@ impl ChatView {
         glib::idle_add_local_once(move || {
             if let Some(bounds) = root.compute_bounds(&messages) {
                 let target = bounds.y() as f64 - adjustment.page_size() / 3.0;
-                adjustment.set_value(target.clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0)));
+                adjustment.set_value(
+                    target.clamp(0.0, (adjustment.upper() - adjustment.page_size()).max(0.0)),
+                );
             }
         });
     }
@@ -119,7 +128,6 @@ impl ChatView {
             bubble.root.remove_css_class("bubble-match");
         }
     }
-
 }
 
 // --- small helpers ---
@@ -169,7 +177,10 @@ pub(super) fn build_search_bar(view: &Rc<ChatView>) -> (gtk::Revealer, gtk::Sear
     row.append(&next);
     row.append(&close);
 
-    let bar = gtk::Revealer::builder().reveal_child(false).child(&row).build();
+    let bar = gtk::Revealer::builder()
+        .reveal_child(false)
+        .child(&row)
+        .build();
 
     {
         let view = Rc::downgrade(view);

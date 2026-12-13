@@ -5,7 +5,9 @@ use super::*;
 impl ChatView {
     pub(super) fn apply_reactions(&self, id: &str, summary: &str) {
         let bubbles = self.bubbles.borrow();
-        let Some(bubble) = bubbles.get(id) else { return };
+        let Some(bubble) = bubbles.get(id) else {
+            return;
+        };
         bubble.reactions.set_label(summary);
         bubble.reactions.set_visible(!summary.is_empty());
         bubble.entry.borrow_mut().reactions = summary.to_string();
@@ -23,19 +25,35 @@ impl ChatView {
 
     /// Double click on a message: my 5 most used emojis (the core fills gaps with defaults) plus "+" for the full chooser, beside the bubble.
     pub(super) fn quick_reactions(self: &Rc<Self>, anchor: &gtk::Box, entry: &Entry) {
+        // Two quick double-clicks must not pop up two overlapping popovers.
+        if self.quick_reactions_open.replace(true) {
+            return;
+        }
         // Takes the core lock: read off the GTK thread.
         let (view, anchor, entry) = (self.clone(), anchor.clone(), entry.clone());
         crate::app::run_in_background(core::top_reactions, move |emojis| {
             if anchor.root().is_none() {
+                view.quick_reactions_open.set(false);
                 return;
             }
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
             let popover = gtk::Popover::builder().child(&row).build();
             popover.set_parent(&anchor);
             // Beside the bubble, vertically centred on it; GTK flips to the other side when there is no room.
-            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(0, 0, anchor.width(), anchor.height())));
+            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+                0,
+                0,
+                anchor.width(),
+                anchor.height(),
+            )));
             popover.set_position(gtk::PositionType::Right);
-            popover.connect_closed(|popover| popover.unparent());
+            {
+                let view = view.clone();
+                popover.connect_closed(move |popover| {
+                    view.quick_reactions_open.set(false);
+                    popover.unparent();
+                });
+            }
             for emoji in emojis {
                 let button = gtk::Button::with_label(&emoji);
                 button.add_css_class("flat");
@@ -52,7 +70,8 @@ impl ChatView {
             more.set_valign(gtk::Align::Center);
             more.set_tooltip_text(Some(t("More emojis")));
             {
-                let (view, popover, anchor, entry) = (view.clone(), popover.clone(), anchor.clone(), entry.clone());
+                let (view, popover, anchor, entry) =
+                    (view.clone(), popover.clone(), anchor.clone(), entry.clone());
                 more.connect_clicked(move |_| {
                     popover.popdown();
                     view.pick_reaction(&anchor, &entry);
@@ -103,14 +122,32 @@ impl ChatView {
         let body = rows
             .iter()
             .map(|r| {
-                let who = if r.is_me { t("You").to_string() } else { self.app().identity_name(&r.identity_id) };
-                let who = if who.is_empty() { r.identity_id.chars().take(8).collect() } else { who };
+                let who = if r.is_me {
+                    t("You").to_string()
+                } else {
+                    self.app().identity_name(&r.identity_id)
+                };
+                let who = if who.is_empty() {
+                    r.identity_id.chars().take(8).collect()
+                } else {
+                    who
+                };
                 format!("{}  {}", r.emoji, who)
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let Some(window) = self.app().window() else { return };
-        let dialog = adw::MessageDialog::new(Some(&window), Some(t("Reactions")), Some(if body.is_empty() { t("No reactions") } else { body.as_str() }));
+        let Some(window) = self.app().window() else {
+            return;
+        };
+        let dialog = adw::MessageDialog::new(
+            Some(&window),
+            Some(t("Reactions")),
+            Some(if body.is_empty() {
+                t("No reactions")
+            } else {
+                body.as_str()
+            }),
+        );
         dialog.add_response("close", t("Close"));
         if rows.iter().any(|r| r.is_me) {
             dialog.add_response("remove", t("Remove my reaction"));
@@ -121,5 +158,4 @@ impl ChatView {
         dialog.connect_response(Some("remove"), move |_, _| view.send_reaction(&id, ""));
         dialog.present();
     }
-
 }

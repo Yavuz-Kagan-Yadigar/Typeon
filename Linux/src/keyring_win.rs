@@ -66,7 +66,11 @@ pub fn ensure_available() -> Result<Backend, Unavailable> {
     let mut opened = unprotect(&sealed).map_err(Unavailable::Broken)?;
     let ok = opened == probe;
     opened.zeroize();
-    if ok { Ok(Backend::Dpapi) } else { Err(Unavailable::Broken("round trip mismatch".into())) }
+    if ok {
+        Ok(Backend::Dpapi)
+    } else {
+        Err(Unavailable::Broken("round trip mismatch".into()))
+    }
 }
 
 fn key_path(data_dir: &str) -> PathBuf {
@@ -80,9 +84,12 @@ pub fn load_key(data_dir: &str) -> Result<Option<[u8; 32]>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(tf!("could not read the vault key: {}", error)),
     };
-    let mut secret = unprotect(&sealed).map_err(|error| tf!("could not open the vault key: {}", error))?;
-    let key: Result<[u8; 32], String> =
-        secret.as_slice().try_into().map_err(|_| t("the stored vault key is not 32 bytes").to_string());
+    let mut secret =
+        unprotect(&sealed).map_err(|error| tf!("could not open the vault key: {}", error))?;
+    let key: Result<[u8; 32], String> = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| t("the stored vault key is not 32 bytes").to_string());
     secret.zeroize();
     key.map(Some)
 }
@@ -103,7 +110,10 @@ pub fn delete_key(data_dir: &str) -> Result<(), String> {
 }
 
 fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 }
+    CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    }
 }
 
 /// Copies DPAPI's LocalAlloc'd output out, wipes and frees it.
@@ -124,10 +134,21 @@ fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
 
 fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
     let (input, entropy) = (blob(data), blob(ENTROPY));
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     // SAFETY: all pointers are valid for the call; DPAPI only reads the inputs.
     let ok = unsafe {
-        CryptProtectData(&input, std::ptr::null(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
     };
     if ok == 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -137,10 +158,21 @@ fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
 
 fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     let (input, entropy) = (blob(data), blob(ENTROPY));
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let mut out = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     // SAFETY: as in `protect`.
     let ok = unsafe {
-        CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
     };
     if ok == 0 {
         return Err(std::io::Error::last_os_error().to_string());

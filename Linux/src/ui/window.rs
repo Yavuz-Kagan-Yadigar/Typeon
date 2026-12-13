@@ -94,7 +94,11 @@ pub struct MainUi {
 
 impl MainUi {
     pub fn refresh_chats(&self) {
-        let refresh = self.chats_refresh.borrow().as_ref().and_then(|weak| weak.upgrade());
+        let refresh = self
+            .chats_refresh
+            .borrow()
+            .as_ref()
+            .and_then(|weak| weak.upgrade());
         if let Some(refresh) = refresh {
             refresh();
         }
@@ -181,9 +185,15 @@ pub(crate) fn sidebar_toggle_button(main: &Rc<MainUi>) -> gtk::Button {
         let split = main.split.downgrade();
         let button = button.downgrade();
         move || {
-            let (Some(split), Some(button)) = (split.upgrade(), button.upgrade()) else { return };
+            let (Some(split), Some(button)) = (split.upgrade(), button.upgrade()) else {
+                return;
+            };
             let collapsed = split.is_collapsed();
-            button.set_tooltip_text(Some(if collapsed { t("Show chat list") } else { t("Collapse chat list") }));
+            button.set_tooltip_text(Some(if collapsed {
+                t("Show chat list")
+            } else {
+                t("Collapse chat list")
+            }));
         }
     };
     sync();
@@ -211,13 +221,44 @@ pub(crate) fn sidebar_toggle_button(main: &Rc<MainUi>) -> gtk::Button {
 fn keep_alive_on_close(app: &Rc<App>) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let Some(window) = app.window.borrow().clone() else { return };
+        let Some(window) = app.window.borrow().clone() else {
+            return;
+        };
         window.set_hide_on_close(true);
         std::mem::forget(app.application.hold());
         let app = app.clone();
         window.connect_close_request(move |_| {
             app.prefs.borrow_mut().flush();
-            glib::Propagation::Proceed
+            if app.prefs.borrow().minimize_to_tray {
+                glib::Propagation::Proceed
+            } else {
+                // Closing quits instead of hiding (the pref is off).
+                let application = app.application.clone();
+                glib::idle_add_local_once(move || application.quit());
+                glib::Propagation::Stop
+            }
+        });
+    });
+}
+
+/// Windows: `main.rs` already hides on close (to the tray). This adds the
+/// pref gate on top: with "Minimise to tray" off, close quits instead.
+#[cfg(windows)]
+fn tray_pref_gate(app: &Rc<App>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(window) = app.window.borrow().clone() else {
+            return;
+        };
+        let app = app.clone();
+        window.connect_close_request(move |_| {
+            if app.prefs.borrow().minimize_to_tray {
+                glib::Propagation::Proceed
+            } else {
+                let application = app.application.clone();
+                glib::idle_add_local_once(move || application.quit());
+                glib::Propagation::Stop
+            }
         });
     });
 }
@@ -225,6 +266,8 @@ fn keep_alive_on_close(app: &Rc<App>) {
 pub fn build_main(app: &Rc<App>, host: &adw::ToastOverlay) {
     #[cfg(not(windows))]
     keep_alive_on_close(app);
+    #[cfg(windows)]
+    tray_pref_gate(app);
     let split = adw::NavigationSplitView::builder()
         .min_sidebar_width(300.0)
         .max_sidebar_width(420.0)
@@ -311,10 +354,10 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
     let lock_page = adw::StatusPage::builder()
         .icon_name("system-lock-screen-symbolic")
         .title(t("Typeon is locked"))
-        .description(
-            t("Ten minutes without input. Messages keep arriving — enter your \
-             passphrase to continue."),
-        )
+        .description(t(
+            "Ten minutes without input. Messages keep arriving — enter your \
+             passphrase to continue.",
+        ))
         .child(&adw::Clamp::builder().maximum_size(420).child(&form).build())
         .build();
 
@@ -464,7 +507,9 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
                             locked.set(false);
                             let away = std::mem::take(&mut *hidden.borrow_mut());
                             for other in away {
-                                other.set_visible(true);
+                                if other.root().is_some() {
+                                    other.set_visible(true);
+                                }
                             }
                         }
                     }
@@ -492,6 +537,7 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
         let locked = locked.clone();
         let stack = stack.clone();
         let lock_view = lock_view.clone();
+        let entry = entry.clone();
         let hidden = hidden.clone();
         let main = main.clone();
         move || {
@@ -533,13 +579,16 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
                         && !crate::ui::call::is_call_window(other)
                 })
                 .collect();
+            // Locked first: a window becoming visible while we hide the
+            // collected ones is then caught by the `visible_notify` hook.
+            app.locked.set(true);
+            locked.set(true);
             for other in &away {
                 other.set_visible(false);
             }
             *hidden.borrow_mut() = away;
-            app.locked.set(true);
-            locked.set(true);
             stack.set_visible_child(&lock_view);
+            entry.grab_focus();
             // Decrypted attachment copies must not sit on disk behind the
             // lock page, as Android's AppLock empties them too.
             crate::app::run_in_background(|| dialogs::clear_decrypted_cache(), |()| {});
@@ -688,7 +737,9 @@ fn status_indicator(app: &Rc<App>) -> gtk::Box {
     glib::timeout_add_seconds_local(2, move || {
         // Gone -> stop; hidden, minimized or in the background -> no thread
         // + core round-trip.
-        let Some(row) = row_weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(row) = row_weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         if row.is_mapped() && app.window().is_some_and(|window| window.is_active()) {
             refresh();
         }
@@ -727,6 +778,16 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
             "document-send-symbolic",
             t("Pending messages"),
             Box::new(|main: &Rc<MainUi>| dialogs::pending_messages(&main.app)),
+        ),
+        (
+            "network-wireless-symbolic",
+            t("Connection doctor"),
+            Box::new(|main: &Rc<MainUi>| dialogs::connection_doctor(&main.app)),
+        ),
+        (
+            "input-keyboard-symbolic",
+            t("Keyboard shortcuts"),
+            Box::new(|main: &Rc<MainUi>| dialogs::keyboard_shortcuts(&main.app)),
         ),
         (
             "preferences-system-symbolic",

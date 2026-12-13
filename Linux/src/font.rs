@@ -59,33 +59,61 @@ impl FontManager {
     ///
     /// This must be called **before** applying the theme stylesheet.
     pub fn register_active(&mut self) -> Option<String> {
-        let font = self.active_id.as_ref().and_then(|id| self.custom_fonts.get(id));
+        let font = self
+            .active_id
+            .as_ref()
+            .and_then(|id| self.custom_fonts.get(id));
         // Make it visible to Pango: copy into the user font directory, and
         // take out the ones no longer active (that directory serves every app).
         #[cfg(not(windows))]
         {
             let fonts_dir = gtk::glib::user_data_dir().join("fonts");
             let target = font.map(|font| {
-                let ext = font.path.extension().and_then(|e| e.to_str()).unwrap_or("ttf");
+                let ext = font
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("ttf");
                 fonts_dir.join(format!("typeon-{}.{ext}", font.id))
             });
-            for entry in std::fs::read_dir(&fonts_dir).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(&fonts_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
                 let path = entry.path();
-                let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("typeon-"));
+                let ours = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("typeon-"));
                 if ours && Some(&path) != target.as_ref() {
                     let _ = std::fs::remove_file(&path);
                 }
             }
             if let (Some(font), Some(target)) = (font, &target) {
-                if !target.exists() && std::fs::create_dir_all(&fonts_dir).is_ok() {
-                    if let Err(e) = std::fs::copy(&font.path, target) {
+                // Refresh when the installed copy is missing or stale (a
+                // truncated earlier copy must not stick forever).
+                let stale = std::fs::metadata(target).map(|m| m.len()).ok()
+                    != std::fs::metadata(&font.path).map(|m| m.len()).ok();
+                if stale && std::fs::create_dir_all(&fonts_dir).is_ok() {
+                    let tmp = target.with_extension("tmp");
+                    if std::fs::copy(&font.path, &tmp).is_ok() {
+                        if let Err(e) = std::fs::rename(&tmp, target) {
+                            log::warn!("could not install font: {e}");
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    } else if let Err(e) = std::fs::copy(&font.path, target) {
                         log::warn!("could not install font: {e}");
                     }
                 }
             }
         }
         let font = font?;
-        log::debug!("register_active: font family={} path={}", font.family_name, font.path.display());
+        log::debug!(
+            "register_active: font family={} path={}",
+            font.family_name,
+            font.path.display()
+        );
         #[cfg(windows)]
         if !crate::win::register_font(&font.path) {
             log::warn!("could not register font {}", font.path.display());
@@ -119,7 +147,11 @@ impl FontManager {
                 .filter_map(|e| e.ok())
                 .filter(|e| {
                     let path = e.path();
-                    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
                     ext == "ttf" || ext == "otf"
                 })
                 .map(|e| e.path())

@@ -35,19 +35,29 @@ pub fn set_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
 /// Whether the file at `path` is closed to other local users. Unix: no
 /// group/other bits. Windows: it lies inside the user's profile directory
 /// (inherited owner-only ACL); a USB stick or another drive is not private.
-/// A failed check proves nothing: `true`.
+/// A failed check proves nothing: `false` (fail closed).
 pub fn is_private(path: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).map(|meta| meta.permissions().mode() & 0o077 == 0).unwrap_or(true)
+        std::fs::metadata(path)
+            .map(|meta| meta.permissions().mode() & 0o077 == 0)
+            .unwrap_or(false)
     }
     #[cfg(windows)]
     {
-        match (std::fs::canonicalize(path), std::fs::canonicalize(glib::home_dir())) {
+        match (
+            std::fs::canonicalize(path),
+            std::fs::canonicalize(glib::home_dir()),
+        ) {
             (Ok(file), Ok(home)) => file.starts_with(home),
-            _ => true,
+            _ => false,
         }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -67,11 +77,12 @@ fn decoded_texture(bytes: &[u8]) -> Option<(gdk::Texture, usize)> {
     if bytes.is_empty() {
         return None;
     }
-    // Peer-supplied bytes: every client sends JPEG, so no other decoder is
-    // reachable, and a header that announces a huge canvas is refused before
-    // any pixel buffer is allocated. `set_size(0, 0)` would mean "natural
-    // size" (no abort), so shrink the decode to 1x1 instead and drop the result.
-    let loader = gdk_pixbuf::PixbufLoader::with_type("jpeg").ok()?;
+    // Peer-supplied bytes of any common format (PNG/WebP previews included):
+    // the loader sniffs the content itself. A header that announces a huge
+    // canvas is refused before any pixel buffer is allocated. `set_size(0, 0)`
+    // would mean "natural size" (no abort), so shrink the decode to 1x1
+    // instead and drop the result.
+    let loader = gdk_pixbuf::PixbufLoader::new();
     let too_big = std::rc::Rc::new(std::cell::Cell::new(false));
     {
         let too_big = too_big.clone();
@@ -105,6 +116,12 @@ pub fn texture_from_hex(hex_string: &str) -> Option<gdk::Texture> {
     // ~17 GB of decoded GdkTexture, so the cache also tracks a byte budget —
     // both caps are checked before every insert and evict everything at once
     // (the same wholesale-evict policy the count cap always used).
+    /// Peer hex longer than this is refused before it is hashed or decoded:
+    /// 64 MiB of hex is 32 MiB of encoded bytes, far above any real preview.
+    const MAX_HEX_LEN: usize = 64 * 1024 * 1024;
+    if hex_string.len() > MAX_HEX_LEN {
+        return None;
+    }
     const CACHE_MAX_ENTRIES: usize = 256;
     /// The largest texture the decoder above can produce is a 4096² frame
     /// (~67 MB RGBA); the budget still fits two of those.
@@ -119,7 +136,9 @@ pub fn texture_from_hex(hex_string: &str) -> Option<gdk::Texture> {
     if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).map(|(texture, _)| texture.clone())) {
         return hit;
     }
-    let texture = hex::decode(hex_string).ok().and_then(|bytes| decoded_texture(&bytes));
+    let texture = hex::decode(hex_string)
+        .ok()
+        .and_then(|bytes| decoded_texture(&bytes));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let total: usize = c.values().map(|(_, cost)| *cost).sum();
@@ -170,7 +189,11 @@ pub fn image_rgba(path: &str, max_side: i32) -> Option<(Vec<u8>, u32, u32)> {
         gdk_pixbuf::Pixbuf::from_file(path).ok()?
     };
     let pixbuf = pixbuf.add_alpha(false, 0, 0, 0).ok()?;
-    let (w, h, stride) = (pixbuf.width() as usize, pixbuf.height() as usize, pixbuf.rowstride() as usize);
+    let (w, h, stride) = (
+        pixbuf.width() as usize,
+        pixbuf.height() as usize,
+        pixbuf.rowstride() as usize,
+    );
     let bytes = pixbuf.read_pixel_bytes();
     let mut rgba = Vec::with_capacity(w * h * 4);
     for row in 0..h {
@@ -184,7 +207,10 @@ pub fn image_rgba(path: &str, max_side: i32) -> Option<(Vec<u8>, u32, u32)> {
 pub const FORWARD_MARK: &str = "\u{2064}\u{2063}";
 
 pub fn forward_mark(text: &str) -> String {
-    format!("{FORWARD_MARK}{}", text.strip_prefix(FORWARD_MARK).unwrap_or(text))
+    format!(
+        "{FORWARD_MARK}{}",
+        text.strip_prefix(FORWARD_MARK).unwrap_or(text)
+    )
 }
 
 /// (forwarded, text without the mark).
@@ -208,7 +234,10 @@ pub fn format_list_time(timestamp_ms: u64) -> String {
     };
     let same_day = when.year() == now.year() && when.day_of_year() == now.day_of_year();
     if same_day {
-        return when.format("%H:%M").map(|s| s.to_string()).unwrap_or_default();
+        return when
+            .format("%H:%M")
+            .map(|s| s.to_string())
+            .unwrap_or_default();
     }
     let yesterday = now.add_days(-1).ok();
     if let Some(yesterday) = yesterday {
@@ -216,7 +245,9 @@ pub fn format_list_time(timestamp_ms: u64) -> String {
             return t("Yesterday").to_string();
         }
     }
-    when.format("%d.%m.%Y").map(|s| s.to_string()).unwrap_or_default()
+    when.format("%d.%m.%Y")
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 /// Bubble stamp — always the clock, the day separator carries the date.
@@ -291,7 +322,10 @@ pub fn format_eta(started_at_ms: u64, bytes_done: u64, total_size: u64) -> Optio
     }
     let eta_seconds = (remaining as f64 / bytes_per_ms / 1000.0) as u64;
     Some(if eta_seconds >= 60 {
-        tf!("{} left", format!("{}:{:02}", eta_seconds / 60, eta_seconds % 60))
+        tf!(
+            "{} left",
+            format!("{}:{:02}", eta_seconds / 60, eta_seconds % 60)
+        )
     } else {
         tf!("{}s left", eta_seconds.max(1))
     })
@@ -392,11 +426,17 @@ pub fn attachment_label(mime: &str, file_name: &str, sticker: bool) -> String {
 fn marker_ok(id: &str, preview: &str) -> bool {
     let delim = |c: char| ('\u{2062}'..='\u{2064}').contains(&c);
     let n = id.chars().count();
-    (1..=128).contains(&n) && !id.chars().any(|c| c.is_whitespace() || delim(c)) && !preview.chars().any(delim)
+    (1..=128).contains(&n)
+        && !id.chars().any(|c| c.is_whitespace() || delim(c))
+        && !preview.chars().any(delim)
 }
 
 pub fn quote_plain(text: &str) -> String {
-    quote_render(text, |_, quote| format!("> {quote}"), |plain| plain.to_string())
+    quote_render(
+        text,
+        |_, quote| format!("> {quote}"),
+        |plain| plain.to_string(),
+    )
 }
 
 /// URI prefix of a quote link in bubble markup; the quoted message id follows.
@@ -408,12 +448,14 @@ pub const QUOTE_LINK: &str = "quote:";
 pub fn quote_markup(text: &str) -> String {
     quote_render(
         text,
-        |id, quote| format!(
-            "<a href=\"{}{}\"><span alpha=\"70%\"><i>\u{258E} {}</i></span></a>",
-            QUOTE_LINK,
-            glib::markup_escape_text(id),
-            glib::markup_escape_text(&unquote_preview(quote)),
-        ),
+        |id, quote| {
+            format!(
+                "<a href=\"{}{}\"><span alpha=\"70%\"><i>\u{258E} {}</i></span></a>",
+                QUOTE_LINK,
+                glib::markup_escape_text(id),
+                glib::markup_escape_text(&unquote_preview(quote)),
+            )
+        },
         |plain| glib::markup_escape_text(plain).to_string(),
     )
 }
@@ -421,7 +463,10 @@ pub fn quote_markup(text: &str) -> String {
 /// Preview on one line, without the "> " of a quote it was itself quoting
 /// (the phone puts the already-flattened text in the marker).
 fn unquote_preview(preview: &str) -> String {
-    preview.replace('\n', " ").trim_start_matches(|c| c == '>' || c == ' ').to_string()
+    preview
+        .replace('\n', " ")
+        .trim_start_matches(|c| c == '>' || c == ' ')
+        .to_string()
 }
 
 /// A quote marker at the very start of the text, split off: the quoted
@@ -434,17 +479,27 @@ pub fn split_leading_quote(text: &str) -> (Option<(String, String)>, &str) {
     // Whitespace before the marker (a newline typed first) must not hide it.
     if let Some(body) = text.trim_start().strip_prefix(START) {
         if let (Some(sep), Some(end)) = (body.find('\u{2063}'), body.find(END)) {
-            let (id, preview) = (&body[..sep], body.get(sep + '\u{2063}'.len_utf8()..end).unwrap_or(""));
+            let (id, preview) = (
+                &body[..sep],
+                body.get(sep + '\u{2063}'.len_utf8()..end).unwrap_or(""),
+            );
             if sep < end && marker_ok(id, preview) {
                 let rest = &body[end + END.len()..];
-                return (Some((id.to_string(), unquote_preview(preview))), rest.strip_prefix('\n').unwrap_or(rest));
+                return (
+                    Some((id.to_string(), unquote_preview(preview))),
+                    rest.strip_prefix('\n').unwrap_or(rest),
+                );
             }
         }
     }
     (None, text)
 }
 
-fn quote_render(text: &str, quote: impl Fn(&str, &str) -> String, plain: impl Fn(&str) -> String) -> String {
+fn quote_render(
+    text: &str,
+    quote: impl Fn(&str, &str) -> String,
+    plain: impl Fn(&str) -> String,
+) -> String {
     const START: &str = "\u{2062}\u{2064}";
     const END: &str = "\u{2064}\u{2062}";
     let mut out = String::new();
@@ -452,9 +507,15 @@ fn quote_render(text: &str, quote: impl Fn(&str, &str) -> String, plain: impl Fn
     while let Some(a) = rest.find(START) {
         let body = &rest[a + START.len()..];
         match (body.find('\u{2063}'), body.find(END)) {
-            (Some(sep), Some(end)) if sep < end && marker_ok(&body[..sep], &body[sep + '\u{2063}'.len_utf8()..end]) => {
+            (Some(sep), Some(end))
+                if sep < end
+                    && marker_ok(&body[..sep], &body[sep + '\u{2063}'.len_utf8()..end]) =>
+            {
                 out.push_str(&plain(&rest[..a]));
-                out.push_str(&quote(&body[..sep], &body[sep + '\u{2063}'.len_utf8()..end].replace('\n', " ")));
+                out.push_str(&quote(
+                    &body[..sep],
+                    &body[sep + '\u{2063}'.len_utf8()..end].replace('\n', " "),
+                ));
                 rest = &body[end + END.len()..];
             }
             _ => {
@@ -472,11 +533,17 @@ mod quote_tests {
     #[test]
     fn plain() {
         let q = "\u{2062}\u{2064}m1\u{2063}Alıntı1\u{2064}\u{2062}";
-        assert_eq!(super::quote_plain(&format!("{q}\nCevap1")), "> Alıntı1\nCevap1");
+        assert_eq!(
+            super::quote_plain(&format!("{q}\nCevap1")),
+            "> Alıntı1\nCevap1"
+        );
         assert_eq!(super::quote_plain("plain"), "plain");
         // A broken marker before a good one: the good one still converts.
         let broken = "\u{2062}\u{2064}x";
-        assert_eq!(super::quote_plain(&format!("{broken} {q}")), format!("{broken} > Alıntı1"));
+        assert_eq!(
+            super::quote_plain(&format!("{broken} {q}")),
+            format!("{broken} > Alıntı1")
+        );
     }
 
     #[test]
@@ -533,10 +600,38 @@ pub fn prepare_outgoing(
         let out = out.with_extension(ext);
         // Local file only: a playlist named .mp4 must not make ffmpeg fetch anything.
         let ok = std::process::Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"])
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+            ])
             .arg(source)
-            .args(["-map", "0:v?", "-map", "0:a?", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1"])
-            .args(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-c", "copy"])
+            .args([
+                "-map",
+                "0:v?",
+                "-map",
+                "0:a?",
+                "-dn",
+                "-sn",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
+            ])
+            .args([
+                "-fflags",
+                "+bitexact",
+                "-flags:v",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-c",
+                "copy",
+            ])
             .arg(&out)
             .stdin(std::process::Stdio::null())
             .status()
@@ -597,7 +692,11 @@ fn image_for_sending(
             options.push(("icc-profile", icc));
         }
         jpeg.savev(out, "jpeg", &options).ok()?;
-        Some((out.to_path_buf(), format!("{base}.jpg"), "image/jpeg".to_string()))
+        Some((
+            out.to_path_buf(),
+            format!("{base}.jpg"),
+            "image/jpeg".to_string(),
+        ))
     };
     if !hi_res && !pixbuf.has_alpha() {
         return save_jpeg(&pixbuf);
@@ -625,7 +724,10 @@ fn image_for_sending(
         if !opaque {
             return None;
         }
-        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|px| [px[0], px[1], px[2]]).collect();
+        let rgb: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|px| [px[0], px[1], px[2]])
+            .collect();
         drop(rgba);
         let rgb = gdk_pixbuf::Pixbuf::from_bytes(
             &glib::Bytes::from_owned(rgb),
@@ -638,8 +740,19 @@ fn image_for_sending(
         );
         return save_jpeg(&rgb);
     }
-    crate::core::encode_jxl_lossless(&mut rgba, width as u32, height as u32, !opaque, out.to_str()?).ok()?;
-    Some((out.to_path_buf(), format!("{base}.jxl"), "image/jxl".to_string()))
+    crate::core::encode_jxl_lossless(
+        &mut rgba,
+        width as u32,
+        height as u32,
+        !opaque,
+        out.to_str()?,
+    )
+    .ok()?;
+    Some((
+        out.to_path_buf(),
+        format!("{base}.jxl"),
+        "image/jxl".to_string(),
+    ))
 }
 
 fn file_head(path: &std::path::Path) -> Vec<u8> {
@@ -683,8 +796,11 @@ fn is_image_sequence(head: &[u8]) -> bool {
     if head.len() < 12 || &head[4..8] != b"ftyp" {
         return false;
     }
-    let size = (u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize).clamp(8, head.len());
-    head[8..size].chunks_exact(4).any(|brand| matches!(brand, b"msf1" | b"hevs" | b"avis"))
+    let size =
+        (u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize).clamp(8, head.len());
+    head[8..size]
+        .chunks_exact(4)
+        .any(|brand| matches!(brand, b"msf1" | b"hevs" | b"avis"))
 }
 
 /// APNG: an `acTL` chunk before the first `IDAT`.
@@ -693,7 +809,9 @@ fn is_animated_png(head: &[u8], source: &std::path::Path) -> bool {
     if head.len() < 8 || &head[1..4] != b"PNG" {
         return false;
     }
-    let Ok(mut file) = std::fs::File::open(source) else { return false };
+    let Ok(mut file) = std::fs::File::open(source) else {
+        return false;
+    };
     let mut pos = 8u64;
     let mut chunk = [0u8; 8];
     while file.seek(SeekFrom::Start(pos)).is_ok() && file.read_exact(&mut chunk).is_ok() {
@@ -740,7 +858,10 @@ mod tests {
             }
             out
         };
-        for (chunks, animated) in [(&[b"IHDR", b"acTL", b"IDAT"][..], true), (&[b"IHDR", b"IDAT", b"acTL"][..], false)] {
+        for (chunks, animated) in [
+            (&[b"IHDR", b"acTL", b"IDAT"][..], true),
+            (&[b"IHDR", b"IDAT", b"acTL"][..], false),
+        ] {
             let data = png(chunks);
             std::fs::write(&dir, &data).unwrap();
             assert_eq!(is_animated_png(&data, &dir), animated);

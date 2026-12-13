@@ -18,24 +18,24 @@ command: typeon
 finish-args:
     # libp2p + Tor: without the network the app has no purpose.
   - --share=network
-  - --share=ipc
+    # Wayland/session-bus based manifest: Wayland is the only display socket.
+    # No `--socket=fallback-x11` and no `--share=ipc` (X11 shared memory was
+    # only needed for that fallback).
   - --socket=wayland
-  - --socket=fallback-x11
-    # GPU (VA-API video encode/decode) and camera for video calls. Flatpak has no
-    # camera-only device type (1.18.3 rejects `v4l2`: "valid types are dri, all, kvm,
-    # shm, input, usb"), so the camera needs `--device=all` (owner decision). Narrows
-    # to `--device=dri` only once calls open the camera through the camera portal
-    # (`pipewiresrc`) instead of `v4l2src`.
-  - --device=all
+    # GPU (VA-API video encode/decode). Camera for video calls must move to the
+    # camera portal (`pipewiresrc`); until then direct `v4l2src` access is NOT
+    # granted. `--device=dri` only (was `--device=all`, owner decision reversed:
+    # that exposed every device node, not just GPU/camera).
+  - --device=dri
     # Voice message recording and playback, and call audio.
   - --socket=pulseaudio
     # CRITICAL: the vault key is kept in the system keyring, and the app does NOT start
     # without a keyring (see src/keyring.rs).
   - --talk-name=org.freedesktop.secrets
-    # Self-update (src/update.rs): `flatpak-spawn --host flatpak install --bundle` of the
-    # verified release bundle, then `flatpak run` again. This lets the app run host commands (a sandbox
-    # hole); it is the price of updating without the user.
-  - --talk-name=org.freedesktop.Flatpak
+    # NO --talk-name=org.freedesktop.Flatpak: that grant let the sandboxed app run
+    # host commands via `flatpak-spawn --host` (a sandbox hole). Self-update via
+    # flatpak-spawn --host therefore no longer works in the Flatpak build; updates
+    # are user-mediated (`flatpak install`/system update or a new bundle).
     # The well-known name alone is NOT enough: with only
     # `org.freedesktop.secrets` granted, the app refuses to start, reporting "No system
     # keyring found — Neither KDE Wallet nor GNOME Keyring is installed".
@@ -61,8 +61,11 @@ modules:
       env:
         CARGO_HOME: /run/build/typeon/cargo
         CARGO_TERM_COLOR: never
-            # Network is open so cargo can fetch dependencies inside the sandbox.
-            # (The alternative would be vendoring the sources into the repo with `cargo vendor`.)
+            # Network is open so cargo can fetch dependencies inside the sandbox:
+            # there is no `cargo vendor` tree in the repo (Linux/vendor does
+            # not exist; the core's vendor/ holds only the five patched arti
+            # crates), so an offline build is NOT possible yet. The staged
+            # source tree itself contains no private files (see sources:).
       build-args:
         - --share=network
     build-commands:
@@ -71,33 +74,25 @@ modules:
       - cargo build --release --locked --manifest-path Linux/Cargo.toml
       - install -Dm755 Linux/target/release/typeon /app/bin/typeon
         # Tor bridge PTs (tools/fetch-pt-binaries.sh -> pt-bin/, gitignored). The core looks for them next
-        # to /app/bin/typeon. Missing: the build goes on, and Snowflake / obfs4 show "not available".
-      - 'for pt in lyrebird; do if [ -f pt-bin/linux-x86_64/$pt ]; then install -Dm755 pt-bin/linux-x86_64/$pt /app/bin/$pt; else echo "warning: pt-bin/linux-x86_64/$pt missing" >&2; fi; done'
+        # to /app/bin/typeon. Missing lyrebird FAILS the build (a release without
+        # obfs4/Snowflake must not ship silently).
+      - 'test -f pt-bin/linux-x86_64/lyrebird || { echo "error: pt-bin/linux-x86_64/lyrebird missing (run tools/fetch-pt-binaries.sh)" >&2; exit 1; }; install -Dm755 pt-bin/linux-x86_64/lyrebird /app/bin/lyrebird'
       - install -Dm644 Linux/data/com.p2p.messenger.Typeon.desktop /app/share/applications/com.p2p.messenger.Typeon.desktop
       - install -Dm644 Linux/data/com.p2p.messenger.Typeon.metainfo.xml /app/share/metainfo/com.p2p.messenger.Typeon.metainfo.xml
       - install -Dm644 Linux/data/com.p2p.messenger.Typeon.svg /app/share/icons/hicolor/scalable/apps/com.p2p.messenger.Typeon.svg
+            # Allowlisted staging, NOT the whole worktree: stage-sources.sh
+            # (next to this manifest) copies ONLY the Linux build inputs into
+            # <repo>/typeon-stage before flatpak-builder runs -- Linux/
+            # (minus packaging/ and target*/), typeon-crypto/, and the core
+            # crate at p2p_messenger_android/app/src/main/cpp/rust/ (incl.
+            # its vendor/ patches), plus the gitignored pt-bin lyrebird.
+            # The path is relative to this manifest (Linux/packaging/), so
+            # ../../typeon-stage = <repo>/typeon-stage. Re-run the staging
+            # script after every source change (see packaging/README.md).
+            # No `skip:` denylist any more: a private path that staging does
+            # not list simply never reaches the sandbox. Keeping this
+            # manifest (in Linux/packaging/) out of the staged tree also
+            # keeps manifest edits from invalidating the source hash.
     sources:
       - type: dir
-        path: ../..
-        skip:
-          - .git
-          # Local tooling state and release output: not sources, and they
-          # must not end up in a build cache.
-          - .claude
-          - .crush
-          - dist
-          - reviews
-          - Linux/target
-          - Linux/target-sdk
-                    # `Linux/packaging` is skipped ENTIRELY, not only its build outputs. The source
-                    # is `../..`, which includes the manifest itself. If it were not skipped,
-                    # changing one line of the manifest would change the source hash, flatpak-builder's
-                    # cache would miss, and the whole Rust dependency tree would be rebuilt from
-                    # scratch (about 15 minutes) just to edit finish-args. This happened once.
-          - Linux/packaging
-          - p2p_messenger_android/app/build
-          - p2p_messenger_android/app/src/main/cpp/rust/target
-          - p2p_messenger_android_server/app/build
-          - typeon-server/target
-          - plasticity-26.1.3-2.x86_64.rpm
-          - ChatActivity-recovered
+        path: ../../typeon-stage
