@@ -1523,7 +1523,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 // Mentions/quotes/links below then work on this formatted text.
                 val formattedText = TextFormatting.format(shownText)
                 holder.textView.text = formattedText
-                holder.textView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
+                // Reset the style (a recycled deleted-message row left it italic) without pinning the
+                // family to Typeface.DEFAULT: that public static is stock Android on ROMs that apply
+                // their font through the system font map, while every other view resolves the theme's
+                // "sans-serif" (appFontFamily) through that map and gets the ROM font -- bubbles alone
+                // looked stock on the Note 9S. Resolve the same way: the forced font when a non-default
+                // selection is active, else "sans-serif" from the system map, resolved now.
+                val baseTypeface = com.p2p.messenger.util.FontOverride.currentTypeface()
+                    ?: Typeface.create("sans-serif", Typeface.NORMAL)
+                holder.textView.setTypeface(baseTypeface, Typeface.NORMAL)
                 holder.textView.alpha = 1f
                 holder.editedLabel.visibility = if (item.isEdited || item.viaSync || item.relayedByName != null) View.VISIBLE else View.GONE
                 holder.editedLabel.text = listOfNotNull(

@@ -28,6 +28,9 @@ object FontOverride {
     /** The font every TextView must carry. null means the system font. */
     @Volatile private var current: Typeface? = null
 
+    /** The forced font, or null when the selection is the system font (see the bind reset in SimpleChatAdapter). */
+    fun currentTypeface(): Typeface? = current
+
     /** Last resort for views that bypass the theme and the statics (adapter rows, toolbar subtitles): keeps the whole window's
      *  TextViews on [current], with bold and italic preserved. */
     fun forceOnWindow(activity: android.app.Activity) {
