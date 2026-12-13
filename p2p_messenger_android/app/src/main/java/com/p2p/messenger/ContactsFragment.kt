@@ -386,33 +386,6 @@ class ContactsFragment : Fragment() {
         ringtonePicker.launch(intent)
     }
 
-    /** Reflective JNI seams for declarations the core batch adds in parallel
-     *  (listMessageRequests, listIntroductionIncoming, sendIntroductionRequest, …):
-     *  while a Kotlin declaration is absent from P2PLib these degrade to ""/false
-     *  instead of breaking the build, and start working once it lands. */
-    private fun jniString(name: String): String = try {
-        P2PLib::class.java.getMethod(name).invoke(P2PLib) as? String ?: ""
-    } catch (e: Throwable) {
-        ""
-    }
-
-    private fun jniBoolean(vararg names: String, arg: String): Boolean {
-        for (name in names) {
-            try {
-                val r = P2PLib::class.java.getMethod(name, String::class.java).invoke(P2PLib, arg) as? Boolean
-                if (r != null) return r
-            } catch (e: Throwable) { }
-        }
-        return false
-    }
-
-    private fun jniBoolean4(name: String, a: String, b: String, c: String, d: String): String = try {
-        P2PLib::class.java.getMethod(name, String::class.java, String::class.java, String::class.java, String::class.java)
-            .invoke(P2PLib, a, b, c, d) as? String ?: ""
-    } catch (e: Throwable) {
-        ""
-    }
-
     /** The code of any contact, not only of one that came through a group: safety
      *  number (selectable, copyable as sensitive), verified state with a toggle, and
      *  a QR of the contact's identity string (same QRCodeWriter the own QR uses). */
@@ -530,7 +503,7 @@ class ContactsFragment : Fragment() {
     /** Pending message requests: pick one, then Accept / Block / Ignore. JSON fields
      *  are read defensively (identity_id, display_name/name, requested_at_ms, preview). */
     private fun showMessageRequestsDialog() {
-        offMain({ jniString("listMessageRequests") }) { json ->
+        offMain({ try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" } }) { json ->
             if (!isAdded || view == null) return@offMain
             val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
             val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
@@ -573,7 +546,7 @@ class ContactsFragment : Fragment() {
 
     /** Incoming introductions (B side): pick one, then Accept / Decline. */
     private fun showIntroductionsDialog() {
-        offMain({ jniString("listIntroductionIncoming") }) { json ->
+        offMain({ try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" } }) { json ->
             if (!isAdded || view == null) return@offMain
             val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
             val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
@@ -606,8 +579,8 @@ class ContactsFragment : Fragment() {
 
     private fun introductionAction(introId: String, accept: Boolean) {
         offMain({
-            if (accept) jniBoolean("acceptIntroductionIncoming", arg = introId)
-            else jniBoolean("declineIntroductionIncoming", arg = introId)
+            if (accept) try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
+            else try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
         }) { ok ->
             if (!ok) {
                 Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
@@ -643,9 +616,9 @@ class ContactsFragment : Fragment() {
                     val bId = b.optString("identity_id")
                     val bName = b.optString("display_name")
                     offMain({
-                        jniBoolean4("sendIntroductionRequest", cFp, bId, bName, "[]")
+                        try { P2PLib.sendIntroductionRequest(cFp, bId, bName, "[]") } catch (e: Throwable) { false }
                     }) { result ->
-                        if (result.isEmpty() || result.startsWith("Error:")) {
+                        if (!result) {
                             Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
                         } else {
                             Toast.makeText(requireContext(), R.string.feature_introduction_sent, Toast.LENGTH_SHORT).show()

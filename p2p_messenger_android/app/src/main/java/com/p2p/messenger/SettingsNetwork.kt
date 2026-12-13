@@ -570,10 +570,23 @@ internal fun SettingsFragment.refreshConnectionDoctor() {
 internal fun SettingsFragment.setupUpdatePrefs(view: View) {
     val body = view.findViewById<LinearLayout>(R.id.section_updates_body) ?: return
     val ctx = requireContext()
+    // The core gates its update check on its own meta copies; the Kotlin prefs
+    // alone change nothing. Push every change (and the stored values once, so
+    // prefs saved before this wiring existed take effect too).
+    fun pushUpdatePrefs() {
+        val overTor = settingsPrefs().getBoolean("update_over_tor", true)
+        val wifiOnly = settingsPrefs().getBoolean("update_wifi_only", true)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try { P2PLib.setUpdatePrefs(overTor, wifiOnly) } catch (e: Throwable) { }
+        }
+    }
     val overTor = SwitchMaterial(ctx).apply {
         text = getString(R.string.lbl_update_over_tor)
         isChecked = settingsPrefs().getBoolean("update_over_tor", true)
-        setOnCheckedChangeListener { _, checked -> settingsPrefs().edit().putBoolean("update_over_tor", checked).apply() }
+        setOnCheckedChangeListener { _, checked ->
+            settingsPrefs().edit().putBoolean("update_over_tor", checked).apply()
+            pushUpdatePrefs()
+        }
     }
     body.addView(overTor)
     body.addView(TextView(ctx).apply { text = getString(R.string.lbl_update_over_tor_desc); textSize = 12f; alpha = 0.7f })
@@ -581,10 +594,14 @@ internal fun SettingsFragment.setupUpdatePrefs(view: View) {
         text = getString(R.string.lbl_update_wifi_only)
         // Default ON preserves the existing SelfUpdate behaviour (waits for unmetered/Wi-Fi).
         isChecked = settingsPrefs().getBoolean("update_wifi_only", true)
-        setOnCheckedChangeListener { _, checked -> settingsPrefs().edit().putBoolean("update_wifi_only", checked).apply() }
+        setOnCheckedChangeListener { _, checked ->
+            settingsPrefs().edit().putBoolean("update_wifi_only", checked).apply()
+            pushUpdatePrefs()
+        }
     }
     body.addView(wifiOnly)
     body.addView(TextView(ctx).apply { text = getString(R.string.lbl_update_wifi_only_desc); textSize = 12f; alpha = 0.7f })
+    pushUpdatePrefs()
 }
 
 /** Power-profile values stored under `power_profile`. `instant` is labelled "More Awake". */
@@ -608,6 +625,11 @@ internal fun SettingsFragment.setupPowerProfileRow(view: View) {
         valueView.text = getString(POWER_PROFILE_LABELS[idx])
     }
     refreshValue()
+    // Sync the stored pref into the core meta once (see the choose handler).
+    val storedProfile = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
+    lifecycleScope.launch(Dispatchers.IO) {
+        try { P2PLib.setPowerProfile(storedProfile) } catch (e: Throwable) { }
+    }
     addTitleDescRow(body, R.string.lbl_power_profile, R.string.lbl_power_profile_desc, valueView)
     body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
         text = getString(R.string.action_choose)
@@ -619,6 +641,11 @@ internal fun SettingsFragment.setupPowerProfileRow(view: View) {
                 .setSingleChoiceItems(POWER_PROFILE_LABELS.map { getString(it) }.toTypedArray(), checked) { dialog, which ->
                     settingsPrefs().edit().putString("power_profile", POWER_PROFILE_VALUES[which]).apply()
                     refreshValue()
+                    // The core reads its meta copy for the radio/poll intervals; the Kotlin pref alone is inert.
+                    val profile = POWER_PROFILE_VALUES[which]
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        try { P2PLib.setPowerProfile(profile) } catch (e: Throwable) { }
+                    }
                     dialog.dismiss()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -709,13 +736,32 @@ internal fun SettingsFragment.setupAutoDownloadRows(view: View) {
         Triple("autodl_data_voice", R.string.feature_autodl_data_voice, true),
         Triple("autodl_data_file", R.string.feature_autodl_data_file, true),
     )
+    // The core gates automatic downloads on its meta copies; prefs alone are inert.
+    fun pushAutodownloadPrefs() {
+        val wifiMedia = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_media")
+        val wifiVoice = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_voice")
+        val wifiFile = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_file")
+        val dataMedia = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_media")
+        val dataVoice = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_voice")
+        val dataFile = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_file")
+        val maxMb = ChatListPrefs.autoDlMaxMb(ctx)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                P2PLib.setAutodownloadPrefs(wifiMedia, wifiVoice, wifiFile, dataMedia, dataVoice, dataFile, maxMb)
+            } catch (e: Throwable) { }
+        }
+    }
     for ((key, labelRes, _) in rows) {
         body.addView(SwitchMaterial(ctx).apply {
             text = getString(labelRes)
             isChecked = ChatListPrefs.autoDlEnabled(ctx, key)
-            setOnCheckedChangeListener { _, checked -> ChatListPrefs.setAutoDlEnabled(ctx, key, checked) }
+            setOnCheckedChangeListener { _, checked ->
+                ChatListPrefs.setAutoDlEnabled(ctx, key, checked)
+                pushAutodownloadPrefs()
+            }
         })
     }
+    pushAutodownloadPrefs()
     val sizeLabel = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
     fun refreshSize() {
         val mb = ChatListPrefs.autoDlMaxMb(ctx)
@@ -731,6 +777,7 @@ internal fun SettingsFragment.setupAutoDownloadRows(view: View) {
     slider.onSteps(onStop = {
         ChatListPrefs.setAutoDlMaxMb(ctx, AUTODL_MAX_STEPS_MB[slider.progress])
         refreshSize()
+        pushAutodownloadPrefs()
     }) { _, _ -> }
     body.addView(slider)
 }

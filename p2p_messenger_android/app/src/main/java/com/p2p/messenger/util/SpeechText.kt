@@ -50,7 +50,14 @@ object SpeechText {
     }
 
     fun isAvailable(context: Context): Boolean = try {
-        SpeechRecognizer.isRecognitionAvailable(context)
+        // EXTRA_PREFER_OFFLINE is only a preference: a system engine without an
+        // offline pack may still stream the microphone to a network recognizer.
+        // This app never sends call/message audio off-device, so a session may
+        // start only when on-device recognition is actually available (API 31+;
+        // below that it cannot be verified, so transcription stays unavailable).
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isRecognitionAvailable(context) &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
     } catch (e: Exception) {
         false
     }

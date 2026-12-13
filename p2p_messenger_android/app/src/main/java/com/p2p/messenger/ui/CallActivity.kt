@@ -353,23 +353,14 @@ class CallActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) setPictureInPictureParams(pipParams())
     }
 
-    /** Reflective JNI seam: returns null (degrade silently) while the Kotlin decl is
-     *  absent from P2PLib; works unchanged once the parent adds the declaration. */
-    private fun jniBoolean(name: String, types: Array<Class<*>>, args: Array<Any?>): Boolean? = try {
-        val m = P2PLib::class.java.getMethod(name, *types)
-        m.invoke(P2PLib, *args) as? Boolean
-    } catch (e: Throwable) {
-        null
-    }
-
     private fun callRaiseHandJni(callId: String, raised: Boolean) {
         if (callId.isEmpty()) return
-        jniBoolean("callRaiseHand", arrayOf(String::class.java, Boolean::class.javaPrimitiveType!!), arrayOf(callId, raised))
+        try { P2PLib.callRaiseHand(callId, raised) } catch (e: Throwable) { }
     }
 
     private fun callMuteAllJni(callId: String) {
         if (callId.isEmpty()) return
-        jniBoolean("callMuteAll", arrayOf(String::class.java), arrayOf(callId))
+        try { P2PLib.callMuteAll(callId) } catch (e: Throwable) { }
     }
 
     /** Live captions (SpeechText opt-in): remote speech is picked up via the loudspeaker
