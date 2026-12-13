@@ -9,6 +9,8 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.annotation.StringRes
+import com.p2p.messenger.R
 
 /**
  * On-device speech-to-text preferences and engine (explicit opt-in, default OFF).
@@ -61,6 +63,18 @@ object SpeechText {
     } catch (e: Exception) {
         false
     }
+
+    /**
+     * Why transcription is unavailable, as a string resource, or null when
+     * [isAvailable]. The gate is the same as [isAvailable]: API 31+ with a
+     * recognition service whose on-device engine is reported available
+     * (`isOnDeviceRecognitionAvailable`). Below API 31 on-device availability
+     * cannot be verified that way, and a network recognizer is never used,
+     * so the same explanation applies.
+     */
+    @StringRes
+    fun unavailableReason(context: Context): Int? =
+        if (isAvailable(context)) null else R.string.ui2_stt_no_ondevice
 
     internal fun buildIntent(context: Context): Intent {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

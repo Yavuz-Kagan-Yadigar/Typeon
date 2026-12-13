@@ -78,61 +78,6 @@ internal fun SettingsFragment.setupAppLockControls(view: View) {
     view.findViewById<Button>(R.id.btn_change_app_password).setOnClickListener { withAppPassword { showChangePasswordDialog() } }
 }
 
-/** Idle-lock timeout options, minutes; -1 sentinel unused. 0 = never. Default 1 (= old 60 s). */
-private val IDLE_TIMEOUT_OPTIONS = intArrayOf(0, 1, 5, 15, 30, 60)
-private val IDLE_TIMEOUT_LABELS = intArrayOf(
-    R.string.idle_option_never, R.string.idle_option_1m, R.string.idle_option_5m,
-    R.string.idle_option_15m, R.string.idle_option_30m, R.string.idle_option_60m
-)
-
-/**
- * "Lock after idle" row in Settings → Privacy, added programmatically after the app-lock row
- * (the section body is in `fragment_settings.xml`, not owned here). Options dialog mirrors the
- * single-choice dialogs elsewhere in Settings. Stored as `idle_timeout_minutes` (0 = never,
- * default 1) and read by `AppLock.guard` (`backgroundLockMs`).
- */
-internal fun SettingsFragment.setupIdleTimeoutRow(view: View) {
-    val body = view.findViewById<LinearLayout>(R.id.section_privacy_body) ?: return
-    val ctx = requireContext()
-    val valueView = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
-    fun refreshValue() {
-        val m = AppLock.idleTimeoutMinutes(ctx)
-        valueView.text = getString(IDLE_TIMEOUT_LABELS[IDLE_TIMEOUT_OPTIONS.indexOf(m).coerceAtLeast(0)])
-    }
-    refreshValue()
-    val row = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        val pad = (8 * resources.displayMetrics.density).toInt()
-        setPadding(0, pad, 0, pad)
-    }
-    val texts = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        addView(TextView(ctx).apply { text = getString(R.string.lbl_idle_timeout); textSize = 14f; setTypeface(typeface, android.graphics.Typeface.BOLD) })
-        addView(TextView(ctx).apply { text = getString(R.string.lbl_idle_timeout_desc); textSize = 12f; alpha = 0.7f })
-        addView(valueView)
-    }
-    row.addView(texts)
-    row.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_choose)
-        setOnClickListener {
-            val current = AppLock.idleTimeoutMinutes(ctx)
-            val checked = IDLE_TIMEOUT_OPTIONS.indexOf(current).coerceAtLeast(0)
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.lbl_idle_timeout)
-                .setSingleChoiceItems(IDLE_TIMEOUT_LABELS.map { getString(it) }.toTypedArray(), checked) { dialog, which ->
-                    AppLock.setIdleTimeoutMinutes(ctx, IDLE_TIMEOUT_OPTIONS[which])
-                    refreshValue()
-                    dialog.dismiss()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-    })
-    // After the app-lock block (biometric switch/desc are its last children): append at the end.
-    body.addView(row)
-}
-
 /**
  * Privacy dashboard entry row: opens a dialog (existing MaterialAlertDialog pattern) explaining
  * what leaves this device, what a server can see, and what Tor hides. Facts from HANDOFF §3.7.

@@ -304,39 +304,6 @@
 
             </LinearLayout>
 
-            <!-- ±15 s skip (see SimpleChatAdapter bindVoiceMessage). -->
-            <TextView
-                android:id="@+id/btnVoiceBack15"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:gravity="center"
-                android:padding="4dp"
-                android:text="-15s"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/feature_skip_back_15"
-                android:clickable="true"
-                android:focusable="true" />
-
-            <TextView
-                android:id="@+id/btnVoiceFwd15"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:gravity="center"
-                android:padding="4dp"
-                android:text="+15s"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/feature_skip_forward_15"
-                android:clickable="true"
-                android:focusable="true" />
-
                         <!-- Speed control: tapping it cycles through 1x, 1.5x, 2x and 0.5x (see
                  ChatActivity and PlaybackSpeedMenu). -->
             <TextView

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui2_biometric_vault_closed">Enter your password to open the vault</string>
+    <string name="ui2_stt_no_ondevice">No on-device speech recognition on this device. Transcription needs a device with on-device speech services.</string>
+    <string name="ui2_format_underline">Underline</string>
+    <string name="ui2_format_title">Text formatting</string>
+</resources>

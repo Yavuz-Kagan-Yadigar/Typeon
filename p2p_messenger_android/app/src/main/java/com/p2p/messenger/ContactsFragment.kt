@@ -121,36 +121,6 @@ class ContactsFragment : Fragment() {
             showManualAddDialog()
         }
 
-        // Message requests + introductions entries, built in code under the pairing
-        // buttons (fragment_contacts.xml stays untouched), in the copy-row style.
-        val scanRow = view.findViewById<Button>(R.id.btn_scan_qr).parent as? ViewGroup
-        val rootLayout = scanRow?.parent as? android.widget.LinearLayout
-        if (scanRow != null && rootLayout != null) {
-            val density = resources.displayMetrics.density
-            val row = android.widget.LinearLayout(requireContext()).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_HORIZONTAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (8 * density).toInt() }
-            }
-            fun entryButton(textRes: Int, onClick: () -> Unit) =
-                Button(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                    text = getString(textRes)
-                    setOnClickListener { onClick() }
-                }
-            row.addView(entryButton(R.string.feature_message_requests) { showMessageRequestsDialog() })
-            row.addView(
-                entryButton(R.string.feature_introductions) { showIntroductionsDialog() },
-                android.widget.LinearLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = (8 * density).toInt() }
-            )
-            rootLayout.addView(row, rootLayout.indexOfChild(scanRow) + 1)
-        }
-
         // The own QR code is shown directly on this tab, with no separate "My QR" button or screen.
         imgOwnQr = view.findViewById(R.id.imgOwnQr)
         // Not a hardcoded size, and not a fraction of the raw screen size. `resources.displayMetrics` covers
@@ -498,97 +468,6 @@ class ContactsFragment : Fragment() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-    }
-
-    /** Pending message requests: pick one, then Accept / Block / Ignore. JSON fields
-     *  are read defensively (identity_id, display_name/name, requested_at_ms, preview). */
-    private fun showMessageRequestsDialog() {
-        offMain({ try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" } }) { json ->
-            if (!isAdded || view == null) return@offMain
-            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
-            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { it.optString("identity_id").isNotEmpty() }
-            if (rows.isEmpty()) {
-                Toast.makeText(requireContext(), R.string.feature_message_requests_none, Toast.LENGTH_SHORT).show()
-                return@offMain
-            }
-            val labels = rows.map { obj ->
-                val name = obj.optString("display_name").ifEmpty { obj.optString("name") }
-                    .ifEmpty { obj.optString("identity_id") }
-                val preview = obj.optString("first_message_preview")
-                if (preview.isNotEmpty()) "$name — $preview" else name
-            }.toTypedArray()
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.feature_message_requests)
-                .setItems(labels) { _, which ->
-                    val identityId = rows[which].optString("identity_id")
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle(labels[which])
-                        .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
-                        .show()
-                }
-                .show()
-        }
-    }
-
-    private fun messageRequestAction(identityId: String, action: () -> Boolean) {
-        offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
-            if (!ok) {
-                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
-            } else {
-                refreshList()
-                showMessageRequestsDialog()
-            }
-        }
-    }
-
-    /** Incoming introductions (B side): pick one, then Accept / Decline. */
-    private fun showIntroductionsDialog() {
-        offMain({ try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" } }) { json ->
-            if (!isAdded || view == null) return@offMain
-            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
-            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { it.optString("intro_id").isNotEmpty() }
-            if (rows.isEmpty()) {
-                Toast.makeText(requireContext(), R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
-                return@offMain
-            }
-            val labels = rows.map { obj ->
-                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
-                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
-            }.toTypedArray()
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.feature_introductions)
-                .setItems(labels) { _, which ->
-                    val introId = rows[which].optString("intro_id")
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle(labels[which])
-                        .setPositiveButton(R.string.feature_request_accept) { _, _ ->
-                            introductionAction(introId, accept = true)
-                        }
-                        .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
-                            introductionAction(introId, accept = false)
-                        }
-                        .show()
-                }
-                .show()
-        }
-    }
-
-    private fun introductionAction(introId: String, accept: Boolean) {
-        offMain({
-            if (accept) try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
-            else try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
-        }) { ok ->
-            if (!ok) {
-                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
-            } else {
-                refreshList()
-                showIntroductionsDialog()
-            }
-        }
     }
 
     /** Outgoing introduction: long-pressed contact C is asked to consent to meet the

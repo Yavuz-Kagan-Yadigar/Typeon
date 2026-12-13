@@ -385,13 +385,9 @@ class SettingsFragment : Fragment() {
         setupLanguageControl(view)
         setupChatAppearanceControls(view)
         setupAppLockControls(view)
-        setupIdleTimeoutRow(view)
         setupPrivacyDashboard(view)
-        setupConnectionDoctor(view)
         setupTranscriptionRows(view)
         setupAutoDownloadRows(view)
-        setupNotificationExtrasRows(view)
-        setupPowerProfileRow(view)
         setupUpdatePrefs(view)
         setupAccountRecoveryEntry(view)
 
@@ -484,7 +480,6 @@ class SettingsFragment : Fragment() {
         updateProgressView = null
         checkUpdatesButton = null
         serversContainer = null
-        doctorContainerView = null
         displayNameValue = null
     }
 

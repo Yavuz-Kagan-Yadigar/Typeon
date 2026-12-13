@@ -10,8 +10,10 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.widget.SearchView
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -75,12 +77,15 @@ class ChatsFragment : Fragment() {
 
     private lateinit var adapter: ChatAdapter
     private lateinit var noContactsText: View
-    /** The most recently loaded FULL list (contacts and groups). The search query filters it here. A refresh
-     *  of the list does NOT reset the search query. */
+    /** The most recently loaded FULL list (contacts and groups). */
     private var allChatItems: List<ChatAdapter.ChatMessage> = emptyList()
-    private var searchQuery: String = ""
     /** Archived view (local only, see ChatListPrefs): false = active chats, true = archived. */
     private var showArchivedOnly = false
+    private var pillInboxView: TextView? = null
+    private var pillShareApprovalsView: TextView? = null
+    private var pillArchivedView: TextView? = null
+    private var inboxPulse: android.animation.ValueAnimator? = null
+    private var sharePulse: android.animation.ValueAnimator? = null
 
     /** The core returns an error as an "Error: ..." string. The text shown to the user comes from resources,
      *  not a fixed English string. */
@@ -151,15 +156,23 @@ class ChatsFragment : Fragment() {
 
         val recycler = view.findViewById<RecyclerView>(R.id.recyclerChats)
         noContactsText = view.findViewById(R.id.txtNoContacts)
-        view.findViewById<View>(R.id.btnArchivedChats).setOnClickListener {
+        pillInboxView = view.findViewById<TextView>(R.id.pillInbox)
+        pillShareApprovalsView = view.findViewById(R.id.pillShareApprovals)
+        pillArchivedView = view.findViewById(R.id.btnArchivedChats)
+        pillInboxView?.setOnClickListener { showMessageRequestsDialog(); refreshPillCounts() }
+        pillShareApprovalsView?.setOnClickListener { showIntroductionsDialog(); refreshPillCounts() }
+        pillArchivedView?.setOnClickListener {
             if (!showArchivedOnly && allChatItems.none { ChatListPrefs.isArchived(requireContext(), chatKeyFor(it)) }) {
                 Toast.makeText(requireContext(), R.string.feature_no_archived_chats, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             showArchivedOnly = !showArchivedOnly
-            (it as? android.widget.TextView)?.setText(if (showArchivedOnly) R.string.feature_hide_archived else R.string.feature_archived_chats)
             applyFilter()
         }
+        // Initial pill styling (surface colour) until the first counts land.
+        pillInboxView?.let { stylePill(it, R.string.feature_inbox, 0, null) }
+        pillShareApprovalsView?.let { stylePill(it, R.string.feature_share_approvals, 0, null) }
+        pillArchivedView?.let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface)) }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
         adapter = ChatAdapter { message ->
@@ -178,23 +191,15 @@ class ChatsFragment : Fragment() {
         }
         adapter.onContactLongClick = { message, row -> showChatLongPressMenu(message, row) }
         recycler.adapter = adapter
-
-        // Search by contact or group name.
-        view.findViewById<SearchView>(R.id.searchChats).setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            // Enter searches the messages of every chat (ui/MessageSearchActivity).
-            override fun onQueryTextSubmit(query: String?): Boolean {
-                openMessageSearch(query.orEmpty())
-                return true
-            }
-            override fun onQueryTextChange(newText: String?): Boolean {
-                searchQuery = newText ?: ""
-                applyFilter()
-                return true
-            }
+        // Muted (bell-off) icon next to the chat name: item_chat.xml has no slot for
+        // it, so an ImageView is added to each row in code (see updateMuteIcon).
+        recycler.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(child: View) { updateMuteIcon(recycler, child) }
+            override fun onChildViewDetachedFromWindow(child: View) {}
         })
 
         view.findViewById<View>(R.id.btnSearchMessages).setOnClickListener {
-            openMessageSearch(searchQuery)
+            openMessageSearch("")
         }
 
         view.findViewById<FloatingActionButton>(R.id.btnCreateGroup).setOnClickListener {
@@ -208,6 +213,248 @@ class ChatsFragment : Fragment() {
     private fun openMessageSearch(query: String) {
         startActivity(Intent(requireContext(), com.p2p.messenger.ui.MessageSearchActivity::class.java)
             .putExtra(com.p2p.messenger.ui.MessageSearchActivity.EXTRA_QUERY, query))
+    }
+
+    // --- Inbox / Share approvals pills ---
+
+    private fun applyPillBackground(view: TextView, accent: Boolean) {
+        val density = resources.displayMetrics.density
+        val colorAttr = if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorSurface
+        val color = com.google.android.material.color.MaterialColors.getColor(view, colorAttr)
+        view.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 20 * density
+            setColor(color)
+            if (!accent) setStroke((1 * density).toInt(), com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOutline))
+        }
+    }
+
+    private fun stylePill(view: TextView, labelRes: Int, count: Int, @Suppress("UNUSED_PARAMETER") unused: android.animation.ValueAnimator?) {
+        val isInbox = view.id == R.id.pillInbox
+        view.text = if (count > 0) {
+            getString(if (isInbox) R.string.feature_inbox_count else R.string.feature_share_approvals_count, getString(labelRes), count)
+        } else getString(labelRes)
+        if (count > 0) {
+            applyPillBackground(view, true)
+            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary))
+            val existing = if (isInbox) inboxPulse else sharePulse
+            if (existing?.isRunning != true) {
+                val animator = android.animation.ValueAnimator.ofFloat(1.0f, 0.45f, 1.0f).apply {
+                    duration = 1200L
+                    repeatMode = android.animation.ValueAnimator.RESTART
+                    repeatCount = android.animation.ValueAnimator.INFINITE
+                    addUpdateListener { view.alpha = it.animatedValue as Float }
+                }
+                if (isInbox) inboxPulse = animator else sharePulse = animator
+                animator.start()
+            }
+        } else {
+            if (isInbox) { inboxPulse?.cancel(); inboxPulse = null } else { sharePulse?.cancel(); sharePulse = null }
+            view.alpha = 1.0f
+            applyPillBackground(view, false)
+            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
+        }
+    }
+
+    private fun refreshPillCounts() {
+        offMain({
+            val inbox = try { JSONArray(P2PLib.listMessageRequests()).length() } catch (e: Throwable) { 0 }
+            val share = try { JSONArray(P2PLib.listIntroductionIncoming()).length() } catch (e: Throwable) { 0 }
+            inbox to share
+        }) { (inbox, share) ->
+            pillInboxView?.let { stylePill(it, R.string.feature_inbox, inbox, null) }
+            pillShareApprovalsView?.let { stylePill(it, R.string.feature_share_approvals, share, null) }
+        }
+    }
+
+    private fun updateArchivedPill() {
+        val view = pillArchivedView ?: return
+        val ctx = context ?: return
+        val count = allChatItems.count { it.contactId != ChatActivity.SAVED_CHAT && ChatListPrefs.isArchived(ctx, chatKeyFor(it)) }
+        view.text = when {
+            showArchivedOnly -> getString(R.string.feature_hide_archived)
+            count > 0 -> getString(R.string.feature_archived_count, getString(R.string.feature_archived_chats), count)
+            else -> getString(R.string.feature_archived_chats)
+        }
+        applyPillBackground(view, false)
+        view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
+    }
+
+    // --- Message requests dialog (moved from ContactsFragment) ---
+
+    private fun showMessageRequestsDialog() {
+        offMain({ try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" } }) { json ->
+            if (!isAdded || view == null) return@offMain
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("identity_id").isNotEmpty() }
+            if (rows.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.feature_message_requests_none, Toast.LENGTH_SHORT).show()
+                return@offMain
+            }
+            val labels = rows.map { obj ->
+                val name = obj.optString("display_name").ifEmpty { obj.optString("name") }
+                    .ifEmpty { obj.optString("identity_id") }
+                val preview = obj.optString("first_message_preview")
+                if (preview.isNotEmpty()) "$name — $preview" else name
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.feature_message_requests)
+                .setItems(labels) { _, which ->
+                    val identityId = rows[which].optString("identity_id")
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(labels[which])
+                        .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .show()
+                }
+                .show()
+        }
+    }
+
+    private fun messageRequestAction(identityId: String, action: () -> Boolean) {
+        offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
+            if (!ok) {
+                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+            } else {
+                refreshList()
+                refreshPillCounts()
+                showMessageRequestsDialog()
+            }
+        }
+    }
+
+    // --- Incoming introductions dialog (moved from ContactsFragment) ---
+
+    private fun showIntroductionsDialog() {
+        offMain({ try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" } }) { json ->
+            if (!isAdded || view == null) return@offMain
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("intro_id").isNotEmpty() }
+            if (rows.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
+                return@offMain
+            }
+            val labels = rows.map { obj ->
+                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
+                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.feature_introductions)
+                .setItems(labels) { _, which ->
+                    val introId = rows[which].optString("intro_id")
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(labels[which])
+                        .setPositiveButton(R.string.feature_request_accept) { _, _ ->
+                            introductionAction(introId, accept = true)
+                        }
+                        .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
+                            introductionAction(introId, accept = false)
+                        }
+                        .show()
+                }
+                .show()
+        }
+    }
+
+    private fun introductionAction(introId: String, accept: Boolean) {
+        offMain({
+            if (accept) try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
+            else try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
+        }) { ok ->
+            if (!ok) {
+                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+            } else {
+                refreshList()
+                refreshPillCounts()
+                showIntroductionsDialog()
+            }
+        }
+    }
+
+    // --- Mute slider + list-row muted icon ---
+
+    private fun showMuteSliderDialog(muteKey: String) {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val labelRes = intArrayOf(
+            R.string.feature_mute_1h, R.string.feature_mute_6h, R.string.feature_mute_1d,
+            R.string.feature_mute_1week, R.string.feature_mute_forever,
+        )
+        val durationsMs = longArrayOf(3_600_000L, 21_600_000L, 86_400_000L, 604_800_000L, Long.MAX_VALUE)
+        val body = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), 0)
+        }
+        val selectedLabel = TextView(ctx).apply {
+            textSize = 16f
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            text = getString(labelRes[0])
+        }
+        val seekBar = SeekBar(ctx).apply { max = labelRes.size - 1; progress = 0 }
+        val stopsRow = android.widget.LinearLayout(ctx).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+        for (res in labelRes) {
+            stopsRow.addView(TextView(ctx).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                textSize = 9f
+                text = getString(res)
+            })
+        }
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                selectedLabel.text = getString(labelRes[progress.coerceIn(labelRes.indices)])
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        body.addView(selectedLabel)
+        body.addView(seekBar)
+        body.addView(stopsRow)
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.feature_mute)
+            .setView(body)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val idx = seekBar.progress.coerceIn(labelRes.indices)
+                val untilMs = if (durationsMs[idx] == Long.MAX_VALUE) Long.MAX_VALUE else System.currentTimeMillis() + durationsMs[idx]
+                ChatListPrefs.setMuteUntil(ctx, muteKey, untilMs)
+                Toast.makeText(ctx, R.string.feature_muted, Toast.LENGTH_SHORT).show()
+                refreshList()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun updateMuteIcon(recycler: RecyclerView, child: View) {
+        if (!isAdded) return
+        val pos = recycler.getChildAdapterPosition(child)
+        if (pos == RecyclerView.NO_POSITION) return
+        val item = adapter.currentList.getOrNull(pos) ?: return
+        val parent = child as? ViewGroup ?: return
+        var icon = parent.findViewWithTag<ImageView>("mute_bell_off")
+        if (icon == null) {
+            icon = ImageView(child.context).apply {
+                tag = "mute_bell_off"
+                setImageResource(android.R.drawable.ic_lock_silent_mode_off)
+                contentDescription = getString(R.string.feature_muted)
+                val size = (18 * resources.displayMetrics.density).toInt()
+                layoutParams = androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(size, size).apply {
+                    startToEnd = R.id.txtContactName
+                    topToTop = R.id.txtContactName
+                    bottomToBottom = R.id.txtContactName
+                    marginStart = (6 * resources.displayMetrics.density).toInt()
+                }
+            }
+            parent.addView(icon)
+        }
+        val muted = ChatListPrefs.isMuted(child.context, muteKeyFor(item))
+        icon.visibility = if (muted) View.VISIBLE else View.GONE
+        icon.contentDescription = getString(R.string.feature_muted)
+    }
+
+    private fun refreshVisibleMuteIcons(recycler: RecyclerView) {
+        for (i in 0 until recycler.childCount) updateMuteIcon(recycler, recycler.getChildAt(i))
     }
 
     private fun openGroupChat(message: ChatAdapter.ChatMessage) {
@@ -273,23 +520,19 @@ class ChatsFragment : Fragment() {
             if (ChatListPrefs.isUnreadMarked(requireContext(), key)) R.string.feature_mark_read else R.string.feature_mark_unread) { toggleMarkUnread(message) }
         add(R.drawable.ic_menu_archive,
             if (ChatListPrefs.isArchived(requireContext(), key)) R.string.feature_unarchive_chat else R.string.feature_archive_chat) { toggleArchive(message) }
-        // Per-chat mute durations (local only, see ChatListPrefs.setMuteUntil). The key matches
+        // Per-chat mute (local only, see ChatListPrefs.setMuteUntil). The key matches
         // NotificationHelper: 1:1 = peer device fingerprint, group = "group:<id>".
+        // One entry: if already muted it unmutes directly; otherwise it opens the duration slider.
         val muteKey = muteKeyFor(message)
         if (muteKey.isNotEmpty()) {
-            fun muteFor(untilMs: Long) {
-                ChatListPrefs.setMuteUntil(requireContext(), muteKey, untilMs)
-                Toast.makeText(requireContext(), R.string.feature_muted, Toast.LENGTH_SHORT).show()
-            }
-            val now = System.currentTimeMillis()
             if (ChatListPrefs.isMuted(requireContext(), muteKey)) {
-                add(R.drawable.ic_menu_unread, R.string.feature_mute_unmute_chat) { ChatListPrefs.clearMute(requireContext(), muteKey) }
+                add(R.drawable.ic_menu_unread, R.string.feature_mute_unmute_chat) {
+                    ChatListPrefs.clearMute(requireContext(), muteKey)
+                    refreshList()
+                }
+            } else {
+                add(R.drawable.ic_menu_unread, R.string.feature_mute) { showMuteSliderDialog(muteKey) }
             }
-            add(R.drawable.ic_menu_unread, R.string.feature_mute_1h) { muteFor(now + 3_600_000L) }
-            add(R.drawable.ic_menu_unread, R.string.feature_mute_6h) { muteFor(now + 21_600_000L) }
-            add(R.drawable.ic_menu_unread, R.string.feature_mute_1d) { muteFor(now + 86_400_000L) }
-            add(R.drawable.ic_menu_unread, R.string.feature_mute_1week) { muteFor(now + 604_800_000L) }
-            add(R.drawable.ic_menu_unread, R.string.feature_mute_forever) { muteFor(Long.MAX_VALUE) }
         }
         // Group rows do not get the DM options (clear history, revoke device, delete contact), which make no sense
         // for a group. The founder sees "Delete group for everyone". Other members see "Leave group"
@@ -513,6 +756,7 @@ class ChatsFragment : Fragment() {
         // The list refreshes on return to the screen and when an event arrives from the service
         // (no full rebuild every 5 seconds, see `eventListener`).
         if (inClosedDrawer()) staleWhileClosed = true else refreshList()
+        refreshPillCounts()
         com.p2p.messenger.service.P2PService.addMessageListener(eventListener)
         // 300 ms: the service leaves power save on the same resume.
         refreshHandler.postDelayed(syncRunnable, 300)
@@ -530,6 +774,9 @@ class ChatsFragment : Fragment() {
      *  contact and group (100-250 KB each), and it stayed in memory while the list was open in another tab. */
     override fun onDestroyView() {
         super.onDestroyView()
+        inboxPulse?.cancel(); inboxPulse = null
+        sharePulse?.cancel(); sharePulse = null
+        pillInboxView = null; pillShareApprovalsView = null; pillArchivedView = null
         refreshHandler.removeCallbacksAndMessages(null)
         allChatItems = emptyList()
         if (::adapter.isInitialized) adapter.submitList(emptyList())
@@ -598,6 +845,7 @@ class ChatsFragment : Fragment() {
                 noContactsText.visibility = if (result.size <= 1) View.VISIBLE else View.GONE
                 allChatItems = result
                 applyFilter()
+                refreshPillCounts()
             }
         }
     }
@@ -670,24 +918,19 @@ class ChatsFragment : Fragment() {
             .sortedWith(compareByDescending<ChatAdapter.ChatMessage> { it.isPinned }.thenByDescending { it.timestamp })
     }
 
-    /** See the `allChatItems` / `searchQuery` notes at the top of the file. Case-insensitive search on the contact or
-     *  group name (the raw `displayName`, not decorations such as the warning mark or the initial badge). */
+    /** Filters by archived state only (the in-list search bar was removed; the header
+     *  search icon opens MessageSearchActivity). "Saved messages" is never archived. */
     private fun applyFilter() {
-        val query = searchQuery.trim()
         val ctx = context ?: return
-        // Archived chats (local only) are hidden from the main list; "Saved messages" is never archived.
-        val byArchive = allChatItems.filter { item ->
+        val filtered = allChatItems.filter { item ->
             if (item.contactId == ChatActivity.SAVED_CHAT) !showArchivedOnly
             else ChatListPrefs.isArchived(ctx, chatKeyFor(item)) == showArchivedOnly
         }
-        val filtered = if (query.isEmpty()) {
-            byArchive
-        } else {
-            byArchive.filter { it.displayName.contains(query, ignoreCase = true) }
+        updateArchivedPill()
+        adapter.submitList(filtered) {
+            adapter.refreshTimeLabels()
+            view?.findViewById<RecyclerView>(R.id.recyclerChats)?.let { refreshVisibleMuteIcons(it) }
         }
-        view?.findViewById<View>(R.id.txtNoSearchResults)?.visibility =
-            if (query.isNotEmpty() && filtered.isEmpty()) View.VISIBLE else View.GONE
-        adapter.submitList(filtered) { adapter.refreshTimeLabels() }
     }
 
     private data class ContactRow(

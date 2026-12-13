@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">हाथ उठाएँ</string>
     <string name="feature_lower_hand">हाथ नीचे करें</string>
     <string name="feature_blur_background">पृष्ठभूमि धुंधली करें</string>
+    <string name="feature_share_screen">स्क्रीन शेयर करें</string>
+    <string name="feature_stop_share">शेयर बंद करें</string>
+    <string name="feature_screen_share_denied">स्क्रीन शेयर अनुमति अस्वीकार की गई</string>
+    <string name="feature_screen_share_notification">आपकी स्क्रीन शेयर हो रही है</string>
     <string name="feature_ringtone">रिंगटोन</string>
     <string name="feature_spotlight_hint">किसी प्रतिभागी को स्पॉटलाइट करने के लिए टैप करें</string>
     <string name="feature_transcription">प्रतिलेखन</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">ऐसा नहीं हो सका। फिर से प्रयास करें।</string>
     <string name="feature_delivery_other">अन्य</string>
+    <string name="feature_inbox">इनबॉक्स</string>
+    <string name="feature_share_approvals">शेयर स्वीकृतियाँ</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">म्यूट करें</string>
 </resources>

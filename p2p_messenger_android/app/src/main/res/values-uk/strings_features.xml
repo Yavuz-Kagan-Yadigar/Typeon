@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">Підняти руку</string>
     <string name="feature_lower_hand">Опустити руку</string>
     <string name="feature_blur_background">Розмити тло</string>
+    <string name="feature_share_screen">Поділитися екраном</string>
+    <string name="feature_stop_share">Зупинити показ</string>
+    <string name="feature_screen_share_denied">Доступ до демонстрації екрана відхилено</string>
+    <string name="feature_screen_share_notification">Демонстрація екрана увімкнена</string>
     <string name="feature_ringtone">Рингтон</string>
     <string name="feature_spotlight_hint">Торкніться учасника, щоб виділити його</string>
     <string name="feature_transcription">Розшифрування</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Не вдалося виконати. Спробуйте ще раз.</string>
     <string name="feature_delivery_other">Інші</string>
+    <string name="feature_inbox">Вхідні</string>
+    <string name="feature_share_approvals">Підтвердження доступу</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">Вимкнути звук</string>
 </resources>

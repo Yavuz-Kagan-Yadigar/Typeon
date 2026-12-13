@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">Raise hand</string>
     <string name="feature_lower_hand">Lower hand</string>
     <string name="feature_blur_background">Blur background</string>
+    <string name="feature_share_screen">Share screen</string>
+    <string name="feature_stop_share">Stop sharing</string>
+    <string name="feature_screen_share_denied">Screen sharing permission denied</string>
+    <string name="feature_screen_share_notification">Sharing your screen</string>
     <string name="feature_ringtone">Ringtone</string>
     <string name="feature_spotlight_hint">Tap a participant to spotlight them</string>
     <string name="feature_transcription">Transcription</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Could not do that. Try again.</string>
     <string name="feature_delivery_other">Other</string>
+    <string name="feature_inbox">Inbox</string>
+    <string name="feature_share_approvals">Share approvals</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">Mute</string>
 </resources>

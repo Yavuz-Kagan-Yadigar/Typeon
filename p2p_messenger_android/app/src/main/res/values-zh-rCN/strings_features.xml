@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">举手</string>
     <string name="feature_lower_hand">放下手</string>
     <string name="feature_blur_background">模糊背景</string>
+    <string name="feature_share_screen">分享屏幕</string>
+    <string name="feature_stop_share">停止分享</string>
+    <string name="feature_screen_share_denied">屏幕共享权限被拒绝</string>
+    <string name="feature_screen_share_notification">正在共享您的屏幕</string>
     <string name="feature_ringtone">铃声</string>
     <string name="feature_spotlight_hint">点击参与者以突出显示</string>
     <string name="feature_transcription">转写</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s：%2$s</string>
     <string name="feature_action_failed">操作失败，请重试。</string>
     <string name="feature_delivery_other">其他</string>
+    <string name="feature_inbox">收件箱</string>
+    <string name="feature_share_approvals">分享批准</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">静音</string>
 </resources>

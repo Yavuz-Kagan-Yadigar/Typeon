@@ -468,100 +468,6 @@ private fun SettingsFragment.addTitleDescRow(
 }
 
 /**
- * Connection doctor in Settings → Network: rows built from `connectionDoctorJson()`
- * (tor stage/state, bridge status, per-server reachability, last successful send/receive).
- * All keys are read defensively (`opt*` + `catch Throwable`): until the parent core wires
- * the JNI, the section shows the unavailable line instead of crashing.
- * "Reconnect" calls the existing `notifyNetworkChanged()` JNI (the same reconnect turn the
- * connectivity callback triggers), off the main thread, then refreshes.
- */
-internal var doctorContainerView: LinearLayout? = null
-
-internal fun SettingsFragment.setupConnectionDoctor(view: View) {
-    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
-    val ctx = requireContext()
-    addTitleDescRow(body, R.string.lbl_connection_doctor, R.string.lbl_connection_doctor_desc)
-    val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    doctorContainerView = container
-    body.addView(container)
-    val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-    buttons.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_reconnect)
-        setOnClickListener {
-            lifecycleScope.launch(Dispatchers.IO) {
-                try { P2PLib.notifyNetworkChanged() } catch (e: Throwable) { }
-                try { P2PLib.retryAllPendingNow() } catch (e: Throwable) { }
-                withContext(Dispatchers.Main) { refreshConnectionDoctor() }
-            }
-        }
-    })
-    buttons.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_refresh)
-        setOnClickListener { refreshConnectionDoctor() }
-    })
-    body.addView(buttons)
-    refreshConnectionDoctor()
-}
-
-private fun SettingsFragment.doctorRow(label: String, value: String) {
-    val ctx = requireContext()
-    val container = doctorContainerView ?: return
-    container.addView(TextView(ctx).apply {
-        text = "$label: $value"; textSize = 12f; alpha = 0.85f
-    })
-}
-
-internal fun SettingsFragment.refreshConnectionDoctor() {
-    lifecycleScope.launch(Dispatchers.IO) {
-        val raw = try { P2PLib.connectionDoctorJson() } catch (e: Throwable) { "" }
-        withContext(Dispatchers.Main) {
-            val container = doctorContainerView ?: return@withContext
-            container.removeAllViews()
-            val obj = try { org.json.JSONObject(raw.ifEmpty { "{}" }) } catch (e: Exception) { null }
-            if (obj == null || raw.isEmpty()) {
-                doctorRow(getString(R.string.lbl_connection_doctor), getString(R.string.msg_doctor_unavailable))
-                return@withContext
-            }
-            fun str(vararg keys: String): String {
-                for (k in keys) { val v = obj.optString(k); if (v.isNotEmpty() && v != "null") return v }
-                return ""
-            }
-            fun longMs(vararg keys: String): Long {
-                for (k in keys) if (obj.has(k)) return obj.optLong(k, 0L)
-                return 0L
-            }
-            fun fmtMs(ms: Long): String = if (ms <= 0L) getString(R.string.lbl_doctor_never)
-                else SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
-            val tor = str("tor_stage", "tor_state", "tor_status", "state")
-            if (tor.isNotEmpty()) doctorRow(getString(R.string.lbl_doctor_tor), tor)
-            val bridge = str("bridge_status", "bridge", "tor_bridge", "bridge_in_use")
-            if (bridge.isNotEmpty()) doctorRow(getString(R.string.lbl_doctor_bridge), bridge)
-            val servers = obj.optJSONArray("servers")
-            if (servers != null) {
-                for (i in 0 until servers.length()) {
-                    val s = servers.optJSONObject(i) ?: continue
-                    val name = s.optString("name").ifEmpty { s.optString("address").ifEmpty { s.optString("server_id") } }
-                    val reach = when {
-                        s.has("reachable") -> s.optBoolean("reachable").toString()
-                        s.has("connected") -> s.optBoolean("connected").toString()
-                        else -> s.optString("state").ifEmpty { s.optString("status") }
-                    }
-                    val err = s.optString("last_error")
-                    doctorRow(
-                        getString(R.string.lbl_doctor_server),
-                        name + if (reach.isNotEmpty()) " — $reach" else "" + if (err.isNotEmpty() && err != "null") " ($err)" else ""
-                    )
-                }
-            }
-            val lastSend = longMs("last_successful_send_ms", "last_send_ms", "last_successful_send", "last_sent_ms")
-            val lastRecv = longMs("last_successful_receive_ms", "last_receive_ms", "last_successful_receive", "last_received_ms")
-            doctorRow(getString(R.string.lbl_doctor_last_send), fmtMs(lastSend))
-            doctorRow(getString(R.string.lbl_doctor_last_receive), fmtMs(lastRecv))
-        }
-    }
-}
-
-/**
  * Update-over-Tor + Wi-Fi-only switches in Settings → Updates (added programmatically;
  * default update-over-Tor ON per TODO). Only the preferences are stored here
  * (`update_over_tor`, `update_wifi_only` in `p2p_settings`); honoring them in the
@@ -604,63 +510,12 @@ internal fun SettingsFragment.setupUpdatePrefs(view: View) {
     pushUpdatePrefs()
 }
 
-/** Power-profile values stored under `power_profile`. `instant` is labelled "More Awake". */
-private val POWER_PROFILE_VALUES = arrayOf("balanced", "instant", "power_save")
-private val POWER_PROFILE_LABELS = intArrayOf(
-    R.string.power_profile_balanced, R.string.power_profile_more_awake, R.string.power_profile_power_save
-)
-
-/**
- * Power-profile row in Settings → Network. Renames the old "instant" profile label to
- * "More Awake" (the stored value stays `instant`); the row only stores the preference —
- * actually changing the poll interval from the profile is core/batch-2 work (report).
- */
-internal fun SettingsFragment.setupPowerProfileRow(view: View) {
-    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
-    val ctx = requireContext()
-    val valueView = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
-    fun refreshValue() {
-        val v = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
-        val idx = POWER_PROFILE_VALUES.indexOf(v).coerceAtLeast(0)
-        valueView.text = getString(POWER_PROFILE_LABELS[idx])
-    }
-    refreshValue()
-    // Sync the stored pref into the core meta once (see the choose handler).
-    val storedProfile = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
-    lifecycleScope.launch(Dispatchers.IO) {
-        try { P2PLib.setPowerProfile(storedProfile) } catch (e: Throwable) { }
-    }
-    addTitleDescRow(body, R.string.lbl_power_profile, R.string.lbl_power_profile_desc, valueView)
-    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_choose)
-        setOnClickListener {
-            val current = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
-            val checked = POWER_PROFILE_VALUES.indexOf(current).coerceAtLeast(0)
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.lbl_power_profile)
-                .setSingleChoiceItems(POWER_PROFILE_LABELS.map { getString(it) }.toTypedArray(), checked) { dialog, which ->
-                    settingsPrefs().edit().putString("power_profile", POWER_PROFILE_VALUES[which]).apply()
-                    refreshValue()
-                    // The core reads its meta copy for the radio/poll intervals; the Kotlin pref alone is inert.
-                    val profile = POWER_PROFILE_VALUES[which]
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        try { P2PLib.setPowerProfile(profile) } catch (e: Throwable) { }
-                    }
-                    dialog.dismiss()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-    })
-}
-
 /**
  * Transcription (on-device STT) rows: explicit opt-in (default OFF), language
  * picker from the known language codes plus the system default, and the engine
  * note. The system SpeechRecognizer is preferred offline (API 31+); nothing is
  * sent to a network recognizer by this app.
- * Parent wiring: call `setupTranscriptionRows(view)` from SettingsFragment
- * alongside setupConnectionDoctor/setupPowerProfileRow.
+ * Parent wiring: call `setupTranscriptionRows(view)` from SettingsFragment.
  */
 internal fun SettingsFragment.setupTranscriptionRows(view: View) {
     val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
@@ -669,7 +524,9 @@ internal fun SettingsFragment.setupTranscriptionRows(view: View) {
     val available = try { SpeechText.isAvailable(ctx) } catch (e: Throwable) { false }
     if (!available) {
         body.addView(TextView(ctx).apply {
-            text = getString(R.string.feature_transcription_unavailable)
+            // Specific reason (no on-device speech recognition); generic fallback kept.
+            val reasonRes = SpeechText.unavailableReason(ctx)
+            text = if (reasonRes != null) getString(reasonRes) else getString(R.string.feature_transcription_unavailable)
             textSize = 12f; alpha = 0.7f
         })
     }
@@ -780,44 +637,6 @@ internal fun SettingsFragment.setupAutoDownloadRows(view: View) {
         pushAutodownloadPrefs()
     }) { _, _ -> }
     body.addView(slider)
-}
-
-/**
- * Quiet-hours preset row (prefs consumed by P2PService.maybeNotify). Parent wiring: call
- * `setupNotificationExtrasRows(view)` from SettingsFragment. (The former
- * hide-content-on-lock-screen switch is gone: notification contents are always hidden.)
- */
-internal fun SettingsFragment.setupNotificationExtrasRows(view: View) {
-    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
-    val ctx = requireContext()
-    val presets = listOf(
-        0 to 0, 2200 to 700, 2300 to 700, 2200 to 800, 0 to 700,
-    )
-    fun presetLabel(start: Int, end: Int): String =
-        if (start == 0 && end == 0) ctx.getString(R.string.feature_quiet_off)
-        else "%02d:%02d–%02d:%02d".format(start / 100, start % 100, end / 100, end % 100)
-    val quietValue = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
-    fun refreshQuiet() {
-        quietValue.text = presetLabel(ChatListPrefs.quietStart(ctx), ChatListPrefs.quietEnd(ctx))
-    }
-    refreshQuiet()
-    addTitleDescRow(body, R.string.feature_quiet_hours, R.string.feature_quiet_hours_desc, quietValue)
-    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_choose)
-        setOnClickListener {
-            val labels = presets.map { presetLabel(it.first, it.second) }.toTypedArray()
-            val current = presets.indexOf(ChatListPrefs.quietStart(ctx) to ChatListPrefs.quietEnd(ctx)).coerceAtLeast(0)
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.feature_quiet_hours)
-                .setSingleChoiceItems(labels, current) { dialog, which ->
-                    ChatListPrefs.setQuietHours(ctx, presets[which].first, presets[which].second)
-                    refreshQuiet()
-                    dialog.dismiss()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-    })
 }
 
 private fun SettingsFragment.applyLanMode(button: android.widget.CompoundButton, enabled: Boolean) {

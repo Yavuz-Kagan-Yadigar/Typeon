@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">El kaldır</string>
     <string name="feature_lower_hand">Eli indir</string>
     <string name="feature_blur_background">Arka planı bulanıklaştır</string>
+    <string name="feature_share_screen">Ekranı paylaş</string>
+    <string name="feature_stop_share">Paylaşımı durdur</string>
+    <string name="feature_screen_share_denied">Ekran paylaşımı izni reddedildi</string>
+    <string name="feature_screen_share_notification">Ekranınız paylaşılıyor</string>
     <string name="feature_ringtone">Zil sesi</string>
     <string name="feature_spotlight_hint">Bir katılımcıyı öne çıkarmak için dokun</string>
     <string name="feature_transcription">Deşifre</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Bu yapılamadı. Tekrar dene.</string>
     <string name="feature_delivery_other">Diğer</string>
+    <string name="feature_inbox">Gelen kutusu</string>
+    <string name="feature_share_approvals">Paylaşım onayları</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">Sustur</string>
 </resources>

@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">Levantar la mano</string>
     <string name="feature_lower_hand">Bajar la mano</string>
     <string name="feature_blur_background">Desenfocar fondo</string>
+    <string name="feature_share_screen">Compartir pantalla</string>
+    <string name="feature_stop_share">Detener compartir</string>
+    <string name="feature_screen_share_denied">Permiso para compartir pantalla denegado</string>
+    <string name="feature_screen_share_notification">Compartiendo tu pantalla</string>
     <string name="feature_ringtone">Tono de llamada</string>
     <string name="feature_spotlight_hint">Toca a un participante para destacarlo</string>
     <string name="feature_transcription">Transcripción</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">No se pudo hacer. Inténtalo de nuevo.</string>
     <string name="feature_delivery_other">Otros</string>
+    <string name="feature_inbox">Bandeja de entrada</string>
+    <string name="feature_share_approvals">Aprobaciones para compartir</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">Silenciar</string>
 </resources>

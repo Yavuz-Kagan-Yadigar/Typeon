@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui2_biometric_vault_closed">वॉल्ट खोलने के लिए अपना पासवर्ड डालें</string>
+    <string name="ui2_stt_no_ondevice">इस डिवाइस पर ऑन-डिवाइस स्पीच रिकग्निशन नहीं है। ट्रांसक्रिप्शन के लिए ऑन-डिवाइस स्पीच सेवाओं वाला डिवाइस ज़रूरी है।</string>
+    <string name="ui2_format_underline">रेखांकित</string>
+    <string name="ui2_format_title">टेक्स्ट फ़ॉर्मेटिंग</string>
+</resources>

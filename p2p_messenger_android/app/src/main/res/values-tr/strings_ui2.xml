@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui2_biometric_vault_closed">Kasanın açılması için parolanızı girin</string>
+    <string name="ui2_stt_no_ondevice">Bu cihazda cihaz üzerinde konuşma tanıma yok. Transkripsiyon, cihaz üzerinde konuşma hizmetlerine sahip bir cihaz gerektirir.</string>
+    <string name="ui2_format_underline">Altı çizili</string>
+    <string name="ui2_format_title">Metin biçimlendirme</string>
+</resources>

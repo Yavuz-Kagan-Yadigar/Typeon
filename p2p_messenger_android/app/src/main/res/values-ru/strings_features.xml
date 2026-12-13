@@ -20,6 +20,10 @@
     <string name="feature_raise_hand">Поднять руку</string>
     <string name="feature_lower_hand">Опустить руку</string>
     <string name="feature_blur_background">Размыть фон</string>
+    <string name="feature_share_screen">Поделиться экраном</string>
+    <string name="feature_stop_share">Остановить показ</string>
+    <string name="feature_screen_share_denied">Доступ к демонстрации экрана запрещён</string>
+    <string name="feature_screen_share_notification">Демонстрация экрана включена</string>
     <string name="feature_ringtone">Рингтон</string>
     <string name="feature_spotlight_hint">Нажмите участника, чтобы выделить его</string>
     <string name="feature_transcription">Расшифровка</string>
@@ -87,4 +91,10 @@
     <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Не удалось выполнить. Попробуйте ещё раз.</string>
     <string name="feature_delivery_other">Прочие</string>
+    <string name="feature_inbox">Входящие</string>
+    <string name="feature_share_approvals">Подтверждения доступа</string>
+    <string name="feature_inbox_count">%1$s (%2$d)</string>
+    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
+    <string name="feature_archived_count">%1$s (%2$d)</string>
+    <string name="feature_mute">Отключить звук</string>
 </resources>

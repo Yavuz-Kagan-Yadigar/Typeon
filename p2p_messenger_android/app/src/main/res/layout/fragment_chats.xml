@@ -45,34 +45,53 @@
                 android:src="@drawable/search"
                 android:contentDescription="@string/title_search_messages"/>
         </LinearLayout>
-                <!-- Search by contact or group name. -->
-        <androidx.appcompat.widget.SearchView
-            android:id="@+id/searchChats"
+        <!-- Message requests / share approvals pills (background + pulse set in code). -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            app:iconifiedByDefault="false"
-            app:queryHint="@string/hint_search_chats" />
-        <!-- Archived chats (local only, see ChatListPrefs): toggles the list between
-             active and archived chats. -->
+            android:orientation="horizontal"
+            android:weightSum="2">
+            <TextView
+                android:id="@+id/pillInbox"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minHeight="36dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/feature_inbox"
+                android:clickable="true"
+                android:focusable="true" />
+            <TextView
+                android:id="@+id/pillShareApprovals"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:minHeight="36dp"
+                android:gravity="center"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="@string/feature_share_approvals"
+                android:clickable="true"
+                android:focusable="true" />
+        </LinearLayout>
+        <!-- Archived chats (local only, see ChatListPrefs): thin full-width pill
+             toggling the list between active and archived chats. -->
         <TextView
             android:id="@+id/btnArchivedChats"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:gravity="center_vertical"
+            android:layout_marginTop="8dp"
+            android:minHeight="36dp"
+            android:gravity="center"
+            android:maxLines="1"
+            android:ellipsize="end"
             android:text="@string/feature_archived_chats"
-            android:textColor="?attr/colorPrimary"
-            android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true" />
-        <TextView
-            android:id="@+id/txtNoSearchResults"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/feature_no_search_results"
-            android:layout_marginTop="8dp"
-            android:visibility="gone" />
         <TextView
             android:id="@+id/txtNoContacts"
             android:layout_width="wrap_content"

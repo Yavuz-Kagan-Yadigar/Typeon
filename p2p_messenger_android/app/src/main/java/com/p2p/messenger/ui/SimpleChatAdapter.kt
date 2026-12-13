@@ -23,17 +23,34 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Minimal markdown for text bubbles: `**bold**`, `*italic*`, `` `code` `` and
- * ```code block```. Markers are removed and spans applied; an unmatched marker
- * stays literal, so plain text renders exactly as before. Block markers are
- * matched first. Applied only to Text message bodies in the adapter's text
- * bind (never to quotes, captions or attachment names).
+ * Minimal markdown for text bubbles (BIP-style superset): `*text*` and
+ * `**text**` bold, `/text/` and `_text_` italic, `-text-` underline,
+ * `~text~` strikethrough, `` `code` `` mono and ```code block``` mono block.
+ * Markers are removed and spans applied; an unmatched marker stays literal,
+ * so plain text renders exactly as before. Tokens are matched in one pass in
+ * priority order (code block first, then code, then `**`, `*`, `/../`, `_.._`,
+ * `-..-`, `~..~`), which is the single-pass form of sequential regex
+ * replacements and keeps markers inside code literal. `/`, `_` and `-` tokens
+ * may not touch alphanumerics at their outer edges, so URLs and snake_case
+ * words are not half-formatted. Applied only to Text message bodies in the
+ * adapter's text bind (never to quotes, captions or attachment names);
+ * mentions/quotes/linkify run after this in the adapter.
  */
 internal object TextFormatting {
-    private val TOKEN = Regex("```[\\s\\S]*?```|\\*\\*.+?\\*\\*|`.+?`|\\*[^*\\n]+?\\*", RegexOption.DOT_MATCHES_ALL)
+    private val TOKEN = Regex(
+        "```[\\s\\S]*?```" +
+            "|`[^`\\n]+?`" +
+            "|\\*\\*[^*\\n]+?\\*\\*" +
+            "|\\*[^*\\n]+?\\*" +
+            "|(?<![A-Za-z0-9_/:])/(?=[^\\s/])[^/\\n]+?(?<=[^\\s/])/(?![A-Za-z0-9_/:])" +
+            "|(?<![A-Za-z0-9_])_(?=[^\\s_])[^_\\n]+?(?<=[^\\s_])_(?![A-Za-z0-9_])" +
+            "|(?<![A-Za-z0-9])-(?=[^\\s-])[^\\-\\n]+?(?<=[^\\s-])-(?![A-Za-z0-9])" +
+            "|~[^~\\n]+?~",
+        RegexOption.DOT_MATCHES_ALL
+    )
 
     fun format(text: String): CharSequence {
-        if (!text.contains('*') && !text.contains('`')) return text
+        if (text.none { it == '*' || it == '`' || it == '/' || it == '_' || it == '-' || it == '~' }) return text
         val out = android.text.SpannableStringBuilder()
         var pos = 0
         for (m in TOKEN.findAll(text)) {
@@ -42,17 +59,25 @@ internal object TextFormatting {
             val body = when {
                 raw.startsWith("```") -> raw.removePrefix("```").removeSuffix("```").trim('\n')
                 raw.startsWith("**") -> raw.substring(2, raw.length - 2)
-                raw.startsWith("`") -> raw.substring(1, raw.length - 1)
-                else -> raw.substring(1, raw.length - 1)
+                raw.startsWith("`") || raw.startsWith("*") || raw.startsWith("/") ||
+                    raw.startsWith("_") || raw.startsWith("-") || raw.startsWith("~") ->
+                    raw.substring(1, raw.length - 1)
+                else -> raw
             }
             val start = out.length
             out.append(body)
             val end = out.length
             when {
-                raw.startsWith("```") -> out.setSpan(android.text.style.TypefaceSpan("monospace"), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                raw.startsWith("**") -> out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                raw.startsWith("`") -> out.setSpan(android.text.style.TypefaceSpan("monospace"), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                else -> out.setSpan(android.text.style.StyleSpan(Typeface.ITALIC), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("```") || raw.startsWith("`") ->
+                    out.setSpan(android.text.style.TypefaceSpan("monospace"), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("**") || raw.startsWith("*") ->
+                    out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("/") || raw.startsWith("_") ->
+                    out.setSpan(android.text.style.StyleSpan(Typeface.ITALIC), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("-") ->
+                    out.setSpan(android.text.style.UnderlineSpan(), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("~") ->
+                    out.setSpan(android.text.style.StrikethroughSpan(), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             pos = m.range.last + 1
         }
@@ -96,20 +121,24 @@ internal object TextFormatting {
         return true
     }
 
-    /** Formatting choices dialog, shown from a long press on the compose "+" button. */
+    /** Formatting choices dialog, shown from a long press on the compose "+" button.
+     *  Wrap markers: Bold `*..*`, Italic `/../`, Underline `-..-`, Code `` `..` ``,
+     *  Code block ``` ```..``` ```, plus Paste-as-code (whole text fenced). */
     fun showFormattingDialog(activity: androidx.appcompat.app.AppCompatActivity, input: android.widget.EditText) {
         val kinds = listOf(
-            activity.getString(R.string.feature_format_bold) to "**",
-            activity.getString(R.string.feature_format_italic) to "*",
+            activity.getString(R.string.feature_format_bold) to "*",
+            activity.getString(R.string.feature_format_italic) to "/",
+            activity.getString(R.string.ui2_format_underline) to "-",
             activity.getString(R.string.feature_format_code) to "`",
-            activity.getString(R.string.feature_format_code_block) to "```\n", // handled like a block via wrapSelection markers length? see below
         )
-        val labels = kinds.map { it.first } + activity.getString(R.string.feature_paste_as_code)
+        val labels = kinds.map { it.first } +
+            activity.getString(R.string.feature_format_code_block) +
+            activity.getString(R.string.feature_paste_as_code)
         com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
-            .setTitle(activity.getString(R.string.feature_format_code_block))
+            .setTitle(activity.getString(R.string.ui2_format_title))
             .setItems(labels.toTypedArray()) { _, which ->
-                if (which < 3) wrapSelection(input.text, kinds[which].second)
-                else if (which == 3) wrapSelection(input.text, "``````") // 6-char sentinel => code block
+                if (which < kinds.size) wrapSelection(input.text, kinds[which].second)
+                else if (which == kinds.size) wrapSelection(input.text, "``````") // 6-char sentinel => code block
                 else wrapAsCodeBlock(input.text)
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -587,8 +616,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val progressVoicePlayback: Slider = itemView.findViewById(R.id.progressVoicePlayback)
         val txtVoiceDuration: TextView = itemView.findViewById(R.id.txtVoiceDuration)
         val btnVoiceSpeed: TextView = itemView.findViewById(R.id.btnVoiceSpeed)
-        val btnVoiceBack15: TextView = itemView.findViewById(R.id.btnVoiceBack15)
-        val btnVoiceFwd15: TextView = itemView.findViewById(R.id.btnVoiceFwd15)
         val rowSeenBy: View = itemView.findViewById(R.id.rowSeenBy)
         val imgSeenBy1: ImageView = itemView.findViewById(R.id.imgSeenBy1)
         val imgSeenBy2: ImageView = itemView.findViewById(R.id.imgSeenBy2)
@@ -1757,16 +1784,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.btnVoicePlayPause.setImageResource(if (attachment.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
             holder.btnVoiceSpeed.visibility = View.VISIBLE
             holder.btnVoiceSpeed.text = formatSpeed(attachment.playbackSpeed)
-            holder.btnVoiceBack15.visibility = View.VISIBLE
-            holder.btnVoiceFwd15.visibility = View.VISIBLE
             holder.btnVoicePlayPause.setOnClickListener { onVoicePlayClick?.invoke(item) }
             holder.btnVoiceSpeed.setOnClickListener { onVoiceSpeedClick?.invoke(item) }
-            holder.btnVoiceBack15.setOnClickListener {
-                onVoiceSeek?.invoke(item, (attachment.playbackPositionMs - 15_000).coerceIn(0, durationMs.coerceAtLeast(0)))
-            }
-            holder.btnVoiceFwd15.setOnClickListener {
-                onVoiceSeek?.invoke(item, (attachment.playbackPositionMs + 15_000).coerceIn(0, durationMs.coerceAtLeast(0)))
-            }
             holder.layoutVoiceMessage.setOnLongClickListener {
                 longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
                 true
@@ -1793,10 +1812,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             }
             holder.btnVoicePlayPause.setImageResource(R.drawable.ic_play)
             holder.btnVoiceSpeed.visibility = View.GONE
-            holder.btnVoiceBack15.visibility = View.GONE
-            holder.btnVoiceFwd15.visibility = View.GONE
-            holder.btnVoiceBack15.setOnClickListener(null)
-            holder.btnVoiceFwd15.setOnClickListener(null)
             val downloadListener = View.OnClickListener {
                 if (attachment.status != AttachmentStatus.DOWNLOADING) onAttachmentClick?.invoke(item)
             }

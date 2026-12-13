@@ -91,27 +91,6 @@ object ChatListPrefs {
         prefs(context).edit().putInt(KEY_AUTODL_MAX_MB, maxMb).apply()
     }
 
-    // --- Quiet hours (HHmm ints, 0 = off) ---
-
-    private const val KEY_QUIET_START = "quiet_start"
-    private const val KEY_QUIET_END = "quiet_end"
-
-    fun quietStart(context: Context): Int = prefs(context).getInt(KEY_QUIET_START, 0)
-    fun quietEnd(context: Context): Int = prefs(context).getInt(KEY_QUIET_END, 0)
-
-    fun setQuietHours(context: Context, startHhmm: Int, endHhmm: Int) {
-        prefs(context).edit().putInt(KEY_QUIET_START, startHhmm).putInt(KEY_QUIET_END, endHhmm).apply()
-    }
-
-    /** True inside [quietStart, quietEnd); wraps past midnight (22:00-07:00). Off when either bound is 0. */
-    fun isQuietNow(context: Context, now: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
-        val start = quietStart(context)
-        val end = quietEnd(context)
-        if (start == 0 || end == 0 || start == end) return false
-        val t = now.get(java.util.Calendar.HOUR_OF_DAY) * 100 + now.get(java.util.Calendar.MINUTE)
-        return if (start < end) t in start until end else t >= start || t < end
-    }
-
     // --- Per-chat mute (epoch ms; Long.MAX_VALUE = indefinitely) ---
 
     fun setMuteUntil(context: Context, conversationId: String, untilEpochMs: Long) {

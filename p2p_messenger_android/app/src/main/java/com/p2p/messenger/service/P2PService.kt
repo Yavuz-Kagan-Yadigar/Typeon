@@ -746,9 +746,8 @@ class P2PService : Service() {
     }
 
     /**
-     * Quiet hours / per-chat mute / per-device toggle gate for message notifications.
-     * Choice: during quiet hours the notification is not posted at all (no silent
-     * low-importance copy); calls are exempt and ring through the "call" branch.
+     * Per-chat mute / per-device toggle gate for message notifications.
+     * Calls are exempt and ring through the "call" branch.
      * The per-device toggle (`notif_device_<fp>`, Settings → Devices) applies only
      * when the event names the sender's own device (`sender_device_fingerprint` /
      * `own_device_fingerprint`); today's events carry no such field (1:1 `peer` is
@@ -756,7 +755,6 @@ class P2PService : Service() {
      * inert until the core adds it — see report.
      */
     private fun notifySuppressed(obj: JSONObject, conversationId: String): Boolean {
-        if (com.p2p.messenger.util.ChatListPrefs.isQuietNow(applicationContext)) return true
         if (com.p2p.messenger.util.ChatListPrefs.isMuted(applicationContext, conversationId)) return true
         val senderDevice = obj.optString("sender_device_fingerprint").ifEmpty { obj.optString("own_device_fingerprint") }
         if (senderDevice.isNotEmpty() && !NotificationHelper.deviceNotificationsEnabled(applicationContext, senderDevice)) return true

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui2_biometric_vault_closed">Introduce tu contraseña para abrir la bóveda</string>
+    <string name="ui2_stt_no_ondevice">Este dispositivo no tiene reconocimiento de voz en el dispositivo. La transcripción necesita un dispositivo con servicios de voz en el dispositivo.</string>
+    <string name="ui2_format_underline">Subrayado</string>
+    <string name="ui2_format_title">Formato de texto</string>
+</resources>
