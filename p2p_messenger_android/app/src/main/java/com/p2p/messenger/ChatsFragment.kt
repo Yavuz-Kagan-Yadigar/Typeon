@@ -81,8 +81,12 @@ class ChatsFragment : Fragment() {
     private var allChatItems: List<ChatAdapter.ChatMessage> = emptyList()
     /** Archived view (local only, see ChatListPrefs): false = active chats, true = archived. */
     private var showArchivedOnly = false
-    private var pillInboxView: TextView? = null
-    private var pillArchivedView: TextView? = null
+    private var pillInboxView: View? = null
+    private var pillInboxLabel: TextView? = null
+    private var pillInboxIcon: ImageView? = null
+    private var pillArchivedView: View? = null
+    private var pillArchivedLabel: TextView? = null
+    private var pillArchivedIcon: ImageView? = null
     private var inboxPulse: android.animation.ValueAnimator? = null
 
     /** The core returns an error as an "Error: ..." string. The text shown to the user comes from resources,
@@ -154,10 +158,14 @@ class ChatsFragment : Fragment() {
 
         val recycler = view.findViewById<RecyclerView>(R.id.recyclerChats)
         noContactsText = view.findViewById(R.id.txtNoContacts)
-        pillInboxView = view.findViewById<TextView>(R.id.pillInbox)
+        pillInboxView = view.findViewById(R.id.pillInbox)
+        pillInboxLabel = view.findViewById(R.id.txtPillInbox)
+        pillInboxIcon = view.findViewById(R.id.imgPillInbox)
         pillArchivedView = view.findViewById(R.id.btnArchivedChats)
+        pillArchivedLabel = view.findViewById(R.id.txtPillArchived)
+        pillArchivedIcon = view.findViewById(R.id.imgPillArchived)
         pillInboxView?.setOnClickListener { showInboxDialog(); refreshPillCounts() }
-        view.findViewById<TextView>(R.id.pillSearch).setOnClickListener { openMessageSearch("") }
+        view.findViewById<View>(R.id.pillSearch).setOnClickListener { openMessageSearch("") }
         pillArchivedView?.setOnClickListener {
             if (!showArchivedOnly && allChatItems.none { ChatListPrefs.isArchived(requireContext(), chatKeyFor(it)) }) {
                 Toast.makeText(requireContext(), R.string.feature_no_archived_chats, Toast.LENGTH_SHORT).show()
@@ -167,9 +175,12 @@ class ChatsFragment : Fragment() {
             applyFilter()
         }
         // Initial pill styling (surface colour) until the first counts land.
-        pillInboxView?.let { stylePill(it, R.string.feature_inbox, 0) }
-        pillArchivedView?.let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
-        view.findViewById<TextView>(R.id.pillSearch).let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
+        pillInboxView?.let { stylePill(it, pillInboxLabel, pillInboxIcon, R.string.feature_inbox, 0) }
+        pillArchivedView?.let { applyPillBackground(it, pillArchivedIcon, false); pillArchivedLabel?.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
+        view.findViewById<View>(R.id.pillSearch).let {
+            applyPillBackground(it, view.findViewById(R.id.imgPillSearch), false)
+            view.findViewById<TextView>(R.id.txtPillSearch).setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer))
+        }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
         adapter = ChatAdapter { message ->
@@ -210,7 +221,7 @@ class ChatsFragment : Fragment() {
 
     // --- Inbox pill (message requests + share approvals merged) ---
 
-    private fun applyPillBackground(view: TextView, accent: Boolean) {
+    private fun applyPillBackground(view: View, icon: ImageView?, accent: Boolean) {
         val density = resources.displayMetrics.density
         // Inactive pills take the outgoing-bubble colour with no border; the
         // active (count > 0) pill stays solid accent (see stylePill).
@@ -220,30 +231,35 @@ class ChatsFragment : Fragment() {
             cornerRadius = 20 * density
             setColor(color)
         }
+        // The pill's icon (inbox/archive/search SVGs) follows the text colour.
+        val iconColor = com.google.android.material.color.MaterialColors.getColor(
+            view, if (accent) com.google.android.material.R.attr.colorOnPrimary else com.google.android.material.R.attr.colorOnPrimaryContainer
+        )
+        icon?.imageTintList = android.content.res.ColorStateList.valueOf(iconColor)
     }
 
-    private fun stylePill(view: TextView, labelRes: Int, count: Int) {
-        view.text = if (count > 0) {
+    private fun stylePill(container: View, label: TextView?, icon: ImageView?, labelRes: Int, count: Int) {
+        label?.text = if (count > 0) {
             getString(R.string.feature_inbox_count, getString(labelRes), count)
         } else getString(labelRes)
         if (count > 0) {
-            applyPillBackground(view, true)
-            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary))
+            applyPillBackground(container, icon, true)
+            label?.setTextColor(com.google.android.material.color.MaterialColors.getColor(container, com.google.android.material.R.attr.colorOnPrimary))
             if (inboxPulse?.isRunning != true) {
                 val animator = android.animation.ValueAnimator.ofFloat(1.0f, 0.45f, 1.0f).apply {
                     duration = 1200L
                     repeatMode = android.animation.ValueAnimator.RESTART
                     repeatCount = android.animation.ValueAnimator.INFINITE
-                    addUpdateListener { view.alpha = it.animatedValue as Float }
+                    addUpdateListener { container.alpha = it.animatedValue as Float }
                 }
                 inboxPulse = animator
                 animator.start()
             }
         } else {
             inboxPulse?.cancel(); inboxPulse = null
-            view.alpha = 1.0f
-            applyPillBackground(view, false)
-            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
+            container.alpha = 1.0f
+            applyPillBackground(container, icon, false)
+            label?.setTextColor(com.google.android.material.color.MaterialColors.getColor(container, com.google.android.material.R.attr.colorOnPrimaryContainer))
         }
     }
 
@@ -254,7 +270,7 @@ class ChatsFragment : Fragment() {
             // Share approvals are merged into the Inbox pill: one combined count.
             inbox + share
         }) { total ->
-            pillInboxView?.let { stylePill(it, R.string.feature_inbox, total) }
+            pillInboxView?.let { stylePill(it, pillInboxLabel, pillInboxIcon, R.string.feature_inbox, total) }
         }
     }
 
@@ -262,13 +278,13 @@ class ChatsFragment : Fragment() {
         val view = pillArchivedView ?: return
         val ctx = context ?: return
         val count = allChatItems.count { it.contactId != ChatActivity.SAVED_CHAT && ChatListPrefs.isArchived(ctx, chatKeyFor(it)) }
-        view.text = when {
+        pillArchivedLabel?.text = when {
             showArchivedOnly -> getString(R.string.feature_hide_archived)
             count > 0 -> getString(R.string.feature_archived_count, getString(R.string.feature_archived_chats), count)
             else -> getString(R.string.feature_archived_chats)
         }
-        applyPillBackground(view, false)
-        view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
+        applyPillBackground(view, pillArchivedIcon, false)
+        pillArchivedLabel?.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
     }
 
     // --- Inbox dialog: share approvals on top, then message requests ---
@@ -773,7 +789,8 @@ class ChatsFragment : Fragment() {
     override fun onDestroyView() {
         super.onDestroyView()
         inboxPulse?.cancel(); inboxPulse = null
-        pillInboxView = null; pillArchivedView = null
+        pillInboxView = null; pillInboxLabel = null; pillInboxIcon = null
+        pillArchivedView = null; pillArchivedLabel = null; pillArchivedIcon = null
         refreshHandler.removeCallbacksAndMessages(null)
         allChatItems = emptyList()
         if (::adapter.isInitialized) adapter.submitList(emptyList())

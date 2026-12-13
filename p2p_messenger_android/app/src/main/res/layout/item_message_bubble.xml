@@ -360,8 +360,7 @@
 
             </LinearLayout>
 
-                        <!-- Speed control: tapping it cycles through 1x, 1.5x, 2x and 0.5x (see
-                 ChatActivity and PlaybackSpeedMenu). -->
+                        <!-- Speed control: tapping it cycles in 0.25 steps (see PlaybackSpeed). -->
             <TextView
                 android:id="@+id/btnVoiceSpeed"
                 android:layout_width="wrap_content"
@@ -374,7 +373,8 @@
                 android:text="1x"
                 android:textSize="12sp"
                 android:textStyle="bold"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:textColor="?attr/colorOnSurface"
+                android:background="@drawable/voice_speed_background"
                 android:contentDescription="@string/lbl_playback_speed"
                 android:clickable="true"
                 android:focusable="true" />

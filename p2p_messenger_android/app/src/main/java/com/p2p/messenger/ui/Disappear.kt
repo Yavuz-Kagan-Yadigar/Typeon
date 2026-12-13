@@ -63,7 +63,7 @@ object Disappear {
         } else {
             button.setImageResource(if (secs > 0) R.drawable.ic_send_timer else if (scheduled) R.drawable.ic_schedule else R.drawable.ic_send_cloud)
         }
-        val w = ((if (both) 76 else 44) * dp).toInt()
+        val w = ((if (both) 76 else 48) * dp).toInt()
         if (button.layoutParams.width != w) button.layoutParams = button.layoutParams.apply { width = w }
     }
 

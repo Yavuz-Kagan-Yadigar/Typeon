@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Playback-speed label on voice bubbles: its own pill surface so the label
+     stays readable when the bubble itself is accent-coloured (high contrast
+     makes the label colour and the bubble background the same accent). -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?attr/colorOnSurfaceVariant">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="999dp" />
+            <solid android:color="?attr/colorSurface" />
+        </shape>
+    </item>
+</ripple>

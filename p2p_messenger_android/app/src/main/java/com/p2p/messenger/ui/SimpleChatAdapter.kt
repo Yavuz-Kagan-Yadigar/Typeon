@@ -145,8 +145,12 @@ internal object TextFormatting {
                     for (span in s.getSpans(0, s.length, android.text.style.UnderlineSpan::class.java)) s.removeSpan(span)
                     for (span in s.getSpans(0, s.length, android.text.style.StrikethroughSpan::class.java)) s.removeSpan(span)
                     for (span in s.getSpans(0, s.length, android.text.style.TypefaceSpan::class.java)) s.removeSpan(span)
+                    for (span in s.getSpans(0, s.length, android.text.style.ForegroundColorSpan::class.java)) s.removeSpan(span)
                     val text = s.toString()
                     if (text.none { it == '*' || it == '`' || it == '/' || it == '_' || it == '-' || it == '~' }) return
+                    // The marker characters themselves are greyed out, so the
+                    // eye lands on the styled text between them.
+                    val markerColor = androidx.core.graphics.ColorUtils.setAlphaComponent(edit.currentTextColor, 0x59)
                     for (m in TOKEN.findAll(text)) {
                         val raw = m.value
                         var bodyStart = m.range.first
@@ -172,6 +176,13 @@ internal object TextFormatting {
                             else -> android.text.style.StrikethroughSpan()
                         }
                         s.setSpan(span, bodyStart, bodyEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        val fenceLen = when {
+                            raw.startsWith("```") -> 3
+                            raw.startsWith("**") -> 2
+                            else -> 1
+                        }
+                        s.setSpan(android.text.style.ForegroundColorSpan(markerColor), m.range.first, m.range.first + fenceLen, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        s.setSpan(android.text.style.ForegroundColorSpan(markerColor), m.range.last + 1 - fenceLen, m.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
                 } finally {
                     applying = false
@@ -404,7 +415,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** Called when the play / pause button of a voice bubble is tapped. ChatActivity runs the
      *  real playback with one shared MediaPlayer; the adapter only passes the item. */
     var onVoicePlayClick: ((Item) -> Unit)? = null
-    /** Called when the speed badge (1x / 1.5x / 2x / 0.5x) is tapped. */
+    /** Called when the speed badge (1x / 1.25x / ... / 2x / 0.25x / ...) is tapped. */
     var onVoiceSpeedClick: ((Item) -> Unit)? = null
     /** Called when the user drags and releases a voice slider. The target position is in ms. */
     var onVoiceSeek: ((Item, Int) -> Unit)? = null

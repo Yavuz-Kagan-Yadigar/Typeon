@@ -302,7 +302,7 @@
     </LinearLayout>
 
         <!-- The attach, camera and voice buttons, the text field and the send button are all inside
-         one outer pill (see message_bar_pill.xml: borderless, with a light elevation shadow).
+         one outer pill (see message_bar_pill.xml: border only in high contrast, elevation shadow).
          Inside that pill, the left tool buttons are solid circles in the outgoing-bubble
          colour (see composer_tool_button_background.xml) with light-accent icons. The
          text field has no frame of its own, since the outer pill already wraps it. -->
@@ -313,16 +313,15 @@
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:padding="6dp"
-        android:elevation="2dp"
+        android:elevation="6dp"
         android:background="@drawable/message_bar_pill"
         app:layout_constraintBottom_toTopOf="@id/guideInputBottom"
         app:layout_constraintStart_toStartOf="@id/guideInputStart"
         app:layout_constraintEnd_toEndOf="@id/guideInputEnd">
 
-                <!-- The left tool buttons (plus, voice, stickers) as solid circles in the
-             outgoing-bubble colour; attach and camera stay hidden (the compose
-             menu clicks them, so their handlers stay where they are). All three
-             visible buttons are 48dp, the same as the send button below. -->
+                <!-- The left tool buttons (plus, voice, stickers) together in ONE filled pill
+             (see composer_tools_pill_background.xml); attach and camera stay
+             hidden (the compose menu clicks them, so their handlers stay). -->
         <LinearLayout
             android:id="@+id/rowInputActions"
             android:layout_width="wrap_content"
@@ -330,7 +329,8 @@
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:paddingStart="2dp"
-            android:paddingEnd="2dp">
+            android:paddingEnd="2dp"
+            android:background="@drawable/composer_tools_pill_background">
 
             <!-- Compose menu (util/ComposeMenu.kt): file, camera, disappearing messages,
                  scheduled message. The file and camera buttons below stay hidden; the menu
@@ -338,10 +338,9 @@
             <ImageButton
                 android:id="@+id/btnPlus"
                 android:layout_width="48dp"
-                android:layout_marginEnd="6dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:background="@drawable/composer_tool_button_background"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/content_desc_compose_menu"
                 android:src="@drawable/ic_add" />
@@ -352,7 +351,7 @@
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:background="@drawable/composer_tool_button_background"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/content_desc_attach_file"
                 android:src="@drawable/ic_attach" />
@@ -366,7 +365,7 @@
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:background="@drawable/composer_tool_button_background"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/content_desc_take_photo"
                 android:src="@drawable/ic_camera" />
@@ -374,10 +373,9 @@
             <ImageButton
                 android:id="@+id/btnVoice"
                 android:layout_width="48dp"
-                android:layout_marginEnd="6dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:background="@drawable/composer_tool_button_background"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/content_desc_record_voice"
                 android:src="@drawable/ic_mic" />
@@ -388,7 +386,7 @@
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:padding="12dp"
-                android:background="@drawable/composer_tool_button_background"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:tint="?attr/colorOnPrimaryContainer"
                 android:contentDescription="@string/content_desc_stickers"
                 android:src="@drawable/ic_sticker" />

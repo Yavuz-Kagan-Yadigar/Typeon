@@ -33,27 +33,43 @@
         </LinearLayout>
         <!-- One pill row: Inbox (message requests + share approvals merged,
              share approvals on top inside), Archived (local only, see
-             ChatListPrefs), Search (messages of every chat). Backgrounds and
-             the inbox pulse are set in code. -->
+             ChatListPrefs), Search (messages of every chat). Each pill is a
+             centred icon+label group (user SVGs converted to ic_pill_*);
+             backgrounds and the inbox pulse are set in code. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:orientation="horizontal"
             android:weightSum="3">
-            <TextView
+            <LinearLayout
                 android:id="@+id/pillInbox"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:minHeight="36dp"
                 android:gravity="center"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:text="@string/feature_inbox"
+                android:orientation="horizontal"
                 android:clickable="true"
-                android:focusable="true" />
-            <TextView
+                android:focusable="true">
+                <ImageView
+                    android:id="@+id/imgPillInbox"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginEnd="6dp"
+                    android:src="@drawable/ic_pill_inbox"
+                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:contentDescription="@null" />
+                <TextView
+                    android:id="@+id/txtPillInbox"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/feature_inbox"
+                    android:textSize="14sp" />
+            </LinearLayout>
+            <LinearLayout
                 android:id="@+id/btnArchivedChats"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -61,12 +77,27 @@
                 android:layout_marginStart="8dp"
                 android:minHeight="36dp"
                 android:gravity="center"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:text="@string/feature_archived_chats"
+                android:orientation="horizontal"
                 android:clickable="true"
-                android:focusable="true" />
-            <TextView
+                android:focusable="true">
+                <ImageView
+                    android:id="@+id/imgPillArchived"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginEnd="6dp"
+                    android:src="@drawable/ic_pill_archive"
+                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:contentDescription="@null" />
+                <TextView
+                    android:id="@+id/txtPillArchived"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/feature_archived_chats"
+                    android:textSize="14sp" />
+            </LinearLayout>
+            <LinearLayout
                 android:id="@+id/pillSearch"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
@@ -74,12 +105,27 @@
                 android:layout_marginStart="8dp"
                 android:minHeight="36dp"
                 android:gravity="center"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:text="@string/action_search_messages"
+                android:orientation="horizontal"
                 android:contentDescription="@string/title_search_messages"
                 android:clickable="true"
-                android:focusable="true" />
+                android:focusable="true">
+                <ImageView
+                    android:id="@+id/imgPillSearch"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginEnd="6dp"
+                    android:src="@drawable/ic_pill_search"
+                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:contentDescription="@null" />
+                <TextView
+                    android:id="@+id/txtPillSearch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text="@string/action_search_messages"
+                    android:textSize="14sp" />
+            </LinearLayout>
         </LinearLayout>
         <TextView
             android:id="@+id/txtNoContacts"
