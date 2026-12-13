@@ -684,6 +684,9 @@
     <string name="lbl_draft_prefix">Черновик:</string>
     <string name="title_search_messages">Поиск по всем сообщениям</string>
     <string name="search_syntax_help">Фильтры: from:ИМЯ  has:file|image|video|voice|link  in:ЧАТ  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">Вы → %1$s</string>
+    <string name="search_result_to_you">%1$s → вам</string>
+    <string name="search_result_sender_in">%1$s в %2$s</string>
     <string name="msg_search_target_missing">Этого сообщения больше нет в чате</string>
     <string name="outbox_title">Ожидают отправки</string>
     <string name="outbox_row_scheduled">Запланировано на %1$s: %2$s</string>

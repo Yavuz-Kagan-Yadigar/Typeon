@@ -674,6 +674,9 @@
     <string name="lbl_draft_prefix">ड्राफ़्ट:</string>
     <string name="title_search_messages">सभी संदेशों में खोजें</string>
     <string name="search_syntax_help">फ़िल्टर: from:नाम  has:file|image|video|voice|link  in:चैट  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">आपने %1$s को</string>
+    <string name="search_result_to_you">%1$s ने आपको</string>
+    <string name="search_result_sender_in">%1$s, %2$s में</string>
     <string name="msg_search_target_missing">यह संदेश अब चैट में नहीं है</string>
     <string name="outbox_title">भेजे जाने की प्रतीक्षा में</string>
     <string name="outbox_row_scheduled">%1$s के लिए शेड्यूल: %2$s</string>

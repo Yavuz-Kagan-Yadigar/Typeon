@@ -163,6 +163,9 @@ class ChatActivity : AppCompatActivity() {
     internal lateinit var layoutSearchMessages: View
     internal lateinit var searchMessagesView: SearchView
     internal lateinit var txtSearchMatchCount: TextView
+    /** Filter autocomplete chips and the contact/group names behind them (see MessageSearchFilters). */
+    internal lateinit var searchFilterChips: com.google.android.material.chip.ChipGroup
+    internal var searchNames: SearchNames? = null
 
     internal lateinit var txtToolbarTitle: TextView
     private lateinit var txtToolbarSubtitle: TextView

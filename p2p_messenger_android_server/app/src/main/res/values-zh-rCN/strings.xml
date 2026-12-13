@@ -116,4 +116,7 @@
     <string name="update_install_permission_text">由于此应用未获准安装软件包，无法安装更新。点击以允许。</string>
     <string name="notif_service_start_failed">服务器已停止且无法在后台重启。请打开 Typeon Server 以重新启动。</string>
     <string name="msg_storage_leftovers_fmt">存储已移动，但无法从旧位置删除 %1$d 个文件。</string>
+    <string name="search_result_you_to">你对 %1$s</string>
+    <string name="search_result_to_you">%1$s 对你</string>
+    <string name="search_result_sender_in">%2$s 中的 %1$s</string>
 </resources>

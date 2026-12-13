@@ -713,6 +713,9 @@
     <string name="lbl_draft_prefix">Taslak:</string>
     <string name="title_search_messages">Tüm mesajlarda ara</string>
     <string name="search_syntax_help">Filtreler: from:AD  has:file|image|video|voice|link  in:SOHBET  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">Sen → %1$s</string>
+    <string name="search_result_to_you">%1$s → sana</string>
+    <string name="search_result_sender_in">%1$s, %2$s grubunda</string>
     <string name="msg_search_target_missing">Bu mesaj artık sohbette yok</string>
     <string name="outbox_title">Gönderilmeyi bekleyenler</string>
     <string name="outbox_row_scheduled">%1$s için zamanlandı: %2$s</string>

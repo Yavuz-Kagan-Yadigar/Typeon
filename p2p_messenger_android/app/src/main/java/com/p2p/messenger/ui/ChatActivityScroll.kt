@@ -210,22 +210,39 @@ internal fun ChatActivity.hideScrollToBottomFab() {
 
 /**
  * In-chat message search. The search icon in the toolbar (see `onOptionsItemSelected`) opens and closes this row.
- * Search works ONLY on the messages loaded right now (`localMessages`). No network request is made for older history that is not loaded yet;
- * more history loads as the user scrolls up (see `loadOlderHistory`).
+ * Same filtering as the global search (MessageSearchFilters): `from:` / `has:` / `in:` /
+ * `before:` / `after:` with the same help line and autocomplete chips. The search itself runs
+ * in the core over this whole chat (not only the loaded page); a match that is not on screen
+ * yet is reached with `jumpToMessage` (the page around it, see ChatJump).
  */
 internal fun ChatActivity.setupMessageSearch() {
     layoutSearchMessages = findViewById(R.id.layoutSearchMessages)
     searchMessagesView = findViewById(R.id.searchMessages)
     txtSearchMatchCount = findViewById(R.id.txtSearchMatchCount)
+    searchFilterChips = findViewById(R.id.searchFilterChips)
     searchMessagesView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
         override fun onQueryTextSubmit(query: String?): Boolean = false
         override fun onQueryTextChange(newText: String?): Boolean {
-            runMessageSearch(newText ?: "")
+            val q = newText ?: ""
+            suggestInChatSearchFilters(q)
+            runMessageSearch(q)
             return true
         }
     })
     findViewById<ImageButton>(R.id.btnSearchPrev).setOnClickListener { moveSearchMatch(-1) }
     findViewById<ImageButton>(R.id.btnSearchNext).setOnClickListener { moveSearchMatch(1) }
+    // Names behind the filter autocomplete (and the `from:`/`in:` values), loaded once off the main thread.
+    lifecycleScope.launch {
+        searchNames = withContext(Dispatchers.IO) { loadSearchNames() }
+        suggestInChatSearchFilters(searchMessagesView.query.toString())
+    }
+}
+
+/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips). */
+internal fun ChatActivity.suggestInChatSearchFilters(query: String) {
+    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages)) { completed ->
+        searchMessagesView.setQuery(completed, false)
+    }
 }
 
 internal fun ChatActivity.toggleMessageSearch() {
@@ -244,7 +261,7 @@ internal fun ChatActivity.toggleMessageSearch() {
     }
 }
 
-/** Deleted rows and attachments are not searched. Results start from the NEWEST (users usually look for the latest conversation). */
+/** Results start from the NEWEST (users usually look for the latest conversation). */
 internal fun ChatActivity.runMessageSearch(query: String) {
     searchDebounceJob?.cancel()
     searchDebounceJob = null
@@ -255,16 +272,19 @@ internal fun ChatActivity.runMessageSearch(query: String) {
         adapter.setHighlighted(null)
         return
     }
-    // Debounce per-keystroke filtering and run it off the main thread over a snapshot.
-    val snapshot = localMessages.toList()
+    // Debounce, then the core search over this chat (see MessageSearchFilters.searchChatMessageIds):
+    // it also covers attachments and history that is not loaded yet.
+    val chatId = peerDeviceFingerprint
+    val savedLabel = getString(R.string.saved_messages)
     searchDebounceJob = lifecycleScope.launch {
-        kotlinx.coroutines.delay(150)
+        kotlinx.coroutines.delay(300)
         val matches = withContext(Dispatchers.IO) {
-            snapshot.filter { item -> !item.isDeleted && item.attachment == null && item.text.contains(query, ignoreCase = true) }
-                .map { it.messageId }
+            val names = searchNames ?: loadSearchNames().also { searchNames = it }
+            MessageSearchFilters.searchChatMessageIds(chatId, query, names, savedLabel, ChatActivity.SAVED_CHAT)
         }
-        if (searchMessagesView.query.toString() != query) return@launch
-        searchMatches = matches
+        if (peerDeviceFingerprint != chatId || searchMessagesView.query.toString() != query) return@launch
+        // Oldest first, like the loaded list: the newest match is the last one (see goToSearchMatch).
+        searchMatches = matches.reversed()
         currentSearchMatchIndex = if (searchMatches.isEmpty()) -1 else searchMatches.size - 1
         goToSearchMatch()
     }
@@ -285,7 +305,11 @@ internal fun ChatActivity.goToSearchMatch() {
     txtSearchMatchCount.text = "${currentSearchMatchIndex + 1}/${searchMatches.size}"
     val matchId = searchMatches[currentSearchMatchIndex]
     val position = localMessages.indexOfFirst { it.messageId == matchId }
-    if (position < 0) return
+    if (position < 0) {
+        // Not in the loaded page yet: load the page around it (see ChatJump).
+        jumpToMessage(matchId, keepHighlighted = true)
+        return
+    }
     recycler.scrollToPosition(position)
     adapter.setHighlighted(matchId)
 }

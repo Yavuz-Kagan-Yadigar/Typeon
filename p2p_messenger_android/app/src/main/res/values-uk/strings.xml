@@ -754,6 +754,9 @@
     <string name="lbl_draft_prefix">Чернетка:</string>
     <string name="title_search_messages">Пошук у всіх повідомленнях</string>
     <string name="search_syntax_help">Фільтри: from:ІМ’Я  has:file|image|video|voice|link  in:ЧАТ  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">Ви → %1$s</string>
+    <string name="search_result_to_you">%1$s → вам</string>
+    <string name="search_result_sender_in">%1$s у %2$s</string>
     <string name="msg_search_target_missing">Цього повідомлення вже немає в чаті</string>
     <string name="outbox_title">Очікують надсилання</string>
     <string name="outbox_row_scheduled">Заплановано на %1$s: %2$s</string>

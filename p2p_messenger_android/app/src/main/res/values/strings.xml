@@ -750,6 +750,9 @@
     <string name="lbl_draft_prefix">Draft:</string>
     <string name="title_search_messages">Search all messages</string>
     <string name="search_syntax_help">Filters: from:NAME  has:file|image|video|voice|link  in:CHAT  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">You to %1$s</string>
+    <string name="search_result_to_you">%1$s to you</string>
+    <string name="search_result_sender_in">%1$s in %2$s</string>
     <string name="msg_search_target_missing">This message is no longer in the chat</string>
     <string name="outbox_title">Waiting to send</string>
     <string name="outbox_row_scheduled">Scheduled for %1$s: %2$s</string>

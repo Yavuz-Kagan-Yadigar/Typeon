@@ -116,4 +116,7 @@
     <string name="update_install_permission_text">تعذّر تثبيت التحديث لأن هذا التطبيق غير مسموح له بتثبيت الحزم. انقر للسماح بذلك.</string>
     <string name="notif_service_start_failed">توقف الخادم وتعذرت إعادة تشغيله في الخلفية. افتح Typeon Server لإعادة تشغيله.</string>
     <string name="msg_storage_leftovers_fmt">نُقل التخزين، لكن تعذّر حذف %1$d ملف من الموقع القديم.</string>
+    <string name="search_result_you_to">أنت إلى %1$s</string>
+    <string name="search_result_to_you">%1$s إليك</string>
+    <string name="search_result_sender_in">%1$s في %2$s</string>
 </resources>

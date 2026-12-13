@@ -717,6 +717,9 @@
     <string name="lbl_draft_prefix">مسودة:</string>
     <string name="title_search_messages">البحث في كل الرسائل</string>
     <string name="search_syntax_help">عوامل التصفية: from:الاسم  has:file|image|video|voice|link  in:المحادثة  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">أنت إلى %1$s</string>
+    <string name="search_result_to_you">%1$s إليك</string>
+    <string name="search_result_sender_in">%1$s في %2$s</string>
     <string name="msg_search_target_missing">لم تعد هذه الرسالة في المحادثة</string>
     <string name="outbox_title">بانتظار الإرسال</string>
     <string name="outbox_row_scheduled">مجدولة في %1$s: %2$s</string>

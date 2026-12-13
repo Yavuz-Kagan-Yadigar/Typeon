@@ -116,4 +116,7 @@
     <string name="update_install_permission_text">Не вдалося встановити оновлення, оскільки цьому застосунку не дозволено встановлювати пакети. Натисніть, щоб дозволити.</string>
     <string name="notif_service_start_failed">Сервер зупинився і не зміг перезапуститися у фоні. Відкрийте Typeon Server, щоб перезапустити його.</string>
     <string name="msg_storage_leftovers_fmt">Сховище переміщено, але не вдалося видалити %1$d файл(ів) із попереднього розташування.</string>
+    <string name="search_result_you_to">Ви → %1$s</string>
+    <string name="search_result_to_you">%1$s → вам</string>
+    <string name="search_result_sender_in">%1$s у %2$s</string>
 </resources>

@@ -195,6 +195,9 @@ class GroupChatActivity : AppCompatActivity() {
     internal lateinit var layoutSearchMessages: View
     internal lateinit var searchMessagesView: SearchView
     internal lateinit var txtSearchMatchCount: TextView
+    /** Filter autocomplete chips and the contact/group names behind them (see MessageSearchFilters). */
+    internal lateinit var searchFilterChips: com.google.android.material.chip.ChipGroup
+    internal var searchNames: SearchNames? = null
 
     // --- Swipe right to reply (WhatsApp style). Same fields and pattern as ChatActivity. ---
     internal lateinit var swipeHelper: ItemTouchHelper

@@ -202,21 +202,38 @@ internal fun GroupChatActivity.hideScrollToBottomFab() {
 
 /**
  * Same pattern as ChatActivity.setupMessageSearch / toggleMessageSearch / runMessageSearch / moveSearchMatch / goToSearchMatch:
- * in-chat message search, over the `localMessages` currently loaded.
+ * in-chat message search with the same filtering as the global search (MessageSearchFilters),
+ * in the core over this whole group; a match that is not on screen yet is reached with
+ * `jumpToGroupMessage` (see ChatJump).
  */
 internal fun GroupChatActivity.setupMessageSearch() {
     layoutSearchMessages = findViewById(R.id.layoutSearchMessages)
     searchMessagesView = findViewById(R.id.searchMessages)
     txtSearchMatchCount = findViewById(R.id.txtSearchMatchCount)
+    searchFilterChips = findViewById(R.id.searchFilterChips)
     searchMessagesView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
         override fun onQueryTextSubmit(query: String?): Boolean = false
         override fun onQueryTextChange(newText: String?): Boolean {
-            runMessageSearch(newText ?: "")
+            val q = newText ?: ""
+            suggestInChatSearchFilters(q)
+            runMessageSearch(q)
             return true
         }
     })
     findViewById<ImageButton>(R.id.btnSearchPrev).setOnClickListener { moveSearchMatch(-1) }
     findViewById<ImageButton>(R.id.btnSearchNext).setOnClickListener { moveSearchMatch(1) }
+    // Names behind the filter autocomplete (and the `from:`/`in:` values), loaded once off the main thread.
+    lifecycleScope.launch {
+        searchNames = withContext(Dispatchers.IO) { loadSearchNames() }
+        suggestInChatSearchFilters(searchMessagesView.query.toString())
+    }
+}
+
+/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips). */
+internal fun GroupChatActivity.suggestInChatSearchFilters(query: String) {
+    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages)) { completed ->
+        searchMessagesView.setQuery(completed, false)
+    }
 }
 
 internal fun GroupChatActivity.toggleMessageSearch() {
@@ -247,16 +264,19 @@ internal fun GroupChatActivity.runMessageSearch(query: String) {
         adapter.setHighlighted(null)
         return
     }
-    // Debounce per-keystroke filtering and run it off the main thread over a snapshot.
-    val snapshot = localMessages.toList()
+    // Debounce, then the core search over this group (see MessageSearchFilters.searchChatMessageIds):
+    // it also covers attachments and history that is not loaded yet.
+    val gid = groupId
+    val savedLabel = getString(R.string.saved_messages)
     searchDebounceJob = lifecycleScope.launch {
-        kotlinx.coroutines.delay(150)
+        kotlinx.coroutines.delay(300)
         val matches = withContext(Dispatchers.IO) {
-            snapshot.filter { item -> !item.isDeleted && item.attachment == null && item.text.contains(query, ignoreCase = true) }
-                .map { it.messageId }
+            val names = searchNames ?: loadSearchNames().also { searchNames = it }
+            MessageSearchFilters.searchChatMessageIds(gid, query, names, savedLabel, ChatActivity.SAVED_CHAT)
         }
-        if (searchMessagesView.query.toString() != query) return@launch
-        searchMatches = matches
+        if (groupId != gid || searchMessagesView.query.toString() != query) return@launch
+        // Oldest first, like the loaded list: the newest match is the last one (see goToSearchMatch).
+        searchMatches = matches.reversed()
         currentSearchMatchIndex = if (searchMatches.isEmpty()) -1 else searchMatches.size - 1
         goToSearchMatch()
     }
@@ -277,7 +297,11 @@ internal fun GroupChatActivity.goToSearchMatch() {
     txtSearchMatchCount.text = "${currentSearchMatchIndex + 1}/${searchMatches.size}"
     val matchId = searchMatches[currentSearchMatchIndex]
     val position = localMessages.indexOfFirst { it.messageId == matchId }
-    if (position < 0) return
+    if (position < 0) {
+        // Not in the loaded page yet: load the page around it (see ChatJump).
+        jumpToGroupMessage(matchId, keepHighlighted = true)
+        return
+    }
     recycler.scrollToPosition(position)
     adapter.setHighlighted(matchId)
 }

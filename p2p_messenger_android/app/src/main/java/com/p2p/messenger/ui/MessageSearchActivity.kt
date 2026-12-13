@@ -23,49 +23,31 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * Search in the messages of every chat (core `searchMessages`). The query may hold filters:
  * `from:NAME has:file|image|video|voice|link in:CHAT before:YYYY-MM-DD after:YYYY-MM-DD` (a name with spaces in quotes).
  * Names are matched against this device's contacts and groups. A result opens its chat at that message.
+ * The filter syntax, autocomplete and name lists are shared with the in-chat search (MessageSearchFilters).
  */
 class MessageSearchActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_QUERY = "query"
         private const val LIMIT = 200
-        private val KEYS = listOf("from:", "has:", "in:", "before:", "after:")
-        private val HAS = listOf("file", "image", "video", "voice", "link")
-        /** The token being typed at the end of the query (a quoted value may hold spaces). */
-        private val LAST = Regex("""(\w+:"[^"]*|\S*)$""")
-        private val FILTER = Regex("""\b(from|has|in|before|after):("([^"]*)"|\S+)""", RegexOption.IGNORE_CASE)
 
         /** Splits [query] into the free text and its `key:value` filters (keys lower case). */
-        fun parse(query: String): Pair<String, Map<String, String>> {
-            val filters = HashMap<String, String>()
-            // groups[3] is null for an unquoted value and "" for an empty quoted one
-            // (`from:""`): only the null case falls back to the whole-value group.
-            for (m in FILTER.findAll(query)) filters[m.groupValues[1].lowercase()] = m.groups[3]?.value ?: m.groupValues[2]
-            return FILTER.replace(query, " ").trim().replace(Regex("\\s+"), " ") to filters
-        }
+        fun parse(query: String): Pair<String, Map<String, String>> = MessageSearchFilters.parse(query)
     }
 
     private class Hit(val title: String, val snippet: String, val kind: String, val chatId: String, val chatName: String, val messageId: String) {
         override fun toString() = title
     }
 
-    /** Contacts and groups: names for the filters and the result rows. */
-    private class Names(
-        val contacts: List<Triple<String, String, String>>, // display name, identity id, active device fingerprint
-        val groups: List<Pair<String, String>>, // name, group id
-    )
-
     private lateinit var results: ArrayAdapter<Hit>
     private lateinit var empty: TextView
     private val debounce = Handler(Looper.getMainLooper())
-    private var names: Names? = null
+    private var names: SearchNames? = null
     private lateinit var search: SearchView
     private lateinit var chips: com.google.android.material.chip.ChipGroup
     private var running: Job? = null
@@ -120,7 +102,7 @@ class MessageSearchActivity : AppCompatActivity() {
             }
         })
         lifecycleScope.launch {
-            names = withContext(Dispatchers.IO) { loadNames() }
+            names = withContext(Dispatchers.IO) { loadSearchNames() }
             suggest(search.query.toString())
         }
         intent.getStringExtra(EXTRA_QUERY)?.takeIf { it.isNotBlank() }?.let { search.setQuery(it, true) }
@@ -133,62 +115,13 @@ class MessageSearchActivity : AppCompatActivity() {
 
     /** Chips completing the filter being typed: a key, or a value for `from:`, `in:`, `has:`. A tap puts it in the query. */
     private fun suggest(query: String) {
-        val tail = LAST.find(query)?.value.orEmpty()
-        val key = tail.substringBefore(':', "").lowercase()
-        val typed = tail.substringAfter(':').trimStart('"')
-        val n = names
-        val options = when {
-            ':' !in tail -> KEYS.filter { it.startsWith(tail, true) }
-            key == "has" -> HAS
-            key == "from" -> listOf("me") + n?.contacts?.map { it.first }.orEmpty()
-            key == "in" -> listOf(getString(R.string.saved_messages)) + n?.groups?.map { it.first }.orEmpty() + n?.contacts?.map { it.first }.orEmpty()
-            else -> emptyList()
-        }.filter { it.isNotBlank() && it.contains(typed, true) && !it.equals(typed, true) }.distinct().take(20)
-        chips.removeAllViews()
-        for (o in options) chips.addView(com.google.android.material.chip.Chip(this).apply {
-            text = o
-            setOnClickListener {
-                val done = if (':' !in tail) o else "$key:" + (if (' ' in o) "\"$o\" " else "$o ")
-                search.setQuery(query.dropLast(tail.length) + done, false)
-            }
-        })
-    }
-
-    private fun loadNames(): Names {
-        val contacts = try {
-            val a = JSONArray(P2PLib.listContacts())
-            (0 until a.length()).map { a.getJSONObject(it) }.map {
-                Triple(it.optString("display_name"), it.optString("identity_id"), if (it.isNull("active_device_fingerprint")) "" else it.optString("active_device_fingerprint"))
-            }
-        } catch (e: Exception) { emptyList() }
-        val groups = try {
-            val a = JSONArray(P2PLib.listGroups())
-            (0 until a.length()).map { a.getJSONObject(it) }.map { it.optString("name") to it.optString("group_id") }
-        } catch (e: Exception) { emptyList() }
-        return Names(contacts, groups)
-    }
-
-    /** Local midnight of a `YYYY-MM-DD` date, or null. */
-    private fun day(text: String): Long? = try {
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(text)?.time
-    } catch (e: Exception) { null }
-
-    private fun filtersJson(filters: Map<String, String>, names: Names): JSONObject {
-        val json = JSONObject()
-        fun contactId(name: String) = names.contacts.firstOrNull { it.first.equals(name, true) }?.second
-            ?: names.contacts.firstOrNull { it.first.contains(name, true) }?.second
-        fun groupId(name: String) = names.groups.firstOrNull { it.first.equals(name, true) }?.second
-            ?: names.groups.firstOrNull { it.first.contains(name, true) }?.second
-        filters["from"]?.let { v -> json.put("from", if (v.equals("me", true)) "me" else contactId(v) ?: v) }
-        filters["has"]?.let { json.put("has", it.lowercase()) }
-        filters["in"]?.let { v ->
-            val saved = v.equals(ChatActivity.SAVED_CHAT, true) || v.equals(getString(R.string.saved_messages), true)
-            json.put("in", if (saved) ChatActivity.SAVED_CHAT else groupId(v) ?: contactId(v) ?: v)
+        MessageSearchFilters.fillChips(chips, this, query, names, getString(R.string.saved_messages)) { completed ->
+            search.setQuery(completed, false)
         }
-        filters["after"]?.let { v -> day(v)?.let { json.put("after_ms", it) } }
-        filters["before"]?.let { v -> day(v)?.let { json.put("before_ms", it + 86_400_000L - 1) } }
-        return json
     }
+
+    private fun filtersJson(filters: Map<String, String>, names: SearchNames): JSONObject =
+        MessageSearchFilters.filtersJson(filters, names, getString(R.string.saved_messages), ChatActivity.SAVED_CHAT)
 
     private fun run(query: String) {
         running?.cancel()
@@ -196,7 +129,7 @@ class MessageSearchActivity : AppCompatActivity() {
             val hits = withContext(Dispatchers.IO) {
                 // Reuse the lists loaded in onCreate (reloading per search was two JNI
                 // calls per keystroke batch and could reorder with the debounce).
-                val loadedNames = this@MessageSearchActivity.names ?: loadNames().also { this@MessageSearchActivity.names = it }
+                val loadedNames = this@MessageSearchActivity.names ?: loadSearchNames().also { this@MessageSearchActivity.names = it }
                 val (text, filters) = parse(query)
                 val raw = try { P2PLib.searchMessages(text, filtersJson(filters, loadedNames).toString(), LIMIT) } catch (e: Throwable) { "[]" }
                 val a = try { JSONArray(raw) } catch (e: Exception) { JSONArray() }
@@ -222,7 +155,7 @@ class MessageSearchActivity : AppCompatActivity() {
         return Hit(title, "🎙 " + t.snippet, kind, t.chatId, t.chatName, t.messageId)
     }
 
-    private fun toHit(o: JSONObject, names: Names): Hit {
+    private fun toHit(o: JSONObject, names: SearchNames): Hit {
         val kind = o.optString("chat_kind")
         val chatId = o.optString("chat_id")
         val chatName = when (kind) {
@@ -233,7 +166,20 @@ class MessageSearchActivity : AppCompatActivity() {
         val at = o.optLong("sent_at_ms", 0L).takeIf { it > 0 } ?: o.optLong("timestamp")
         val snippet = com.p2p.messenger.util.Quote.plain(com.p2p.messenger.util.Forward.strip(o.optString("snippet"))).trim()
             .ifEmpty { if (o.isNull("attachment_kind")) "" else "📎 " + o.optString("file_name", o.optString("attachment_kind")) }
-        return Hit("$chatName · ${formatAbsoluteTime(at)}", snippet, kind, chatId, chatName, o.optString("message_id"))
+        // Sender first: "You to <name>" / "<name> to you" in a DM, "<sender> in <group>" in a
+        // group, "You" in saved messages. An unknown sender (old group rows) keeps the chat name.
+        val senderId = o.optString("sender_identity_id")
+        val isMine = senderId.isNotBlank() && senderId == names.ownIdentityId
+        val senderName = if (isMine) getString(R.string.lbl_you)
+            else senderId.takeIf { it.isNotBlank() }?.let { id -> names.contacts.firstOrNull { it.second == id }?.first ?: id.take(8) }
+        val who = when {
+            senderName == null -> chatName
+            kind == "group" -> getString(R.string.search_result_sender_in, senderName, chatName)
+            kind == "saved" -> senderName
+            isMine -> getString(R.string.search_result_you_to, chatName)
+            else -> getString(R.string.search_result_to_you, senderName)
+        }
+        return Hit("$who · ${formatAbsoluteTime(at)}", snippet, kind, chatId, chatName, o.optString("message_id"))
     }
 
     private fun open(hit: Hit) {

@@ -80,9 +80,14 @@ private fun appendNewer(
     return true
 }
 
-internal fun ChatActivity.jumpToMessage(messageId: String) {
+/** [keepHighlighted]: a search jump keeps the highlight until the next match (scrollToMessage would fade it after 1.5 s). */
+internal fun ChatActivity.jumpToMessage(messageId: String, keepHighlighted: Boolean = false) {
     if (!newerGap && localMessages.any { it.messageId == messageId }) {
         scrollToMessage(messageId)
+        if (keepHighlighted) {
+            replyHighlightHandler.removeCallbacksAndMessages(null)
+            adapter.setHighlighted(messageId)
+        }
         return
     }
     val peer = peerDeviceFingerprint
@@ -101,6 +106,10 @@ internal fun ChatActivity.jumpToMessage(messageId: String) {
         applyJumpPage(localMessages, adapter, around.first)
         resolveReplyLabels()
         scrollToMessage(messageId)
+        if (keepHighlighted) {
+            replyHighlightHandler.removeCallbacksAndMessages(null)
+            adapter.setHighlighted(messageId)
+        }
     }
 }
 
@@ -123,9 +132,14 @@ internal fun ChatActivity.loadNewerHistory() {
     }
 }
 
-internal fun GroupChatActivity.jumpToGroupMessage(messageId: String) {
+/** [keepHighlighted]: see ChatActivity.jumpToMessage. */
+internal fun GroupChatActivity.jumpToGroupMessage(messageId: String, keepHighlighted: Boolean = false) {
     if (!newerGap && localMessages.any { it.messageId == messageId }) {
         scrollToMessage(messageId)
+        if (keepHighlighted) {
+            replyHighlightHandler.removeCallbacksAndMessages(null)
+            adapter.setHighlighted(messageId)
+        }
         return
     }
     val gid = groupId
@@ -144,6 +158,10 @@ internal fun GroupChatActivity.jumpToGroupMessage(messageId: String) {
         applyJumpPage(localMessages, adapter, around.first)
         resolveReplyLabels()
         scrollToMessage(messageId)
+        if (keepHighlighted) {
+            replyHighlightHandler.removeCallbacksAndMessages(null)
+            adapter.setHighlighted(messageId)
+        }
     }
 }
 

@@ -693,6 +693,9 @@
     <string name="lbl_draft_prefix">草稿：</string>
     <string name="title_search_messages">搜索全部消息</string>
     <string name="search_syntax_help">筛选：from:名称  has:file|image|video|voice|link  in:聊天  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">你对 %1$s</string>
+    <string name="search_result_to_you">%1$s 对你</string>
+    <string name="search_result_sender_in">%2$s 中的 %1$s</string>
     <string name="msg_search_target_missing">这条消息已不在聊天中</string>
     <string name="outbox_title">等待发送</string>
     <string name="outbox_row_scheduled">定时于 %1$s：%2$s</string>

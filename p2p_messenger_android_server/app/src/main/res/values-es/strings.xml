@@ -116,4 +116,7 @@
     <string name="update_install_permission_text">No se pudo instalar la actualización porque a esta aplicación no se le permite instalar paquetes. Toca para permitirlo.</string>
     <string name="notif_service_start_failed">El servidor se detuvo y no pudo reiniciarse en segundo plano. Abre Typeon Server para reiniciarlo.</string>
     <string name="msg_storage_leftovers_fmt">Almacenamiento movido, pero no se pudieron eliminar %1$d archivo(s) de la ubicación anterior.</string>
+    <string name="search_result_you_to">Tú para %1$s</string>
+    <string name="search_result_to_you">%1$s para ti</string>
+    <string name="search_result_sender_in">%1$s en %2$s</string>
 </resources>

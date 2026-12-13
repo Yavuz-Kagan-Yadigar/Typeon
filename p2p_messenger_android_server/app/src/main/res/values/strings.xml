@@ -116,4 +116,7 @@
     <string name="update_install_permission_text">The update could not be installed because this app is not allowed to install packages. Tap to allow it.</string>
     <string name="notif_service_start_failed">The server stopped and could not restart in the background. Open Typeon Server to restart it.</string>
     <string name="msg_storage_leftovers_fmt">Storage moved, but %1$d file(s) could not be deleted from the old location.</string>
+    <string name="search_result_you_to">You to %1$s</string>
+    <string name="search_result_to_you">%1$s to you</string>
+    <string name="search_result_sender_in">%1$s in %2$s</string>
 </resources>

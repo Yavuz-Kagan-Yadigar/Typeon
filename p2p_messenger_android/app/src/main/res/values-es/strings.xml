@@ -743,6 +743,9 @@
     <string name="lbl_draft_prefix">Borrador:</string>
     <string name="title_search_messages">Buscar en todos los mensajes</string>
     <string name="search_syntax_help">Filtros: from:NOMBRE  has:file|image|video|voice|link  in:CHAT  before:YYYY-MM-DD  after:YYYY-MM-DD</string>
+    <string name="search_result_you_to">Tú para %1$s</string>
+    <string name="search_result_to_you">%1$s para ti</string>
+    <string name="search_result_sender_in">%1$s en %2$s</string>
     <string name="msg_search_target_missing">Este mensaje ya no está en el chat</string>
     <string name="outbox_title">Pendientes de envío</string>
     <string name="outbox_row_scheduled">Programado para %1$s: %2$s</string>
