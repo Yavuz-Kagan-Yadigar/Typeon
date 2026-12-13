@@ -230,7 +230,8 @@ impl P2PCore {
                 device_name TEXT, is_active INTEGER, last_seen INTEGER);
              CREATE TABLE IF NOT EXISTS contacts (contact_id TEXT PRIMARY KEY, display_name TEXT,
                 trusted_identity_id TEXT, known_devices_json TEXT, last_device_change INTEGER, avatar_jpeg BLOB,
-                added_via_introduction INTEGER NOT NULL DEFAULT 0);
+                added_via_introduction INTEGER NOT NULL DEFAULT 0,
+                added_via_introduction_id TEXT NOT NULL DEFAULT '');
              CREATE TABLE IF NOT EXISTS groups (group_id TEXT PRIMARY KEY, founder TEXT, name TEXT,
                 version INTEGER, members_json TEXT, created_at INTEGER, avatar_jpeg BLOB);
              -- Not in the spec. A user request (WhatsApp-style reactions): emojis left on a
@@ -461,6 +462,8 @@ impl P2PCore {
         migrate("ALTER TABLE contacts ADD COLUMN added_via_group INTEGER")?;
         // Whether a contact was created by an introduction. See Contact.added_via_introduction.
         migrate("ALTER TABLE contacts ADD COLUMN added_via_introduction INTEGER NOT NULL DEFAULT 0")?;
+        // The intro_id that created a contact (see Contact.added_via_introduction_id).
+        migrate("ALTER TABLE contacts ADD COLUMN added_via_introduction_id TEXT NOT NULL DEFAULT ''")?;
         conn.execute_batch(CONTACTS_ONE_ROW_PER_IDENTITY_SQL)
             .map_err(|e| { error!("contacts unique index could not be created: {}", e); e })?;
         migrate("ALTER TABLE groups ADD COLUMN avatar_jpeg BLOB")?;

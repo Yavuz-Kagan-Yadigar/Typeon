@@ -19,12 +19,12 @@ impl P2PCore {
         };
         let known_devices_json = serde_json::to_string(&contact.known_devices).map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT OR REPLACE INTO contacts (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT OR REPLACE INTO contacts (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction, added_via_introduction_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 contact.contact_id, contact.display_name, contact.trusted_identity_id,
                 known_devices_json, contact.last_device_change.map(|v| v as i64), contact.avatar_jpeg,
-                contact.added_via_group as i32, contact.added_via_introduction as i32,
+                contact.added_via_group as i32, contact.added_via_introduction as i32, contact.added_via_introduction_id,
             ],
         ).map_err(|e| e.to_string())?;
         Ok(())
@@ -37,7 +37,7 @@ impl P2PCore {
             None => return,
         };
         let mut stmt = match conn.prepare(
-            "SELECT contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction FROM contacts ORDER BY rowid"
+            "SELECT contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction, added_via_introduction_id FROM contacts ORDER BY rowid"
         ) {
             Ok(s) => s,
             Err(e) => { log::error!("contacts could not be loaded: {e}"); return }
@@ -54,6 +54,8 @@ impl P2PCore {
                 row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
                 // A NULL here (no value stored) counts as not intro-created (false).
                 row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
+                // A NULL here (no value stored) counts as no creating introduction.
+                row.get::<_, Option<String>>(8)?.unwrap_or_default(),
             ))
         });
         let mut loaded = Vec::new();
@@ -62,7 +64,7 @@ impl P2PCore {
                 // A row that does not load is left alone on disk and logged.
                 // Loaded with an empty device list it was written back that
                 // way by the next `persist_contact`.
-                let (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction) = match row {
+                let (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction, added_via_introduction_id) = match row {
                     Ok(r) => r,
                     Err(e) => { error!("Could not read contact row, skipped: {}", e); continue; }
                 };
@@ -85,6 +87,7 @@ impl P2PCore {
                     avatar_jpeg,
                     added_via_group,
                     added_via_introduction,
+                    added_via_introduction_id,
                 });
             }
         }

@@ -627,8 +627,10 @@ impl P2PCore {
 
             // Busy server: kept, sent again at the next sweep.
             (ServerInflight::Cancel { .. }, ServerResponse::Err(ServerErrorCode::RateLimited)) => {}
-            // Any other answer settles it: done, or the server cannot do it (sending again would not change that).
-            (ServerInflight::Cancel { server_id, key }, _) => {
+            // Only an explicit Ok settles it. Errors (incl. ErrDetail) fall
+            // through to `handle_server_error`, which keeps the location, so
+            // `resend_cancels` retries and the durable rows/marker stay.
+            (ServerInflight::Cancel { server_id, key }, ServerResponse::Ok) => {
                 self.server_deposit_locations.remove(&(server_id.clone(), key.clone()));
                 // Durable scheduled withdraw settles here: this ack is the first
                 // proof the server dropped its copy, so the kept DB rows go.

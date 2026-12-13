@@ -140,13 +140,16 @@ impl<R: Runtime> PtReactor<R> {
 
     /// Called to remove a pluggable transport from the shared state.
     fn remove_pt(&self, pt: PluggableClientTransport) {
-        let mut state = self.state.write().expect("ptmgr state poisoned");
-        for transport in pt.transport_methods().keys() {
-            state.managed_cmethods.remove(transport);
+        {
+            let mut state = self.state.write().expect("ptmgr state poisoned");
+            for transport in pt.transport_methods().keys() {
+                state.managed_cmethods.remove(transport);
+            }
         }
         // Kill the PT now (bounded wait) rather than relying on drop: a PT
         // that never writes a line would otherwise linger, since the reader
-        // thread only shuts it down after stdout closes or errors.
+        // thread only shuts it down after stdout closes or errors. The state
+        // lock is released first, so the bounded wait does not stall it.
         pt.kill_and_wait();
         drop(pt);
     }

@@ -63,6 +63,11 @@ pub struct Contact {
     /// intro-created (`false`).
     #[serde(default)]
     pub added_via_introduction: bool,
+    /// The `intro_id` that created this contact, empty when none. Scopes the
+    /// marker-gated deletion/clearing in `verify_pending_introductions_for`
+    /// to that one introduction.
+    #[serde(default)]
+    pub added_via_introduction_id: String,
 }
 
 /// The outcome that decides what to do when a connection is set up with an `(identity_id, device_fingerprint)` pair.
@@ -89,6 +94,7 @@ impl Contact {
             avatar_jpeg: None,
             added_via_group: false,
             added_via_introduction: false,
+            added_via_introduction_id: String::new(),
         }
     }
 

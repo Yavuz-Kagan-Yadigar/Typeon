@@ -83,45 +83,28 @@ impl P2PCore {
         }
     }
 
-    /// All introduction state in `app_meta`, for the first sync part: outgoing,
-    /// incoming, consent, pending, declined, drop, ephemeral, trusted/revoked
-    /// markers and the first-contact mailbox secret (`pk:intro-{id}`), so every
-    /// sibling device shows the same inbox/outgoing/consent state. A `c_avatar`
-    /// array in a JSON value is lifted into `avatar_hex`; entries over 256 KiB
-    /// (final value) are skipped, at most 512 entries, sorted by key.
+    /// All introduction state in `app_meta`, for dedicated intro sync parts:
+    /// outgoing, incoming, consent, pending, declined, drop, ephemeral,
+    /// trusted/revoked markers, deletion tombstones and the first-contact
+    /// mailbox secret (`pk:intro-{id}`), so every sibling device shows the
+    /// same inbox/outgoing/consent state. Values are the raw stored strings
+    /// (CBOR-hex for records, see `intro_meta_put`); no avatar lifting.
     fn collect_intro_meta(&self) -> Vec<packet::SyncMetaEntry> {
-        const PREFIXES: [&str; 10] = [
+        const PREFIXES: [&str; 11] = [
             "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
             "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
-            "intro_revoked:", "pk:intro-",
+            "intro_revoked:", "pk:intro-", "intro_deleted:",
         ];
         let mut out: Vec<packet::SyncMetaEntry> = Vec::new();
         for prefix in PREFIXES {
             for key in self.intro_meta_keys(prefix) {
-                let Some(mut value) = self.meta_str(&key) else { continue };
-                let mut avatar_hex = None;
-                if let Ok(serde_json::Value::Object(mut obj)) =
-                    serde_json::from_str::<serde_json::Value>(&value)
-                {
-                    let is_num_array = obj.get("c_avatar").map_or(false, |v| {
-                        v.as_array().map_or(false, |a| a.iter().all(|x| x.as_u64().is_some()))
-                    });
-                    if is_num_array {
-                        if let Some(serde_json::Value::Array(bytes)) = obj.remove("c_avatar") {
-                            let raw: Vec<u8> = bytes.iter()
-                                .filter_map(|b| b.as_u64().map(|n| n as u8))
-                                .collect();
-                            avatar_hex = Some(hex::encode(&raw));
-                            value = serde_json::Value::Object(obj).to_string();
-                        }
-                    }
-                }
+                let Some(value) = self.meta_str(&key) else { continue };
                 // Intro records are CBOR-hex in app_meta (see intro_meta_put):
                 // a 256 KiB c_avatar is ~512 KiB of hex. Per-entry cap admits
-                // one such record; the total budget below keeps the first
-                // sync part inside the 1 MiB envelope with room for contacts.
+                // one such record; the total budget below keeps the intro
+                // parts inside the envelope limit.
                 if value.len() > 600 * 1024 { continue; }
-                out.push(packet::SyncMetaEntry { key, value, avatar_hex });
+                out.push(packet::SyncMetaEntry { key, value, avatar_hex: None });
             }
         }
         // Small records first so one photo-bearing record cannot crowd out
@@ -161,6 +144,9 @@ impl P2PCore {
         let mut first = self.build_sync_payload();
         let mut rest = std::mem::take(&mut first.contacts);
         let groups = std::mem::take(&mut first.groups);
+        // Intro state travels in dedicated parts of its own (below), never
+        // in the first part, which already carries siblings/proofs/key.
+        let intro_meta_all = std::mem::take(&mut first.intro_meta);
         let mut parts: Vec<SyncPayload> = Vec::new();
         loop {
             let mut n = 0;
@@ -179,7 +165,7 @@ impl P2PCore {
             }
             let tail = rest.split_off(n);
             parts.push(if first_part {
-                SyncPayload { contacts: rest, intro_meta: Vec::new(), ..first.clone() }
+                SyncPayload { contacts: rest, ..first.clone() }
             } else {
                 SyncPayload {
                     contacts: rest, groups: Vec::new(), siblings: Vec::new(), sibling_proofs: Vec::new(),
@@ -245,6 +231,29 @@ impl P2PCore {
                 ..groups_part(Vec::new())
             });
         }
+        // Introduction state in parts of their own, at most ~384 KiB of
+        // key+value per part: one photo-bearing record (up to 600 KiB of
+        // hex) would otherwise push the first part over the transmit limit
+        // and stop the whole sibling sync.
+        const SYNC_CHUNK_INTRO_BYTES: usize = 384 * 1024;
+        let intro_part = |intro_meta: Vec<packet::SyncMetaEntry>| SyncPayload {
+            contacts: Vec::new(), groups: Vec::new(), siblings: Vec::new(), sibling_proofs: Vec::new(),
+            archive_root_key: None, name_changed_at_ms: 0, own_revokes: Vec::new(),
+            blocked: Vec::new(), removed_groups: Vec::new(), intro_meta,
+        };
+        let (mut chunk, mut bytes) = (Vec::new(), 0usize);
+        for e in intro_meta_all {
+            let len = e.value.len() + e.key.len();
+            if !chunk.is_empty() && bytes + len > SYNC_CHUNK_INTRO_BYTES {
+                parts.push(intro_part(std::mem::take(&mut chunk)));
+                bytes = 0;
+            }
+            bytes += len;
+            chunk.push(e);
+        }
+        if !chunk.is_empty() {
+            parts.push(intro_part(chunk));
+        }
         parts
     }
 
@@ -272,29 +281,53 @@ impl P2PCore {
         let my_id = self.my_identity_id();
         let mut learned = Vec::new();
         // Introduction state: same prefixes as `collect_intro_meta`. Revoke
-        // wins over trust, declined is presence-wins, JSON records merge on
-        // (declined_at_ms, created_at_ms); anything else: incoming wins.
-        const INTRO_PREFIXES: [&str; 10] = [
+        // wins over trust, declined is presence-wins, CBOR-hex records merge
+        // on (declined_at_ms, created_at_ms) and stale (expired) copies are
+        // skipped; anything else: incoming wins. Trusted/revoked markers and
+        // `pk:intro-` secrets apply only from a trusted payload.
+        const INTRO_PREFIXES: [&str; 11] = [
             "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
             "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
-            "intro_revoked:", "pk:intro-",
+            "intro_revoked:", "pk:intro-", "intro_deleted:",
         ];
-        for entry in &sync.intro_meta {
-            if !INTRO_PREFIXES.iter().any(|p| entry.key.starts_with(p)) { continue; }
-            let mut value = entry.value.clone();
-            if let Some(avatar_hex) = &entry.avatar_hex {
-                if let Ok(bytes) = hex::decode(avatar_hex) {
-                    if let Ok(serde_json::Value::Object(mut obj)) =
-                        serde_json::from_str::<serde_json::Value>(&value)
-                    {
-                        obj.insert(
-                            "c_avatar".to_string(),
-                            serde_json::Value::Array(bytes.iter().map(|b| serde_json::json!(*b)).collect()),
-                        );
-                        value = serde_json::Value::Object(obj).to_string();
+        const INTRO_RECORD_PREFIXES: [&str; 7] = [
+            "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
+            "intro_declined:", "intro_drop:", "intro_eph:",
+        ];
+        // (declined_at_ms, created_at_ms, expires_at_ms) of a CBOR-hex record
+        // value; `None` when it does not decode to a CBOR map.
+        let stamps = |hexval: &str| -> Option<(u64, u64, u64)> {
+            let bytes = hex::decode(hexval).ok()?;
+            let v: ciborium::Value = ciborium::from_reader(bytes.as_slice()).ok()?;
+            let ciborium::Value::Map(entries) = v else { return None };
+            let get = |name: &str| -> u64 {
+                for (k, val) in &entries {
+                    if let (ciborium::Value::Text(k), ciborium::Value::Integer(n)) = (k, val) {
+                        if k == name { return i128::from(*n).max(0) as u64; }
                     }
                 }
+                0
+            };
+            Some((get("declined_at_ms"), get("created_at_ms"), get("expires_at_ms")))
+        };
+        for entry in &sync.intro_meta {
+            if entry.key.len() > 256 || entry.value.len() > 600 * 1024 { continue; }
+            if !INTRO_PREFIXES.iter().any(|p| entry.key.starts_with(p)) { continue; }
+            let value = entry.value.clone();
+            if let Some(orig) = entry.key.strip_prefix("intro_deleted:") {
+                if !INTRO_RECORD_PREFIXES.iter().any(|p| orig.starts_with(p)) { continue; }
+                let ts: u64 = value.parse().unwrap_or(0);
+                let local_created = self.meta_str(orig).and_then(|l| stamps(&l)).map(|(_, c, _)| c);
+                if local_created.map_or(true, |c| ts >= c) {
+                    self.meta_del(orig);
+                    self.meta_put(&entry.key, &value);
+                }
+                continue;
             }
+            let gated = entry.key.starts_with("intro_trusted:")
+                || entry.key.starts_with("intro_revoked:")
+                || entry.key.starts_with("pk:intro-");
+            if gated && !trusted { continue; }
             if let Some(fp) = entry.key.strip_prefix("intro_revoked:") {
                 self.meta_put(&entry.key, &value);
                 self.meta_del(&format!("intro_trusted:{}", fp));
@@ -313,19 +346,16 @@ impl P2PCore {
                 }
                 continue;
             }
+            let inc = stamps(&value);
+            if let Some((_, _, expires)) = inc {
+                if expires > 0 && expires <= now { continue; }
+            }
             match self.meta_str(&entry.key) {
                 None => self.meta_put(&entry.key, &value),
                 Some(local) => {
-                    let parse_obj = |s: &str| {
-                        serde_json::from_str::<serde_json::Value>(s).ok().filter(|v| v.is_object())
-                    };
-                    let stamp = |v: &serde_json::Value| (
-                        v.get("declined_at_ms").and_then(|x| x.as_u64()).unwrap_or(0),
-                        v.get("created_at_ms").and_then(|x| x.as_u64()).unwrap_or(0),
-                    );
-                    match (parse_obj(&value), parse_obj(&local)) {
-                        (Some(inc), Some(loc)) => {
-                            if stamp(&inc) >= stamp(&loc) {
+                    match (inc, stamps(&local)) {
+                        (Some((id, ic, _)), Some((ld, lc, _))) => {
+                            if (id, ic) >= (ld, lc) {
                                 self.meta_put(&entry.key, &value);
                             }
                         }

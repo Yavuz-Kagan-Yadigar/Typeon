@@ -126,6 +126,15 @@ impl P2PCore {
         rows.map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
+    /// Deletes an intro record and leaves an `intro_deleted:<key>` tombstone
+    /// (timestamp ms) so a stale sibling-sync copy cannot resurrect it.
+    pub(crate) fn intro_meta_del(&self, key: &str) {
+        self.meta_del(key);
+        if key.starts_with("intro_") {
+            self.meta_put(&format!("intro_deleted:{}", key), &current_time_ms().to_string());
+        }
+    }
+
     /// Drops expired introduction states (and, for a drop record, its
     /// first-contact mailbox registration `pk:<intro_id>`/`pt:<intro_id>`).
     pub(crate) fn prune_intro_states(&self) {
@@ -152,6 +161,15 @@ impl P2PCore {
                     self.meta_del(&format!("pt:{}", id));
                     self.meta_del(&format!("intro_eph:{}", id));
                 }
+                self.intro_meta_del(&key);
+            }
+        }
+        // Tombstones live 7 days, long enough for a stale sibling copy to
+        // arrive and be refused.
+        for key in self.intro_meta_keys("intro_deleted:") {
+            let stale = self.meta_str(&key).and_then(|v| v.parse::<u64>().ok())
+                .map_or(false, |t| now.saturating_sub(t) > 7 * 24 * 60 * 60 * 1000);
+            if stale {
                 self.meta_del(&key);
             }
         }
@@ -288,7 +306,7 @@ impl P2PCore {
         };
         self.send_message_content(req.a_device_fp.clone(), &content, None)
             .map_err(|e| format!("IntroductionConsent could not be sent: {}", e))?;
-        self.meta_del(&format!("intro_pending:{}", req.intro_id));
+        self.intro_meta_del(&format!("intro_pending:{}", req.intro_id));
         Ok(())
     }
 
@@ -309,7 +327,7 @@ impl P2PCore {
         let req: IntroRequestRecord = self.intro_meta_get(&format!("intro_pending:{}", intro_id))
             .ok_or("No pending introduction request")?;
         if req.expires_at_ms <= current_time_ms() {
-            self.meta_del(&format!("intro_pending:{}", intro_id));
+            self.intro_meta_del(&format!("intro_pending:{}", intro_id));
             return Err("Introduction request expired".to_string());
         }
         self.build_and_send_introduction_consent(&req)
@@ -322,7 +340,7 @@ impl P2PCore {
         self.prune_intro_states();
         let req: IntroRequestRecord = self.intro_meta_get(&format!("intro_pending:{}", intro_id))
             .ok_or("No pending introduction request")?;
-        self.meta_del(&format!("intro_pending:{}", intro_id));
+        self.intro_meta_del(&format!("intro_pending:{}", intro_id));
         if let Err(e) = self.send_introduction_decline(intro_id, &req.a_identity_id, &req.a_device_fp) {
             warn!("IntroductionDecline could not be sent: {}", e);
         }
@@ -337,6 +355,9 @@ impl P2PCore {
         let c_identity_id = self.known_remote_devices.get(c_fp)
             .map(|d| d.identity_id.clone())
             .ok_or("C device not known")?;
+        if b_identity_id == c_identity_id {
+            return Err("B and C are the same identity".to_string());
+        }
         if !is_fingerprint_hex(b_identity_id) || b_identity_id == my_id {
             return Err("Bad B identity".to_string());
         }
@@ -351,12 +372,20 @@ impl P2PCore {
         }
         let b_name = sanitize_display_name(b_name).unwrap_or_default();
         // No reach list from the UI: fill it from B's known device addresses
-        // (onion first, then last) before signing, so C can dial B.
+        // before signing, so C can dial B. Onion addresses only; a last-seen
+        // (clearnet) address is used solely when no onion is known at all.
         let b_reach_owned: Vec<String> = if b_reach.is_empty() {
             let mut reach: Vec<String> = Vec::new();
             for fp in self.active_devices_for_identity(b_identity_id) {
-                for addr in [self.device_onion_addr.get(&fp), self.device_last_addr.get(&fp)] {
-                    if let Some(a) = addr {
+                if let Some(a) = self.device_onion_addr.get(&fp) {
+                    if !reach.contains(a) {
+                        reach.push(a.clone());
+                    }
+                }
+            }
+            if reach.is_empty() {
+                for fp in self.active_devices_for_identity(b_identity_id) {
+                    if let Some(a) = self.device_last_addr.get(&fp) {
                         if !reach.contains(a) {
                             reach.push(a.clone());
                         }
@@ -401,7 +430,7 @@ impl P2PCore {
         let consent: IntroConsentRecord = self.intro_meta_get(&format!("intro_consent:{}", intro_id))
             .ok_or("No pending introduction consent")?;
         if consent.expires_at_ms <= current_time_ms() {
-            self.meta_del(&format!("intro_consent:{}", intro_id));
+            self.intro_meta_del(&format!("intro_consent:{}", intro_id));
             return Err("Introduction consent expired".to_string());
         }
         let b_identity_id = if consent.b_identity_id.is_empty() {
@@ -440,8 +469,8 @@ impl P2PCore {
         if !sent {
             return Err("Introduction could not be sent to B".to_string());
         }
-        self.meta_del(&format!("intro_consent:{}", intro_id));
-        self.meta_del(&format!("intro_out:{}", intro_id));
+        self.intro_meta_del(&format!("intro_consent:{}", intro_id));
+        self.intro_meta_del(&format!("intro_out:{}", intro_id));
         Ok(())
     }
 
@@ -454,7 +483,7 @@ impl P2PCore {
         let mut rec: IntroIncomingRecord = self.intro_meta_get(&format!("intro_incoming:{}", intro_id))
             .ok_or("No pending incoming introduction")?;
         if rec.expires_at_ms <= current_time_ms() {
-            self.meta_del(&format!("intro_incoming:{}", intro_id));
+            self.intro_meta_del(&format!("intro_incoming:{}", intro_id));
             return Err("Introduction expired".to_string());
         }
         if rec.drop_deposit_secret.len() < 16 {
@@ -472,7 +501,7 @@ impl P2PCore {
     /// IntroductionDecline shape is C->A).
     pub(crate) fn decline_introduction_incoming(&mut self, intro_id: &str) -> bool {
         let existed = self.intro_meta_get::<IntroIncomingRecord>(&format!("intro_incoming:{}", intro_id)).is_some();
-        self.meta_del(&format!("intro_incoming:{}", intro_id));
+        self.intro_meta_del(&format!("intro_incoming:{}", intro_id));
         existed
     }
 
@@ -530,9 +559,10 @@ impl P2PCore {
         }).collect()
     }
 
-    /// The time a C-side drop was created when this exchange's pairing
-    /// proof is the introduction possession proof for it. `None` otherwise.
-    pub(crate) fn intro_proof_issued_at(&self, exchange: &IdentityExchange) -> Option<u64> {
+    /// The (intro_id, creation time) of the C-side drop when this exchange's
+    /// pairing proof is the introduction possession proof for it. `None`
+    /// otherwise.
+    pub(crate) fn intro_proof_issued_at(&self, exchange: &IdentityExchange) -> Option<(String, u64)> {
         let now = current_time_ms();
         for k in self.intro_meta_keys("intro_drop:") {
             let Some(r) = self.intro_meta_get::<IntroDropRecord>(&k) else { continue };
@@ -540,7 +570,7 @@ impl P2PCore {
                 continue;
             }
             if r.b_identity_id == exchange.identity_id && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
-                return Some(r.created_at_ms);
+                return Some((r.intro_id, r.created_at_ms));
             }
         }
         None
@@ -574,7 +604,7 @@ impl P2PCore {
                 self.meta_del(&format!("pk:{}", r.intro_id));
                 self.meta_del(&format!("pt:{}", r.intro_id));
                 self.meta_del(&format!("intro_eph:{}", r.intro_id));
-                self.meta_del(&k);
+                self.intro_meta_del(&k);
             }
         }
     }
@@ -589,12 +619,13 @@ impl P2PCore {
             if r.c_identity_id != c_identity_id || r.verified || r.accepted_at_ms == 0 {
                 continue;
             }
-            // C may have several active devices and only the one that signed
-            // the consent verifies: try every active device of this identity,
+            // C may have several known devices and only the one that signed
+            // the consent verifies: try every known device of this identity
+            // (active or not — the signer may since have been revoked),
             // not an arbitrary first (HashMap order would fail spuriously for
             // a multi-device C, and report a forged introduction).
             let device_fps: Vec<String> = self.known_remote_devices.values()
-                .filter(|d| d.identity_id == c_identity_id && d.is_active)
+                .filter(|d| d.identity_id == c_identity_id)
                 .map(|d| d.device_fingerprint.clone())
                 .collect();
             if device_fps.is_empty() {
@@ -616,6 +647,20 @@ impl P2PCore {
                     let mut r2 = r.clone();
                     r2.verified = true;
                     self.intro_meta_put(&k, &r2);
+                    // Consent verified: an intro-created contact for THIS
+                    // introduction is no longer intro-suspect (keep its id).
+                    let clear: Vec<String> = self.contacts.values()
+                        .filter(|c| c.trusted_identity_id == r.c_identity_id && c.added_via_introduction_id == r.intro_id)
+                        .map(|c| c.contact_id.clone())
+                        .collect();
+                    for cid in clear {
+                        if let Some(c) = self.contacts.get_mut(&cid) {
+                            c.added_via_introduction = false;
+                        }
+                        if let Some(c) = self.contacts.get(&cid).cloned() {
+                            self.persist_contact(&c);
+                        }
+                    }
                     self.attachment_events.push(serde_json::json!({
                         "type": "introduction_verified", "intro_id": r.intro_id,
                     }).to_string());
@@ -630,7 +675,7 @@ impl P2PCore {
                     // long-standing contact by fabricating a failing
                     // introduction for it.
                     let marked: Vec<String> = self.contacts.values()
-                        .filter(|c| c.trusted_identity_id == r.c_identity_id && c.added_via_introduction)
+                        .filter(|c| c.trusted_identity_id == r.c_identity_id && c.added_via_introduction && c.added_via_introduction_id == r.intro_id)
                         .map(|c| c.contact_id.clone())
                         .collect();
                     for cid in marked {
@@ -638,7 +683,7 @@ impl P2PCore {
                             warn!("Could not delete intro-created contact {}: {}", crate::log_id(&cid), e);
                         }
                     }
-                    self.meta_del(&k);
+                    self.intro_meta_del(&k);
                     self.attachment_events.push(serde_json::json!({
                         "type": "introduction_failed", "intro_id": r.intro_id,
                     }).to_string());
@@ -1794,7 +1839,8 @@ impl P2PCore {
                 // An introduction B presenting our drop secret: the same
                 // possession proof as a shown code, and it completes the
                 // pairing (never a message request).
-                let intro_proved_at = self.intro_proof_issued_at(exchange);
+                let intro_proof = self.intro_proof_issued_at(exchange);
+                let intro_proved_at = intro_proof.as_ref().map(|(_, t)| *t);
                 if pairing_proved_at.is_none() {
                     pairing_proved_at = intro_proved_at;
                 }
@@ -1853,6 +1899,7 @@ impl P2PCore {
                     if let Some(cid) = self.identity_to_contact.get(&exchange.identity_id).cloned() {
                         if let Some(c) = self.contacts.get_mut(&cid) {
                             c.added_via_introduction = true;
+                            c.added_via_introduction_id = intro_proof.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
                         }
                         if let Some(c) = self.contacts.get(&cid).cloned() {
                             self.persist_contact(&c);

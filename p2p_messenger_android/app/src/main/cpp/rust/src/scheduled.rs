@@ -386,6 +386,19 @@ impl P2PCore {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_keys WHERE deliver_at < ?1", params![cutoff]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id NOT IN (SELECT capsule_id FROM scheduled_out)", []);
+                // A `wc:` marker whose rows both went (acked elsewhere, or the
+                // edit-failure delete) would otherwise leak forever.
+                let wc_capsules: Vec<String> = conn.prepare("SELECT k FROM app_meta WHERE k LIKE 'wc:%'")
+                    .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
+                    .unwrap_or_default();
+                for key in wc_capsules {
+                    let Some(capsule_id) = key.strip_prefix("wc:") else { continue };
+                    let in_loc = conn.query_row("SELECT 1 FROM scheduled_loc WHERE capsule_id = ?1 LIMIT 1", params![capsule_id], |_| Ok(())).is_ok();
+                    let in_out = conn.query_row("SELECT 1 FROM scheduled_out WHERE capsule_id = ?1 LIMIT 1", params![capsule_id], |_| Ok(())).is_ok();
+                    if !in_loc && !in_out {
+                        self.meta_del(&key);
+                    }
+                }
                 let Ok(mut st) = conn.prepare("SELECT capsule_id, target_fp, copy_id, envelope, enc_key, nonce, deliver_at FROM scheduled_out WHERE deposited = 0 AND superseded = 0 AND local = 0") else { return };
                 st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
                     .map(|rows| rows.flatten().collect())
@@ -518,6 +531,12 @@ impl P2PCore {
                 // connection.rs deletes both rows and the marker; a restart
                 // reloads the locations from them (`restore_cancelling_locations`).
                 self.meta_put(&format!("wc:{capsule_id}"), "1");
+                // Superseded from the user's side now: kept only to carry the
+                // cancel to its ack, so outbox/edit paths (superseded = 0)
+                // must not resurrect the cancelled bubble.
+                if let Some(conn) = &self.db {
+                    let _ = conn.execute("UPDATE scheduled_out SET superseded = 1 WHERE capsule_id = ?1", params![capsule_id]);
+                }
             } else if let Some(conn) = &self.db {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1", params![capsule_id]);
@@ -640,6 +659,9 @@ impl P2PCore {
                 // resurrecting at the due time.
                 if let Some(conn) = &self.db {
                     let _ = conn.execute("DELETE FROM scheduled_out WHERE bubble_id = ?1", params![bubble_id]);
+                }
+                for (capsule_id, _) in &old {
+                    self.meta_del(&format!("wc:{capsule_id}"));
                 }
                 self.purge_attachment_if_exists(bubble_id);
                 self.apply_delete_to_archive(group_id.as_deref(), &chat_fp, bubble_id);

@@ -904,10 +904,12 @@ class ChatActivity : AppCompatActivity() {
             val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
             val entries = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
                 .filter { it.optString("identity_id").isNotEmpty() }
-            // The peer's identity: the entry whose contact_id (or device fingerprint / devices list, if
-            // present) is this chat's peer fingerprint. That entry is C, never a B candidate.
+            // The peer's identity: the entry whose active_device_fingerprint (the ContactSummary
+            // field, see ContactsFragment) — or, defensively, contact_id / device fingerprint /
+            // devices list if present — is this chat's peer fingerprint. That entry is C, never B.
             val peerIdentity = entries.firstOrNull { e ->
-                e.optString("contact_id") == peerFp || e.optString("device_fingerprint") == peerFp ||
+                e.optString("active_device_fingerprint") == peerFp ||
+                    e.optString("contact_id") == peerFp || e.optString("device_fingerprint") == peerFp ||
                     (e.optJSONArray("devices")?.let { devs ->
                         (0 until devs.length()).any { i ->
                             devs.optString(i) == peerFp ||
@@ -917,7 +919,8 @@ class ChatActivity : AppCompatActivity() {
                     } == true)
             }?.optString("identity_id").orEmpty()
             val targets = entries.filter {
-                it.optString("identity_id") != peerIdentity && it.optString("contact_id") != peerFp
+                it.optString("identity_id") != peerIdentity &&
+                    it.optString("active_device_fingerprint") != peerFp && it.optString("contact_id") != peerFp
             }
             if (targets.isEmpty()) {
                 Toast.makeText(this@ChatActivity, R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()

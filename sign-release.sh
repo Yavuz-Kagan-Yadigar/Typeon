@@ -38,12 +38,19 @@ chmod 600 "$PASSFILE"
   --lineage "$K/lineage.bin" "$1"
 CERTS=$("$B/apksigner" verify --print-certs "$2") || die "output APK does not verify"
 printf '%s\n' "$CERTS"
-# Assert the printed certificate SHA-256 equals the pin. apksigner prints one
-# digest per signer (debug lineage signer + release signer) in order; only the
-# LAST (current) signer's digest FIELD must equal the pin exactly — a pin
-# anywhere in the lineage does not count, and no substring grep.
+# Assert the printed certificate SHA-256 equals the pin. Empirically (build-tools
+# 36.0.0, lineage-signed release APK) apksigner prints only the current signer,
+# as "Signer #1 certificate SHA-256 digest", so take that block's digest FIELD
+# first; fall back to the last digest when no Signer #1 block is present. A pin
+# elsewhere in the output does not count, and no substring grep.
 DIGESTS=$(printf '%s' "$CERTS" | tr 'A-Z' 'a-z' | tr -d ':' \
     | sed -n 's/.*sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
 [ -n "$DIGESTS" ] || die "no SHA-256 signer digest in apksigner output"
-DIGEST=$(printf '%s' "$DIGESTS" | tail -n 1)
+if printf '%s' "$CERTS" | grep -q 'Signer #1'; then
+    DIGEST=$(printf '%s' "$CERTS" | tr 'A-Z' 'a-z' | tr -d ':' \
+        | sed -n 's/.*signer #1 certificate sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p' | head -n 1)
+else
+    DIGEST=$(printf '%s' "$DIGESTS" | tail -n 1)
+fi
+[ -n "$DIGEST" ] || die "no Signer #1 SHA-256 digest in apksigner output"
 [ "$DIGEST" = "$PIN" ] || die "signer cert SHA-256 $DIGEST != pinned $PIN"

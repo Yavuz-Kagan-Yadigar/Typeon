@@ -68,12 +68,20 @@ for apk in "$T/a"/*.apk; do
     certs=$("$B/apksigner" verify --print-certs "$apk") || die "$(basename "$apk") does not verify"
     # Extract each signer's SHA-256 digest FIELD and compare for equality;
     # never substring-grep the whole output for the pin.
-    digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
-        | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
+    digests=$(printf '%s' "$certs" | tr 'A-Z' 'a-z' | tr -d ':' \
+        | sed -n 's/.*sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
     [ -n "$digests" ] || die "$(basename "$apk"): no SHA-256 signer digest in apksigner output"
-    # Only the LAST (current) signer's digest must equal the pin; a pin anywhere
-    # in the lineage (e.g. the old debug signer) does not count.
-    digest=$(printf '%s' "$digests" | tail -n 1)
+    # Only the current signer's digest must equal the pin; a pin anywhere else
+    # in the output does not count. Empirically (build-tools 36.0.0,
+    # lineage-signed release APK) apksigner prints only the current signer, as
+    # "Signer #1 certificate SHA-256 digest"; take that block first, else the last.
+    if printf '%s' "$certs" | grep -q 'Signer #1'; then
+        digest=$(printf '%s' "$certs" | tr 'A-Z' 'a-z' | tr -d ':' \
+            | sed -n 's/.*signer #1 certificate sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p' | head -n 1)
+    else
+        digest=$(printf '%s' "$digests" | tail -n 1)
+    fi
+    [ -n "$digest" ] || die "$(basename "$apk"): no Signer #1 SHA-256 digest in apksigner output"
     [ "$digest" = "$CERT" ] || die "$(basename "$apk") is not signed with the release key"
 done
 

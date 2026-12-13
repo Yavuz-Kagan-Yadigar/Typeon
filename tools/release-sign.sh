@@ -30,14 +30,22 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
 
-# True iff apksigner's LAST printed SHA-256 digest (the current signer) equals the pin exactly.
+# True iff apksigner's current-signer SHA-256 digest equals the pin exactly.
+# Empirically (build-tools 36.0.0, lineage-signed release APK) apksigner prints
+# only the current signer, as "Signer #1 certificate SHA-256 digest"; take that
+# block first, else fall back to the last printed digest.
 apk_has_pinned_cert() {
     certs=$("$B/apksigner" verify --print-certs "$1" 2>/dev/null) || return 1
-    digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
-        | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
+    digests=$(printf '%s' "$certs" | tr 'A-Z' 'a-z' | tr -d ':' \
+        | sed -n 's/.*sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
     [ -n "$digests" ] || return 1
-    digest=$(printf '%s' "$digests" | tail -n 1)
-    [ "$digest" = "$PIN" ]
+    if printf '%s' "$certs" | grep -q 'Signer #1'; then
+        digest=$(printf '%s' "$certs" | tr 'A-Z' 'a-z' | tr -d ':' \
+            | sed -n 's/.*signer #1 certificate sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p' | head -n 1)
+    else
+        digest=$(printf '%s' "$digests" | tail -n 1)
+    fi
+    [ -n "$digest" ] && [ "$digest" = "$PIN" ]
 }
 
 echo "waiting for the CI release run of $TAG…"
