@@ -1182,8 +1182,14 @@ object CallMedia {
                 return out
             }
 
+            @Volatile private var packedDstLogged = false
+
             /** Packed I420 -> the codec's flexible YUV input image, any dst strides. */
             fun copyPackedYuv(y: ByteArray, u: ByteArray, v: ByteArray, w: Int, h: Int, dst: Image) {
+                if (!packedDstLogged) {
+                    packedDstLogged = true
+                    Log.i(TAG, "encodeYuv dst planes: " + dst.planes.joinToString { "rs=${it.rowStride},ps=${it.pixelStride}" })
+                }
                 val srcs = arrayOf(y, u, v)
                 for (p in 0 until 3) {
                     val dp = dst.planes[p]
@@ -1200,9 +1206,14 @@ object CallMedia {
                             db.position(rowY * drs); db.put(row, 0, pw)
                         }
                     } else {
+                        // Interleaved chroma (semi-planar dst): read the dst row first so the other
+                        // plane's bytes survive -- writing a zero-filled row here zeroed both chroma
+                        // planes and the shared screen decoded green (the camera path's copyYuv does
+                        // the read-first for the same reason).
                         val dLen = (pw - 1) * dps + 1
                         val dRow = ByteArray(dLen)
                         for (rowY in 0 until ph) {
+                            db.position(rowY * drs); db.get(dRow, 0, dLen)
                             var di = 0
                             val so = rowY * pw
                             for (x in 0 until pw) { dRow[di] = sb[so + x]; di += dps }
