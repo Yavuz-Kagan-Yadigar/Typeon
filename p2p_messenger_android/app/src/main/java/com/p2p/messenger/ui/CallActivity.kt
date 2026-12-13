@@ -1078,14 +1078,18 @@ class CallActivity : AppCompatActivity() {
         root.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             topMargin = (96 * dp).toInt(); bottomMargin = (88 * dp).toInt()
         })
+        // Header row: the PiP button sits at the top-left corner (added later, at index 0);
+        // the name/status/caption column is beside it.
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
             setPadding((20 * dp).toInt(), (28 * dp).toInt(), (20 * dp).toInt(), 0)
         }
+        val headerCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         txtName = TextView(this).apply { setTextColor(Color.WHITE); textSize = 24f }
         txtStatus = TextView(this).apply { setTextColor(Color.LTGRAY); textSize = 15f }
-        header.addView(txtName)
-        header.addView(txtStatus)
+        headerCol.addView(txtName)
+        headerCol.addView(txtStatus)
         // Live captions: no caption area existed, so one small line under the header status.
         txtCaption = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 13f; maxLines = 3
@@ -1093,7 +1097,8 @@ class CallActivity : AppCompatActivity() {
             visibility = View.GONE
             setPadding(0, (4 * dp).toInt(), 0, 0)
         }
-        header.addView(txtCaption)
+        headerCol.addView(txtCaption)
+        header.addView(headerCol)
         root.addView(header)
         this.header = header
         selfView = PreviewView(this).apply {
@@ -1190,7 +1195,26 @@ class CallActivity : AppCompatActivity() {
             }
             btnCamera.setText(if (enc.enabled) R.string.call_camera_off else R.string.call_camera_on)
         }
-        btnPip = button(R.string.call_pip, grey) { enterPip() }
+        // PiP lives in the header's top-left corner, not in the bottom bar (same styling as the
+        // bar buttons, wrap-content width; inserted at index 0 so it precedes the name column).
+        btnPip = Button(this).apply {
+            setText(R.string.call_pip)
+            setTextColor(Color.WHITE)
+            isAllCaps = false
+            maxLines = 1
+            textSize = 13f
+            setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
+            minHeight = (48 * dp).toInt()
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 100 * dp
+                setColor(grey)
+            }
+            setOnClickListener { enterPip() }
+        }
+        header.addView(btnPip, 0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = (12 * dp).toInt()
+        })
         // Screen share: permission dialog first; the capture itself runs in
         // ScreenShareService (mediaProjection foreground service).
         btnScreenShare = button(R.string.feature_share_screen, grey) {
