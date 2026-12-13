@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- In-place message editor field inside a bubble (see
+     SimpleChatAdapter.startEditInline): its own contrasting surface so the
+     editable text reads as a field, not as bubble text. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <corners android:radius="12dp" />
+    <solid android:color="?attr/colorSurfaceContainerHighest" />
+</shape>

@@ -1345,9 +1345,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         val onColor = MaterialColors.getColor(holder.textView, onColorAttr)
         holder.textView.setTextColor(onColor)
-        holder.edtBubbleEdit.setTextColor(onColor)
-        holder.btnBubbleEditSave.setTextColor(onColor)
-        holder.btnBubbleEditCancel.setTextColor(onColor)
+        holder.edtBubbleEdit.setTextColor(MaterialColors.getColor(holder.edtBubbleEdit, com.google.android.material.R.attr.colorOnSurface))
+        holder.btnBubbleEditSave.setTextColor(MaterialColors.getColor(holder.btnBubbleEditSave, com.google.android.material.R.attr.colorOnPrimary))
+        holder.btnBubbleEditCancel.setTextColor(MaterialColors.getColor(holder.btnBubbleEditCancel, com.google.android.material.R.attr.colorOnSurface))
         holder.txtAttachmentName.setTextColor(onColor)
         holder.txtAttachmentCaption.setTextColor(onColor)
         holder.txtForwarded.setTextColor(onColor)

@@ -94,7 +94,7 @@ private fun AppCompatActivity.showArmedSchedule(adapter: SimpleChatAdapter, at: 
     Disappear.showMode(findViewById(R.id.btnSend), scheduled = at != null)
     val plus = findViewById<ImageButton>(R.id.btnPlus)
     plus.setImageResource(if (at != null) R.drawable.ic_schedule else R.drawable.ic_add)
-    plus.imageTintList = if (at != null) ColorStateList.valueOf(MaterialColors.getColor(plus, androidx.appcompat.R.attr.colorPrimary)) else null
+    plus.imageTintList = if (at != null) ColorStateList.valueOf(MaterialColors.getColor(plus, androidx.appcompat.R.attr.colorPrimary)) else ColorStateList.valueOf(MaterialColors.getColor(plus, com.google.android.material.R.attr.colorOnPrimaryContainer))
     findViewById<EditText>(R.id.edtMessage).hint =
         if (at != null) getString(R.string.schedule_label, formatAbsoluteTime(at)) else getString(R.string.hint_message)
 }

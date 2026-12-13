@@ -137,8 +137,9 @@
         android:id="@+id/edtBubbleEdit"
         android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:background="@null"
-        android:padding="0dp"
+        android:background="@drawable/bubble_editor_background"
+        android:padding="10dp"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="16sp"
         android:gravity="start"
         android:inputType="textMultiLine"
@@ -164,7 +165,7 @@
             android:text="@android:string/cancel"
             android:textSize="13sp"
             android:textStyle="bold"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bubble_edit_cancel_background"
             android:clickable="true"
             android:focusable="true" />
 
@@ -172,6 +173,7 @@
             android:id="@+id/btnBubbleEditSave"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:minWidth="48dp"
             android:minHeight="40dp"
             android:gravity="center"
@@ -179,7 +181,7 @@
             android:text="@string/action_edit_message"
             android:textSize="13sp"
             android:textStyle="bold"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/send_button_background"
             android:clickable="true"
             android:focusable="true" />
 

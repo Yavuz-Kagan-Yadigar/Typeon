@@ -168,8 +168,8 @@ class ChatsFragment : Fragment() {
         }
         // Initial pill styling (surface colour) until the first counts land.
         pillInboxView?.let { stylePill(it, R.string.feature_inbox, 0) }
-        pillArchivedView?.let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface)) }
-        view.findViewById<TextView>(R.id.pillSearch).let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurface)) }
+        pillArchivedView?.let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
+        view.findViewById<TextView>(R.id.pillSearch).let { applyPillBackground(it, false); it.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
         adapter = ChatAdapter { message ->
@@ -212,12 +212,13 @@ class ChatsFragment : Fragment() {
 
     private fun applyPillBackground(view: TextView, accent: Boolean) {
         val density = resources.displayMetrics.density
-        val colorAttr = if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorSurface
+        // Inactive pills take the outgoing-bubble colour with no border; the
+        // active (count > 0) pill stays solid accent (see stylePill).
+        val colorAttr = if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorPrimaryContainer
         val color = com.google.android.material.color.MaterialColors.getColor(view, colorAttr)
         view.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = 20 * density
             setColor(color)
-            if (!accent) setStroke((1 * density).toInt(), com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOutline))
         }
     }
 
@@ -242,7 +243,7 @@ class ChatsFragment : Fragment() {
             inboxPulse?.cancel(); inboxPulse = null
             view.alpha = 1.0f
             applyPillBackground(view, false)
-            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
+            view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
         }
     }
 
@@ -267,7 +268,7 @@ class ChatsFragment : Fragment() {
             else -> getString(R.string.feature_archived_chats)
         }
         applyPillBackground(view, false)
-        view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnSurface))
+        view.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
     }
 
     // --- Inbox dialog: share approvals on top, then message requests ---
