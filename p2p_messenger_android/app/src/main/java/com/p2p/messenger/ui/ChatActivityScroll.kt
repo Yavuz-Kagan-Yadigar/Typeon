@@ -238,9 +238,12 @@ internal fun ChatActivity.setupMessageSearch() {
     }
 }
 
-/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips). */
+/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips).
+ *  `from:` only offers this chat's people: me and the peer (saved messages: only me). */
 internal fun ChatActivity.suggestInChatSearchFilters(query: String) {
-    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages)) { completed ->
+    val fromScope = if (isSaved) emptyList()
+        else listOfNotNull(txtToolbarTitle.text?.toString()?.takeIf { it.isNotBlank() })
+    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages), fromScope) { completed ->
         searchMessagesView.setQuery(completed, false)
     }
 }

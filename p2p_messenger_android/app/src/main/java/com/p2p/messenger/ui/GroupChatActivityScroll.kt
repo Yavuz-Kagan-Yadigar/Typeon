@@ -229,9 +229,11 @@ internal fun GroupChatActivity.setupMessageSearch() {
     }
 }
 
-/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips). */
+/** Autocomplete chips for the filter being typed (see MessageSearchFilters.fillChips).
+ *  `from:` only offers this group's people: me and the members (the mention candidate list). */
 internal fun GroupChatActivity.suggestInChatSearchFilters(query: String) {
-    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages)) { completed ->
+    val fromScope = mentionCandidates().map { it.second }
+    MessageSearchFilters.fillChips(searchFilterChips, this, query, searchNames, getString(R.string.saved_messages), fromScope) { completed ->
         searchMessagesView.setQuery(completed, false)
     }
 }

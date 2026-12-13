@@ -39,16 +39,19 @@ object MessageSearchFilters {
 
     /**
      * Autocomplete options completing the token being typed at the end of [query]: a key,
-     * or a value for `from:`, `in:`, `has:`. Same source lists as the global search.
+     * or a value for `from:`, `in:`, `has:`. Same source lists as the global search, except
+     * that an in-chat search passes [fromScope]: the people of that one chat (in a DM: the
+     * peer; in a group: its members), so `from:` only offers senders that can occur there.
+     * "me" always leads the `from:` options.
      */
-    fun suggestOptions(query: String, names: SearchNames?, savedLabel: String): List<String> {
+    fun suggestOptions(query: String, names: SearchNames?, savedLabel: String, fromScope: List<String>? = null): List<String> {
         val tail = LAST.find(query)?.value.orEmpty()
         val key = tail.substringBefore(':', "").lowercase()
         val typed = tail.substringAfter(':').trimStart('"')
         val options = when {
             ':' !in tail -> KEYS.filter { it.startsWith(tail, true) }
             key == "has" -> HAS_VALUES
-            key == "from" -> listOf("me") + names?.contacts.orEmpty().map { it.first }
+            key == "from" -> listOf("me") + (fromScope ?: names?.contacts.orEmpty().map { it.first })
             key == "in" -> listOf(savedLabel) + names?.groups.orEmpty().map { it.first } + names?.contacts.orEmpty().map { it.first }
             else -> emptyList()
         }
@@ -64,9 +67,9 @@ object MessageSearchFilters {
     }
 
     /** Fills [chips] with the current suggestions; a tap reports the completed query via [onPick]. */
-    fun fillChips(chips: ChipGroup, activity: Activity, query: String, names: SearchNames?, savedLabel: String, onPick: (String) -> Unit) {
+    fun fillChips(chips: ChipGroup, activity: Activity, query: String, names: SearchNames?, savedLabel: String, fromScope: List<String>? = null, onPick: (String) -> Unit) {
         chips.removeAllViews()
-        for (o in suggestOptions(query, names, savedLabel)) {
+        for (o in suggestOptions(query, names, savedLabel, fromScope)) {
             chips.addView(Chip(activity).apply {
                 text = o
                 setOnClickListener { onPick(completeToken(query, o)) }
