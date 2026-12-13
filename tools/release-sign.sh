@@ -6,6 +6,9 @@
 # (offline key, never leaves this machine) and makes dist/SHA256SUMS the release's list.
 # A versioned file already in dist/ that differs from the release stops the script (sign-update.sh's
 # check); unversioned names (typeon-server-linux, typeon-server.service) are moved to dist/old/ first.
+# TYPEON_RELEASE_CERT_SHA256 (64 lowercase hex) is REQUIRED: no release-cert
+# hash is pinned in this repo, so APKs are re-signed/refused unless their
+# printed signer digest equals that pin.
 set -eu
 # apksigner and keytool need java on PATH: take it from JAVA_HOME, else the JDK in ~/tools.
 if ! command -v java >/dev/null 2>&1; then
@@ -17,8 +20,27 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-21}"
 PATH="$JAVA_HOME/bin:$PATH"
 die() { echo "REFUSED: $*" >&2; exit 1; }
+PIN=${TYPEON_RELEASE_CERT_SHA256:-}
+[ -n "$PIN" ] || die "TYPEON_RELEASE_CERT_SHA256 not set (no pinned release cert in repo)"
+case $PIN in
+    *[!0-9a-f]*) die "TYPEON_RELEASE_CERT_SHA256 must be 64 lowercase hex chars" ;;
+esac
+[ "${#PIN}" -eq 64 ] || die "TYPEON_RELEASE_CERT_SHA256 must be 64 lowercase hex chars"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
+
+# True iff apksigner's printed SHA-256 digest field(s) include the pin exactly.
+apk_has_pinned_cert() {
+    certs=$("$B/apksigner" verify --print-certs "$1" 2>/dev/null) || return 1
+    digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
+        | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
+    [ -n "$digests" ] || return 1
+    for d in $digests; do
+        [ "$d" = "$PIN" ] && return 0
+    done
+    return 1
+}
 
 echo "waiting for the CI release run of $TAG…"
 run=
@@ -34,27 +56,60 @@ gh release download "$TAG" -D "$T" --skip-existing
 [ -f "$T/SHA256SUMS" ] || die "release $TAG has no SHA256SUMS"
 rm -f "$T/SHA256SUMS.sig"
 # CI publishes unsigned APKs (the signing key never leaves this machine). Sign them here and replace them and
-# SHA256SUMS on the release. An APK that already verifies (a re-run) is kept as it is.
-B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
+# SHA256SUMS on the release. An APK already carrying the pinned cert (a re-run) is kept; any other
+# APK is re-signed and re-checked against the pin, or refused.
 signed=0
 for f in "$T"/*.apk; do
     [ -f "$f" ] || continue
-    "$B/apksigner" verify "$f" >/dev/null 2>&1 && continue
+    apk_has_pinned_cert "$f" && continue
     ./sign-release.sh "$f" "$f.signed" >/dev/null || die "signing $(basename "$f") failed"
     mv "$f.signed" "$f"
+    apk_has_pinned_cert "$f" || die "$(basename "$f") does not carry the pinned release cert after signing"
     signed=1
 done
 if [ "$signed" = 1 ]; then
-    (cd "$T" && sha256sum $(ls | grep -vx 'SHA256SUMS') > SHA256SUMS)
+    # NUL-delimited, sorted, `--`: filenames with spaces/newlines stay intact.
+    (cd "$T" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha256sum -- > SHA256SUMS) \
+        || die "regenerating SHA256SUMS failed"
+fi
+# Verify everything locally FIRST, before any upload.
+(cd "$T" && sha256sum -c --strict --quiet SHA256SUMS) || die "local assets do not match SHA256SUMS"
+for f in "$T"/*.apk; do
+    [ -f "$f" ] || continue
+    apk_has_pinned_cert "$f" || die "$(basename "$f") lacks the pinned release cert"
+done
+if [ "$signed" = 1 ]; then
     # One upload per file: a failure names the file, and the check below catches any that did not land.
     for f in "$T"/*.apk; do
+        [ -f "$f" ] || continue
         gh release upload "$TAG" --clobber "$f" || die "upload of $(basename "$f") to $TAG failed"
     done
+    # SHA256SUMS goes LAST, so a reader never sees new hashes for old assets.
     gh release upload "$TAG" --clobber "$T/SHA256SUMS" || die "upload of SHA256SUMS to $TAG failed"
+    # Re-download and verify before anything is copied into dist/.
+    mkdir -p "$T/verify"
+    gh release download "$TAG" -D "$T/verify" || die "re-download of $TAG for verification failed"
+    rm -f "$T/verify/SHA256SUMS.sig"
+    [ -f "$T/verify/SHA256SUMS" ] || die "re-downloaded $TAG has no SHA256SUMS"
+    cmp -s "$T/verify/SHA256SUMS" "$T/SHA256SUMS" || die "re-downloaded SHA256SUMS differs from the verified local one"
+    (cd "$T/verify" && sha256sum -c --strict --quiet SHA256SUMS) || die "re-downloaded assets do not match SHA256SUMS"
+    for f in "$T/verify"/*.apk; do
+        [ -f "$f" ] || continue
+        apk_has_pinned_cert "$f" || die "re-downloaded $(basename "$f") lacks the pinned release cert"
+    done
 fi
+
+# Every SHA256SUMS line must be a release asset with the same digest. Refuse before signing otherwise.
+gh release view "$TAG" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$T/assets"
+while read -r h name; do
+    grep -qxF "$h  $name" "$T/assets" || die "release $TAG lacks $name with hash $h (re-upload it, then run again)"
+done < "$T/SHA256SUMS"
+
 for f in "$T"/*; do
     name=$(basename "$f")
     [ "$name" = SHA256SUMS ] && continue
+    [ "$name" = verify ] && continue
+    [ "$name" = assets ] && continue
     if [ -f "dist/$name" ] && ! cmp -s "$f" "dist/$name"; then
         case "$name" in
             *[0-9].[0-9]*) die "dist/$name differs from the release" ;;
@@ -64,14 +119,11 @@ for f in "$T"/*; do
     cp "$f" "dist/$name"
 done
 
-# Every SHA256SUMS line must be a release asset with the same digest. Refuse before signing otherwise.
-gh release view "$TAG" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$T/assets"
-while read -r h name; do
-    grep -qxF "$h  $name" "$T/assets" || die "release $TAG lacks $name with hash $h (re-upload it, then run again)"
-done < "$T/SHA256SUMS"
-
-# The hashes were just checked against the release above: answer sign-update.sh's [y/N] prompt.
-echo y | tools/sign-update.sh "$TAG"
+# Interactive confirmation in THIS script (never auto-answer sign-update.sh):
+# the owner must type the exact tag. sign-update.sh then asks its own [y/N].
+read -p "Type the tag $TAG to confirm signing SHA256SUMS for $TAG: " CONFIRM
+[ "$CONFIRM" = "$TAG" ] || die "confirmation did not match $TAG; not signing"
+tools/sign-update.sh "$TAG"
 
 if [ -f dist/SHA256SUMS ] && ! cmp -s dist/SHA256SUMS "$T/SHA256SUMS"; then
     old=$(sed -n 's/.*typeon-client-\(.*\)\.apk$/\1/p' dist/SHA256SUMS | head -n1)

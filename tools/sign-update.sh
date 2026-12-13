@@ -13,7 +13,9 @@
 # Key (once): openssl genpkey -algorithm ed25519 -out ~/.config/typeon-signing/update-ed25519.pem
 # Its public half is UPDATE_KEY in update.rs:
 #   openssl pkey -in KEY -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
-# Release certificate SHA-256 (hex): TYPEON_RELEASE_CERT_SHA256, else read from the release keystore.
+# Release certificate SHA-256 (hex): TYPEON_RELEASE_CERT_SHA256 (required, 64
+# lowercase hex; no hash is pinned in this repo, so refuse when unset/invalid.
+# Deriving the expected digest from the local keystore would not pin anything).
 set -eu
 # apksigner and keytool need java on PATH: take it from JAVA_HOME, else the JDK in ~/tools.
 if ! command -v java >/dev/null 2>&1; then
@@ -43,34 +45,46 @@ for f in "$T/a"/*; do
 done
 
 # Local copies the owner built or checked must be identical.
-matched=0
+matched=0; total=0
 while read -r h name; do
+    total=$((total + 1))
     [ -f "dist/$name" ] || { echo "no local copy: $name"; continue; }
     [ "$(sha256sum "dist/$name" | cut -d' ' -f1)" = "$h" ] || die "dist/$name differs from the release"
     matched=$((matched + 1))
 done < "$T/SHA256SUMS"
+[ "$total" -ge 1 ] || die "SHA256SUMS has no entries"
+[ "$matched" -eq "$total" ] || die "only $matched/$total SHA256SUMS entries match dist/ (refusing to sign a partially-checked release)"
 echo "$matched file(s) match dist/"
 
 CERT=${TYPEON_RELEASE_CERT_SHA256:-}
-if [ -z "$CERT" ]; then
-    KT=$(command -v keytool || echo "${JAVA_HOME:-}/bin/keytool")
-    CERT=$("$KT" -list -v -keystore "$SIGN/typeon-release.jks" -alias typeon -storepass:file "$SIGN/pass.txt" \
-        | sed -n 's/^[[:space:]]*SHA256: *//p' | tr -d ':') || true
-fi
-CERT=$(printf %s "$CERT" | tr 'A-F' 'a-f')
-[ -n "$CERT" ] || die "release certificate digest unknown (set TYPEON_RELEASE_CERT_SHA256)"
+[ -n "$CERT" ] || die "TYPEON_RELEASE_CERT_SHA256 not set (no pinned release cert in this repo)"
+case $CERT in
+    *[!0-9a-f]*) die "TYPEON_RELEASE_CERT_SHA256 must be 64 lowercase hex chars" ;;
+esac
+[ "${#CERT}" -eq 64 ] || die "TYPEON_RELEASE_CERT_SHA256 must be 64 lowercase hex chars"
 B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
 for apk in "$T/a"/*.apk; do
     [ -f "$apk" ] || continue
     certs=$("$B/apksigner" verify --print-certs "$apk") || die "$(basename "$apk") does not verify"
-    printf %s "$certs" | tr 'A-F' 'a-f' | grep -q "$CERT" || die "$(basename "$apk") is not signed with the release key"
+    # Extract each signer's SHA-256 digest FIELD and compare for equality;
+    # never substring-grep the whole output for the pin.
+    digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
+        | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
+    [ -n "$digests" ] || die "$(basename "$apk"): no SHA-256 signer digest in apksigner output"
+    found=0
+    for d in $digests; do
+        [ "$d" = "$CERT" ] && found=1
+    done
+    [ "$found" -eq 1 ] || die "$(basename "$apk") is not signed with the release key"
 done
 
 cat "$T/SHA256SUMS"
-printf 'Sign these hashes for %s (commit %s)? [y/N] ' "$TAG" "$local_sha"; read -r ok; [ "$ok" = y ]
+printf 'Sign these hashes for %s (commit %s)? [y/N] ' "$TAG" "$local_sha"
+read -r ok || ok=
+if [ "$ok" != y ]; then echo "not signed" >&2; exit 1; fi
 # Must match update::signed_message: header, tag, then SHA256SUMS verbatim.
 { printf 'typeon-update v1\n%s\n' "$TAG"; cat "$T/SHA256SUMS"; } > "$T/msg"
 openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$T/msg" | od -An -tx1 | tr -d ' \n' > "$T/SHA256SUMS.sig"
 gh release upload "$TAG" --clobber "$T/SHA256SUMS.sig"
-cp "$T/SHA256SUMS.sig" dist/ 2>/dev/null || true
+cp "$T/SHA256SUMS.sig" dist/ || die "copying SHA256SUMS.sig into dist/ failed"
 echo "signed $TAG"
