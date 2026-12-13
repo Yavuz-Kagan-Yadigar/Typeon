@@ -105,9 +105,22 @@ object FontOverride {
      * (sSystemFontMap), not through Typeface.DEFAULT, so the imported font does not reach it.
      * The sans-serif entries are replaced with the loaded font. null puts the originals back, when switching
      * to the system font. The monospace and serif entries are not touched.
+     *
+     * Restore discipline matters on ROMs that (re)apply their own font through this same map (the Note 9S
+     * bug: bubbles intermittently fell back to stock Android instead of the ROM font). The originals are
+     * captured once, at the first remap in this process. If the ROM applied its font after that capture, the
+     * captured entries are stock Android, and blindly writing them back on every restore (this runs on EVERY
+     * activity creation) kept fighting the ROM: whichever wrote last won, hence "sometimes". So a restore
+     * only touches entries this process remapped AND that still hold our value; an entry the ROM has since
+     * replaced is left alone and becomes the new captured original. When nothing was remapped in this
+     * process, a restore does not touch the map at all.
      */
     private var originalSansEntries: Map<String, Typeface>? = null
     private var originalDefaultTypeface: Typeface? = null
+    /** What this process put into sSystemFontMap (name to our instance), for the guarded restore above. */
+    private var remappedSans: Map<String, Typeface> = emptyMap()
+    /** What this process put into sDefaultTypeface, or null when it never remapped it. */
+    private var remappedDefaultTypeface: Typeface? = null
 
     private fun remapSansSerif(typeface: Typeface?) {
         try {
@@ -115,19 +128,53 @@ object FontOverride {
             field.isAccessible = true
             @Suppress("UNCHECKED_CAST")
             val map = field.get(null) as? MutableMap<String, Typeface> ?: return
+            if (typeface == null) {
+                if (remappedSans.isEmpty() && remappedDefaultTypeface == null) return
+                val originals = originalSansEntries?.toMutableMap()
+                for ((name, ours) in remappedSans) {
+                    val now = map[name]
+                    if (now === ours) {
+                        val original = originals?.get(name)
+                        if (original != null) map[name] = original else map.remove(name)
+                    } else if (now != null && originals != null) {
+                        originals[name] = now
+                    }
+                }
+                originalSansEntries = originals
+                remappedSans = emptyMap()
+                try {
+                    val f = Typeface::class.java.getDeclaredField("sDefaultTypeface")
+                    makeAccessibleAndNonFinal(f)
+                    val now = f.get(null) as? Typeface
+                    if (now === remappedDefaultTypeface) {
+                        originalDefaultTypeface?.let { f.set(null, it) }
+                    } else if (now != null) {
+                        originalDefaultTypeface = now
+                    }
+                } catch (e: Exception) {
+                }
+                remappedDefaultTypeface = null
+                return
+            }
             val originals = originalSansEntries
                 ?: map.filterKeys { !it.startsWith("monospace") && !it.startsWith("serif") }.toMap().also { originalSansEntries = it }
+            val applied = HashMap<String, Typeface>()
             for ((name, original) in originals) {
-                map[name] = typeface?.let { Typeface.create(it, original.style) } ?: original
+                val value = Typeface.create(typeface, original.style)
+                map[name] = value
+                applied[name] = value
             }
             // Unknown family names (themes.xml `p2p-imported-font`) fall back to the private `sDefaultTypeface`, not `Typeface.DEFAULT`.
             // Otherwise dialogs and EditTexts that resolve the theme's fontFamily by name kept the system font.
-            if (typeface != null) map["p2p-imported-font"] = typeface else map.remove("p2p-imported-font")
+            map["p2p-imported-font"] = typeface
+            applied["p2p-imported-font"] = typeface
+            remappedSans = applied
             try {
                 val f = Typeface::class.java.getDeclaredField("sDefaultTypeface")
                 makeAccessibleAndNonFinal(f)
                 if (originalDefaultTypeface == null) originalDefaultTypeface = f.get(null) as? Typeface
-                (typeface ?: originalDefaultTypeface)?.let { f.set(null, it) }
+                f.set(null, typeface)
+                remappedDefaultTypeface = typeface
             } catch (e: Exception) {
             }
         } catch (e: Exception) {
@@ -161,15 +208,50 @@ object FontOverride {
         }
     }
 
-    /** Back to the system font without a process restart. Until then, every view with no explicit `fontFamily` keeps the custom font. */
+    /** What this process put into the statics / sDefaults, for the guarded restore (see remapSansSerif). */
+    private var appliedStatics: Map<String, Typeface> = emptyMap()
+    private var appliedDefaults: Array<Typeface>? = null
+
+    /**
+     * Back to the system font without a process restart. Until then, every view with no explicit `fontFamily` keeps the custom font.
+     * Guarded like remapSansSerif: a static the ROM has since replaced is left alone and becomes the new captured original.
+     */
     private fun restoreOriginals() {
         current = null
-        for ((name, typeface) in originalStatics ?: return) replaceStaticField(name, typeface)
+        val statics = originalStatics ?: return
+        val originals = statics.toMutableMap()
+        for ((name, ours) in appliedStatics) {
+            try {
+                val field = Typeface::class.java.getDeclaredField(name)
+                makeAccessibleAndNonFinal(field)
+                val now = field.get(null) as? Typeface
+                if (now === ours) {
+                    originals[name]?.let { field.set(null, it) }
+                } else if (now != null) {
+                    originals[name] = now
+                }
+            } catch (e: Exception) {
+            }
+        }
+        originalStatics = originals
+        appliedStatics = emptyMap()
         try {
             val field = Typeface::class.java.getDeclaredField("sDefaults").apply { isAccessible = true }
             @Suppress("UNCHECKED_CAST")
             val defaults = field.get(null) as? Array<Typeface> ?: return
-            originalDefaults?.copyInto(defaults)
+            val ours = appliedDefaults
+            if (ours != null) {
+                val original = originalDefaults?.toMutableList()
+                for (i in defaults.indices) {
+                    if (i < ours.size && defaults[i] === ours[i]) {
+                        original?.getOrNull(i)?.let { defaults[i] = it }
+                    } else if (original != null && i < original.size) {
+                        original[i] = defaults[i]
+                    }
+                }
+                originalDefaults = original?.toTypedArray()
+            }
+            appliedDefaults = null
         } catch (e: Exception) {
         }
     }
@@ -177,11 +259,15 @@ object FontOverride {
     private fun applyTypeface(newTypeface: Typeface, newBoldTypeface: Typeface) {
         captureOriginals()
         current = newTypeface
-        replaceStaticField("DEFAULT", newTypeface)
-        replaceStaticField("DEFAULT_BOLD", newBoldTypeface)
-        replaceStaticField("SANS_SERIF", newTypeface)
-        replaceStaticField("SERIF", newTypeface)
-        replaceStaticField("MONOSPACE", newTypeface)
+        val applied = mutableMapOf(
+            "DEFAULT" to newTypeface,
+            "DEFAULT_BOLD" to newBoldTypeface,
+            "SANS_SERIF" to newTypeface,
+            "SERIF" to newTypeface,
+            "MONOSPACE" to newTypeface,
+        )
+        appliedStatics = applied
+        for ((name, typeface) in applied) replaceStaticField(name, typeface)
         replaceDefaultsArray(newTypeface)
     }
 
@@ -201,9 +287,12 @@ object FontOverride {
             makeAccessibleAndNonFinal(field)
             @Suppress("UNCHECKED_CAST")
             val defaults = field.get(null) as? Array<Typeface> ?: return
-            for (i in defaults.indices) {
-                defaults[i] = Typeface.create(typeface, i)
+            val applied = Array(defaults.size) { i ->
+                val value = Typeface.create(typeface, i)
+                defaults[i] = value
+                value
             }
+            appliedDefaults = applied
         } catch (e: Exception) {
         // See above. Give up silently.
         }
