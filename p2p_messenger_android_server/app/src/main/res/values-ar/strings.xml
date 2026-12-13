@@ -84,6 +84,7 @@
     <string name="lbl_beta_updates">التحديثات التجريبية</string>
     <string name="lbl_beta_updates_desc">يُحدّث الخادم نفسه مرة واحدة يوميًا من إصدارات GitHub عبر Tor. عند التفعيل: تُثبَّت أيضًا الإصدارات التجريبية.</string>
     <string name="action_check_updates">التحقق من التحديثات</string>
+    <string name="action_install_update">تثبيت التحديث</string>
     <string name="update_status">المثبّت: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">لم يتم التحقق بعد</string>
     <string name="update_state_checking">جارٍ التحقق…</string>

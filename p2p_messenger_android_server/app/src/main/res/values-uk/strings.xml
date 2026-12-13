@@ -84,6 +84,7 @@
     <string name="lbl_beta_updates">Бета-оновлення</string>
     <string name="lbl_beta_updates_desc">Сервер оновлюється сам раз на добу з релізів GitHub через Tor. Увімкнено: також встановлювати бета-версії.</string>
     <string name="action_check_updates">Перевірити оновлення</string>
+    <string name="action_install_update">Встановити оновлення</string>
     <string name="update_status">Встановлено: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Ще не перевірялося</string>
     <string name="update_state_checking">Перевірка…</string>

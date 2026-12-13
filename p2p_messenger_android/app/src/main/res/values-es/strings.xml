@@ -677,6 +677,7 @@
     <string name="lbl_beta_updates">Actualizaciones beta</string>
     <string name="lbl_beta_updates_desc">Typeon se actualiza solo una vez al día desde las versiones de GitHub, a través de Tor. Activado: instala también las versiones beta.</string>
     <string name="action_check_updates">Buscar actualizaciones</string>
+    <string name="action_install_update">Instalar actualización</string>
     <string name="update_status">Instalada: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Aún no se ha comprobado</string>
     <string name="update_state_checking">Comprobando…</string>

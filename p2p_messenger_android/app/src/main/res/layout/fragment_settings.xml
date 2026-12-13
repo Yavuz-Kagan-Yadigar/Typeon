@@ -716,10 +716,27 @@
                         android:visibility="gone" />
                 </LinearLayout>
                 <TextView android:id="@+id/update_last_check" style="@style/Settings.Desc" />
-                <Button
-                    android:id="@+id/btn_check_updates"
-                    style="@style/Settings.Button"
-                    android:text="@string/action_check_updates" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+                    <Button
+                        android:id="@+id/btn_check_updates"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        style="@style/Settings.Button"
+                        android:text="@string/action_check_updates" />
+                    <!-- Re-prompt installation of an already-downloaded update (enabled only while one is pending). -->
+                    <Button
+                        android:id="@+id/btn_install_update"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        style="@style/Settings.Button"
+                        android:enabled="false"
+                        android:text="@string/action_install_update" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

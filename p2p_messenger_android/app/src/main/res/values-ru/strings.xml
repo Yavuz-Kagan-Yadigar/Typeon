@@ -619,6 +619,7 @@
     <string name="lbl_beta_updates">Бета-обновления</string>
     <string name="lbl_beta_updates_desc">Typeon обновляется сам раз в день из релизов GitHub, через Tor. Включено: также устанавливать бета-версии.</string>
     <string name="action_check_updates">Проверить обновления</string>
+    <string name="action_install_update">Установить обновление</string>
     <string name="update_status">Установлено: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Ещё не проверялось</string>
     <string name="update_state_checking">Проверка…</string>

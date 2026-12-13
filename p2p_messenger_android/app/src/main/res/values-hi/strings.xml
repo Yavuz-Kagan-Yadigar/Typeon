@@ -609,6 +609,7 @@
     <string name="lbl_beta_updates">बीटा अपडेट</string>
     <string name="lbl_beta_updates_desc">Typeon GitHub रिलीज़ से रोज़ एक बार, Tor के ज़रिए खुद को अपडेट करता है। चालू होने पर: बीटा रिलीज़ भी इंस्टॉल होंगी।</string>
     <string name="action_check_updates">अपडेट जाँचें</string>
+    <string name="action_install_update">अपडेट इंस्टॉल करें</string>
     <string name="update_status">इंस्टॉल: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">अभी तक जाँच नहीं हुई</string>
     <string name="update_state_checking">जाँच हो रही है…</string>

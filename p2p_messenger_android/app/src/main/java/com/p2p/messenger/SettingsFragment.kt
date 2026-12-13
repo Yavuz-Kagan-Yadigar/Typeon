@@ -147,6 +147,7 @@ class SettingsFragment : Fragment() {
     private var updateLastCheckView: TextView? = null
     private var updateProgressView: View? = null
     private var checkUpdatesButton: Button? = null
+    private var installUpdateButton: Button? = null
     /** A Tor status check is still running (its JNI calls wait on the core lock): ticks skip
      *  instead of launching another coroutine every 2 s behind a slow turn. */
     @Volatile internal var torStatusInFlight = false
@@ -174,6 +175,8 @@ class SettingsFragment : Fragment() {
             updateLastCheckView?.text = status.lastCheck
             updateProgressView?.visibility = if (status.busy) View.VISIBLE else View.GONE
             checkUpdatesButton?.isEnabled = !status.busy
+            // Re-prompting an install only makes sense once an update is downloaded (and not while a check runs).
+            installUpdateButton?.isEnabled = status.installable && !status.busy
         }
     }
 
@@ -344,6 +347,18 @@ class SettingsFragment : Fragment() {
             com.p2p.messenger.service.SelfUpdate.checkNow(requireContext())
             refreshUpdateStatus(force = true)
         }
+        installUpdateButton = view.findViewById(R.id.btn_install_update)
+        installUpdateButton?.setOnClickListener {
+            // Re-prompt the install of the already-downloaded (and verified) APK. The verify re-hashes
+            // ~85 MB, so off the main thread; if nothing pending verifies any more, a fresh check re-derives it.
+            val ctx = requireContext()
+            lifecycleScope.launch(Dispatchers.IO) {
+                if (!com.p2p.messenger.service.SelfUpdate.installPending(ctx)) {
+                    com.p2p.messenger.service.SelfUpdate.checkNow(ctx)
+                }
+                withContext(Dispatchers.Main) { refreshUpdateStatus(force = true) }
+            }
+        }
         betaSwitch.isChecked = com.p2p.messenger.service.SelfUpdate.beta(requireContext())
         betaSwitch.setOnCheckedChangeListener { _, isChecked ->
             com.p2p.messenger.service.SelfUpdate.setBeta(requireContext(), isChecked)
@@ -479,6 +494,7 @@ class SettingsFragment : Fragment() {
         updateLastCheckView = null
         updateProgressView = null
         checkUpdatesButton = null
+        installUpdateButton = null
         serversContainer = null
         displayNameValue = null
     }

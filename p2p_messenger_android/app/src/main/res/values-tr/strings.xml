@@ -647,6 +647,7 @@
     <string name="lbl_beta_updates">Beta güncellemeleri</string>
     <string name="lbl_beta_updates_desc">Typeon günde bir kez GitHub sürümlerinden, Tor üzerinden kendini günceller. Açık: beta sürümleri de kurar.</string>
     <string name="action_check_updates">Güncellemeleri denetle</string>
+    <string name="action_install_update">Güncellemeyi kur</string>
     <string name="update_status">Kurulu: %1$s · GitHub: %2$s\n%3$s</string>
     <string name="update_state_none">Henüz kontrol edilmedi</string>
     <string name="update_state_checking">Kontrol ediliyor…</string>

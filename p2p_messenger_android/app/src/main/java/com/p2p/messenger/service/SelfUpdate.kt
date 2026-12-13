@@ -88,7 +88,27 @@ object SelfUpdate {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
 
     /** What the settings card shows: status line, last finished check, and whether a check runs (spinner). */
-    class Status(val text: String, val lastCheck: String, val busy: Boolean)
+    class Status(val text: String, val lastCheck: String, val busy: Boolean, val installable: Boolean)
+
+    /** The verified `path\tdigest` of the last downloaded update, kept so Settings can re-prompt its installation without another network check. */
+    fun notePending(context: Context, out: String) {
+        try { File(dir(context).apply { mkdirs() }, "pending").writeText(out.trim()) } catch (e: Exception) {}
+    }
+
+    /** The stored pending APK + digest, or null when no update was downloaded (or it was installed since). */
+    fun pending(context: Context): Pair<File, String?>? {
+        val raw = try { File(dir(context), "pending").readText().trim() } catch (e: Exception) { "" }
+        if (raw.isEmpty()) return null
+        val apk = File(raw.substringBefore('\t'))
+        if (!apk.isFile) return null
+        return apk to raw.substringAfter('\t', "").ifEmpty { null }
+    }
+
+    /** Re-runs the verified install of the already-downloaded APK (see `pending`). False: nothing pending, or verification refused it. */
+    fun installPending(context: Context): Boolean {
+        val (apk, digest) = pending(context) ?: return false
+        return install(context, apk, digest)
+    }
 
     /** A `checking` or `downloading` state older than this is dead: the process stopped mid-check. */
     private const val STALE_MS = 5 * 60 * 1000L
@@ -119,7 +139,7 @@ object SelfUpdate {
             state == "ready" -> context.getString(R.string.update_state_ready)
             else -> context.getString(R.string.update_state_latest)
         }
-        return Status(context.getString(R.string.update_status, installed, github, word), lastCheck, busy)
+        return Status(context.getString(R.string.update_status, installed, github, word), lastCheck, busy, pending(context) != null)
     }
 
     /**
@@ -182,10 +202,11 @@ object SelfUpdate {
         return true
     }
 
-    fun install(context: Context, apk: File, verifiedDigestHex: String?) {
+    /** True when the session was committed (the user prompt, if any, follows via UpdateReceiver). */
+    fun install(context: Context, apk: File, verifiedDigestHex: String?): Boolean {
         if (!verifyUpdateApk(context, apk, verifiedDigestHex)) {
             Log.w(TAG, "install refused for ${apk.name}")
-            return
+            return false
         }
         val installer = context.packageManager.packageInstaller
         // Abandons only sessions nobody is acting on. A sealed/active session may be the one the
@@ -211,6 +232,7 @@ object SelfUpdate {
             session.commit(PendingIntent.getBroadcast(context, id, intent, flags).intentSender)
         }
         Log.i(TAG, "install session $id committed for ${apk.name}")
+        return true
     }
 
     /** Android wants the user to confirm (first update, or no silent-install right). Ask through a notification. */
@@ -261,6 +283,8 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
         }
         if (out.isNotEmpty()) try {
             // `path\tdigest` from the native check; no tab (old native) -> digest null -> install refuses.
+            // Kept in `pending` so Settings can re-prompt this very install later (see installPending).
+            SelfUpdate.notePending(ctx, out)
             val path = out.substringBefore('\t')
             val digest = out.substringAfter('\t', "").ifEmpty { null }
             SelfUpdate.install(ctx, File(path), digest)
@@ -286,6 +310,7 @@ class UpdateReceiver : BroadcastReceiver() {
             // Not installed (user backed out, storage...): the next tick tries again. The verified APK stays,
             // so that costs no download.
             if (status != PackageInstaller.STATUS_SUCCESS) File(SelfUpdate.dir(context), "last-check").delete()
+            else File(SelfUpdate.dir(context), "pending").delete()
         }
     }
 }

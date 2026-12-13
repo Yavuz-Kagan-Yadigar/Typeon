@@ -627,6 +627,7 @@
     <string name="lbl_beta_updates">测试版更新</string>
     <string name="lbl_beta_updates_desc">Typeon 每天通过 Tor 从 GitHub Releases 自动更新一次。开启后也会安装测试版。</string>
     <string name="action_check_updates">检查更新</string>
+    <string name="action_install_update">安装更新</string>
     <string name="update_status">已安装：%1$s · GitHub：%2$s\n%3$s</string>
     <string name="update_state_none">尚未检查</string>
     <string name="update_state_checking">正在检查…</string>
