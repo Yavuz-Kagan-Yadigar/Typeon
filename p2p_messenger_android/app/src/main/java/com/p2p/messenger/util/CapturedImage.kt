@@ -14,11 +14,12 @@ object CapturedImage {
     @Volatile
     private var jpeg: ByteArray? = null
 
-    fun put(bytes: ByteArray) {
+    @Synchronized fun put(bytes: ByteArray) {
         jpeg = bytes
     }
 
-    fun take(): ByteArray? {
+    /** Atomic read-and-clear: two concurrent takes cannot both get the bytes. */
+    @Synchronized fun take(): ByteArray? {
         val bytes = jpeg
         jpeg = null
         return bytes

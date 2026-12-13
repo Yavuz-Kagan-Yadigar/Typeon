@@ -139,7 +139,11 @@ internal fun GroupChatActivity.syncRecyclerBottomInset() {
     val typing = layoutTypingIndicator
     if (typing.height == 0) typing.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
     val gap = maxOf(typing.height, typing.measuredHeight) + (6 * resources.displayMetrics.density).toInt()
-    val inset = recycler.bottom - layoutMessageInput.top + gap
+    // Window coordinates, not parent-relative ones (see the 1:1 twin).
+    if (recycler.height == 0 || layoutMessageInput.height == 0) return
+    val recyclerLoc = IntArray(2).also { recycler.getLocationInWindow(it) }
+    val inputLoc = IntArray(2).also { layoutMessageInput.getLocationInWindow(it) }
+    val inset = (recyclerLoc[1] + recycler.height) - inputLoc[1] + gap
     if (recycler.paddingBottom == inset) return
     recycler.setPadding(recycler.paddingLeft, recycler.paddingTop, recycler.paddingRight, inset)
 }
@@ -234,6 +238,8 @@ internal fun GroupChatActivity.toggleMessageSearch() {
 }
 
 internal fun GroupChatActivity.runMessageSearch(query: String) {
+    searchDebounceJob?.cancel()
+    searchDebounceJob = null
     if (query.isBlank()) {
         searchMatches = emptyList()
         currentSearchMatchIndex = -1
@@ -241,11 +247,19 @@ internal fun GroupChatActivity.runMessageSearch(query: String) {
         adapter.setHighlighted(null)
         return
     }
-    searchMatches = localMessages
-        .filter { item -> !item.isDeleted && item.attachment == null && item.text.contains(query, ignoreCase = true) }
-        .map { it.messageId }
-    currentSearchMatchIndex = if (searchMatches.isEmpty()) -1 else searchMatches.size - 1
-    goToSearchMatch()
+    // Debounce per-keystroke filtering and run it off the main thread over a snapshot.
+    val snapshot = localMessages.toList()
+    searchDebounceJob = lifecycleScope.launch {
+        kotlinx.coroutines.delay(150)
+        val matches = withContext(Dispatchers.IO) {
+            snapshot.filter { item -> !item.isDeleted && item.attachment == null && item.text.contains(query, ignoreCase = true) }
+                .map { it.messageId }
+        }
+        if (searchMessagesView.query.toString() != query) return@launch
+        searchMatches = matches
+        currentSearchMatchIndex = if (searchMatches.isEmpty()) -1 else searchMatches.size - 1
+        goToSearchMatch()
+    }
 }
 
 internal fun GroupChatActivity.moveSearchMatch(delta: Int) {

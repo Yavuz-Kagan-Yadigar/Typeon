@@ -88,7 +88,10 @@ object ComposeMenu {
         val at = IntArray(2).also { anchor.getLocationInWindow(it) }
         val y = (at[1] - list.measuredHeight - dp(8)).coerceAtLeast(dp(8))
         val room = MessageMenu.shadowRoom(anchor)
-        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, at[0] - room, y - room)
+        // Clamp into the window: an anchor at x=0 would otherwise put the popup
+        // (and its shadow) off-screen to the left.
+        val maxX = (anchor.resources.displayMetrics.widthPixels - list.measuredWidth - room).coerceAtLeast(0)
+        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, (at[0] - room).coerceIn(0, maxX), y - room)
         MessageMenu.reveal(list, 0f, list.measuredHeight.toFloat()) // from its bottom-left, next to "+"
     }
 }

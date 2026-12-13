@@ -432,28 +432,9 @@
 
                 <View style="@style/Settings.Divider" />
 
-                <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/notif_show_message_switch"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textSize="15sp"
-                    android:text="@string/lbl_notif_show_message" />
-                <TextView style="@style/Settings.Desc" android:text="@string/lbl_notif_show_message_desc" />
-
-                <View style="@style/Settings.Divider" />
-
                 <TextView style="@style/Settings.Title" android:text="@string/lbl_key_security" />
                 <TextView android:id="@+id/key_security_status" style="@style/Settings.Desc" />
 
-                <View style="@style/Settings.Divider" />
-
-                <TextView style="@style/Settings.Title" android:text="@string/lbl_recovery_export" />
-                <TextView style="@style/Settings.Desc" android:text="@string/lbl_recovery_export_desc" />
-                <Button
-                    android:id="@+id/btn_export_recovery"
-                    style="@style/Settings.Button"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/action_export_recovery" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>

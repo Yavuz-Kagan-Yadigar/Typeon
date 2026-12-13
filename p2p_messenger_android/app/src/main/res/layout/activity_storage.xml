@@ -106,12 +106,19 @@
                 android:text="@string/action_delete_selected" />
         </LinearLayout>
 
-        <include
-            android:id="@+id/pruneAttachments"
-            layout="@layout/include_storage_prune"
+        <!-- Padding on an <include> tag is ignored by the inflater, so wrap it in a
+             padded container (aligns the prune slider with the 12dp header row above). -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingHorizontal="12dp" />
+            android:paddingHorizontal="12dp">
+
+            <include
+                android:id="@+id/pruneAttachments"
+                layout="@layout/include_storage_prune"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/txtStorageNoAttachments"

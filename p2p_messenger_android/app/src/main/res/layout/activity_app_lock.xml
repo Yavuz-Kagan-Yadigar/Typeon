@@ -46,6 +46,7 @@
             android:inputType="textPassword"
             android:imeOptions="actionDone"
             android:hint="@string/hint_app_lock_password"
+            android:saveEnabled="false"
             android:importantForAutofill="no" />
 
         <EditText
@@ -58,6 +59,7 @@
             android:inputType="textPassword"
             android:imeOptions="actionDone"
             android:hint="@string/hint_app_lock_password_confirm"
+            android:saveEnabled="false"
             android:importantForAutofill="no"
             android:visibility="gone" />
 

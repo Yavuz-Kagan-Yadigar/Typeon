@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-app languages offered on Android 13+ (see util.LanguagePicker codes).
+     zh-CN is the BCP47 tag for the values-zh-rCN resources. -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="tr" />
+    <locale android:name="es" />
+    <locale android:name="ru" />
+    <locale android:name="uk" />
+    <locale android:name="hi" />
+    <locale android:name="ar" />
+    <locale android:name="zh-CN" />
+</locale-config>

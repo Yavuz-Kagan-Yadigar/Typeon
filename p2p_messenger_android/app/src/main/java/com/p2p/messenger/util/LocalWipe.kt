@@ -24,6 +24,8 @@ object LocalWipe {
         try { marker(app).createNewFile() } catch (e: Exception) { com.p2p.messenger.util.Log.w("LocalWipe", "marker: ${e.message}") }
         // Message previews in the shade outlive the process: they go first.
         try { androidx.core.app.NotificationManagerCompat.from(app).cancelAll() } catch (e: Exception) { }
+        // Recovery exports first: deleteAll drops the recorded URI list (shared_prefs).
+        deleteRecoveryExports(app)
         deleteAll(app)
     }
 
@@ -71,6 +73,9 @@ object LocalWipe {
     private fun marker(app: Context) = File(app.applicationInfo.dataDir, "wipe_pending")
 
     private fun deleteAll(app: Context) {
+        IdentityManager.reset()
+        // The in-memory vault key goes too; the caller restarts the process.
+        Vault.close()
         // Everything the app stores lives under filesDir: database, wrapped
         // keys, libp2p key, attachments, arti state, wallpaper, fonts.
         app.filesDir.listFiles()?.forEach {
@@ -79,6 +84,14 @@ object LocalWipe {
         // The wrapping keys too: a deleted `.enc` file recovered from flash
         // stays closed. The next identity makes new ones.
         KeystoreCrypto.deleteAllKeys()
+        // SQLite databases that live outside filesDir (Context.getDatabasePath).
+        try {
+            val databases = File(app.applicationInfo.dataDir, "databases")
+            if (databases.exists() && !databases.deleteRecursively()) {
+                com.p2p.messenger.util.Log.w("LocalWipe", "could not fully delete databases")
+            }
+            app.databaseList().forEach { File(databases, it).delete() }
+        } catch (e: Exception) { com.p2p.messenger.util.Log.w("LocalWipe", "databases: ${e.message}") }
         // Plaintext leftovers: voice recordings, outgoing copies, avatars.
         for (dir in listOfNotNull(app.cacheDir, app.codeCacheDir, app.noBackupFilesDir,
                 app.externalCacheDir, app.getExternalFilesDir(null))) {

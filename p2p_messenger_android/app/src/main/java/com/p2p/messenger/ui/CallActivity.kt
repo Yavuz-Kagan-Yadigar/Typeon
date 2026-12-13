@@ -54,6 +54,7 @@ import androidx.core.content.ContextCompat
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import com.p2p.messenger.service.P2PService
+import com.p2p.messenger.util.CallCaptions
 import com.p2p.messenger.util.CallMedia
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -155,6 +156,11 @@ class CallActivity : AppCompatActivity() {
         1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.LinkedBlockingQueue(), java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
     )
+    /** Avatar scans (a whole listContacts() dump) must not queue ahead of call signalling/hang-up on `io`. */
+    private val avatarIo = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.LinkedBlockingQueue(), java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
+    )
     private lateinit var txtName: TextView
     private lateinit var txtStatus: TextView
     private lateinit var grid: LinearLayout
@@ -172,6 +178,19 @@ class CallActivity : AppCompatActivity() {
     private lateinit var spkState: TextView
     private lateinit var btnCamera: Button
     private lateinit var btnPip: Button
+    private lateinit var btnBlur: Button
+    private lateinit var btnHand: Button
+    private lateinit var btnMuteAll: Button
+    private lateinit var txtCaption: TextView
+    /** Background blur (remote tiles, API 31+ RenderEffect); local UI state only. */
+    private var blurOn = false
+    /** Raise-hand: local UI state plus the core callRaiseHand JNI when present. */
+    private var handRaised = false
+    /** Last call_state fields kept for the caption/raise-hand/mute-all seams. */
+    private var currentCallId = ""
+    private var currentCallName = ""
+    private var mutedAllActive = false
+    private var callCaptions: CallCaptions? = null
 
     /** Saw a non-idle state at least once — only then does "idle" mean "ended". */
     private var callSeen = false
@@ -184,6 +203,8 @@ class CallActivity : AppCompatActivity() {
     private var ringtone: android.media.Ringtone? = null
     private var vibrator: Vibrator? = null
     private var focusRequest: AudioFocusRequest? = null
+    /** The mic was muted by a transient audio-focus loss (see startMedia): restore it on GAIN. */
+    @Volatile private var mutedByFocusLoss = false
     /** Keeps the screen off (and untouchable) while a voice call is held to the ear. */
     private var proximityLock: PowerManager.WakeLock? = null
     /** Camera permission was refused on a video call: the call runs audio-only. */
@@ -272,11 +293,13 @@ class CallActivity : AppCompatActivity() {
         unregisterReceiver(pipMuteReceiver)
         ui.removeCallbacksAndMessages(null)
         stopTones()
+        stopCaptions()
         stopMedia()
         // Leaving the screen any other way than Hang up must not leave a
         // zombie call ringing or holding the mic on the other side.
         if (isFinishing && state != "idle") io.execute { P2PLib.endCall() }
         io.shutdown()
+        avatarIo.shutdown()
         analysisExecutor.shutdown()
         super.onDestroy()
     }
@@ -317,9 +340,57 @@ class CallActivity : AppCompatActivity() {
     }
 
     private fun toggleMute() {
+        // Host mute-all (call_state muted_all) wins: the local mic stays muted while it
+        // is on, even if the user taps unmute here or in PiP.
+        if (mutedAllActive) {
+            CallMedia.muted = true
+            refreshAudioIcons()
+            if (isInPictureInPictureMode) setPictureInPictureParams(pipParams())
+            return
+        }
         CallMedia.muted = !CallMedia.muted
         refreshAudioIcons()
         if (isInPictureInPictureMode) setPictureInPictureParams(pipParams())
+    }
+
+    /** Reflective JNI seam: returns null (degrade silently) while the Kotlin decl is
+     *  absent from P2PLib; works unchanged once the parent adds the declaration. */
+    private fun jniBoolean(name: String, types: Array<Class<*>>, args: Array<Any?>): Boolean? = try {
+        val m = P2PLib::class.java.getMethod(name, *types)
+        m.invoke(P2PLib, *args) as? Boolean
+    } catch (e: Throwable) {
+        null
+    }
+
+    private fun callRaiseHandJni(callId: String, raised: Boolean) {
+        if (callId.isEmpty()) return
+        jniBoolean("callRaiseHand", arrayOf(String::class.java, Boolean::class.javaPrimitiveType!!), arrayOf(callId, raised))
+    }
+
+    private fun callMuteAllJni(callId: String) {
+        if (callId.isEmpty()) return
+        jniBoolean("callMuteAll", arrayOf(String::class.java), arrayOf(callId))
+    }
+
+    /** Live captions (SpeechText opt-in): remote speech is picked up via the loudspeaker
+     *  and labelled with the peer/group name from call_state ("You" until known). */
+    private fun startCaptions() {
+        if (callCaptions == null) {
+            callCaptions = CallCaptions { currentCallName.ifEmpty { getString(R.string.feature_you) } }
+        }
+        try {
+            callCaptions?.start(this) { caption ->
+                ui.post {
+                    if (isDestroyed || isFinishing) return@post
+                    txtCaption.text = getString(R.string.feature_caption_speaker, caption.speaker, caption.text)
+                    txtCaption.visibility = View.VISIBLE
+                }
+            }
+        } catch (e: Throwable) { }
+    }
+
+    private fun stopCaptions() {
+        try { callCaptions?.stop() } catch (e: Throwable) { }
     }
 
     private val pipMuteReceiver = object : android.content.BroadcastReceiver() {
@@ -438,6 +509,21 @@ class CallActivity : AppCompatActivity() {
             return
         }
 
+        // Caption / raise-hand / mute-all seams from call_state (all keys optional).
+        s.optString("call_id").takeIf { it.isNotEmpty() }?.let { currentCallId = it }
+        s.optString("name").takeIf { it.isNotEmpty() }?.let { currentCallName = it }
+        mutedAllActive = s.has("muted_all") && s.optBoolean("muted_all", false)
+        if (mutedAllActive && newState == "active" && !CallMedia.muted) {
+            CallMedia.muted = true
+            refreshAudioIcons()
+        }
+        if (s.has("my_raised_hand")) {
+            handRaised = s.optBoolean("my_raised_hand", handRaised)
+            if (::btnHand.isInitialized) {
+                btnHand.setText(if (handRaised) R.string.feature_lower_hand else R.string.feature_raise_hand)
+            }
+        }
+
         // Over the lock screen the caller stays hidden, same as the ring notification.
         txtName.text = if (keyguardLocked()) getString(R.string.app_name) else s.optString("name")
         val participants = s.optJSONArray("participants")
@@ -465,6 +551,14 @@ class CallActivity : AppCompatActivity() {
         (spkIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         btnCamera.visibility = if (inCall && video) View.VISIBLE else View.GONE
         btnPip.visibility = if (inCall || newState == "outgoing") View.VISIBLE else View.GONE
+        btnBlur.visibility = if (inCall && video && android.os.Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
+        // Raise hand only makes sense in a group call (participants beyond a 1:1).
+        btnHand.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty()) View.VISIBLE else View.GONE
+        // Mute-all is a host control (call_state host_is_me); the label follows muted_all.
+        if (::btnMuteAll.isInitialized) {
+            btnMuteAll.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty() && s.optBoolean("host_is_me", false)) View.VISIBLE else View.GONE
+            btnMuteAll.setText(if (mutedAllActive) R.string.feature_unmute_all else R.string.feature_mute_all)
+        }
         if (inCall && participants != null) { syncTiles(participants); frameTiles() }
     }
 
@@ -477,7 +571,9 @@ class CallActivity : AppCompatActivity() {
         when (new) {
             "incoming" -> {
                 try {
-                    ringtone = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))?.also {
+                    val ringUri = com.p2p.messenger.util.ChatListPrefs.ringtoneUri(this, s.optString("peer"))
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ringtone = RingtoneManager.getRingtone(this, ringUri)?.also {
                         it.isLooping = true
                         it.play()
                     }
@@ -556,7 +652,30 @@ class CallActivity : AppCompatActivity() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                .setOnAudioFocusChangeListener { }
+                .setOnAudioFocusChangeListener { change ->
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_LOSS -> {
+                            // Another call app took focus for good: do not keep capturing the
+                            // microphone in the background. End the call (the poll finishes the UI).
+                            io.execute { try { P2PLib.endCall() } catch (e: Exception) { } }
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                            // Transient loss: mute our mic until focus returns (restored below).
+                            if (!CallMedia.muted) {
+                                mutedByFocusLoss = true
+                                CallMedia.muted = true
+                                refreshAudioIcons()
+                            }
+                        }
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            if (mutedByFocusLoss) {
+                                mutedByFocusLoss = false
+                                CallMedia.muted = false
+                                refreshAudioIcons()
+                            }
+                        }
+                    }
+                }
                 .build()
             am.requestAudioFocus(req)
             focusRequest = req
@@ -568,7 +687,9 @@ class CallActivity : AppCompatActivity() {
                 if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
                     proximityLock = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "Typeon:callProximity").apply {
                         setReferenceCounted(false)
-                        acquire(4 * 60 * 60 * 1000L)
+                        // No timeout: a 4 h timeout silently expired mid-call and the screen
+                        // stopped turning off at the ear. Released in stopMedia (onDestroy too).
+                        acquire()
                     }
                 }
             } catch (e: Exception) { Log.w(TAG, "Proximity lock failed", e) }
@@ -577,6 +698,7 @@ class CallActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         am.isSpeakerphoneOn = video
         CallMedia.start(video && hasPermissions(true))
+        startCaptions()
         refreshAudioIcons()
         if (video && hasPermissions(true)) startCamera()
     }
@@ -588,12 +710,14 @@ class CallActivity : AppCompatActivity() {
         cameraProvider?.unbindAll()
         cameraProvider = null
         selfView.visibility = View.GONE
+        stopCaptions()
         CallMedia.stop()
         tiles.clear()
         grid.removeAllViews()
         val am = getSystemService(AudioManager::class.java)
         try { if (proximityLock?.isHeld == true) proximityLock?.release() } catch (e: Exception) { }
         proximityLock = null
+        if (mutedByFocusLoss) { mutedByFocusLoss = false; CallMedia.muted = false }
         focusRequest?.let { try { am.abandonAudioFocusRequest(it) } catch (e: Exception) { } }
         focusRequest = null
         @Suppress("DEPRECATION")
@@ -652,7 +776,7 @@ class CallActivity : AppCompatActivity() {
             }
         }
         for ((slot, p) in live) {
-            val tile = tiles[slot] ?: newTile(slot).also { tiles[slot] = it; grid.addView(it.root) }
+            val tile = tiles[slot] ?: newTile(slot).also { tiles[slot] = it; grid.addView(it.root); if (blurOn) applyBlur() }
             // Over the lock screen the contact stays hidden, as in the header.
             val locked = keyguardLocked()
             val shownName = if (locked) getString(R.string.app_name) else p.optString("name")
@@ -719,11 +843,24 @@ class CallActivity : AppCompatActivity() {
         val avatar = ImageView(this).apply { visibility = View.GONE }
         root.addView(avatar, 0, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         val tile = Tile(root, label, texture).also { it.avatar = avatar }
+        // Spotlight: tapping a participant tile brings it to the top of the grid.
+        root.contentDescription = getString(R.string.feature_spotlight_hint)
+        root.isClickable = true
+        root.setOnClickListener {
+            if (tiles.size > 1) { grid.removeView(root); grid.addView(root, 0) }
+        }
         // The tile is resized when the call enters or leaves picture-in-picture.
         root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL || b - t != oldB - oldT) texture?.let { tv -> root.post { fitVideo(tv, root, tile.videoW, tile.videoH) } }
         }
         return tile
+    }
+
+    /** Toggles a RenderEffect blur on the remote TextureViews (API 31+). */
+    private fun applyBlur() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        val effect = if (blurOn) android.graphics.RenderEffect.createBlurEffect(18f, 18f, android.graphics.Shader.TileMode.CLAMP) else null
+        tiles.values.forEach { it.texture?.setRenderEffect(effect) }
     }
 
     /** Fingerprint -> avatar jpeg; an EMPTY array means "no avatar" (the full
@@ -743,7 +880,7 @@ class CallActivity : AppCompatActivity() {
             if (cached.isNotEmpty()) com.p2p.messenger.util.AvatarUtil.renderInto(tile.avatar!!, cached, name)
             return
         }
-        io.execute {
+        avatarIo.execute {
             val jpeg = try {
                 val a = org.json.JSONArray(P2PLib.listContacts())
                 (0 until a.length()).map { a.getJSONObject(it) }
@@ -788,8 +925,11 @@ class CallActivity : AppCompatActivity() {
         micName.text = CallMedia.micDevice?.let { deviceLabel(it) } ?: getString(R.string.call_device_default)
         micState.setText(if (CallMedia.muted) R.string.call_state_off else R.string.call_state_on)
         val out = if (android.os.Build.VERSION.SDK_INT >= 31) am.communicationDevice?.let { deviceLabel(it) } else null
+        // isSpeakerphoneOn is deprecated on API 31+: there a null communicationDevice means the
+        // default earpiece route, so only read the legacy getter below API 31.
         @Suppress("DEPRECATION")
-        spkName.text = out ?: getString(if (am.isSpeakerphoneOn) R.string.call_speaker else R.string.call_earpiece)
+        val legacySpeaker = android.os.Build.VERSION.SDK_INT < 31 && am.isSpeakerphoneOn
+        spkName.text = out ?: getString(if (legacySpeaker) R.string.call_speaker else R.string.call_earpiece)
         spkState.setText(if (CallMedia.speakerMuted) R.string.call_state_off else R.string.call_state_on)
     }
 
@@ -835,7 +975,9 @@ class CallActivity : AppCompatActivity() {
     private fun showDevices(anchor: View, devices: List<AudioDeviceInfo>, currentId: Int?, withDefault: Boolean, onPick: (AudioDeviceInfo?) -> Unit) {
         val popup = android.widget.PopupMenu(this, anchor)
         if (withDefault) popup.menu.add(0, -1, 0, R.string.call_device_default).isChecked = currentId == null
-        devices.forEachIndexed { i, d -> popup.menu.add(0, i, i + 1, deviceLabel(d)).isChecked = d.id == currentId }
+        // Item ids are the device indexes (the Default row is -1, present only
+        // when withDefault): getOrNull(-1) = null = Default, in both paths.
+        devices.forEachIndexed { i, d -> popup.menu.add(0, i, i, deviceLabel(d)).isChecked = d.id == currentId }
         popup.menu.setGroupCheckable(0, true, true)
         popup.setOnMenuItemClickListener { onPick(devices.getOrNull(it.itemId)); true }
         popup.show()
@@ -866,6 +1008,14 @@ class CallActivity : AppCompatActivity() {
         txtStatus = TextView(this).apply { setTextColor(Color.LTGRAY); textSize = 15f }
         header.addView(txtName)
         header.addView(txtStatus)
+        // Live captions: no caption area existed, so one small line under the header status.
+        txtCaption = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f; maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = View.GONE
+            setPadding(0, (4 * dp).toInt(), 0, 0)
+        }
+        header.addView(txtCaption)
         root.addView(header)
         this.header = header
         selfView = PreviewView(this).apply {
@@ -960,12 +1110,33 @@ class CallActivity : AppCompatActivity() {
             btnCamera.setText(if (enc.enabled) R.string.call_camera_off else R.string.call_camera_on)
         }
         btnPip = button(R.string.call_pip, grey) { enterPip() }
+        btnBlur = button(R.string.feature_blur_background, grey) {
+            blurOn = !blurOn
+            applyBlur()
+            btnBlur.setText(if (blurOn) R.string.feature_blur_background else R.string.feature_blur_background)
+        }
+        // Raise hand: local state plus the core callRaiseHand JNI (reflective until the
+        // Kotlin declaration lands in P2PLib; silently local-only while it is absent).
+        btnHand = button(R.string.feature_raise_hand, grey) {
+            handRaised = !handRaised
+            btnHand.setText(if (handRaised) R.string.feature_lower_hand else R.string.feature_raise_hand)
+            val callId = currentCallId
+            val raised = handRaised
+            io.execute { callRaiseHandJni(callId, raised) }
+        }
+        btnMuteAll = button(R.string.feature_mute_all, grey) {
+            val callId = currentCallId
+            io.execute { callMuteAllJni(callId) }
+        }
         btnAccept = button(R.string.call_accept, Color.rgb(46, 160, 67)) { accept() }
         btnHangup = button(R.string.call_hangup, Color.rgb(211, 47, 47)) { hangup() }
         (micIcon.parent as View).visibility = View.GONE
         (spkIcon.parent as View).visibility = View.GONE
         btnCamera.visibility = View.GONE
         btnPip.visibility = View.GONE
+        btnBlur.visibility = View.GONE
+        btnHand.visibility = View.GONE
+        btnMuteAll.visibility = View.GONE
         btnAccept.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         this.bar = bar

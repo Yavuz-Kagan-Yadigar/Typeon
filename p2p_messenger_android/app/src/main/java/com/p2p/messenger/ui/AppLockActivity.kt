@@ -44,6 +44,12 @@ class AppLockActivity : AppCompatActivity() {
         val desc = findViewById<TextView>(R.id.txt_app_lock_desc)
         val password = findViewById<EditText>(R.id.edt_app_lock_password)
         val confirm = findViewById<EditText>(R.id.edt_app_lock_confirm)
+        // The app password must never be offered to autofill/keyboard storage (the layout
+        // also sets saveEnabled=false and importantForAutofill=no).
+        password.isSaveEnabled = false
+        confirm.isSaveEnabled = false
+        password.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        confirm.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         val error = findViewById<TextView>(R.id.txt_app_lock_error)
         val submit = findViewById<Button>(R.id.btn_app_lock_submit)
 
@@ -59,6 +65,20 @@ class AppLockActivity : AppCompatActivity() {
             desc.setText(R.string.msg_app_lock_unlock)
             confirm.visibility = View.GONE
             submit.setText(R.string.action_app_lock_unlock)
+            // "Use biometric" under Enter, inserted programmatically (activity_app_lock.xml is not
+            // owned here): same parent as the Enter button, directly below it, matching its width.
+            // Shown only when a biometric prompt could actually succeed right now (see refreshBiometricButton).
+            val parent = submit.parent as android.view.ViewGroup
+            biometricButton = Button(this).apply {
+                setText(R.string.action_use_biometric)
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (12 * resources.displayMetrics.density).toInt() }
+                visibility = View.GONE
+                setOnClickListener { biometricShown = false; showBiometricPrompt() }
+            }
+            parent.addView(biometricButton, parent.indexOfChild(submit) + 1)
         }
 
         submit.setOnClickListener {
@@ -137,6 +157,10 @@ class AppLockActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Re-arm after a dismissed prompt: returning to the foreground may show it again.
+        // A hard error (see showBiometricPrompt) stays latched and never re-prompts.
+        if (!biometricHardError) biometricShown = false
+        refreshBiometricButton()
         window.decorView.post { maybeBiometric() }
     }
 
@@ -147,12 +171,30 @@ class AppLockActivity : AppCompatActivity() {
 
     /** Once per showing of this screen. */
     private var biometricShown = false
+    /** Latched after a hard biometric error (no hardware/biometrics, lockout): no prompt loop. */
+    private var biometricHardError = false
+    private var biometricButton: Button? = null
+
+    private fun refreshBiometricButton() {
+        val btn = biometricButton ?: return
+        btn.visibility = if (!createMode && !biometricHardError && !isFinishing && !AppLock.isUnlocked() &&
+            com.p2p.messenger.util.Vault.isOpen() && AppLock.biometricEnabled(this) && AppLock.biometricAvailable(this)
+        ) View.VISIBLE else View.GONE
+    }
+
+    private fun maybeBiometric() {
+        if (biometricHardError) return
+        showBiometricPrompt()
+    }
 
     /**
      * Fingerprint or face instead of the password, when turned on in Settings and the vault is already open in this
      * process (owner decision: a cold start, with the vault closed, always needs the password). Cancel falls back to the password.
      */
-    private fun maybeBiometric() {
+    private fun showBiometricPrompt() {
+        // Below API 30 the platform prompt cannot require BIOMETRIC_STRONG and
+        // no AndroidX biometric dep is included: keep the PIN/password path only.
+        if (android.os.Build.VERSION.SDK_INT < 30) return
         if (createMode || biometricShown || isFinishing || AppLock.isUnlocked() || !com.p2p.messenger.util.Vault.isOpen() ||
             !AppLock.biometricEnabled(this) || !AppLock.biometricAvailable(this)
         ) return
@@ -170,6 +212,28 @@ class AppLockActivity : AppCompatActivity() {
                     AppLock.clearFailedAttempts(this@AppLockActivity)
                     AppLock.markUnlocked()
                     finish()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    // Hard errors (no hardware/biometrics enrolled, lockout, hardware unavailable):
+                    // latch and hide the button so onResume never loops the prompt. User cancel
+                    // (5/10) and negative button are not hard: the password field stays usable and
+                    // the next resume re-arms via onResume.
+                    val hard = errorCode in intArrayOf(
+                        android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+                        android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
+                        android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
+                        android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT,
+                        android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT
+                    )
+                    if (hard) {
+                        biometricHardError = true
+                        refreshBiometricButton()
+                    } else {
+                        // Transient error (e.g. HW unavailable briefly): re-arm so the button /
+                        // next resume can prompt again without waiting for the screen to stop.
+                        biometricShown = false
+                    }
                 }
             })
     }

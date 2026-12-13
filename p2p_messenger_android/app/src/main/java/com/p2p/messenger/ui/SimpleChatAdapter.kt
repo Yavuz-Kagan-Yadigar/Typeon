@@ -16,9 +16,106 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.p2p.messenger.R
 import com.p2p.messenger.util.AvatarUtil
+import com.p2p.messenger.util.SpeechText
+import com.p2p.messenger.util.Transcripts
 import com.p2p.messenger.util.formatAbsoluteTime
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/**
+ * Minimal markdown for text bubbles: `**bold**`, `*italic*`, `` `code` `` and
+ * ```code block```. Markers are removed and spans applied; an unmatched marker
+ * stays literal, so plain text renders exactly as before. Block markers are
+ * matched first. Applied only to Text message bodies in the adapter's text
+ * bind (never to quotes, captions or attachment names).
+ */
+internal object TextFormatting {
+    private val TOKEN = Regex("```[\\s\\S]*?```|\\*\\*.+?\\*\\*|`.+?`|\\*[^*\\n]+?\\*", RegexOption.DOT_MATCHES_ALL)
+
+    fun format(text: String): CharSequence {
+        if (!text.contains('*') && !text.contains('`')) return text
+        val out = android.text.SpannableStringBuilder()
+        var pos = 0
+        for (m in TOKEN.findAll(text)) {
+            out.append(text, pos, m.range.first)
+            val raw = m.value
+            val body = when {
+                raw.startsWith("```") -> raw.removePrefix("```").removeSuffix("```").trim('\n')
+                raw.startsWith("**") -> raw.substring(2, raw.length - 2)
+                raw.startsWith("`") -> raw.substring(1, raw.length - 1)
+                else -> raw.substring(1, raw.length - 1)
+            }
+            val start = out.length
+            out.append(body)
+            val end = out.length
+            when {
+                raw.startsWith("```") -> out.setSpan(android.text.style.TypefaceSpan("monospace"), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("**") -> out.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                raw.startsWith("`") -> out.setSpan(android.text.style.TypefaceSpan("monospace"), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                else -> out.setSpan(android.text.style.StyleSpan(Typeface.ITALIC), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            pos = m.range.last + 1
+        }
+        out.append(text, pos, text.length)
+        return out
+    }
+
+    /** Wraps the composer selection (or the whole text when nothing is selected) in [markers]. */
+    fun wrapSelection(editable: android.text.Editable, markers: String) {
+        val selStart = android.text.Selection.getSelectionStart(editable)
+        val selEnd = android.text.Selection.getSelectionEnd(editable)
+        val start = if (selStart in 0..editable.length && selEnd in 0..editable.length && selStart != selEnd)
+            minOf(selStart, selEnd) else 0
+        val end = if (selStart in 0..editable.length && selEnd in 0..editable.length && selStart != selEnd)
+            maxOf(selStart, selEnd) else editable.length
+        if (start == end) return
+        if (markers.length == 6) { // code block: fences on their own lines
+            editable.insert(start, "```\n"); editable.insert(end + 4, "\n```")
+            android.text.Selection.setSelection(editable, end + 8)
+        } else {
+            editable.insert(end, markers); editable.insert(start, markers)
+            // Keep the wrapped text selected, so formatting can be toggled/inspected.
+            android.text.Selection.setSelection(editable, start, end + markers.length)
+        }
+    }
+
+    fun wrapAsCodeBlock(editable: android.text.Editable) {
+        val start = 0; val end = editable.length
+        editable.insert(start, "```\n"); editable.insert(end + 4, "\n```")
+    }
+
+    /** Paste-as-code detection for the composer watcher: a large multi-line paste
+     *  that is not already fenced gets fenced as a code block. Returns true if applied. */
+    fun wrapPastedAsCode(editable: android.text.Editable, start: Int, count: Int): Boolean {
+        if (count < 40 || start < 0 || start + count > editable.length) return false
+        val inserted = editable.subSequence(start, start + count).toString()
+        if (!inserted.contains('\n') || inserted.trim().startsWith("```")) return false
+        editable.insert(start + count, "\n```")
+        editable.insert(start, "```\n")
+        android.text.Selection.setSelection(editable, start + count + 8)
+        return true
+    }
+
+    /** Formatting choices dialog, shown from a long press on the compose "+" button. */
+    fun showFormattingDialog(activity: androidx.appcompat.app.AppCompatActivity, input: android.widget.EditText) {
+        val kinds = listOf(
+            activity.getString(R.string.feature_format_bold) to "**",
+            activity.getString(R.string.feature_format_italic) to "*",
+            activity.getString(R.string.feature_format_code) to "`",
+            activity.getString(R.string.feature_format_code_block) to "```\n", // handled like a block via wrapSelection markers length? see below
+        )
+        val labels = kinds.map { it.first } + activity.getString(R.string.feature_paste_as_code)
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+            .setTitle(activity.getString(R.string.feature_format_code_block))
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < 3) wrapSelection(input.text, kinds[which].second)
+                else if (which == 3) wrapSelection(input.text, "``````") // 6-char sentinel => code block
+                else wrapAsCodeBlock(input.text)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+}
 
 /**
  * Minimal adapter that draws the message bubbles of one chat screen.
@@ -282,9 +379,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (selecting) toggleSelection(item) else menu?.invoke(item)
     }
 
+    private var touchListener: RecyclerView.SimpleOnItemTouchListener? = null
+    private var attachedRv: RecyclerView? = null
+
     /** While selecting, a tap anywhere on a row toggles it. Handled on ACTION_UP, so scrolling
      *  still works and the row's own click receives a CANCEL. */
     override fun onAttachedToRecyclerView(rv: RecyclerView) {
+        // Reattaching this adapter to the same RecyclerView must not stack listeners.
+        if (attachedRv === rv && touchListener != null) return
+        attachedRv = rv
         recyclerView = rv
         val taps = android.view.GestureDetector(rv.context, object : android.view.GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: android.view.MotionEvent) = true
@@ -302,7 +405,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 return true
             }
         })
-        rv.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+        val listener = object : RecyclerView.SimpleOnItemTouchListener() {
             override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent): Boolean {
                 doubleTaps.onTouchEvent(e)
                 val tap = taps.onTouchEvent(e) && e.actionMasked == android.view.MotionEvent.ACTION_UP
@@ -311,7 +414,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 items.getOrNull(rv.getChildAdapterPosition(child))?.let { toggleSelection(it) }
                 return true
             }
-        })
+        }
+        touchListener = listener
+        rv.addOnItemTouchListener(listener)
     }
 
     /** Playback progress is pushed straight into the ViewHolder that is on screen, instead of
@@ -319,6 +424,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
      *  drags the slider (`userSeekingFileIds`) programmatic updates are skipped, so the thumb
      *  does not jump back. */
     private val boundVoiceHolders = mutableMapOf<String, BubbleViewHolder>()
+    /** Message ids with a live transcription listening session (see startTranscription). */
+    private val transcribingIds = mutableSetOf<String>()
     private val userSeekingFileIds = mutableSetOf<String>()
 
     /** A sticker bubble's picture, resolved off the main thread (see StickerPicker.provideBubbleImages). */
@@ -382,14 +489,17 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun isHiddenAt(position: Int): Boolean = items.getOrNull(position)?.let { scheduledAt(it) } != null
 
     private val dueHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** One stable token object per scheduled message id (the handler compares tokens by
+     *  identity, so a rebind replaces the pending runnable). A plain map, NOT
+     *  String.intern(): interning grows the process-wide intern table once per id. */
+    private val dueTokens = HashMap<String, Any>()
 
     /** At [at], shows the row of [messageId] and lets its neighbours regroup with it. */
     private fun showWhenDue(messageId: String, at: Long) {
-        // Token = message id: a rebind replaces the pending runnable instead of adding one. The queue compares tokens
-        // by identity, so one interned String per id.
-        val token = messageId.intern()
+        val token = dueTokens.getOrPut(messageId) { Any() }
         dueHandler.removeCallbacksAndMessages(token)
         dueHandler.postDelayed({
+            dueTokens.remove(messageId)
             val i = indexOfMessageId(messageId)
             if (i >= 0) notifyItemRangeChanged((i - 1).coerceAtLeast(0), if (i > 0) 3 else 2)
         }, token, (at - System.currentTimeMillis()).coerceAtLeast(0) + 500)
@@ -397,6 +507,11 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     override fun onDetachedFromRecyclerView(rv: RecyclerView) {
         super.onDetachedFromRecyclerView(rv)
+        touchListener?.let { rv.removeOnItemTouchListener(it) }
+        touchListener = null
+        if (attachedRv === rv) attachedRv = null
+        if (recyclerView === rv) recyclerView = null
+        dueTokens.clear()
         dueHandler.removeCallbacksAndMessages(null)
     }
 
@@ -472,6 +587,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val progressVoicePlayback: Slider = itemView.findViewById(R.id.progressVoicePlayback)
         val txtVoiceDuration: TextView = itemView.findViewById(R.id.txtVoiceDuration)
         val btnVoiceSpeed: TextView = itemView.findViewById(R.id.btnVoiceSpeed)
+        val btnVoiceBack15: TextView = itemView.findViewById(R.id.btnVoiceBack15)
+        val btnVoiceFwd15: TextView = itemView.findViewById(R.id.btnVoiceFwd15)
         val rowSeenBy: View = itemView.findViewById(R.id.rowSeenBy)
         val imgSeenBy1: ImageView = itemView.findViewById(R.id.imgSeenBy1)
         val imgSeenBy2: ImageView = itemView.findViewById(R.id.imgSeenBy2)
@@ -480,6 +597,34 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val imgSeenBy5: ImageView = itemView.findViewById(R.id.imgSeenBy5)
         val txtSeenByMore: TextView = itemView.findViewById(R.id.txtSeenByMore)
         val txtExpire: TextView = itemView.findViewById(R.id.txtExpire)
+        // Voice transcript rows: built in code (no layout change), inserted under the voice
+        // player inside layoutAttachment and bound by bindVoiceMessage. txtTranscript shows
+        // a stored transcript; btnTranscribe starts a live re-listen (see Transcripts).
+        val txtTranscript: TextView = TextView(itemView.context).apply {
+            visibility = View.GONE
+            textSize = 13f
+            maxLines = 4
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, (6 * itemView.resources.displayMetrics.density).toInt(), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val btnTranscribe: TextView = TextView(itemView.context).apply {
+            visibility = View.GONE
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, (6 * itemView.resources.displayMetrics.density).toInt(), 0, (6 * itemView.resources.displayMetrics.density).toInt())
+            setBackgroundResource(android.R.attr.selectableItemBackground)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        init {
+            val idx = layoutAttachment.indexOfChild(layoutVoiceMessage)
+            val at = if (idx >= 0) idx + 1 else layoutAttachment.childCount
+            layoutAttachment.addView(txtTranscript, at)
+            layoutAttachment.addView(btnTranscribe, at + 1)
+        }
     }
 
     // --- Disappearing messages ---
@@ -512,6 +657,18 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             disappearPresent = present
             onDisappearPresent?.invoke(present)
         }
+    }
+
+    /** A bind-side shortcut: binding a disappearing row proves one is present, with no
+     *  list scan. (Binding never mutates the items, so a non-disappearing bind changes
+     *  nothing either; the explicit callers above re-scan when items actually change —
+     *  delete, view-once opened, slide-out.) This keeps the common no-disappearing chat
+     *  at zero scans per bind instead of an O(n) scan per row. */
+    private fun noteDisappearPresent() {
+        if (disappearPresent) return
+        disappearPresent = true
+        disappearPulse.running = onScreen
+        onDisappearPresent?.invoke(true)
     }
 
     /** One pulse frame: the accent edge fades with [p]. Once a second the time-left lines change, received messages on screen
@@ -596,6 +753,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             if (disappearHolders.remove(holder)) updateDisappearPulse()
             return
         }
+        noteDisappearPresent()
         holder.txtExpire.visibility = View.VISIBLE
         // wrap_content: a match_parent label in this wrap_content bubble is cut to the text's width ("60 min" -> "60").
         (holder.txtExpire.layoutParams as android.widget.LinearLayout.LayoutParams).gravity = if (item.isMine) Gravity.END else Gravity.START
@@ -607,7 +765,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             setStroke((2 * density).toInt().coerceAtLeast(1), MaterialColors.getColor(holder.bubble, androidx.appcompat.R.attr.colorPrimary))
         }
         disappearHolders.add(holder)
-        updateDisappearPulse()
     }
 
     override fun onViewRecycled(holder: BubbleViewHolder) {
@@ -619,11 +776,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         slidingDrops.remove(holder.itemView)?.let { drop -> android.os.Handler(android.os.Looper.getMainLooper()).post { drop() } }
         holder.itemView.translationX = 0f
         holder.itemView.alpha = 1f
+        unbindVoice(holder)
+    }
+
+    /** Drops this holder's voice-row registration and clears its tag, so a holder rebound
+     *  to a non-voice row (or to another voice file) cannot apply slider updates for the
+     *  file it no longer shows. */
+    private fun unbindVoice(holder: BubbleViewHolder) {
         val fileId = holder.itemView.getTag(R.id.layoutVoiceMessage) as? String
         if (fileId != null && boundVoiceHolders[fileId] === holder) {
             boundVoiceHolders.remove(fileId)
             userSeekingFileIds.remove(fileId)
         }
+        holder.itemView.setTag(R.id.layoutVoiceMessage, null)
     }
 
     fun indexOfMessageId(messageId: String): Int = items.indexOfFirst { it.messageId == messageId }
@@ -898,7 +1063,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (pendingSeenMessageId == targetMessageId) pendingSeenMessageId = null
         val previousId = lastSeenMessageId
         val previousIdx = previousId?.let { indexOfMessageId(it) } ?: -1
-        if (idx < previousIdx) return
+        // Monotonic in message order, not in adapter index: prepending older history
+        // shifts every index, so an index comparison can discard a genuinely newer
+        // notice (and the previous row's fresh index is used for its notify below).
+        val previousItem = items.getOrNull(previousIdx)
+        val item = items[idx]
+        if (previousItem != null && previousId != targetMessageId &&
+            (item.orderKey < previousItem.orderKey ||
+                (item.orderKey == previousItem.orderKey && idx < previousIdx))) return
         lastSeenMessageId = targetMessageId
         lastSeenAvatars = viewerAvatars
         if (previousId != null && previousId != targetMessageId && previousIdx >= 0) {
@@ -946,6 +1118,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     }
 
     override fun onBindViewHolder(holder: BubbleViewHolder, position: Int) {
+        // A holder rebound from a voice row to anything else drops its voice registration
+        // here; bindVoiceMessage re-registers when the new row is a voice row.
+        unbindVoice(holder)
         val item = items[position]
         val due = scheduledAt(item)
         holder.itemView.visibility = if (due != null) View.GONE else View.VISIBLE
@@ -1022,8 +1197,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.txtAttachmentName.setTextColor(onColor)
         holder.txtAttachmentCaption.setTextColor(onColor)
         holder.txtForwarded.setTextColor(onColor)
-        val forwarded = !item.isDeleted && com.p2p.messenger.util.Forward.isForwarded(if (item.attachment != null) item.caption else item.text)
-        holder.txtForwarded.visibility = if (forwarded) View.VISIBLE else View.GONE
+        // No core-attached forwarded flag on Item, so the text marker alone must not drive
+        // this label (a peer can forge the prefix). Suppress it until the core carries one.
+        holder.txtForwarded.visibility = View.GONE
         // The time, "edited" label and status tick are inside the bubble. A fixed
         // `?attr/colorOnSurfaceVariant` is hard to read on an outgoing bubble with an accent
         // background. A slightly faded version of the bubble's own text colour gives the right
@@ -1074,7 +1250,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             // text is shown instead, so the text is never put under the wrong name.
             val replyTarget = items.firstOrNull { it.messageId == replyToId }
             val quoteText = when {
-                replyTarget == null -> item.replyToPreview?.takeIf { it != "null" && it.isNotEmpty() }
+                // Not present locally: never show the peer-supplied preview verbatim
+                // (it could be attributed to the wrong sender). Fall through to the
+                // generic deleted/unavailable placeholder below.
+                replyTarget == null -> null
                 replyTarget.isDeleted -> null
                 else -> replyTarget.attachment
                     ?.let { holder.itemView.context.getString(R.string.lbl_attachment_reply_preview, it.fileName) }
@@ -1132,7 +1311,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 holder.editedLabel.visibility = View.GONE
             } else {
                 val shownText = com.p2p.messenger.util.Forward.strip(item.text)
-                holder.textView.text = shownText
+                // Minimal markdown (see TextFormatting): markers removed, spans applied.
+                // Mentions/quotes/links below then work on this formatted text.
+                val formattedText = TextFormatting.format(shownText)
+                holder.textView.text = formattedText
                 holder.textView.setTypeface(Typeface.DEFAULT, Typeface.NORMAL)
                 holder.textView.alpha = 1f
                 holder.editedLabel.visibility = if (item.isEdited || item.viaSync || item.relayedByName != null) View.VISIBLE else View.GONE
@@ -1146,7 +1328,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 // listener of `holder.itemView` never fires (a child view that consumes touch hides it from
                 // the parent). The same long-press listener is therefore also set on `holder.textView`
                 // (below), so the menu opens whichever view gets the touch.
-                val linked = android.text.SpannableString(shownText)
+                val linked = android.text.SpannableStringBuilder(formattedText)
                 if (markMentions(linked, item.mentionsMe)) holder.textView.text = linked
                 val quoted = com.p2p.messenger.util.Quote.decorate(
                     linked, holder.textView.maxWidth - holder.textView.totalPaddingLeft - holder.textView.totalPaddingRight,
@@ -1307,6 +1489,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             return
         }
         holder.layoutVoiceMessage.visibility = View.GONE
+        holder.txtTranscript.visibility = View.GONE
+        holder.btnTranscribe.visibility = View.GONE
         holder.rowGenericAttachment.visibility = View.VISIBLE
         holder.txtAttachmentName.text = attachment.fileName
         val context = holder.itemView.context
@@ -1409,6 +1593,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     private fun bindSticker(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
         holder.rowGenericAttachment.visibility = View.GONE
         holder.layoutVoiceMessage.visibility = View.GONE
+        holder.txtTranscript.visibility = View.GONE
+        holder.btnTranscribe.visibility = View.GONE
         holder.imgAttachmentThumbnail.visibility = View.GONE
         holder.progressAttachment.visibility = View.GONE
         holder.txtAttachmentEta.visibility = View.GONE
@@ -1445,6 +1631,101 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
     }
 
+    /** Transcript key for a voice item (see Transcripts.save/read). */
+    private fun transcriptKey(item: Item, attachment: AttachmentInfo): String =
+        item.messageId.ifEmpty { attachment.fileId }
+
+    private fun bindTranscript(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
+        val ctx = holder.itemView.context
+        val key = transcriptKey(item, attachment)
+        val transcript = try { Transcripts.read(ctx, key) } catch (e: Throwable) { null }
+        holder.txtTranscript.setTextColor(
+            MaterialColors.getColor(holder.txtTranscript, com.google.android.material.R.attr.colorOnSurfaceVariant)
+        )
+        holder.btnTranscribe.setTextColor(
+            MaterialColors.getColor(holder.btnTranscribe, com.google.android.material.R.attr.colorPrimary)
+        )
+        if (transcript != null) {
+            holder.txtTranscript.text = transcript
+            holder.txtTranscript.visibility = View.VISIBLE
+            holder.txtTranscript.setOnClickListener {
+                val act = activityOf(it) ?: return@setOnClickListener
+                Transcripts.showDialog(act, key)
+            }
+            holder.btnTranscribe.visibility = View.GONE
+            holder.btnTranscribe.setOnClickListener(null)
+            return
+        }
+        holder.txtTranscript.visibility = View.GONE
+        holder.txtTranscript.setOnClickListener(null)
+        val listening = key in transcribingIds
+        val showButton = attachment.status == AttachmentStatus.COMPLETE &&
+            (try { SpeechText.isEnabled(ctx) } catch (e: Throwable) { false })
+        holder.btnTranscribe.visibility = if (showButton) View.VISIBLE else View.GONE
+        holder.btnTranscribe.text = ctx.getString(
+            if (listening) R.string.feature_transcribing_listening else R.string.feature_transcribe
+        )
+        holder.btnTranscribe.isEnabled = !listening
+        holder.btnTranscribe.setOnClickListener(if (showButton && !listening) View.OnClickListener {
+            startTranscription(holder, item, attachment)
+        } else null)
+    }
+
+    private fun activityOf(view: View): androidx.appcompat.app.AppCompatActivity? {
+        var ctx: android.content.Context? = view.context
+        while (ctx is android.content.ContextWrapper) {
+            if (ctx is androidx.appcompat.app.AppCompatActivity) return ctx
+            ctx = ctx.baseContext
+        }
+        return ctx as? androidx.appcompat.app.AppCompatActivity
+    }
+
+    /**
+     * Live re-listen transcription (see Transcripts.listenAndStore): the system recognizer
+     * cannot read the audio file, so the user plays the voice message aloud near the mic
+     * while it listens once. The recognizer session itself hops to the main thread inside
+     * SpeechText; this call is started off the UI thread and results rebind the row.
+     */
+    private fun startTranscription(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
+        val ctx = holder.itemView.context
+        if (!SpeechText.isEnabled(ctx)) {
+            android.widget.Toast.makeText(ctx, R.string.feature_transcription_not_enabled, android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val key = transcriptKey(item, attachment)
+        if (!transcribingIds.add(key)) return
+        android.widget.Toast.makeText(ctx, R.string.feature_transcribing_listening, android.widget.Toast.LENGTH_LONG).show()
+        indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+        Thread {
+            try {
+                Transcripts.listenAndStore(
+                    ctx.applicationContext, key,
+                    onDone = { text ->
+                        holder.itemView.post {
+                            transcribingIds.remove(key)
+                            if (text.isBlank()) {
+                                android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
+                            }
+                            indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+                        }
+                    },
+                    onError = {
+                        holder.itemView.post {
+                            transcribingIds.remove(key)
+                            android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
+                            indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+                        }
+                    },
+                )
+            } catch (e: Throwable) {
+                holder.itemView.post {
+                    transcribingIds.remove(key)
+                    android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     /**
      * Voice message bubble. In OFFERED, DOWNLOADING and FAILED states the bar shows the download
      * progress, and the play button starts the download (`onAttachmentClick`, the same trigger as the
@@ -1458,6 +1739,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
         holder.itemView.setTag(R.id.layoutVoiceMessage, attachment.fileId)
         boundVoiceHolders[attachment.fileId] = holder
+        bindTranscript(holder, item, attachment)
 
         if (isComplete) {
             slider.isEnabled = true
@@ -1472,8 +1754,16 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.btnVoicePlayPause.setImageResource(if (attachment.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
             holder.btnVoiceSpeed.visibility = View.VISIBLE
             holder.btnVoiceSpeed.text = formatSpeed(attachment.playbackSpeed)
+            holder.btnVoiceBack15.visibility = View.VISIBLE
+            holder.btnVoiceFwd15.visibility = View.VISIBLE
             holder.btnVoicePlayPause.setOnClickListener { onVoicePlayClick?.invoke(item) }
             holder.btnVoiceSpeed.setOnClickListener { onVoiceSpeedClick?.invoke(item) }
+            holder.btnVoiceBack15.setOnClickListener {
+                onVoiceSeek?.invoke(item, (attachment.playbackPositionMs - 15_000).coerceIn(0, durationMs.coerceAtLeast(0)))
+            }
+            holder.btnVoiceFwd15.setOnClickListener {
+                onVoiceSeek?.invoke(item, (attachment.playbackPositionMs + 15_000).coerceIn(0, durationMs.coerceAtLeast(0)))
+            }
             holder.layoutVoiceMessage.setOnLongClickListener {
                 longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
                 true
@@ -1500,6 +1790,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             }
             holder.btnVoicePlayPause.setImageResource(R.drawable.ic_play)
             holder.btnVoiceSpeed.visibility = View.GONE
+            holder.btnVoiceBack15.visibility = View.GONE
+            holder.btnVoiceFwd15.visibility = View.GONE
+            holder.btnVoiceBack15.setOnClickListener(null)
+            holder.btnVoiceFwd15.setOnClickListener(null)
             val downloadListener = View.OnClickListener {
                 if (attachment.status != AttachmentStatus.DOWNLOADING) onAttachmentClick?.invoke(item)
             }

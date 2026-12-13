@@ -23,6 +23,9 @@ object IdentityManager {
     @Volatile
     private var loaded = false
 
+    /** Forgets the loaded-bundle marker (LocalWipe): the next identity must be loaded from disk again. */
+    fun reset() { loaded = false }
+
     private fun secretBundleFile(context: Context): File =
         File(context.filesDir, SECRET_BUNDLE_FILENAME)
 
@@ -56,6 +59,11 @@ object IdentityManager {
 
         val ok = try {
             P2PLib.loadSecretBundle(plaintext)
+        } catch (e: Exception) {
+            // A native failure here must not crash startup: the bundle is unreadable,
+            // which is the same "return false" outcome as a decrypt failure above.
+            Log.w("IdentityManager", "loadSecretBundle failed: ${e.message}")
+            false
         } finally {
             plaintext.fill(0)  // wipe to avoid leaving traces in memory
         }

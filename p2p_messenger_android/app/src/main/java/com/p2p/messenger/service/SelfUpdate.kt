@@ -122,10 +122,79 @@ object SelfUpdate {
         return Status(context.getString(R.string.update_status, installed, github, word), lastCheck, busy)
     }
 
-    fun install(context: Context, apk: File) {
+    /**
+     * The path handed over by the native check is not trusted on its own.
+     * Before any install session: the canonical path must be under the update
+     * dir, the APK signer must be this app's own signing cert(s), its
+     * versionCode must be newer than the installed one, and its SHA-256 must
+     * equal the native-verified digest from `checkUpdate` (`path\tdigest`).
+     * The digest is required: a missing/malformed one, or a mismatch with a
+     * streaming re-hash of the candidate file, refuses the install (false).
+     */
+    private fun verifyUpdateApk(context: Context, apk: File, verifiedDigestHex: String?): Boolean {
+        val pm = context.packageManager
+        val updateDir = dir(context).canonicalFile
+        val apkFile = apk.canonicalFile
+        if (apkFile.path != updateDir.path && !apkFile.path.startsWith(updateDir.path + File.separator)) {
+            Log.w(TAG, "refusing update outside update dir: ${apkFile.path}")
+            return false
+        }
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val candidate = try { pm.getPackageArchiveInfo(apkFile.absolutePath, flags) } catch (e: Exception) { null }
+        val own = try { pm.getPackageInfo(context.packageName, flags) } catch (e: Exception) { null }
+        if (candidate == null || own == null) {
+            Log.w(TAG, "refusing update: cannot read signatures")
+            return false
+        }
+        fun signers(info: android.content.pm.PackageInfo): Set<String> {
+            val signing = info.signingInfo ?: return emptySet()
+            val sigs = if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+            return sigs.map { it.toByteArray().joinToString("") { b -> "%02x".format(b) } }.toSet()
+        }
+        val ownSigners = signers(own)
+        if (ownSigners.isEmpty() || signers(candidate) != ownSigners) {
+            Log.w(TAG, "refusing update: signer mismatch")
+            return false
+        }
+        if (candidate.longVersionCode <= own.longVersionCode) {
+            Log.w(TAG, "refusing update: versionCode ${candidate.longVersionCode} <= installed ${own.longVersionCode}")
+            return false
+        }
+        // Required: the digest the core verified against the signed SHA256SUMS,
+        // plumbed through `checkUpdate` as `path\tdigest`. Fail closed when it
+        // is absent/malformed (e.g. an old native returning only the path), or
+        // when a streaming re-hash of the candidate bytes does not match it.
+        val expected = verifiedDigestHex?.trim()?.lowercase()
+        if (expected == null || expected.length != 64 || expected.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+            Log.w(TAG, "refusing update: missing or malformed native SHA-256 digest")
+            return false
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        apkFile.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            while (true) { val n = input.read(buf); if (n < 0) break; digest.update(buf, 0, n) }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        if (!java.security.MessageDigest.isEqual(actual.toByteArray(Charsets.US_ASCII), expected.toByteArray(Charsets.US_ASCII))) {
+            Log.w(TAG, "refusing update: SHA-256 mismatch")
+            return false
+        }
+        return true
+    }
+
+    fun install(context: Context, apk: File, verifiedDigestHex: String?) {
+        if (!verifyUpdateApk(context, apk, verifiedDigestHex)) {
+            Log.w(TAG, "install refused for ${apk.name}")
+            return
+        }
         val installer = context.packageManager.packageInstaller
-        // Abandons older sessions the user never confirmed; only the newest one matters.
-        for (old in installer.mySessions) try { installer.abandonSession(old.sessionId) } catch (e: Exception) {}
+        // Abandons only sessions nobody is acting on. A sealed/active session may be the one the
+        // user is confirming right now (its install prompt is on screen); abandoning it under
+        // them is wrong. Open, inactive leftovers are the only safe ones to drop.
+        for (old in installer.mySessions) {
+            if (old.isSealed || old.isActive) continue
+            try { installer.abandonSession(old.sessionId) } catch (e: Exception) {}
+        }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -171,7 +240,16 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
         // The check rides the core's Tor client, which only runs inside P2PService.
         // No account (logged out, wiped): nothing will start the service, so retrying only wakes the phone.
         if (!P2PService.alive) {
-            val account = try { P2PLib.hasStoredIdentity() } catch (e: Exception) { false }
+            // Same pitfall as P2PRetryWorker: this process may have been restarted only for the
+            // worker with the DB never opened, where hasStoredIdentity() wrongly returns false.
+            // Mirror that worker: only a vault that exists counts, and initDatabase (idempotent)
+            // must run before the identity check.
+            val ctx = applicationContext
+            val account = try {
+                com.p2p.messenger.util.Vault.exists(ctx) &&
+                    P2PLib.initDatabase(ctx.filesDir.absolutePath) &&
+                    P2PLib.hasStoredIdentity()
+            } catch (e: Exception) { false }
             return if (account) Result.retry() else Result.success()
         }
         val ctx = applicationContext
@@ -182,7 +260,10 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
             return Result.retry()
         }
         if (out.isNotEmpty()) try {
-            SelfUpdate.install(ctx, File(out))
+            // `path\tdigest` from the native check; no tab (old native) -> digest null -> install refuses.
+            val path = out.substringBefore('\t')
+            val digest = out.substringAfter('\t', "").ifEmpty { null }
+            SelfUpdate.install(ctx, File(path), digest)
         } catch (e: Exception) {
             Log.w("SelfUpdate", "install: ${e.message}")
             File(SelfUpdate.dir(ctx), "last-check").delete()

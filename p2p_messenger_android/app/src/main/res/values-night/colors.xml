@@ -5,6 +5,9 @@
         <!-- Material You (M3) theme colour roles, dark theme. The light theme counterparts are in
          values/colors.xml. -->
     <color name="md_primary">#D0BCFF</color>
+    <!-- Night md_primary (#D0BCFF) is too light for the Dark.ActionBar overlay's
+         white text/icons; use the dark primary_container tone (same hue family). -->
+    <color name="toolbar_bg">#4F378B</color>
     <color name="md_on_primary">#381E72</color>
     <color name="md_primary_container">#4F378B</color>
     <color name="md_on_primary_container">#EADDFF</color>

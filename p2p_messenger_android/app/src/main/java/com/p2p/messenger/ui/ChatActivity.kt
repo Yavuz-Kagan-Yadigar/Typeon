@@ -158,6 +158,7 @@ class ChatActivity : AppCompatActivity() {
     /** In-chat search: ids of the matching rows (see `runMessageSearch` / `goToSearchMatch`).
      *  Message ids, not list positions: prepending an older page or re-sorting moves every position. */
     internal var searchMatches: List<String> = emptyList()
+    internal var searchDebounceJob: kotlinx.coroutines.Job? = null
     internal var currentSearchMatchIndex = -1
     internal lateinit var layoutSearchMessages: View
     internal lateinit var searchMessagesView: SearchView
@@ -443,7 +444,14 @@ class ChatActivity : AppCompatActivity() {
             if ((isForThisPeer && !isGroupScoped) || obj.optString("type") == "history_backfilled"
                 || obj.optString("type") == "stickers_changed" || obj.optString("type") == "file_evicted"
             ) {
-                runOnUiThread { handleIncomingEvent(obj); if (isForThisPeer) outbox.refreshSoon() }
+                runOnUiThread {
+                    // One bad event must not crash the UI thread (the try above only covers parsing).
+                    try {
+                        handleIncomingEvent(obj); if (isForThisPeer) outbox.refreshSoon()
+                    } catch (e: Exception) {
+                        com.p2p.messenger.util.Log.w("ChatActivity", "incoming event handling failed", e)
+                    }
+                }
             }
             // A code-made contact whose device refused the code or never answered: the core removed it (no "peer" in
             // the event). If it was this chat's contact, say why and close the screen.
@@ -493,7 +501,8 @@ class ChatActivity : AppCompatActivity() {
         outbox = OutboxTab(this, adapter, { peerDeviceFingerprint }, { "" })
         adapter.onDisappearStarted = {
             val peer = peerDeviceFingerprint
-            Thread { try { P2PLib.startDisappearCountdown(peer, "") } catch (e: Throwable) { } }.start()
+            // Through the activity's existing single-thread pack instead of a raw thread per message.
+            netPack.execute { try { P2PLib.startDisappearCountdown(peer, "") } catch (e: Throwable) { } }
         }
         // A disappearing message on screen: screenshots, screen recording and the recents thumbnail come out black.
         // Below API 33 the whole screen stays secure (P2PApplication), so it is never cleared there.
@@ -513,6 +522,15 @@ class ChatActivity : AppCompatActivity() {
         val chatLayoutManager = LinearLayoutManager(this)
         recycler.layoutManager = chatLayoutManager
         recycler.adapter = adapter
+        // Empty chat hint (see txtEmptyChat in activity_chat.xml).
+        adapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+            private fun updateEmpty() {
+                findViewById<View>(R.id.txtEmptyChat)?.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+            override fun onChanged() = updateEmpty()
+            override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = updateEmpty()
+            override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = updateEmpty()
+        })
         adapter.warmPool(recycler)
         // Change animations are off: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator
         // would cross-fade each bubble between its old and new state. A new message at the bottom gets a small pop.
@@ -585,10 +603,16 @@ class ChatActivity : AppCompatActivity() {
             }
         }
         input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            private var pasteStart = -1
+            private var pasteCount = 0
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                pasteStart = start; pasteCount = after
+            }
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (restoringDraft) return
+                // Paste-as-code: a large multi-line paste is fenced (see TextFormatting).
+                s?.let { TextFormatting.wrapPastedAsCode(it, pasteStart, pasteCount) }
                 typingHandler.removeCallbacks(stopTypingRunnable)
                 if (s.isNullOrBlank()) {
                     sendTypingState(false)
@@ -629,6 +653,10 @@ class ChatActivity : AppCompatActivity() {
             showComposeMenu(disappearSecs, adapter.armedAt != null, chatTools = !isSaved,
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
                 onSchedule = { toggleSchedule(peerDeviceFingerprint, "", adapter) })
+        }
+        // Long press on "+" (next to the compose menu): text formatting / paste as code.
+        findViewById<View>(R.id.btnPlus).setOnLongClickListener {
+            TextFormatting.showFormattingDialog(this, input); true
         }
 
         // See `saveToPublicDownloads`: only needed on versions before scoped storage. API 29+ asks for no permission.
@@ -866,6 +894,9 @@ class ChatActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // finish() in onCreate (bindToIntent failed) still delivers onResume in some flows:
+        // peerDeviceFingerprint was never set, same guard as onPause.
+        if (!::peerDeviceFingerprint.isInitialized || isFinishing) return
         val wasBackgrounded = backgrounded
         backgrounded = false
         if (wasBackgrounded) promptRecordingDecision()
@@ -891,6 +922,8 @@ class ChatActivity : AppCompatActivity() {
         // meant messages delivered by store-and-forward and loaded as history never got a receipt.
         if (resumedUnlocked) scheduleReadWatermark()
         adapter.setOnScreen(resumedUnlocked)
+        peerStatusDot.resume()
+        ownStatusDot.resume()
     }
 
     internal val readWatermarkHandler = Handler(Looper.getMainLooper())
@@ -946,6 +979,8 @@ class ChatActivity : AppCompatActivity() {
         sessionPollHandler.removeCallbacksAndMessages(null)
         ownStatusPollHandler.removeCallbacksAndMessages(null)
         readWatermarkHandler.removeCallbacksAndMessages(null)
+        recordingDialog?.dismiss()
+        recordingDialog = null
         netPack.shutdownNow()
         super.onDestroy()
     }

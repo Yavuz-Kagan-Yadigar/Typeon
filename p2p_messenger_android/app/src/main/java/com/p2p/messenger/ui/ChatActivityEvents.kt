@@ -129,6 +129,12 @@ internal fun ChatActivity.sendNewMessage(text: String, expireSecs: Int = disappe
                 UUID.randomUUID().toString() to SimpleChatAdapter.Status.ERROR
             }
         }
+        // Failed send: the ERROR bubble below now represents this text. If the composer still
+        // holds the same text (retyped meanwhile), clear it so the user cannot send it twice.
+        if (status == SimpleChatAdapter.Status.ERROR) {
+            val input = findViewById<android.widget.EditText>(R.id.edtMessage)
+            if (input.text.toString() == text) input.text.clear()
+        }
         adapter.addMessage(
             SimpleChatAdapter.Item(
                 messageId = messageId, text = text, isMine = true, status = status,
@@ -236,43 +242,47 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             // literal string "null" (not the fallback) for an explicit
             // JSON null, which then crashes hexToBytes below.
             val previewHex = if (obj.isNull("preview_hex")) null else obj.optString("preview_hex").ifEmpty { null }
-            val previewJpeg = previewHex?.let { hexToBytes(it) }
-            val durationMs = obj.optInt("duration_ms", -1).let { if (it < 0) null else it }
-            // Attachment bubble with its caption and reply context (see the Rust `file_offer` event).
-            val attachmentCaption = obj.optString("caption", "")
-            val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
-            val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
-            adapter.addIncoming(
-                SimpleChatAdapter.Item(
-                    messageId = obj.optString("file_id"),
-                    text = "",
-                    isMine = obj.optString("type") == "sibling_file",
-                    expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
-                    attachment = SimpleChatAdapter.AttachmentInfo(
-                        fileId = obj.optString("file_id"),
-                        fileName = obj.optString("file_name"),
-                        mimeType = obj.optString("mime_type"),
-                        totalSize = obj.optLong("total_size"),
-                        status = if (obj.optBoolean("complete", false)) SimpleChatAdapter.AttachmentStatus.COMPLETE
-                                  else if (autoDownloading) SimpleChatAdapter.AttachmentStatus.DOWNLOADING
-                                  else SimpleChatAdapter.AttachmentStatus.OFFERED,
-                        previewJpeg = previewJpeg,
-                        durationMs = durationMs,
-                        isSticker = obj.optBoolean("sticker", false)
-                    ),
-                    // Attachment + caption + reply.
-                    caption = attachmentCaption,
-                    replyToMessageId = attachmentReplyId,
-                    replyToPreview = attachmentReplyPreview,
-                    replyToSenderLabel = resolveReplyLabel(attachmentReplyId)
+            lifecycleScope.launch(Dispatchers.IO) {
+                val previewJpeg = previewHex?.let { try { hexToBytes(it) } catch (e: Exception) { null } }
+                withContext(Dispatchers.Main) {
+                val durationMs = obj.optInt("duration_ms", -1).let { if (it < 0) null else it }
+                // Attachment bubble with its caption and reply context (see the Rust `file_offer` event).
+                val attachmentCaption = obj.optString("caption", "")
+                val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
+                val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
+                adapter.addIncoming(
+                    SimpleChatAdapter.Item(
+                        messageId = obj.optString("file_id"),
+                        text = "",
+                        isMine = obj.optString("type") == "sibling_file",
+                        expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
+                        attachment = SimpleChatAdapter.AttachmentInfo(
+                            fileId = obj.optString("file_id"),
+                            fileName = obj.optString("file_name"),
+                            mimeType = obj.optString("mime_type"),
+                            totalSize = obj.optLong("total_size"),
+                            status = if (obj.optBoolean("complete", false)) SimpleChatAdapter.AttachmentStatus.COMPLETE
+                                      else if (autoDownloading) SimpleChatAdapter.AttachmentStatus.DOWNLOADING
+                                      else SimpleChatAdapter.AttachmentStatus.OFFERED,
+                            previewJpeg = previewJpeg,
+                            durationMs = durationMs,
+                            isSticker = obj.optBoolean("sticker", false)
+                        ),
+                        // Attachment + caption + reply.
+                        caption = attachmentCaption,
+                        replyToMessageId = attachmentReplyId,
+                        replyToPreview = attachmentReplyPreview,
+                        replyToSenderLabel = resolveReplyLabel(attachmentReplyId)
+                    )
                 )
-            )
-            onNewIncomingItemAdded()
-            // The read boundary covers only the `messages` table. Attachments keep individual `Seen` packets. It is not sent for the echo of my own attachment.
-            if (obj.optString("type") == "file_offer") {
-                markSeen(obj.optString("file_id"))
-                // Sibling devices keep the notification until the watermark moves.
-                scheduleReadWatermark()
+                onNewIncomingItemAdded()
+                // The read boundary covers only the `messages` table. Attachments keep individual `Seen` packets. It is not sent for the echo of my own attachment.
+                if (obj.optString("type") == "file_offer") {
+                    markSeen(obj.optString("file_id"))
+                    // Sibling devices keep the notification until the watermark moves.
+                    scheduleReadWatermark()
+                }
+                }
             }
         }
         "file_progress" -> adapter.applyAttachmentUpdate(
@@ -318,7 +328,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             if (isTyping) {
                 // See `TYPING_INDICATOR_TIMEOUT_MS`: if the turn-off notice is lost, the indicator must not hang forever.
                 typingHandler.postDelayed(clearPeerTypingRunnable, TYPING_INDICATOR_TIMEOUT_MS)
-                if (isRecyclerNearBottom()) {
+                if (isRecyclerNearBottom() && localMessages.isNotEmpty()) {
                     recycler.scrollToPosition(localMessages.size - 1)
                 }
             }
@@ -326,17 +336,22 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
         // The other side changed its profile (see Rust `ProfileUpdate`): the avatar and name in the top bar update live.
         "profile_update" -> {
             val avatarHex = if (obj.isNull("avatar_hex")) null else obj.optString("avatar_hex").ifEmpty { null }
-            toolbarAvatarBytes = avatarHex?.let { hexToBytes(it) }
-            toolbarAvatarLoaded = true
             // `previous_display_name` is set only if the NAME really changed (every photo change carries this packet too, see the note on the Rust side).
             // The user notice is based on it; otherwise the same name would look 'changed' every time.
             val newName = if (obj.isNull("display_name")) null else obj.optString("display_name").ifEmpty { null }
             val oldName = if (obj.isNull("previous_display_name")) null else obj.optString("previous_display_name").ifEmpty { null }
-            if (newName != null && oldName != null) {
-                txtToolbarTitle.text = newName
-                Toast.makeText(this, getString(R.string.msg_contact_renamed, oldName, newName), Toast.LENGTH_LONG).show()
+            lifecycleScope.launch(Dispatchers.IO) {
+                val decoded = avatarHex?.let { try { hexToBytes(it) } catch (e: Exception) { null } }
+                withContext(Dispatchers.Main) {
+                    toolbarAvatarBytes = decoded
+                    toolbarAvatarLoaded = true
+                    if (newName != null && oldName != null) {
+                        txtToolbarTitle.text = newName
+                        Toast.makeText(this@handleIncomingEvent, getString(R.string.msg_contact_renamed, oldName, newName), Toast.LENGTH_LONG).show()
+                    }
+                    AvatarUtil.renderInto(imgToolbarAvatar, toolbarAvatarBytes, txtToolbarTitle.text.toString())
+                }
             }
-            AvatarUtil.renderInto(imgToolbarAvatar, toolbarAvatarBytes, txtToolbarTitle.text.toString())
         }
         // Permanent handshake failure (version or key mismatch): tell the user, instead of showing 'Connecting' forever.
         "handshake_failed" -> {

@@ -39,6 +39,11 @@ class MessageItemAnimator : DefaultItemAnimator() {
             armed += h
         }
         super.runPendingAnimations()
+        // onAddStarting removes started holders from `armed` synchronously during the
+        // call above. Anything still armed was never started (e.g. the list was
+        // detached at that moment): reset and forget it instead of retaining the
+        // holder (and its slide offset) until endAnimation happens to run.
+        if (armed.isNotEmpty()) armed.toList().forEach(::stop)
     }
 
     override fun onAddStarting(item: RecyclerView.ViewHolder) {

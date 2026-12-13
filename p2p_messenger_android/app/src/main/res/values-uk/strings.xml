@@ -429,7 +429,6 @@
     <string name="msg_identity_blocked">Заблоковано. Нічого від цієї людини не надходитиме, доки ви її не розблокуєте.</string>
     <string name="msg_identity_unblocked">Розблоковано.</string>
     <string name="msg_contact_trusted">Позначено як перевірений.</string>
-    <string name="notif_new_device_warning">%1$s пише з неперевіреного пристрою (%2$s). Торкніться, щоб переглянути.</string>
     <string name="confirm_block_title">Заблокувати цю людину?</string>
     <string name="confirm_block_body">Жодне повідомлення чи файл з жодного пристрою %1$s не буде прийнято. Розблокувати можна пізніше в меню контакту або знову з’єднавшись особисто.</string>
     <string name="confirm_trust_title">Позначити як перевірений?</string>
@@ -446,8 +445,6 @@
     <string name="action_retake_photo">Перезняти</string>
 
     <!-- Показувати або приховувати текст повідомлень у сповіщеннях. -->
-    <string name="lbl_notif_show_message">Показувати повідомлення в сповіщеннях</string>
-    <string name="lbl_notif_show_message_desc">Коли вимкнено, сповіщення лише пишуть «Нове повідомлення». Відправник і текст залишаються прихованими.</string>
 
     <!-- Пароль застосунку. -->
     <string name="lbl_app_lock_section">Пароль застосунку</string>
@@ -591,8 +588,20 @@
     <string name="link_device_code_shown">Порівняйте код: %1$s\nВаш інший пристрій показує той самий код до того, як ви підтвердите.</string>
     <string name="link_device_code_check">Порівняйте код: %1$s\nПідтверджуйте, лише якщо новий пристрій показує той самий код.</string>
     <string name="notif_new_message">Нове повідомлення</string>
+    <string name="notif_new_messages_title">Нові повідомлення</string>
+    <plurals name="notif_count_messages">
+        <item quantity="one">%1$d нове повідомлення</item>
+        <item quantity="few">%1$d нові повідомлення</item>
+        <item quantity="many">%1$d нових повідомлень</item>
+        <item quantity="other">%1$d нового повідомлення</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="one">%1$d нове повідомлення з %2$d чатів</item>
+        <item quantity="few">%1$d нові повідомлення з %2$d чатів</item>
+        <item quantity="many">%1$d нових повідомлень з %2$d чатів</item>
+        <item quantity="other">%1$d нового повідомлення з %2$d чатів</item>
+    </plurals>
     <string name="notif_new_drawing">Нове малювання</string>
-    <string name="notif_new_drawing_from">Нове малювання від %1$s</string>
     <string name="title_scan_qr">Сканувати QR</string>
     <string name="tor_off_no_network">Tor вимкнено: мережа не запуститься без Tor.</string>
     <string name="msg_pairing_contact_limit">Сполучення не вдалося: ваш список контактів заповнений.</string>
@@ -600,7 +609,6 @@
     <string name="channel_service_name">Фоновий сервіс</string>
     <string name="channel_messages_name">Повідомлення</string>
     <string name="channel_mentions_name">Згадки</string>
-    <string name="notif_mention_title">%1$s згадує вас у %2$s</string>
     <string name="notif_mention_hidden">Вас згадали в групі</string>
     <string name="error_edit_failed">Не вдалося змінити повідомлення</string>
     <string name="error_delete_failed">Не вдалося видалити повідомлення</string>
@@ -658,6 +666,9 @@
     <string name="storage_prune_done">Видалено</string>
     <string name="action_forward">Переслати</string>
     <string name="lbl_forwarded">Переслано</string>
+    <string name="cd_play_pause">Відтворити або поставити на паузу</string>
+    <string name="cd_skip_back_5s">Назад на 5 секунд</string>
+    <string name="cd_skip_forward_5s">Вперед на 5 секунд</string>
     <string name="msg_forward_pick_chat">Виберіть розмову для пересилання</string>
     <string name="confirm_forward">Переслати %1$s?</string>
     <string name="action_select">Вибрати</string>
@@ -774,4 +785,45 @@
     <string name="status_lan_only">Лише локальна мережа</string>
     <string name="lan_direct_title">Напряму в одній Wi-Fi</string>
     <string name="lan_direct_desc">Коли ви обоє в одній локальній мережі, повідомлення й дзвінки йдуть напряму, а не через Tor. Ваша локальна IP-адреса стає відома цьому контакту. Увімкнути це мають ви обоє.</string>
+    <string name="hint_manual_add_format">identity_id|device_fingerprint|nonce|device_name|rendezvous_node</string>
+    <string name="action_use_biometric">Використати біометрію</string>
+    <string name="lbl_idle_timeout">Блокувати після простою</string>
+    <string name="lbl_idle_timeout_desc">Знову запитувати пароль після цього часу у фоні.</string>
+    <string name="idle_option_never">Ніколи</string>
+    <string name="idle_option_1m">1 хвилина</string>
+    <string name="idle_option_5m">5 хвилин</string>
+    <string name="idle_option_15m">15 хвилин</string>
+    <string name="idle_option_30m">30 хвилин</string>
+    <string name="idle_option_60m">60 хвилин</string>
+    <string name="lbl_device_notifications">Сповіщення з цього пристрою</string>
+    <string name="lbl_device_last_seen">Востаннє бачено: %1$s</string>
+    <string name="lbl_device_version">Версія %1$s</string>
+    <string name="lbl_device_out_of_date">Застаріло — оновіть цей пристрій</string>
+    <string name="action_rename_device">Перейменувати пристрій</string>
+    <string name="action_sign_out_device">Вийти на цьому пристрої</string>
+    <string name="lbl_connection_doctor">Діагностика з’єднання</string>
+    <string name="lbl_connection_doctor_desc">Tor, мости, сервери та ваші останні успішні надсилання й отримання.</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">Міст</string>
+    <string name="lbl_doctor_server">Сервер</string>
+    <string name="lbl_doctor_last_send">Останнє успішне надсилання</string>
+    <string name="lbl_doctor_last_receive">Останнє успішне отримання</string>
+    <string name="lbl_doctor_never">ніколи</string>
+    <string name="msg_doctor_unavailable">Недоступно</string>
+    <string name="action_refresh">Оновити</string>
+    <string name="lbl_update_over_tor">Перевіряти оновлення через Tor</string>
+    <string name="lbl_update_over_tor_desc">Завантажувати оновлення через Tor, а не напряму.</string>
+    <string name="lbl_update_wifi_only">Оновлення лише через Wi-Fi</string>
+    <string name="lbl_update_wifi_only_desc">Чекати необмежене Wi-Fi-з’єднання перед завантаженням оновлення.</string>
+    <string name="lbl_power_profile">Профіль живлення</string>
+    <string name="lbl_power_profile_desc">Як часто застосунок перевіряє мережу у фоні.</string>
+    <string name="power_profile_balanced">Збалансований</string>
+    <string name="power_profile_more_awake">Більш бадьорий</string>
+    <string name="power_profile_power_save">Економія енергії</string>
+    <string name="lbl_privacy_dashboard">Що залишає цей пристрій</string>
+    <string name="lbl_privacy_dashboard_desc">Що бачить сервер і що приховує Tor.</string>
+    <string name="privacy_dashboard_leaves">Що залишає цей пристрій: лише запечатані конверти. Повідомлення шифруються наскрізним шифруванням, потім запечатуються вдруге для поштової скриньки сервера, куди вони йдуть. Ідентифікатор скриньки — це хеш (mk_&lt;hex&gt;) ключа підтвердження читача, по одному на пристрій і напрямок: він називає скриньку, а не вас. Розміри конвертів доповнюються до класів розміру, а час надсилання видно як таймінг.</string>
+    <string name="privacy_dashboard_server">Що бачить сервер: що у скриньку поклали конверт або що скриньку прочитали, клас розміру та час. Він не може прочитати вміст і не може підробити повідомлення. Він може затримувати або втрачати їх і зберігає конверт до 14 днів перед видаленням.</string>
+    <string name="privacy_dashboard_tor">Що приховує Tor: вашу IP-адресу від сервера та одержувачів, а від вашого провайдера — до якого сервера чи одержувача ви звертаєтесь. Tor не приховує таймінг і класи розміру від самого сервера.</string>
+    <string name="msg_privacy_dashboard_servers">Ваші сервери: %1$s</string>
 </resources>

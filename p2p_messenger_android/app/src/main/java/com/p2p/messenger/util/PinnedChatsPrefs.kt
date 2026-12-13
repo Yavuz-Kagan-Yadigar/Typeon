@@ -18,6 +18,9 @@ object PinnedChatsPrefs {
         return prefs(context).getStringSet(KEY_PINNED_IDS, emptySet())?.contains(conversationId) == true
     }
 
+    /** Serializes the read-modify-write: callers on different threads (UI and service)
+     *  could otherwise lose one pin between the read and the write. */
+    @Synchronized
     fun setPinned(context: Context, conversationId: String, pinned: Boolean) {
         if (conversationId.isEmpty()) return
         val current = prefs(context).getStringSet(KEY_PINNED_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()

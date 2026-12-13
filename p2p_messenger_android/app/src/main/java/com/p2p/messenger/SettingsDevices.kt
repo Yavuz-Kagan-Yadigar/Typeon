@@ -66,38 +66,88 @@ import com.p2p.messenger.SettingsFragment.Companion.closestStepIndex
  * Multi-device: lists the devices linked to the identity, and allows adding a new one (by scanning a QR) and revoking a sibling device.
  * Add flow: on the OTHER (new) device, 'Link as a secondary device' is chosen and a QR is shown. THIS (existing) device scans that QR.
  */
+/** One row of the device manager: fields from `ownDevicesJson()` when the core provides
+ *  them (`fp,name,platform,is_primary,last_seen_ms,version`), else from `listLinkedDevices()`. */
+private data class DeviceRow(
+    val fp: String, val name: String, val platform: String, val isPrimary: Boolean,
+    val isThis: Boolean, val isActive: Boolean, val lastSeenMs: Long, val version: String
+)
+
 internal fun SettingsFragment.showLinkedDevicesDialog() {
-    // The JNI call (`listLinkedDevices` → core lock) does NOT run on the main thread. The dialog is built on the main thread (the identityCode pattern).
+    // The JNI calls (core lock) do NOT run on the main thread. The dialog is built on the main thread (the identityCode pattern).
     lifecycleScope.launch(Dispatchers.IO) {
-        val json = try { P2PLib.listLinkedDevices() } catch (e: Exception) { "[]" }
+        // Prefer the richer ownDevicesJson(); fall back to listLinkedDevices() until the
+        // parent core wires the new JNI (UnsatisfiedLinkError is an Error, hence Throwable).
+        val rows = ArrayList<DeviceRow>()
+        var ownJson = ""
+        try { ownJson = P2PLib.ownDevicesJson() } catch (e: Throwable) { }
+        if (ownJson.isNotEmpty()) {
+            try {
+                val arr = org.json.JSONArray(ownJson)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fp = o.optString("fp").ifEmpty { o.optString("device_fingerprint") }
+                    if (fp.isEmpty()) continue
+                    rows.add(DeviceRow(
+                        fp = fp,
+                        name = o.optString("name").ifEmpty { o.optString("device_name") },
+                        platform = o.optString("platform"),
+                        isPrimary = o.optBoolean("is_primary", false),
+                        isThis = o.optBoolean("is_this_device", false),
+                        isActive = o.optBoolean("is_active", true),
+                        lastSeenMs = o.optLong("last_seen_ms", 0L),
+                        version = o.optString("version")
+                    ))
+                }
+            } catch (e: Exception) { rows.clear() }
+        }
+        if (rows.isEmpty()) {
+            val json = try { P2PLib.listLinkedDevices() } catch (e: Throwable) { "[]" }
+            try {
+                val arr = org.json.JSONArray(json)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    rows.add(DeviceRow(
+                        fp = o.optString("device_fingerprint"),
+                        name = o.optString("device_name"),
+                        platform = "", isPrimary = false,
+                        isThis = o.optBoolean("is_this_device", false),
+                        isActive = o.optBoolean("is_active", true),
+                        lastSeenMs = 0L, version = ""
+                    ))
+                }
+            } catch (e: Exception) { }
+        }
         withContext(Dispatchers.Main) {
             if (!isAdded) return@withContext
-            val arr = try { org.json.JSONArray(json) } catch (e: Exception) { org.json.JSONArray() }
+            val prefs = requireContext().getSharedPreferences("p2p_settings", android.content.Context.MODE_PRIVATE)
             val labels = ArrayList<String>()
-            val fingerprints = ArrayList<String?>()
+            val fps = ArrayList<String?>()
             val revokedFps = ArrayList<String?>()
             val thisDevice = getString(R.string.linked_devices_this_device)
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = o.optString("device_name").ifEmpty { o.optString("device_fingerprint").take(8) }
-                val isThis = o.optBoolean("is_this_device", false)
-                val isActive = o.optBoolean("is_active", true)
+            for (row in rows) {
+                val localLabel = prefs.getString("device_label_${row.fp}", "") ?: ""
+                val display = localLabel.ifEmpty { row.name.ifEmpty { row.fp.take(8) } }
                 val suffix = when {
-                    isThis -> " ($thisDevice)"
-                    !isActive -> " (${getString(R.string.linked_devices_revoked)})"
+                    row.isThis -> " ($thisDevice)"
+                    !row.isActive -> " (${getString(R.string.linked_devices_revoked)})"
                     else -> ""
                 }
-                labels.add(name + suffix)
-                fingerprints.add(if (isThis || !isActive) null else o.optString("device_fingerprint"))
-                revokedFps.add(if (!isThis && !isActive) o.optString("device_fingerprint") else null)
+                labels.add(display + suffix)
+                fps.add(row.fp.takeIf { row.isActive })
+                revokedFps.add(row.fp.takeIf { !row.isThis && !row.isActive })
             }
 
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.linked_devices_section_title)
                 .setItems(labels.toTypedArray()) { _, which ->
-                    val fp = fingerprints.getOrNull(which)
-                    if (fp != null) withAppPassword { confirmRevokeLinkedDevice(fp) }
-                    revokedFps.getOrNull(which)?.let { confirmForgetRevokedDevice(it) }
+                    val revokedFp = revokedFps.getOrNull(which)
+                    if (revokedFp != null) {
+                        confirmForgetRevokedDevice(revokedFp)
+                    } else {
+                        val row = rows.getOrNull(which) ?: return@setItems
+                        showDeviceDetailDialog(row)
+                    }
                 }
                 .setPositiveButton(R.string.linked_devices_add) { _, _ ->
                     // Only the root device may add one (the core refuses the grant):
@@ -174,6 +224,9 @@ private fun SettingsFragment.askAppPassword(action: () -> Unit) {
     val field = EditText(context).apply {
         hint = getString(R.string.hint_app_lock_current)
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        // The app password must never be offered to autofill/keyboard storage.
+        isSaveEnabled = false
+        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     }
     val container = LinearLayout(context).apply {
         val pad = (20 * resources.displayMetrics.density).toInt()
@@ -184,13 +237,25 @@ private fun SettingsFragment.askAppPassword(action: () -> Unit) {
         .setTitle(R.string.title_app_lock_unlock)
         .setView(container)
         .setPositiveButton(android.R.string.ok) { _, _ ->
+            // Re-check throttling at tap time, not only when the dialog opened: staying in the
+            // dialog must not bypass the wait.
+            val waitNow = AppLock.retryWaitSeconds(context)
+            if (waitNow > 0) {
+                Toast.makeText(context, getString(R.string.error_app_lock_wait, waitNow), Toast.LENGTH_LONG).show()
+                return@setPositiveButton
+            }
             val entered = field.text.toString()
             lifecycleScope.launch(Dispatchers.IO) {
                 val ok = AppLock.verify(context, entered)
                 if (ok) AppLock.clearFailedAttempts(context) else AppLock.noteFailedAttempt(context)
                 withContext(Dispatchers.Main) {
                     if (!ok) {
-                        Toast.makeText(context, R.string.error_app_lock_wrong, Toast.LENGTH_LONG).show()
+                        val wait = AppLock.retryWaitSeconds(context)
+                        if (wait > 0) {
+                            Toast.makeText(context, getString(R.string.error_app_lock_wait, wait), Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, R.string.error_app_lock_wrong, Toast.LENGTH_LONG).show()
+                        }
                     } else if (isAdded) {
                         action()
                     }
@@ -236,9 +301,90 @@ internal fun SettingsFragment.confirmRevokeLinkedDevice(fingerprint: String) {
                     Toast.makeText(ctx,
                         if (result.startsWith("Error:")) com.p2p.messenger.util.coreErrorText(ctx, result) else ctx.getString(R.string.msg_device_revoked),
                         Toast.LENGTH_SHORT).show()
+                    // Refresh the list dialog so the revoked device no longer shows as active.
+                    if (!result.startsWith("Error:") && isAdded) showLinkedDevicesDialog()
                 }
             }
         }
+        .setNegativeButton(android.R.string.cancel, null)
+        .show()
+}
+
+/**
+ * Per-device detail (device manager): local label (rename, `device_label_<fp>`), local
+ * notification toggle (`notif_device_<fp>`, read by NotificationHelper — not owned here),
+ * version/out-of-date warning, and remote sign-out via the existing revoke flow
+ * (`revokeLinkedDevice`, primary device excepted — server-side primary-only).
+ */
+private fun SettingsFragment.showDeviceDetailDialog(row: DeviceRow) {
+    val ctx = requireContext()
+    val prefs = ctx.getSharedPreferences("p2p_settings", android.content.Context.MODE_PRIVATE)
+    val density = resources.displayMetrics.density
+    val pad = (16 * density).toInt()
+    val layout = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+    val localLabel = prefs.getString("device_label_${row.fp}", "") ?: ""
+    layout.addView(TextView(ctx).apply {
+        text = localLabel.ifEmpty { row.name.ifEmpty { row.fp.take(8) } }
+        textSize = 16f
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    })
+    val info = StringBuilder()
+    if (row.platform.isNotEmpty()) info.append(row.platform)
+    if (row.version.isNotEmpty()) {
+        if (info.isNotEmpty()) info.append(" · ")
+        info.append(getString(R.string.lbl_device_version, row.version))
+    }
+    if (info.isNotEmpty()) layout.addView(TextView(ctx).apply { text = info.toString(); textSize = 13f; alpha = 0.7f })
+    if (row.lastSeenMs > 0L) {
+        val whenText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(row.lastSeenMs))
+        layout.addView(TextView(ctx).apply { text = getString(R.string.lbl_device_last_seen, whenText); textSize = 12f; alpha = 0.7f })
+    }
+    val currentVersion = try {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+    } catch (e: Exception) { "" }
+    if (row.version.isNotEmpty() && currentVersion.isNotEmpty() && row.version != currentVersion && !row.isThis) {
+        layout.addView(TextView(ctx).apply {
+            text = getString(R.string.lbl_device_out_of_date)
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorError))
+        })
+    }
+    layout.addView(SwitchMaterial(ctx).apply {
+        text = getString(R.string.lbl_device_notifications)
+        isChecked = prefs.getBoolean("notif_device_${row.fp}", true)
+        setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean("notif_device_${row.fp}", checked).apply()
+        }
+    })
+    layout.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_rename_device)
+        setOnClickListener {
+            val input = EditText(ctx).apply {
+                setText(prefs.getString("device_label_${row.fp}", "") ?: "")
+                setSingleLine(true)
+            }
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.action_rename_device)
+                .setView(input)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    prefs.edit().putString("device_label_${row.fp}", input.text.toString().trim()).apply()
+                    showLinkedDevicesDialog()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    })
+    if (!row.isPrimary && !row.isThis && row.isActive) {
+        layout.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = getString(R.string.action_sign_out_device)
+            setTextColor(com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorError))
+            setOnClickListener { withAppPassword { confirmRevokeLinkedDevice(row.fp) } }
+        })
+    }
+    MaterialAlertDialogBuilder(ctx)
+        .setTitle(R.string.linked_devices_section_title)
+        .setView(layout)
         .setNegativeButton(android.R.string.cancel, null)
         .show()
 }

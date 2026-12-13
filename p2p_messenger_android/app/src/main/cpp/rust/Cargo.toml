@@ -168,3 +168,6 @@ tor-chanmgr = { path = "vendor/tor-chanmgr" }
 tor-circmgr = { path = "vendor/tor-circmgr" }
 # tor-ptmgr: stop a PT on reconfigure once it is no longer configured (bridge park).
 tor-ptmgr = { path = "vendor/tor-ptmgr" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

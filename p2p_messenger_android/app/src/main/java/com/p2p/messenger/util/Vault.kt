@@ -75,8 +75,32 @@ object Vault {
     }
     private val waiters = mutableListOf<() -> Unit>()
 
-    /** The vault key, for [KeystoreCrypto]. Throws while locked. */
-    internal fun keyOrThrow(): ByteArray = key ?: throw VaultLockedException()
+    /** The vault key, for [KeystoreCrypto]. Throws while locked. Returns a copy: callers wipe their copy. */
+    internal fun keyOrThrow(): ByteArray = key?.copyOf() ?: throw VaultLockedException()
+
+    /**
+     * Closes the vault. Native lock first ([P2PLib.lockVault] zeroizes and drops the device secrets loaded
+     * into the Rust core), then the Kotlin-held vault key is zeroized and dropped, which also stops new
+     * KeystoreCrypto seals/opens. The core's DB connection, in-memory ratchet sessions and separately loaded
+     * storage keys are NOT cleared by the native lock (see `P2PCore::lock_secrets`); what it removes is every
+     * secret `loadSecretBundle` installed, so nothing can sign or decrypt until the bundle is loaded again.
+     * [IdentityManager.reset] forgets the loaded-bundle marker, so the next unlock reloads the bundle from
+     * disk (`loadIfPresent`) instead of believing the core still holds it.
+     */
+    @Synchronized
+    fun close() {
+        try {
+            if (!P2PLib.lockVault()) Log.w("Vault", "native lock did not confirm the core is locked")
+        } catch (e: Throwable) {
+            Log.w("Vault", "native lock failed, closing the Kotlin side only: ${e.message}")
+        }
+        synchronized(waiters) {
+            key?.fill(0)
+            key = null
+        }
+        opened.value = false
+        IdentityManager.reset()
+    }
 
     /**
      * First password. An install from before the vault (wrapped keys without the vault layer) cannot be read any
@@ -180,6 +204,13 @@ object Vault {
         val salt = ByteArray(SALT_LEN).also { buf.get(it) }
         val mKib = buf.int
         val t = buf.int
+        // Fail closed on absurd header params before the native Argon2id call:
+        // a tampered header must not pick a huge memory/time cost (DoS) or a
+        // trivially cheap one. Written values are M_KIB=64 MiB, t=3.
+        if (mKib !in (8 * 1024)..(256 * 1024) || t !in 1..10) {
+            Log.w("Vault", "refusing vault header params mKib=$mKib t=$t")
+            return null
+        }
         val kek = passwordKey(password, salt, mKib, t, create = false) ?: return null
         return try {
             val inner = KeystoreCrypto.keystoreDecrypt(bytes.copyOfRange(HEADER_LEN, bytes.size), KeystoreCrypto.ALIAS_VAULT)

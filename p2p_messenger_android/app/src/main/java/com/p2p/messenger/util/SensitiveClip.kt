@@ -38,31 +38,49 @@ private const val OWN_CLIP_EXTRA = "com.p2p.messenger.clip"
  *  clear waits until it is readable again (the app back in front). */
 private const val SELF_CLEAR_DELAY_MS = 60_000L
 private const val SELF_CLEAR_RETRY_MS = 30_000L
-// ponytail: gives up after ~2 h in the background (or on an empty board,
-// which reads the same as no access); the clip then stays as before.
-private const val SELF_CLEAR_MAX_RETRIES = 240
+/** Retries stop after this long: from the background (API 29+) the clipboard is
+ *  unreadable, and waking the process every 30 s for the process's whole life
+ *  (or forever) is wasteful. Two hours of backoff is far past the 60 s intent;
+ *  a newer sensitive copy supersedes a pending clear via scheduleSelfClear. */
+private const val SELF_CLEAR_GIVE_UP_MS = 2 * 60 * 60 * 1000L
 private val clipClearHandler = Handler(Looper.getMainLooper())
 private const val CLIP_TAG = "TypeonClip"
 
 private fun ClipboardManager.scheduleSelfClear(token: Long) {
+    // Supersedes any pending clear for an older copy (its token will not match).
     clipClearHandler.removeCallbacksAndMessages(null)
-    clipClearHandler.postDelayed({ trySelfClear(token, 0) }, SELF_CLEAR_DELAY_MS)
+    val deadline = System.currentTimeMillis() + SELF_CLEAR_DELAY_MS + SELF_CLEAR_GIVE_UP_MS
+    clipClearHandler.postDelayed({ trySelfClear(token, deadline, 0) }, SELF_CLEAR_DELAY_MS)
 }
 
-private fun ClipboardManager.trySelfClear(token: Long, retries: Int) {
+private fun ClipboardManager.trySelfClear(token: Long, deadlineMs: Long, attempt: Int) {
     try {
         val desc = primaryClipDescription
-        Log.i(CLIP_TAG, "self-clear try=$retries readable=${desc != null} ours=${desc?.extras?.getLong(OWN_CLIP_EXTRA) == token}")
+        Log.i(CLIP_TAG, "self-clear readable=${desc != null} ours=${desc?.extras?.getLong(OWN_CLIP_EXTRA) == token}")
         if (desc == null) {
-            if (retries < SELF_CLEAR_MAX_RETRIES) {
-                clipClearHandler.postDelayed({ trySelfClear(token, retries + 1) }, SELF_CLEAR_RETRY_MS)
-            }
+            scheduleRetry(token, deadlineMs, attempt)
             return
         }
         if (desc.extras?.getLong(OWN_CLIP_EXTRA) == token) {
             clearPrimaryClip()
         }
+        // Readable and not ours (the user copied something else): done.
     } catch (e: Exception) {
         Log.i(CLIP_TAG, "self-clear failed: ${e.javaClass.simpleName}")
+        scheduleRetry(token, deadlineMs, attempt)
     }
+}
+
+/** Exponential backoff (30 s, 60 s, … capped at 5 min) until [deadlineMs], then give up:
+ *  the process is not woken every 30 s indefinitely while backgrounded. If the process
+ *  dies first the clip stays — no in-process timer can do better; the next sensitive
+ *  copy re-arms a clear with its own token. */
+private fun ClipboardManager.scheduleRetry(token: Long, deadlineMs: Long, attempt: Int) {
+    val now = System.currentTimeMillis()
+    if (now >= deadlineMs) {
+        Log.i(CLIP_TAG, "self-clear giving up after ${SELF_CLEAR_GIVE_UP_MS} ms unreadable")
+        return
+    }
+    val delay = minOf(SELF_CLEAR_RETRY_MS shl attempt.coerceAtMost(4), 5 * 60 * 1000L)
+    clipClearHandler.postDelayed({ trySelfClear(token, deadlineMs, attempt + 1) }, minOf(delay, deadlineMs - now))
 }

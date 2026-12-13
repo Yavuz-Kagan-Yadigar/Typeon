@@ -19,6 +19,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.p2p.messenger.ui.ChatActivity
 import com.p2p.messenger.ui.ChatAdapter
 import com.p2p.messenger.ui.GroupChatActivity
+import com.p2p.messenger.util.ChatListPrefs
 import com.p2p.messenger.util.PinnedChatsPrefs
 import com.p2p.messenger.util.ReadStatePrefs
 import com.p2p.messenger.util.hexToBytes
@@ -78,6 +79,8 @@ class ChatsFragment : Fragment() {
      *  of the list does NOT reset the search query. */
     private var allChatItems: List<ChatAdapter.ChatMessage> = emptyList()
     private var searchQuery: String = ""
+    /** Archived view (local only, see ChatListPrefs): false = active chats, true = archived. */
+    private var showArchivedOnly = false
 
     /** The core returns an error as an "Error: ..." string. The text shown to the user comes from resources,
      *  not a fixed English string. */
@@ -109,6 +112,9 @@ class ChatsFragment : Fragment() {
     /** Spinner while the service leaves power save and re-verifies its links ("syncing" in `ownConnectionStatus`).
      *  It refreshes the list when done. It polls off the main thread (the JNI call takes the core lock) and stops
      *  by itself once the core reports it is in sync. */
+    /** Consecutive "syncing" polls in the current run: the poll backs off and stops instead of
+     *  hammering the core lock every 400 ms forever while Tor bootstrap is stuck. */
+    @Volatile private var syncPolls = 0
     private val syncRunnable = object : Runnable {
         override fun run() {
             runOnWorker {
@@ -117,9 +123,24 @@ class ChatsFragment : Fragment() {
                 } catch (e: Exception) { false }
                 refreshHandler.post {
                     val spinner = view?.findViewById<View>(R.id.progressSync) ?: return@post
-                    if (!syncing && spinner.visibility == View.VISIBLE) refreshList()
-                    spinner.visibility = if (syncing) View.VISIBLE else View.GONE
-                    if (syncing && isResumed) refreshHandler.postDelayed(this, 400)
+                    if (!syncing) {
+                        syncPolls = 0
+                        if (spinner.visibility == View.VISIBLE) refreshList()
+                        spinner.visibility = View.GONE
+                        return@post
+                    }
+                    spinner.visibility = View.VISIBLE
+                    if (!isResumed) return@post
+                    syncPolls++
+                    // Back off: 400 ms for the first polls, then 2 s; give up after ~90 polls
+                    // (the spinner would otherwise spin and poll for as long as the tab is open).
+                    if (syncPolls >= 90) {
+                        syncPolls = 0
+                        spinner.visibility = View.GONE
+                        refreshList()
+                        return@post
+                    }
+                    refreshHandler.postDelayed(this, if (syncPolls < 10) 400L else 2000L)
                 }
             }
         }
@@ -130,9 +151,20 @@ class ChatsFragment : Fragment() {
 
         val recycler = view.findViewById<RecyclerView>(R.id.recyclerChats)
         noContactsText = view.findViewById(R.id.txtNoContacts)
+        view.findViewById<View>(R.id.btnArchivedChats).setOnClickListener {
+            if (!showArchivedOnly && allChatItems.none { ChatListPrefs.isArchived(requireContext(), chatKeyFor(it)) }) {
+                Toast.makeText(requireContext(), R.string.feature_no_archived_chats, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            showArchivedOnly = !showArchivedOnly
+            (it as? android.widget.TextView)?.setText(if (showArchivedOnly) R.string.feature_hide_archived else R.string.feature_archived_chats)
+            applyFilter()
+        }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
         adapter = ChatAdapter { message ->
+            // Opening a chat clears a user mark-as-unread (local only, see ChatListPrefs).
+            ChatListPrefs.clearUnreadMarked(requireContext(), chatKeyFor(message))
             when {
                 message.isGroup -> openGroupChat(message)
                 message.contactId.isNotEmpty() -> {
@@ -196,6 +228,26 @@ class ChatsFragment : Fragment() {
         refreshList()
     }
 
+    /** Stable local key for archive/unread marks: the pin key (real contact id, or group:<id>). */
+    private fun chatKeyFor(message: ChatAdapter.ChatMessage): String =
+        if (message.isGroup) "group:${message.contactId}" else message.realContactId.ifEmpty { message.contactId }
+
+    /** NotificationHelper's mute key: peer fingerprint for 1:1, "group:<id>" for groups. */
+    private fun muteKeyFor(message: ChatAdapter.ChatMessage): String =
+        if (message.isGroup) "group:${message.contactId}" else message.contactId
+
+    private fun toggleArchive(message: ChatAdapter.ChatMessage) {
+        val key = chatKeyFor(message)
+        ChatListPrefs.setArchived(requireContext(), key, !ChatListPrefs.isArchived(requireContext(), key))
+        refreshList()
+    }
+
+    private fun toggleMarkUnread(message: ChatAdapter.ChatMessage) {
+        val key = chatKeyFor(message)
+        ChatListPrefs.setUnreadMarked(requireContext(), key, !ChatListPrefs.isUnreadMarked(requireContext(), key))
+        refreshList()
+    }
+
     /**
      * Two separate options, agreed with the user: "clear chat history" (soft, one confirmation, the contact stays
      * paired) and "delete contact" (hard, TWO confirmations, everything including the pairing is deleted). ONLY for
@@ -215,6 +267,30 @@ class ChatsFragment : Fragment() {
         val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
         fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
         add(R.drawable.ic_menu_pin, if (message.isPinned) R.string.action_unpin_chat else R.string.action_pin_chat) { togglePin(message) }
+        // Local only (not synced), like pinning: see ChatListPrefs.
+        val key = chatKeyFor(message)
+        add(R.drawable.ic_menu_unread,
+            if (ChatListPrefs.isUnreadMarked(requireContext(), key)) R.string.feature_mark_read else R.string.feature_mark_unread) { toggleMarkUnread(message) }
+        add(R.drawable.ic_menu_archive,
+            if (ChatListPrefs.isArchived(requireContext(), key)) R.string.feature_unarchive_chat else R.string.feature_archive_chat) { toggleArchive(message) }
+        // Per-chat mute durations (local only, see ChatListPrefs.setMuteUntil). The key matches
+        // NotificationHelper: 1:1 = peer device fingerprint, group = "group:<id>".
+        val muteKey = muteKeyFor(message)
+        if (muteKey.isNotEmpty()) {
+            fun muteFor(untilMs: Long) {
+                ChatListPrefs.setMuteUntil(requireContext(), muteKey, untilMs)
+                Toast.makeText(requireContext(), R.string.feature_muted, Toast.LENGTH_SHORT).show()
+            }
+            val now = System.currentTimeMillis()
+            if (ChatListPrefs.isMuted(requireContext(), muteKey)) {
+                add(R.drawable.ic_menu_unread, R.string.feature_mute_unmute_chat) { ChatListPrefs.clearMute(requireContext(), muteKey) }
+            }
+            add(R.drawable.ic_menu_unread, R.string.feature_mute_1h) { muteFor(now + 3_600_000L) }
+            add(R.drawable.ic_menu_unread, R.string.feature_mute_6h) { muteFor(now + 21_600_000L) }
+            add(R.drawable.ic_menu_unread, R.string.feature_mute_1d) { muteFor(now + 86_400_000L) }
+            add(R.drawable.ic_menu_unread, R.string.feature_mute_1week) { muteFor(now + 604_800_000L) }
+            add(R.drawable.ic_menu_unread, R.string.feature_mute_forever) { muteFor(Long.MAX_VALUE) }
+        }
         // Group rows do not get the DM options (clear history, revoke device, delete contact), which make no sense
         // for a group. The founder sees "Delete group for everyone". Other members see "Leave group"
         // (see Rust `leave_group`: the founder cannot leave, only delete for everyone).
@@ -254,6 +330,7 @@ class ChatsFragment : Fragment() {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_LONG).show()
                     } else {
                         com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), "group:${message.contactId}", "group:${message.contactId}")
+                        ChatListPrefs.forget(requireContext(), "group:${message.contactId}")
                         Toast.makeText(requireContext(), R.string.msg_group_deleted, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -276,6 +353,7 @@ class ChatsFragment : Fragment() {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_LONG).show()
                     } else {
                         com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), "group:${message.contactId}", "group:${message.contactId}")
+                        ChatListPrefs.forget(requireContext(), "group:${message.contactId}")
                         Toast.makeText(requireContext(), R.string.msg_left_group, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -321,6 +399,11 @@ class ChatsFragment : Fragment() {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(requireContext(), R.string.msg_chat_history_cleared, Toast.LENGTH_SHORT).show()
+                        ChatListPrefs.clearUnreadMarked(requireContext(), chatKeyFor(message))
+                        // Same forget as delete/leave: a cleared group must not keep a stale read marker.
+                        if (message.isGroup) {
+                            com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), "group:${message.contactId}", "group:${message.contactId}")
+                        }
                         refreshList()
                     }
                 }
@@ -351,6 +434,7 @@ class ChatsFragment : Fragment() {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_SHORT).show()
                     } else {
                         com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), message.realContactId, message.contactId, "contact:${message.realContactId}")
+                        ChatListPrefs.forget(requireContext(), message.realContactId)
                         Toast.makeText(requireContext(), R.string.msg_contact_deleted, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -475,6 +559,12 @@ class ChatsFragment : Fragment() {
             // A detached fragment throws from getString, so the result is dropped.
             val result = try { work() } catch (e: Exception) {
                 com.p2p.messenger.util.Log.w("ChatsFragment", "background call failed", e)
+                // Do not drop the failure silently: tell the user (e.g. a delete that threw).
+                refreshHandler.post {
+                    if (isAdded && view != null) {
+                        Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+                    }
+                }
                 return@runOnWorker
             }
             refreshHandler.post { if (isAdded && view != null) done(result) }
@@ -495,7 +585,11 @@ class ChatsFragment : Fragment() {
         val ctx = context?.applicationContext ?: return
         refreshing = true
         runOnWorker {
-            val result = try { buildChatItems(ctx) } catch (e: Exception) { null }
+            val result = try { buildChatItems(ctx) } catch (e: Exception) {
+                // Keep the previous list (the null result is dropped below) instead of showing an empty one.
+                com.p2p.messenger.util.Log.w("ChatsFragment", "chat list build failed, keeping previous list", e)
+                null
+            }
             refreshHandler.post {
                 refreshing = false
                 if (refreshAgain) { refreshAgain = false; refreshList() }
@@ -527,8 +621,10 @@ class ChatsFragment : Fragment() {
                 displayName = com.p2p.messenger.util.ContactNames.label(contact.displayName, contact.identityId, duplicateNames),
                 lastMessage = lastMessage?.text ?: "",
                 timestamp = lastMessage?.timestamp ?: 0L,
-                hasUnread = lastMessage != null &&
-                    lastMessage.timestamp > ReadStatePrefs.lastReadAtForContact(ctx, contact.contactId, fingerprint),
+                hasUnread = (lastMessage != null &&
+                    lastMessage.timestamp > ReadStatePrefs.lastReadAtForContact(ctx, contact.contactId, fingerprint)) ||
+                    // A user mark-as-unread overrides the read state (local only, see ChatListPrefs).
+                    ChatListPrefs.isUnreadMarked(ctx, contact.contactId),
                 // Keyed on the STABLE contact id (not the device fingerprint, which changes if the contact re-pairs a
                 // device), so a pin survives that.
                 isPinned = PinnedChatsPrefs.isPinned(ctx, contact.contactId),
@@ -547,8 +643,9 @@ class ChatsFragment : Fragment() {
                 lastMessage = lastMessage?.text
                     ?: resources.getQuantityString(R.plurals.lbl_member_count, group.memberCount, group.memberCount),
                 timestamp = lastMessage?.timestamp ?: 0L,
-                hasUnread = lastMessage != null &&
-                    lastMessage.timestamp > ReadStatePrefs.lastReadAt(ctx, "group:${group.groupId}"),
+                hasUnread = (lastMessage != null &&
+                    lastMessage.timestamp > ReadStatePrefs.lastReadAt(ctx, "group:${group.groupId}")) ||
+                    ChatListPrefs.isUnreadMarked(ctx, "group:${group.groupId}"),
                 isPinned = PinnedChatsPrefs.isPinned(ctx, "group:${group.groupId}"),
                 avatarJpeg = group.avatarHex?.let { hexToBytes(it) },
                 isGroup = true,
@@ -577,11 +674,19 @@ class ChatsFragment : Fragment() {
      *  group name (the raw `displayName`, not decorations such as the warning mark or the initial badge). */
     private fun applyFilter() {
         val query = searchQuery.trim()
-        val filtered = if (query.isEmpty()) {
-            allChatItems
-        } else {
-            allChatItems.filter { it.displayName.contains(query, ignoreCase = true) }
+        val ctx = context ?: return
+        // Archived chats (local only) are hidden from the main list; "Saved messages" is never archived.
+        val byArchive = allChatItems.filter { item ->
+            if (item.contactId == ChatActivity.SAVED_CHAT) !showArchivedOnly
+            else ChatListPrefs.isArchived(ctx, chatKeyFor(item)) == showArchivedOnly
         }
+        val filtered = if (query.isEmpty()) {
+            byArchive
+        } else {
+            byArchive.filter { it.displayName.contains(query, ignoreCase = true) }
+        }
+        view?.findViewById<View>(R.id.txtNoSearchResults)?.visibility =
+            if (query.isNotEmpty() && filtered.isEmpty()) View.VISIBLE else View.GONE
         adapter.submitList(filtered) { adapter.refreshTimeLabels() }
     }
 

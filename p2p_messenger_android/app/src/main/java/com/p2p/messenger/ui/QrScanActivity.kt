@@ -53,6 +53,20 @@ class QrScanActivity : AppCompatActivity() {
 
     private lateinit var cameraExecutor: ExecutorService
     private val alreadyHandled = AtomicBoolean(false)
+    /** Background scan threads, interrupted on destroy; they also check [destroyed]
+     *  before touching the UI, so a late JNI result cannot show a dialog on a dead screen. */
+    @Volatile private var destroyed = false
+    private val scanThreads = java.util.Collections.synchronizedSet(mutableSetOf<Thread>())
+    private var rearmFailures = 0
+
+    private fun scanThread(block: () -> Unit): Thread {
+        val t = Thread {
+            try { block() } finally { scanThreads.remove(Thread.currentThread()) }
+        }
+        scanThreads.add(t)
+        t.start()
+        return t
+    }
     private val linkApproveMode: Boolean by lazy {
         intent.getStringExtra(EXTRA_MODE) == MODE_LINK_APPROVE
     }
@@ -89,7 +103,7 @@ class QrScanActivity : AppCompatActivity() {
         if (injected != null) {
             val bytes = injected
             alreadyHandled.set(true)
-            Thread { handleScannedText(if (addServerMode) String(bytes) else String(bytes, Charsets.ISO_8859_1)) }.start()
+            scanThread { handleScannedText(if (addServerMode) String(bytes) else String(bytes, Charsets.ISO_8859_1)) }
             return
         }
 
@@ -198,11 +212,11 @@ class QrScanActivity : AppCompatActivity() {
         val cborBytes = if (addServerMode) ByteArray(0) else QrBinaryCodec.latin1StringToBytes(text)
         if (!addServerMode && !linkApproveMode) {
             // Confirm before the handshake starts: name and safety code are shown from a peek with no side effects. Cancel sends nothing.
-            Thread {
+            scanThread {
                 val peek = try { P2PLib.peekContactQr(cborBytes) } catch (e: Throwable) { "Error: ${e.message}" }
                 val obj = if (peek.startsWith("Error:")) null else try { JSONObject(peek) } catch (e: Exception) { null }
                 runOnUiThread {
-                    if (isFinishing) return@runOnUiThread
+                    if (destroyed || isFinishing) return@runOnUiThread
                     if (obj == null) {
                         Toast.makeText(this, com.p2p.messenger.util.coreErrorText(this, peek), Toast.LENGTH_LONG).show()
                         rearmLater()
@@ -216,7 +230,7 @@ class QrScanActivity : AppCompatActivity() {
                         .setOnCancelListener { rearmLater() }
                         .show()
                 }
-            }.start()
+            }
             return
         }
         // Not at once. Any code caught in the frame could add a server, or link a device with the whole account. The user sees what
@@ -229,7 +243,7 @@ class QrScanActivity : AppCompatActivity() {
             val peek = try { P2PLib.peekDeviceLink(cborBytes) } catch (e: Throwable) { "Error: ${e.message}" }
             val obj = if (peek.startsWith("Error:")) null else try { JSONObject(peek) } catch (e: Exception) { null }
             if (obj == null) {
-                runOnUiThread { if (!isFinishing) onScanResult(if (peek.startsWith("Error:")) peek else "Error: $peek") }
+                runOnUiThread { if (!destroyed && !isFinishing) onScanResult(if (peek.startsWith("Error:")) peek else "Error: $peek") }
                 return
             }
             val code = try { P2PLib.deviceLinkCode(cborBytes) } catch (e: Throwable) { "" }
@@ -237,7 +251,7 @@ class QrScanActivity : AppCompatActivity() {
                 "\n\n" + getString(R.string.link_device_code_check, ltr(code))
         }
         runOnUiThread {
-            if (isFinishing) return@runOnUiThread
+            if (destroyed || isFinishing) return@runOnUiThread
             MaterialAlertDialogBuilder(this)
                 .setMessage(question)
                 .setPositiveButton(android.R.string.ok) { _, _ -> runScanned(text, cborBytes) }
@@ -256,7 +270,7 @@ class QrScanActivity : AppCompatActivity() {
             } else ""
 
     private fun runScanned(text: String, cborBytes: ByteArray) {
-        Thread {
+        scanThread {
             val result = try {
                 when {
                     addServerMode -> P2PLib.addServer(text.trim()).also {
@@ -268,8 +282,8 @@ class QrScanActivity : AppCompatActivity() {
             } catch (e: Throwable) {
                 "Error: ${e.message}"
             }
-            runOnUiThread { if (!isFinishing) onScanResult(result) }
-        }.start()
+            runOnUiThread { if (!destroyed && !isFinishing) onScanResult(result) }
+        }
     }
 
     /** Device linking without the camera: the new device's link code, typed or pasted. It goes the same way as a scanned QR
@@ -288,21 +302,28 @@ class QrScanActivity : AppCompatActivity() {
                 val text = field.text.toString()
                 // The camera must not start a second confirm meanwhile.
                 if (!alreadyHandled.compareAndSet(false, true)) return@setPositiveButton
-                Thread {
+                scanThread {
                     val bytes = try { P2PLib.decodeLinkText(text) } catch (e: Throwable) { ByteArray(0) }
                     if (bytes.isEmpty()) runOnUiThread {
+                        if (destroyed) return@runOnUiThread
                         Toast.makeText(this, R.string.link_code_invalid, Toast.LENGTH_LONG).show()
+                        rearmFailures = 0
                         alreadyHandled.set(false)
                     } else handleScannedText(QrBinaryCodec.bytesToLatin1String(bytes))
-                }.start()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    /** Not at once. A bad code that stays in view would otherwise start a thread, a JNI call and a long toast on every camera frame. */
+    /** Not at once. A bad code that stays in view would otherwise start a thread, a JNI call and a long toast on every camera frame.
+     *  Consecutive failures back off exponentially (2 s, 4 s, … capped at 32 s) so a
+     *  persistent invalid code does not cycle forever at full rate; a user-cancelled
+     *  confirm also goes through here, and any success finishes the screen. */
     private fun rearmLater() {
-        window.decorView.postDelayed({ alreadyHandled.set(false) }, 2000)
+        val delayMs = 2000L shl rearmFailures.coerceAtMost(4)
+        rearmFailures++
+        window.decorView.postDelayed({ if (!destroyed) alreadyHandled.set(false) }, delayMs)
     }
 
     private fun onScanResult(result: String) {
@@ -380,6 +401,8 @@ class QrScanActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        synchronized(scanThreads) { scanThreads.toList() }.forEach { it.interrupt() }
         super.onDestroy()
         cameraExecutor.shutdown()
     }

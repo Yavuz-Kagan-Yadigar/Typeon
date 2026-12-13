@@ -32,6 +32,9 @@ class P2PApplication : Application() {
     private var recreatingAt = 0L
     /** Set once the core reported a stored identity. Later checks skip the core mutex on the main thread. */
     @Volatile private var identityKnown = false
+    /** A foreground-retry thread is already running: a rapid second 0->1 transition must not
+     *  start a duplicate retryAllPendingNow (serialized by the core lock, but duplicated work). */
+    @Volatile private var foregroundRetryRunning = false
 
     companion object {
         /** FLAG_SECURE on release builds only. Debuggable builds stay capturable, for adb screenshots. */
@@ -49,6 +52,9 @@ class P2PApplication : Application() {
         // The short-lived restart process (util/RestartActivity) must not touch files, the core or the service.
         if (processName().endsWith(com.p2p.messenger.util.RestartActivity.PROCESS_SUFFIX)) return
         // A logout / account delete / revoke leaves the marker when it is interrupted: wipe again before anything opens a file.
+        // A debug session's exported SQLCipher key (DebugDbKeyReceiver, debug source set only)
+        // must not outlive that session: remove any stale copy at process start.
+        java.io.File(filesDir, "debug_db_key.hex").delete()
         com.p2p.messenger.util.LocalWipe.finishPending(this)
         if (!BuildConfig.DEBUG) try { P2PLib.hardenProcess() } catch (e: Throwable) {}
         // Plaintext left behind by a killed process: a recording or an outgoing copy that was never sent.
@@ -241,9 +247,11 @@ class P2PApplication : Application() {
                 // See the `startedActivityCount` docs.
                 // ponytail: 5 s covers a slow recreate; a restart later than that runs the check once more (harmless).
                 val recreating = recreatingAt != 0L && android.os.SystemClock.elapsedRealtime() - recreatingAt < 5_000
-                if (startedActivityCount == 0 && !recreating) {
+                if (startedActivityCount == 0 && !recreating && !foregroundRetryRunning) {
+                    foregroundRetryRunning = true
                     // The check takes the core mutex, which a long poll turn can hold: off the UI thread.
                     Thread {
+                        try {
                         if (identityKnown || P2PLib.hasStoredIdentity()) {
                             identityKnown = true
                             P2PLib.retryAllPendingNow()
@@ -258,6 +266,9 @@ class P2PApplication : Application() {
                             } catch (e: Exception) {
                                 com.p2p.messenger.util.Log.w("P2PApplication", "Service could not be started: ${e.message}")
                             }
+                        }
+                        } finally {
+                            foregroundRetryRunning = false
                         }
                     }.start()
                 }

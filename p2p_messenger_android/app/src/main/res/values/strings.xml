@@ -433,7 +433,6 @@
     <string name="msg_identity_blocked">Blocked. Nothing from this person will arrive until you unblock them.</string>
     <string name="msg_identity_unblocked">Unblocked.</string>
     <string name="msg_contact_trusted">Marked as verified.</string>
-    <string name="notif_new_device_warning">%1$s is writing from a device you have not verified (%2$s). Tap to review.</string>
     <string name="confirm_block_title">Block this person?</string>
     <string name="confirm_block_body">No message or file from any device of %1$s will be accepted. You can unblock them later from their contact menu, or by pairing face to face again.</string>
     <string name="confirm_trust_title">Mark as verified?</string>
@@ -450,8 +449,6 @@
     <string name="action_retake_photo">Retake</string>
 
         <!-- Show or hide the message text in notifications. -->
-    <string name="lbl_notif_show_message">Show messages in notifications</string>
-    <string name="lbl_notif_show_message_desc">When off, notifications only say "New message". The sender and text stay hidden.</string>
 
         <!-- App lock passcode. -->
     <string name="lbl_app_lock_section">App password</string>
@@ -595,8 +592,16 @@
     <string name="link_device_code_shown">Compare code: %1$s\nYour other device shows the same code before you approve.</string>
     <string name="link_device_code_check">Compare code: %1$s\nApprove only if the new device shows the same code.</string>
     <string name="notif_new_message">New message</string>
+    <string name="notif_new_messages_title">New messages</string>
+    <plurals name="notif_count_messages">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="one">%1$d new message from %2$d chat</item>
+        <item quantity="other">%1$d new messages from %2$d chats</item>
+    </plurals>
     <string name="notif_new_drawing">New drawing</string>
-    <string name="notif_new_drawing_from">New drawing from %1$s</string>
     <string name="title_scan_qr">Scan QR</string>
     <string name="tor_off_no_network">Tor is off: the network will not start without Tor.</string>
     <string name="msg_pairing_contact_limit">Pairing failed: your contact list is full.</string>
@@ -604,7 +609,6 @@
     <string name="channel_service_name">Background service</string>
     <string name="channel_messages_name">Messages</string>
     <string name="channel_mentions_name">Mentions</string>
-    <string name="notif_mention_title">%1$s mentioned you in %2$s</string>
     <string name="notif_mention_hidden">You were mentioned in a group</string>
     <string name="error_edit_failed">Couldn\'t edit the message</string>
     <string name="error_delete_failed">Couldn\'t delete the message</string>
@@ -662,6 +666,9 @@
     <string name="storage_prune_done">Deleted</string>
     <string name="action_forward">Forward</string>
     <string name="lbl_forwarded">Forwarded</string>
+    <string name="cd_play_pause">Play or pause</string>
+    <string name="cd_skip_back_5s">Skip back 5 seconds</string>
+    <string name="cd_skip_forward_5s">Skip forward 5 seconds</string>
     <string name="msg_forward_pick_chat">Choose a chat to forward to</string>
     <string name="confirm_forward">Forward to %1$s?</string>
     <string name="action_select">Select</string>
@@ -774,4 +781,44 @@
     <string name="status_lan_only">LAN only</string>
     <string name="lan_direct_title">Direct on same Wi-Fi</string>
     <string name="lan_direct_desc">When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.</string>
+    <string name="action_use_biometric">Use biometric</string>
+    <string name="lbl_idle_timeout">Lock after idle</string>
+    <string name="lbl_idle_timeout_desc">Ask for the password again after this long in the background.</string>
+    <string name="idle_option_never">Never</string>
+    <string name="idle_option_1m">1 minute</string>
+    <string name="idle_option_5m">5 minutes</string>
+    <string name="idle_option_15m">15 minutes</string>
+    <string name="idle_option_30m">30 minutes</string>
+    <string name="idle_option_60m">60 minutes</string>
+    <string name="lbl_device_notifications">Notifications from this device</string>
+    <string name="lbl_device_last_seen">Last seen: %1$s</string>
+    <string name="lbl_device_version">Version %1$s</string>
+    <string name="lbl_device_out_of_date">Out of date — update this device</string>
+    <string name="action_rename_device">Rename device</string>
+    <string name="action_sign_out_device">Sign out this device</string>
+    <string name="lbl_connection_doctor">Connection doctor</string>
+    <string name="lbl_connection_doctor_desc">Tor, bridges, servers and your last successful send and receive.</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">Bridge</string>
+    <string name="lbl_doctor_server">Server</string>
+    <string name="lbl_doctor_last_send">Last successful send</string>
+    <string name="lbl_doctor_last_receive">Last successful receive</string>
+    <string name="lbl_doctor_never">never</string>
+    <string name="msg_doctor_unavailable">Unavailable</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="lbl_update_over_tor">Check for updates over Tor</string>
+    <string name="lbl_update_over_tor_desc">Download updates through Tor instead of a direct connection.</string>
+    <string name="lbl_update_wifi_only">Updates on Wi-Fi only</string>
+    <string name="lbl_update_wifi_only_desc">Wait for an unmetered Wi-Fi connection before downloading an update.</string>
+    <string name="lbl_power_profile">Power profile</string>
+    <string name="lbl_power_profile_desc">How often the app checks the network in the background.</string>
+    <string name="power_profile_balanced">Balanced</string>
+    <string name="power_profile_more_awake">More Awake</string>
+    <string name="power_profile_power_save">Power saving</string>
+    <string name="lbl_privacy_dashboard">What leaves this device</string>
+    <string name="lbl_privacy_dashboard_desc">What a server can see, and what Tor hides.</string>
+    <string name="privacy_dashboard_leaves">What leaves this device: only sealed envelopes. Messages are end-to-end encrypted, then sealed a second time for the server mailbox they go to. A mailbox id is a hash (mk_&lt;hex&gt;) of the reader proof key, one per device and direction — it names a mailbox, not you. Envelope sizes are padded to size classes and send times are visible as timing.</string>
+    <string name="privacy_dashboard_server">What a server can see: that a mailbox was deposited to or read, the size class, and the time. It cannot read content and cannot forge messages. It can delay or drop them, and keeps an envelope for up to 14 days before deleting it.</string>
+    <string name="privacy_dashboard_tor">What Tor hides: your IP address from the server and from peers, and from your network provider which server or peer you contact. Tor does not hide timing or size classes from the server itself.</string>
+    <string name="msg_privacy_dashboard_servers">Your servers: %1$s</string>
 </resources>

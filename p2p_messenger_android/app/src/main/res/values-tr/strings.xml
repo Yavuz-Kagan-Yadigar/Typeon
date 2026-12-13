@@ -397,7 +397,6 @@
     <string name="msg_identity_blocked">Engellendi. Engeli kaldirana kadar bu kisiden hicbir sey gelmeyecek.</string>
     <string name="msg_identity_unblocked">Engel kaldirildi.</string>
     <string name="msg_contact_trusted">Dogrulandi olarak isaretlendi.</string>
-    <string name="notif_new_device_warning">%1$s dogrulamadiginiz bir cihazdan yaziyor (%2$s). Incelemek icin dokunun.</string>
     <string name="confirm_block_title">Bu kisi engellensin mi?</string>
     <string name="confirm_block_body">%1$s adli kisinin hicbir cihazindan mesaj veya dosya kabul edilmeyecek. Engeli daha sonra kisi menusunden ya da yuz yuze yeniden esleserek kaldirabilirsin.</string>
     <string name="confirm_trust_title">Dogrulandi olarak isaretlensin mi?</string>
@@ -415,8 +414,6 @@
     <string name="action_retake_photo">Yeniden çek</string>
 
     <!-- Spec dışı, kullanıcı isteği: bildirimlerde mesaj metnini göster/gizle. -->
-    <string name="lbl_notif_show_message">Bildirimlerde mesajları göster</string>
-    <string name="lbl_notif_show_message_desc">Kapalıyken bildirimde yalnızca "Yeni mesaj" yazar. Gönderen ve metin gizli kalır.</string>
 
     <!-- Spec dışı, kullanıcı isteği: uygulama açılış şifresi. -->
     <string name="lbl_app_lock_section">Uygulama şifresi</string>
@@ -560,8 +557,14 @@
     <string name="link_device_code_shown">Karşılaştırma kodu: %1$s\nOnaylamadan önce diğer cihazınız aynı kodu gösterir.</string>
     <string name="link_device_code_check">Karşılaştırma kodu: %1$s\nYalnızca yeni cihaz aynı kodu gösteriyorsa onaylayın.</string>
     <string name="notif_new_message">Yeni mesaj</string>
+    <string name="notif_new_messages_title">Yeni mesajlar</string>
+    <plurals name="notif_count_messages">
+        <item quantity="other">%1$d yeni mesaj</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="other">%1$d yeni mesaj, %2$d sohbetten</item>
+    </plurals>
     <string name="notif_new_drawing">Yeni çizim</string>
-    <string name="notif_new_drawing_from">%1$s sohbetinden yeni çizim</string>
     <string name="title_scan_qr">QR Tara</string>
     <string name="tor_off_no_network">Tor kapalı: Tor olmadan ağ başlamaz.</string>
     <string name="msg_pairing_contact_limit">Eşleşme başarısız: kişi listeniz dolu.</string>
@@ -569,7 +572,6 @@
     <string name="channel_service_name">Arka plan servisi</string>
     <string name="channel_messages_name">Mesajlar</string>
     <string name="channel_mentions_name">Bahsetmeler</string>
-    <string name="notif_mention_title">%1$s, %2$s grubunda senden bahsetti</string>
     <string name="notif_mention_hidden">Bir grupta senden bahsedildi</string>
     <string name="error_edit_failed">Mesaj düzenlenemedi</string>
     <string name="error_delete_failed">Mesaj silinemedi</string>
@@ -627,6 +629,9 @@
     <string name="storage_prune_done">Silindi</string>
     <string name="action_forward">İlet</string>
     <string name="lbl_forwarded">İletildi</string>
+    <string name="cd_play_pause">Oynat veya duraklat</string>
+    <string name="cd_skip_back_5s">5 saniye geri sar</string>
+    <string name="cd_skip_forward_5s">5 saniye ileri sar</string>
     <string name="msg_forward_pick_chat">İletmek için bir sohbet seçin</string>
     <string name="confirm_forward">%1$s sohbetine iletilsin mi?</string>
     <string name="action_select">Seç</string>
@@ -739,4 +744,45 @@
     <string name="status_lan_only">Yalnızca yerel ağ</string>
     <string name="lan_direct_title">Aynı Wi-Fi\'de doğrudan</string>
     <string name="lan_direct_desc">İkiniz aynı yerel ağdayken mesajlar ve aramalar Tor yerine doğrudan gider. Yerel IP adresin bu kişiyle paylaşılır. İkinizin de bunu açması gerekir.</string>
+    <string name="hint_manual_add_format">identity_id|device_fingerprint|nonce|device_name|rendezvous_node</string>
+    <string name="action_use_biometric">Biyometrik kullan</string>
+    <string name="lbl_idle_timeout">Boşta kalınca kilitle</string>
+    <string name="lbl_idle_timeout_desc">Arka planda bu süre geçince parolayı tekrar sor.</string>
+    <string name="idle_option_never">Asla</string>
+    <string name="idle_option_1m">1 dakika</string>
+    <string name="idle_option_5m">5 dakika</string>
+    <string name="idle_option_15m">15 dakika</string>
+    <string name="idle_option_30m">30 dakika</string>
+    <string name="idle_option_60m">60 dakika</string>
+    <string name="lbl_device_notifications">Bu cihazın bildirimleri</string>
+    <string name="lbl_device_last_seen">Son görülme: %1$s</string>
+    <string name="lbl_device_version">Sürüm %1$s</string>
+    <string name="lbl_device_out_of_date">Güncel değil — bu cihazı güncelleyin</string>
+    <string name="action_rename_device">Cihazı yeniden adlandır</string>
+    <string name="action_sign_out_device">Bu cihazda oturumu kapat</string>
+    <string name="lbl_connection_doctor">Bağlantı denetimi</string>
+    <string name="lbl_connection_doctor_desc">Tor, köprüler, sunucular ve son başarılı gönderme/alma.</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">Köprü</string>
+    <string name="lbl_doctor_server">Sunucu</string>
+    <string name="lbl_doctor_last_send">Son başarılı gönderme</string>
+    <string name="lbl_doctor_last_receive">Son başarılı alma</string>
+    <string name="lbl_doctor_never">hiç</string>
+    <string name="msg_doctor_unavailable">Kullanılamıyor</string>
+    <string name="action_refresh">Yenile</string>
+    <string name="lbl_update_over_tor">Güncellemeleri Tor üzerinden denetle</string>
+    <string name="lbl_update_over_tor_desc">Güncellemeleri doğrudan bağlantı yerine Tor üzerinden indirin.</string>
+    <string name="lbl_update_wifi_only">Güncellemeler yalnızca Wi-Fi ile</string>
+    <string name="lbl_update_wifi_only_desc">Güncellemeyi indirmeden önce ölçülmemiş bir Wi-Fi bağlantısını bekleyin.</string>
+    <string name="lbl_power_profile">Güç profili</string>
+    <string name="lbl_power_profile_desc">Uygulamanın arka planda ağı ne sıklıkla denetlediği.</string>
+    <string name="power_profile_balanced">Dengeli</string>
+    <string name="power_profile_more_awake">Daha Uyanık</string>
+    <string name="power_profile_power_save">Güç tasarrufu</string>
+    <string name="lbl_privacy_dashboard">Bu cihazdan ne çıkıyor</string>
+    <string name="lbl_privacy_dashboard_desc">Bir sunucunun görebildikleri ve Tor gizledikleri.</string>
+    <string name="privacy_dashboard_leaves">Bu cihazdan çıkanlar: yalnızca mühürlü zarflar. Mesajlar uçtan uca şifrelenir, sonra gideceği sunucu posta kutusu için ikinci kez mühürlenir. Posta kutusu kimliği, okuyucu kanıt anahtarının bir özetidir (mk_&lt;hex&gt;), cihaz ve yön başına bir tane — sizi değil bir posta kutusunu adlandırır. Zarf boyutları boyut sınıflarına doldurulur; gönderme zamanları zamanlama olarak görülür.</string>
+    <string name="privacy_dashboard_server">Bir sunucunun görebildikleri: bir posta kutusuna zarf bırakıldığı veya okunduğu, boyut sınıfı ve zaman. İçeriği okuyamaz ve mesaj taklit edemez. Mesajları geciktirebilir veya düşürebilir; bir zarfı silmeden önce en fazla 14 gün tutar.</string>
+    <string name="privacy_dashboard_tor">Tor gizledikleri: IP adresiniz sunucudan ve eşlerden, ağ sağlayıcınızdan hangi sunucuya veya eşe bağlandığınız. Tor, zamanlamayı ve boyut sınıflarını sunucunun kendisinden gizlemez.</string>
+    <string name="msg_privacy_dashboard_servers">Sunucularınız: %1$s</string>
 </resources>

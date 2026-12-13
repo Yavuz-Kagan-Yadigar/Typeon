@@ -68,14 +68,20 @@ internal fun AppCompatActivity.showDeliveryInfo(groupId: String, peerFingerprint
                 }
             }
         }
+        val knownStates = setOf("read", "delivered", "waiting")
         val sections = listOf(
             "read" to R.string.lbl_delivery_read,
             "delivered" to R.string.lbl_delivery_delivered,
             "waiting" to R.string.lbl_delivery_waiting,
+            // Anything else the core returns: shown instead of silently dropped, so a renamed
+            // state cannot hide recipients.
+            "" to R.string.feature_delivery_other,
         )
         for ((state, title) in sections) {
             // Newest first, as in the seen-by list.
-            val members = rows.filter { it.first.second == state }.sortedByDescending { it.first.third }
+            val members = rows.filter {
+                if (state.isEmpty()) it.first.second !in knownStates else it.first.second == state
+            }.sortedByDescending { it.first.third }
             if (members.isEmpty()) continue
             list.addView(TextView(this@showDeliveryInfo).apply {
                 setText(title)

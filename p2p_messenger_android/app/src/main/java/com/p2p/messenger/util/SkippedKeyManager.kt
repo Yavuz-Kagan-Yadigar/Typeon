@@ -20,32 +20,94 @@ object SkippedKeyManager {
 
     private const val KEY_FILENAME = "skipped_key_enc.enc"
 
+    // The stored master key is never used directly for two purposes. Each use
+    // gets its own key via HMAC-SHA256(master, label):
+    //  - DB_LABEL:      the SQLCipher database key
+    //  - SKIPPED_LABEL: the skipped-message-key cache encryption key
+    // Existing databases were encrypted with the raw master key. openDatabase
+    // tries the derived DB key first and falls back to the legacy raw key;
+    // a legacy-opened DB is then migrated in place (owner decision): Rust
+    // rekeys the SQLCipher DB to the derived DB key and re-seals every local
+    // blob to the derived skipped-cache key, atomically enough that any
+    // failure leaves the DB openable by the legacy key (see P2PCore.rekey_with).
+    // Until the P2PLib.rekeyDatabase JNI wiring lands, that call is guarded
+    // (UnsatisfiedLinkError) and the legacy DB simply keeps opening as before.
+    private const val DB_LABEL = "typeon-skipped-master-db-v1"
+    private const val SKIPPED_LABEL = "typeon-skipped-master-skipped-v1"
+
+    /** True when the open DB used the legacy raw master key (see above). */
+    @Volatile private var legacyDb = false
+
+    private fun derive(master: ByteArray, label: String): ByteArray {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(master, "HmacSHA256"))
+        return mac.doFinal(label.toByteArray(Charsets.UTF_8))
+    }
+
     /** Must be called every time the app starts (after initDatabase), regardless of node mode. */
     @Synchronized
     fun ensureLoaded(context: Context) {
-        val dataKey = loadOrCreate(context.filesDir)
-        if (dataKey == null) {
+        val master = loadOrCreate(context.filesDir)
+        if (master == null) {
             // Unreadable key, or a first key that could not be stored.
             KeystoreCrypto.reportKeyFailure(context)
             return
         }
+        // Legacy DB => legacy raw key for the skipped cache too, so the
+        // existing cache stays readable. Fresh/derived DB => derived key.
+        val cacheKey = if (legacyDb) master else derive(master, SKIPPED_LABEL)
         try {
-            P2PLib.setSkippedKeyEncryptionKey(dataKey)
+            P2PLib.setSkippedKeyEncryptionKey(cacheKey)
         } finally {
-            dataKey.fill(0)
+            if (cacheKey !== master) cacheKey.fill(0)
+            master.fill(0)
         }
     }
 
-    /** The database is encrypted under this key, so it is needed before the
-     *  database opens. Only through [P2PLib.initDatabase]. Same lock as
-     *  [ensureLoaded]: two first starts must not make two keys. */
+    /** The database is encrypted under a key derived from the stored master,
+     *  so it is needed before the database opens. Only through
+     *  [P2PLib.initDatabase]. Same lock as [ensureLoaded]: two first starts
+     *  must not make two keys. */
     @Synchronized
     fun openDatabase(filesDir: File): Boolean {
-        val dataKey = loadOrCreate(filesDir) ?: return false
+        val master = loadOrCreate(filesDir) ?: return false
+        var dbKey: ByteArray? = null
+        var skippedKey: ByteArray? = null
         try {
-            return P2PLib.initDatabaseKeyed(filesDir.absolutePath, dataKey)
+            dbKey = derive(master, DB_LABEL)
+            if (P2PLib.initDatabaseKeyed(filesDir.absolutePath, dbKey)) {
+                legacyDb = false
+                return true
+            }
+            // Legacy fallback: a DB written before key separation opens with
+            // the raw master. A failed derived open leaves no DB handle in
+            // Rust (init_db only stores the connection on success), so this
+            // second attempt is safe.
+            com.p2p.messenger.util.Log.w(TAG, "derived DB key rejected; falling back to legacy raw key (rekey migration)")
+            if (!P2PLib.initDatabaseKeyed(filesDir.absolutePath, master)) return false
+            // Legacy DB is open. Migrate it now, before ensureLoaded installs
+            // the skipped-cache key: Rust rekeys the DB to the derived DB key
+            // and re-seals every local blob to the derived skipped key; any
+            // failure leaves the DB openable by the legacy key. Guarded until
+            // the P2PLib.rekeyDatabase JNI wiring exists: without it the DB
+            // just keeps opening with the legacy keys (legacyDb stays true).
+            legacyDb = true
+            skippedKey = derive(master, SKIPPED_LABEL)
+            val migrated = try {
+                P2PLib.rekeyDatabase(master, dbKey!!, skippedKey!!)
+            } catch (e: UnsatisfiedLinkError) {
+                com.p2p.messenger.util.Log.w(TAG, "rekeyDatabase JNI not wired yet; legacy DB unchanged")
+                false
+            } catch (e: Exception) {
+                com.p2p.messenger.util.Log.e(TAG, "rekey migration failed; legacy DB unchanged", e)
+                false
+            }
+            if (migrated) legacyDb = false
+            return true
         } finally {
-            dataKey.fill(0)
+            dbKey?.fill(0)
+            skippedKey?.fill(0)
+            master.fill(0)
         }
     }
 

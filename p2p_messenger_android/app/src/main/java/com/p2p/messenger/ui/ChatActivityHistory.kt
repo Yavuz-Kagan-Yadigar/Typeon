@@ -134,7 +134,10 @@ internal fun ChatActivity.loadHistoryIfAvailable(targetPeer: String) {
 internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapter.Item {
     val direction = obj.optString("direction")
     val text = obj.optString("text")
-    val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+    // One stable fallback for both the row timestamp and the synthetic id below: optLong's 0
+    // default made the id stable while the timestamp changed on every load (sort/grouping drift).
+    val rawTimestamp = obj.optLong("timestamp")
+    val timestamp = if (rawTimestamp > 0) rawTimestamp else 0L
     val sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 }
     val messageId = if (obj.isNull("message_id")) null else obj.optString("message_id").ifEmpty { null }
     val status = if (obj.isNull("status")) null else obj.optString("status").ifEmpty { null }
@@ -144,7 +147,7 @@ internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapte
     val isEdited = obj.optBoolean("is_edited", false)
     return SimpleChatAdapter.Item(
         // A row without an id gets one from its content: the same on every load, so the id-based dedupe holds.
-        messageId = messageId ?: "row:$direction:${obj.optLong("timestamp")}:${text.hashCode()}",
+        messageId = messageId ?: "row:$direction:$rawTimestamp:${text.hashCode()}",
         text = text,
         isMine = direction == "sent",
         timestamp = timestamp,

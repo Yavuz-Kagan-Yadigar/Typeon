@@ -137,7 +137,8 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
             customFonts.map { it.displayName }.toTypedArray()
         val currentIndex = if (currentChoice == ThemePrefs.FontChoice.CUSTOM) {
             val i = customFonts.indexOfFirst { it.id == activeCustomId }
-            if (i >= 0) 1 + fontChoices.size + i else 0
+            // A deleted custom font falls back to the default row (index 1), not the "Import" row.
+            if (i >= 0) 1 + fontChoices.size + i else 1 + fontChoices.indexOf(ThemePrefs.FontChoice.DEFAULT).coerceAtLeast(0)
         } else {
             fontChoices.indexOf(currentChoice).coerceAtLeast(0) + 1
         }
@@ -395,9 +396,23 @@ internal fun SettingsFragment.onChatWallpaperPicked(uri: Uri) {
             // Not a readable image: the catch below shows the error toast.
             val compressed = ImagePreview.compressFile(tempFile, WALLPAPER_MAX_DIMENSION, WALLPAPER_JPEG_QUALITY)
                 ?: throw java.io.IOException("not an image")
-            ThemePrefs.chatWallpaperFile(app).writeBytes(compressed)
-            // New image: rebuild the processed copy with the current slider values.
-            ThemePrefs.regenerateProcessedWallpaper(app)
+            // Keep the old wallpaper until the new processed copy is built: regenerate reads the
+            // source file, so swap it in, and put the old bytes back if regeneration fails
+            // (otherwise the chat keeps the old processed image while the thumbnail shows the new).
+            val wallpaperFile = ThemePrefs.chatWallpaperFile(app)
+            val previous = if (wallpaperFile.exists()) try { wallpaperFile.readBytes() } catch (e: Exception) { null } else null
+            wallpaperFile.writeBytes(compressed)
+            try {
+                ThemePrefs.regenerateProcessedWallpaper(app)
+            } catch (e: Exception) {
+                if (previous != null) {
+                    wallpaperFile.writeBytes(previous)
+                    try { ThemePrefs.regenerateProcessedWallpaper(app) } catch (e2: Exception) { }
+                } else {
+                    wallpaperFile.delete()
+                }
+                throw e
+            }
             // Thumbnail only (160 px): a small decode here, not the full image on the main thread.
             val thumbBitmap = ThemePrefs.wallpaperPreview(app, ThemePrefs.getWallpaperBlur(app), ThemePrefs.getWallpaperDarkness(app), 160)
             withContext(Dispatchers.Main) {

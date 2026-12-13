@@ -42,6 +42,11 @@ object ArchiveKeyManager {
         try {
             file.writeBytesAtomic(KeystoreCrypto.encrypt(key, KeystoreCrypto.ALIAS_ARCHIVE_ROOT))
         } catch (e: Exception) {
+            // Not swallowed silently: the key stays only in memory, is lost on the next
+            // restart, and this device's server archive would split from the others.
+            // Logged like loadIfPresent's failures so it is visible in diagnostics;
+            // persistIfNew runs again at the next start with the sibling's key.
+            Log.w("ArchiveKeyManager", "failed to persist the archive root key: ${e.message}")
         } finally {
             key.fill(0)
         }
@@ -67,8 +72,7 @@ object ArchiveKeyManager {
             return false
         }
         try {
-            P2PLib.setArchiveRootKey(dataKey)
-            return true
+            return P2PLib.setArchiveRootKey(dataKey)
         } finally {
             dataKey.fill(0)
         }

@@ -121,6 +121,36 @@ class ContactsFragment : Fragment() {
             showManualAddDialog()
         }
 
+        // Message requests + introductions entries, built in code under the pairing
+        // buttons (fragment_contacts.xml stays untouched), in the copy-row style.
+        val scanRow = view.findViewById<Button>(R.id.btn_scan_qr).parent as? ViewGroup
+        val rootLayout = scanRow?.parent as? android.widget.LinearLayout
+        if (scanRow != null && rootLayout != null) {
+            val density = resources.displayMetrics.density
+            val row = android.widget.LinearLayout(requireContext()).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (8 * density).toInt() }
+            }
+            fun entryButton(textRes: Int, onClick: () -> Unit) =
+                Button(requireContext(), null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = getString(textRes)
+                    setOnClickListener { onClick() }
+                }
+            row.addView(entryButton(R.string.feature_message_requests) { showMessageRequestsDialog() })
+            row.addView(
+                entryButton(R.string.feature_introductions) { showIntroductionsDialog() },
+                android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = (8 * density).toInt() }
+            )
+            rootLayout.addView(row, rootLayout.indexOfChild(scanRow) + 1)
+        }
+
         // The own QR code is shown directly on this tab, with no separate "My QR" button or screen.
         imgOwnQr = view.findViewById(R.id.imgOwnQr)
         // Not a hardcoded size, and not a fraction of the raw screen size. `resources.displayMetrics` covers
@@ -227,9 +257,16 @@ class ContactsFragment : Fragment() {
                     qrRetryHandler.postDelayed({ qrChainStep(0) }, 3000)
                     return@post
                 }
+                // The address is known but the packet/QR failed (transient core error): keep the
+                // chain alive and retry instead of ending with a set address and no QR on screen.
+                if (packet.isEmpty() || bitmap == null) {
+                    ownNodeAddress = nodeAddress
+                    qrRetryHandler.postDelayed({ qrChainStep(0) }, 3000)
+                    return@post
+                }
                 qrChainRunning = false
                 ownNodeAddress = nodeAddress
-                bitmap?.let { imgOwnQr.setImageBitmap(it) }
+                imgOwnQr.setImageBitmap(bitmap)
             }
         }
     }
@@ -242,8 +279,21 @@ class ContactsFragment : Fragment() {
         val address = ownNodeAddress
         if (address.isEmpty()) return
         runOnWorker {
+            // The node's address can change (Tor restart, network change, swarm restart): a packet
+            // built for the stale address can never pair. Re-read it; on a change, restart the chain
+            // (which regenerates with the new address) instead of drawing a stale code.
+            val current = try { P2PLib.getNodeAddress() } catch (e: Exception) { "" }
+            if (current.isNotEmpty() && current != address) {
+                qrRetryHandler.post {
+                    if (!isAdded || view == null) return@post
+                    ownNodeAddress = ""
+                    qrChainRunning = false
+                    startQrChain(attemptsLeft = 10)
+                }
+                return@runOnWorker
+            }
             val packet = try {
-                P2PLib.generateQrPacket(address)
+                P2PLib.generateQrPacket(current.ifEmpty { address })
             } catch (e: Exception) {
                 ByteArray(0)
             }
@@ -297,7 +347,10 @@ class ContactsFragment : Fragment() {
         if (!isBlocked) items += getString(R.string.action_block) to { confirmBlockIdentity(message) }
         else if (root) items += getString(R.string.action_unblock) to { unblockIdentity(message) }
         items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
+        items += getString(R.string.feature_ringtone) to { pickRingtone(message) }
         items += getString(R.string.lbl_safety_number) to { showSafetyCode(message) }
+        items += getString(R.string.feature_nickname) to { showNicknameDialog(message) }
+        items += getString(R.string.feature_introduce_contact) to { showIntroducePicker(message) }
         if (message.addedViaGroup) {
             items += getString(R.string.action_trust_contact) to { confirmTrustContact(message) }
         }
@@ -307,19 +360,300 @@ class ContactsFragment : Fragment() {
             .show()
     }
 
-    /** The code of any contact, not only of one that came through a group. */
+    /** Per-contact ringtone (local only, see ChatListPrefs): stored under the device
+     *  fingerprint when known (that is what CallActivity sees), else the identity id. */
+    private var pendingRingtoneKey: String = ""
+    private val ringtonePicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && pendingRingtoneKey.isNotEmpty()) {
+            @Suppress("DEPRECATION")
+            val uri = result.data?.getParcelableExtra<android.net.Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            com.p2p.messenger.util.ChatListPrefs.setRingtoneUri(requireContext(), pendingRingtoneKey, uri)
+        }
+        pendingRingtoneKey = ""
+    }
+
+    private fun pickRingtone(message: ChatAdapter.ChatMessage) {
+        val key = message.contactId.ifEmpty { message.identityId }
+        if (key.isEmpty()) return
+        pendingRingtoneKey = key
+        val intent = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_RINGTONE)
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, getString(R.string.feature_ringtone))
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+                com.p2p.messenger.util.ChatListPrefs.ringtoneUri(requireContext(), key)
+                    ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE))
+        }
+        ringtonePicker.launch(intent)
+    }
+
+    /** Reflective JNI seams for declarations the core batch adds in parallel
+     *  (listMessageRequests, listIntroductionIncoming, sendIntroductionRequest, …):
+     *  while a Kotlin declaration is absent from P2PLib these degrade to ""/false
+     *  instead of breaking the build, and start working once it lands. */
+    private fun jniString(name: String): String = try {
+        P2PLib::class.java.getMethod(name).invoke(P2PLib) as? String ?: ""
+    } catch (e: Throwable) {
+        ""
+    }
+
+    private fun jniBoolean(vararg names: String, arg: String): Boolean {
+        for (name in names) {
+            try {
+                val r = P2PLib::class.java.getMethod(name, String::class.java).invoke(P2PLib, arg) as? Boolean
+                if (r != null) return r
+            } catch (e: Throwable) { }
+        }
+        return false
+    }
+
+    private fun jniBoolean4(name: String, a: String, b: String, c: String, d: String): String = try {
+        P2PLib::class.java.getMethod(name, String::class.java, String::class.java, String::class.java, String::class.java)
+            .invoke(P2PLib, a, b, c, d) as? String ?: ""
+    } catch (e: Throwable) {
+        ""
+    }
+
+    /** The code of any contact, not only of one that came through a group: safety
+     *  number (selectable, copyable as sensitive), verified state with a toggle, and
+     *  a QR of the contact's identity string (same QRCodeWriter the own QR uses). */
     private fun showSafetyCode(message: ChatAdapter.ChatMessage) {
-        // A JNI call that takes the core lock: off the main thread.
+        val identityId = message.identityId
+        if (identityId.isEmpty()) return
+        // JNI calls that take the core lock: off the main thread.
         offMain({
-            try { P2PLib.contactSafetyCode(message.identityId) } catch (e: Exception) { "" }
-        }) { code ->
-            if (code.isNotEmpty()) {
-                MaterialAlertDialogBuilder(requireContext())
+            val number = try { P2PLib.safetyNumber(identityId) } catch (e: Throwable) { "" }
+                .ifEmpty { try { P2PLib.contactSafetyCode(identityId) } catch (e: Throwable) { "" } }
+            val verified = try { P2PLib.isVerified(identityId) } catch (e: Throwable) { false }
+            Triple(number, verified, identityId)
+        }) { (number, verified, _) ->
+            if (!isAdded || view == null) return@offMain
+            val ctx = requireContext()
+            val density = resources.displayMetrics.density
+            val body = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding((16 * density).toInt(), (8 * density).toInt(), (16 * density).toInt(), 0)
+            }
+            body.addView(TextView(ctx).apply {
+                text = getString(R.string.lbl_safety_code, ltr(number))
+                setTextIsSelectable(true)
+            })
+            body.addView(TextView(ctx).apply {
+                text = getString(if (verified) R.string.feature_safety_verified else R.string.feature_safety_not_verified)
+                textSize = 13f
+                alpha = 0.7f
+                setPadding(0, (8 * density).toInt(), 0, 0)
+            })
+            body.addView(TextView(ctx).apply {
+                text = ltr(identityId)
+                textSize = 12f
+                alpha = 0.7f
+                setTextIsSelectable(true)
+                setPadding(0, (4 * density).toInt(), 0, 0)
+            })
+            body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = getString(R.string.feature_show_identity_qr)
+                setOnClickListener { showIdentityQr(message, identityId) }
+            })
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(message.displayName)
+                .setView(body)
+                .setPositiveButton(if (verified) R.string.feature_mark_not_verified else R.string.feature_mark_verified) { _, _ ->
+                    offMain({
+                        try { P2PLib.markVerified(identityId, !verified); true } catch (e: Throwable) { false }
+                    }) { ok ->
+                        if (ok) showSafetyCode(message) // reopen with the new state
+                        else Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNeutralButton(R.string.feature_copy_safety_number) { _, _ ->
+                    if (number.isNotEmpty()) {
+                        com.p2p.messenger.util.copySensitive(ctx, getString(R.string.lbl_safety_number), number)
+                    }
+                }
+                .setNegativeButton(android.R.string.ok, null)
+                .show()
+        }
+    }
+
+    /** QR bitmap of a contact identity string, encoded with the same QRCodeWriter
+     *  the own pairing QR uses (encodeBinaryAsQrBitmap is the binary variant). */
+    private fun showIdentityQr(message: ChatAdapter.ChatMessage, identityId: String) {
+        runOnWorker {
+            val bitmap = try {
+                val size = 800
+                val bitMatrix = QRCodeWriter().encode(identityId, BarcodeFormat.QR_CODE, size, size)
+                val pixels = IntArray(size * size) { if (bitMatrix[it % size, it / size]) Color.BLACK else Color.WHITE }
+                Bitmap.createBitmap(pixels, size, size, Bitmap.Config.RGB_565)
+            } catch (e: Throwable) {
+                null
+            }
+            refreshHandler.post {
+                if (!isAdded || view == null) return@post
+                val ctx = requireContext()
+                if (bitmap == null) {
+                    Toast.makeText(ctx, ltr(identityId), Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                MaterialAlertDialogBuilder(ctx)
                     .setTitle(message.displayName)
-                    .setMessage(getString(R.string.lbl_safety_code, ltr(code)))
-                    .setPositiveButton(android.R.string.ok, null)
+                    .setView(ImageView(ctx).apply { setImageBitmap(bitmap) })
+                    .setNegativeButton(android.R.string.ok, null)
                     .show()
             }
+        }
+    }
+
+    /** Local nickname prompt (ChatListPrefs, this device only), the manual-add prompt pattern. */
+    private fun showNicknameDialog(message: ChatAdapter.ChatMessage) {
+        val identityId = message.identityId
+        if (identityId.isEmpty()) return
+        val ctx = requireContext()
+        val input = EditText(ctx).apply {
+            hint = getString(R.string.feature_nickname_hint)
+            setText(com.p2p.messenger.util.ChatListPrefs.nickname(ctx, identityId) ?: "")
+            setSingleLine(true)
+            setSelection(text.length)
+        }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.feature_nickname)
+            .setMessage(message.displayName)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                com.p2p.messenger.util.ChatListPrefs.setNickname(ctx, identityId, input.text.toString())
+                Toast.makeText(ctx, R.string.feature_nickname_saved, Toast.LENGTH_SHORT).show()
+                refreshList()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Pending message requests: pick one, then Accept / Block / Ignore. JSON fields
+     *  are read defensively (identity_id, display_name/name, requested_at_ms, preview). */
+    private fun showMessageRequestsDialog() {
+        offMain({ jniString("listMessageRequests") }) { json ->
+            if (!isAdded || view == null) return@offMain
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("identity_id").isNotEmpty() }
+            if (rows.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.feature_message_requests_none, Toast.LENGTH_SHORT).show()
+                return@offMain
+            }
+            val labels = rows.map { obj ->
+                val name = obj.optString("display_name").ifEmpty { obj.optString("name") }
+                    .ifEmpty { obj.optString("identity_id") }
+                val preview = obj.optString("first_message_preview")
+                if (preview.isNotEmpty()) "$name — $preview" else name
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.feature_message_requests)
+                .setItems(labels) { _, which ->
+                    val identityId = rows[which].optString("identity_id")
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(labels[which])
+                        .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
+                        .show()
+                }
+                .show()
+        }
+    }
+
+    private fun messageRequestAction(identityId: String, action: () -> Boolean) {
+        offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
+            if (!ok) {
+                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+            } else {
+                refreshList()
+                showMessageRequestsDialog()
+            }
+        }
+    }
+
+    /** Incoming introductions (B side): pick one, then Accept / Decline. */
+    private fun showIntroductionsDialog() {
+        offMain({ jniString("listIntroductionIncoming") }) { json ->
+            if (!isAdded || view == null) return@offMain
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("intro_id").isNotEmpty() }
+            if (rows.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
+                return@offMain
+            }
+            val labels = rows.map { obj ->
+                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
+                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.feature_introductions)
+                .setItems(labels) { _, which ->
+                    val introId = rows[which].optString("intro_id")
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setTitle(labels[which])
+                        .setPositiveButton(R.string.feature_request_accept) { _, _ ->
+                            introductionAction(introId, accept = true)
+                        }
+                        .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
+                            introductionAction(introId, accept = false)
+                        }
+                        .show()
+                }
+                .show()
+        }
+    }
+
+    private fun introductionAction(introId: String, accept: Boolean) {
+        offMain({
+            if (accept) jniBoolean("acceptIntroductionIncoming", arg = introId)
+            else jniBoolean("declineIntroductionIncoming", arg = introId)
+        }) { ok ->
+            if (!ok) {
+                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+            } else {
+                refreshList()
+                showIntroductionsDialog()
+            }
+        }
+    }
+
+    /** Outgoing introduction: long-pressed contact C is asked to consent to meet the
+     *  picked contact B (the add-members picker pattern). B's reach addresses are not
+     *  in listContacts, so [] is sent — see report. */
+    private fun showIntroducePicker(message: ChatAdapter.ChatMessage) {
+        val cFp = message.contactId
+        if (cFp.isEmpty() || message.identityId.isEmpty()) return
+        offMain({ try { P2PLib.listContacts() } catch (e: Throwable) { "[]" } }) { json ->
+            if (!isAdded || view == null) return@offMain
+            val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+            val targets = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.optString("identity_id").isNotEmpty() && it.optString("identity_id") != message.identityId }
+            if (targets.isEmpty()) {
+                Toast.makeText(requireContext(), R.string.feature_introductions_none, Toast.LENGTH_SHORT).show()
+                return@offMain
+            }
+            val names = targets.map {
+                it.optString("display_name").ifEmpty { getString(R.string.lbl_unknown) }
+            }.toTypedArray()
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.feature_introduce_to)
+                .setItems(names) { _, which ->
+                    val b = targets[which]
+                    val bId = b.optString("identity_id")
+                    val bName = b.optString("display_name")
+                    offMain({
+                        jniBoolean4("sendIntroductionRequest", cFp, bId, bName, "[]")
+                    }) { result ->
+                        if (result.isEmpty() || result.startsWith("Error:")) {
+                            Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(requireContext(), R.string.feature_introduction_sent, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
     }
 
@@ -549,7 +883,17 @@ class ContactsFragment : Fragment() {
             val json = try {
                 P2PLib.listContacts()
             } catch (e: Exception) {
-                "[]"
+                // Keep the previous list and cache: "[]" would show the empty placeholder and
+                // overwrite lastContactsJson until the next event.
+                com.p2p.messenger.util.Log.w("ContactsFragment", "listContacts failed, keeping previous list", e)
+                null
+            }
+            if (json == null) {
+                refreshHandler.post {
+                    refreshing = false
+                    if (refreshAgain) { refreshAgain = false; refreshList() }
+                }
+                return@runOnWorker
             }
             val items = if (json == lastContactsJson) null else try {
                 parseContacts(json, viaGroupLabel, unknownLabel)
@@ -588,7 +932,10 @@ class ContactsFragment : Fragment() {
             val addedViaGroup = obj.optBoolean("added_via_group", false)
             ChatAdapter.ChatMessage(
                 contactId = fingerprint,
-                displayName = com.p2p.messenger.util.ContactNames.label(
+                // Local nickname (ChatListPrefs) wins over the contact's own name, as in notifications.
+                displayName = try {
+                    context?.let { com.p2p.messenger.util.ChatListPrefs.nickname(it, obj.optString("identity_id")) }
+                } catch (e: Throwable) { null } ?: com.p2p.messenger.util.ContactNames.label(
                     obj.optString("display_name", unknownLabel), obj.optString("identity_id"), duplicateNames
                 ),
                 lastMessage = if (addedViaGroup) viaGroupLabel else "",

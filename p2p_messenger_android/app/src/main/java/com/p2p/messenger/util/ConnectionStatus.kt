@@ -38,18 +38,19 @@ object ConnectionStatus {
     /** This device's overall connection state. It returns both a short human-readable summary (the small status line in the chat top bar) and a
      *  `Level` (for the coloured dot). */
     fun current(context: Context): Status {
-        // LAN only mode: no Tor (its status reads "disabled") and no internet needed, only the local network.
-        val lan = try { JSONObject(P2PLib.ownConnectionStatus()) } catch (e: Exception) { null }
-        if (lan != null && lan.optBoolean("lan_only", false)) {
-            return Status(if (lan.optInt("connected_peers", 0) > 0) Level.CONNECTED else Level.CONNECTING, context.getString(R.string.status_lan_only))
-        }
-        if (!hasInternet(context)) {
-            return Status(Level.PROBLEM, context.getString(R.string.status_no_internet))
-        }
+        // One native read, parsed once: two reads could disagree with each other
+        // (LAN check vs the real status) and doubled a core-locking JNI call per poll.
         val json = try {
             JSONObject(P2PLib.ownConnectionStatus())
         } catch (e: Exception) {
             return Status(Level.PROBLEM, context.getString(R.string.status_unknown))
+        }
+        // LAN only mode: no Tor (its status reads "disabled") and no internet needed, only the local network.
+        if (json.optBoolean("lan_only", false)) {
+            return Status(if (json.optInt("connected_peers", 0) > 0) Level.CONNECTED else Level.CONNECTING, context.getString(R.string.status_lan_only))
+        }
+        if (!hasInternet(context)) {
+            return Status(Level.PROBLEM, context.getString(R.string.status_no_internet))
         }
         val torEnabled = json.optBoolean("tor_enabled", false)
         val torStatus = json.optString("tor_status", "disabled")

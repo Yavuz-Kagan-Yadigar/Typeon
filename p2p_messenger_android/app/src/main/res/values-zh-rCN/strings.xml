@@ -383,7 +383,6 @@
     <string name="msg_identity_blocked">已屏蔽。在你取消屏蔽之前，此人的任何内容都不会送达。</string>
     <string name="msg_identity_unblocked">已取消屏蔽。</string>
     <string name="msg_contact_trusted">已标记为已验证。</string>
-    <string name="notif_new_device_warning">%1$s 正在使用你未验证的设备发送消息（%2$s）。点击查看。</string>
     <string name="confirm_block_title">屏蔽此人？</string>
     <string name="confirm_block_body">来自 %1$s 任何设备的消息或文件都将不被接收。你可以稍后从其联系人菜单取消屏蔽，或再次当面配对。</string>
     <string name="confirm_trust_title">标记为已验证？</string>
@@ -398,8 +397,6 @@
     <string name="action_flip_camera">切换摄像头</string>
     <string name="action_retake_photo">重拍</string>
 
-    <string name="lbl_notif_show_message">通知中显示消息内容</string>
-    <string name="lbl_notif_show_message_desc">关闭后，通知只显示「新消息」。发送者和内容都会隐藏。</string>
 
     <string name="lbl_app_lock_section">应用密码</string>
     <string name="lbl_app_lock_section_desc">每次打开应用时都会询问。你可以修改密码，但无法移除。</string>
@@ -541,8 +538,14 @@
     <string name="link_device_code_shown">对比码：%1$s\n在你批准之前，另一台设备会显示相同的代码。</string>
     <string name="link_device_code_check">对比码：%1$s\n仅当新设备显示相同代码时才批准。</string>
     <string name="notif_new_message">新消息</string>
+    <string name="notif_new_messages_title">新消息</string>
+    <plurals name="notif_count_messages">
+        <item quantity="other">%1$d 条新消息</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="other">%1$d 条新消息，来自 %2$d 个聊天</item>
+    </plurals>
     <string name="notif_new_drawing">新涂鸦</string>
-    <string name="notif_new_drawing_from">来自 %1$s 的新涂鸦</string>
     <string name="title_scan_qr">扫码</string>
     <string name="tor_off_no_network">Tor 已关闭：不使用 Tor 时网络将无法启动。</string>
     <string name="msg_pairing_contact_limit">配对失败：你的联系人列表已满。</string>
@@ -550,7 +553,6 @@
     <string name="channel_service_name">后台服务</string>
     <string name="channel_messages_name">消息</string>
     <string name="channel_mentions_name">\@提醒</string>
-    <string name="notif_mention_title">%1$s 在 %2$s 中提到了你</string>
     <string name="notif_mention_hidden">你在一个群组中被提到</string>
     <string name="error_edit_failed">无法编辑消息</string>
     <string name="error_delete_failed">无法删除消息</string>
@@ -608,6 +610,9 @@
     <string name="storage_prune_done">已删除</string>
     <string name="action_forward">转发</string>
     <string name="lbl_forwarded">已转发</string>
+    <string name="cd_play_pause">播放或暂停</string>
+    <string name="cd_skip_back_5s">后退 5 秒</string>
+    <string name="cd_skip_forward_5s">前进 5 秒</string>
     <string name="msg_forward_pick_chat">选择要转发到的聊天</string>
     <string name="confirm_forward">转发给 %1$s？</string>
     <string name="action_select">选择</string>
@@ -719,4 +724,45 @@
     <string name="status_lan_only">仅局域网</string>
     <string name="lan_direct_title">同一 Wi-Fi 下直连</string>
     <string name="lan_direct_desc">当你们在同一个局域网时，消息和通话会直接传输，而不经过 Tor。你的局域网 IP 会告知此联系人。需要你们双方都开启。</string>
+    <string name="hint_manual_add_format">identity_id|device_fingerprint|nonce|device_name|rendezvous_node</string>
+    <string name="action_use_biometric">使用生物识别</string>
+    <string name="lbl_idle_timeout">闲置后锁定</string>
+    <string name="lbl_idle_timeout_desc">在后台停留此时间后再次询问密码。</string>
+    <string name="idle_option_never">从不</string>
+    <string name="idle_option_1m">1 分钟</string>
+    <string name="idle_option_5m">5 分钟</string>
+    <string name="idle_option_15m">15 分钟</string>
+    <string name="idle_option_30m">30 分钟</string>
+    <string name="idle_option_60m">60 分钟</string>
+    <string name="lbl_device_notifications">此设备的通知</string>
+    <string name="lbl_device_last_seen">最后在线：%1$s</string>
+    <string name="lbl_device_version">版本 %1$s</string>
+    <string name="lbl_device_out_of_date">已过时——请更新此设备</string>
+    <string name="action_rename_device">重命名设备</string>
+    <string name="action_sign_out_device">在此设备上退出登录</string>
+    <string name="lbl_connection_doctor">连接医生</string>
+    <string name="lbl_connection_doctor_desc">Tor、网桥、服务器以及你最近一次成功的发送和接收。</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">网桥</string>
+    <string name="lbl_doctor_server">服务器</string>
+    <string name="lbl_doctor_last_send">最近一次成功发送</string>
+    <string name="lbl_doctor_last_receive">最近一次成功接收</string>
+    <string name="lbl_doctor_never">从不</string>
+    <string name="msg_doctor_unavailable">不可用</string>
+    <string name="action_refresh">刷新</string>
+    <string name="lbl_update_over_tor">通过 Tor 检查更新</string>
+    <string name="lbl_update_over_tor_desc">通过 Tor 而非直连下载更新。</string>
+    <string name="lbl_update_wifi_only">仅在 Wi-Fi 上更新</string>
+    <string name="lbl_update_wifi_only_desc">下载更新前等待不限流量的 Wi-Fi 连接。</string>
+    <string name="lbl_power_profile">电源模式</string>
+    <string name="lbl_power_profile_desc">应用在后台检查网络的频率。</string>
+    <string name="power_profile_balanced">均衡</string>
+    <string name="power_profile_more_awake">更清醒</string>
+    <string name="power_profile_power_save">省电</string>
+    <string name="lbl_privacy_dashboard">什么会离开此设备</string>
+    <string name="lbl_privacy_dashboard_desc">服务器能看到什么，以及 Tor 隐藏什么。</string>
+    <string name="privacy_dashboard_leaves">什么会离开此设备：只有密封的信封。消息先端到端加密，然后为其要去的服务器邮箱再次密封。邮箱 id 是读取者证明密钥的哈希（mk_&lt;hex&gt;），每台设备、每个方向一个——它指的是邮箱，而不是你。信封大小会填充到大小类别，发送时间以时序形式可见。</string>
+    <string name="privacy_dashboard_server">服务器能看到什么：某个邮箱被投递或被读取、大小类别和时间。它无法读取内容，也无法伪造消息。它可以延迟或丢弃消息，并且会保留信封最多 14 天后删除。</string>
+    <string name="privacy_dashboard_tor">Tor 隐藏什么：你的 IP 地址不让服务器和对端看到，也不让你的网络运营商看到你联系的是哪个服务器或对端。Tor 不会向服务器本身隐藏时序或大小类别。</string>
+    <string name="msg_privacy_dashboard_servers">你的服务器：%1$s</string>
 </resources>

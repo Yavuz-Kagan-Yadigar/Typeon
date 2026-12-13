@@ -94,14 +94,22 @@ import com.p2p.messenger.ui.GroupChatActivity.ContactLookup
  *  (see `seenViewersFromHistoryJson`). `knownIds`: rows already on screen keep their decoded preview. */
 internal fun GroupChatActivity.readNewestGroupPage(gid: String, knownIds: Set<String> = emptySet()): Pair<List<SimpleChatAdapter.Item>, List<Pair<String, List<Pair<String, SimpleChatAdapter.SeenByViewer>>>>> {
     val array = try { JSONArray(P2PLib.getGroupMessageHistory(gid, CHAT_PAGE_SIZE)) } catch (e: Exception) { null }
-    val texts = if (array != null) (0 until array.length()).map { itemFromGroupHistoryJson(array.getJSONObject(it)) } else emptyList()
+    // One pass: the item and its seen viewers come from the same parsed row (previously every
+    // row was parsed twice), and a malformed row is skipped instead of throwing.
+    val texts = mutableListOf<SimpleChatAdapter.Item>()
     // Rows oldest to newest, replayed to `applySeen` in the same order, so the adapter settles on the last message seen.
-    val seenEntries = if (array != null) (0 until array.length()).mapNotNull { i ->
-        val obj = array.getJSONObject(i)
-        val localId = if (obj.isNull("message_id")) null else obj.optString("message_id").ifEmpty { null }
-        val viewers = if (localId != null) seenViewersFromHistoryJson(obj) else emptyList()
-        if (localId != null && viewers.isNotEmpty()) localId to viewers else null
-    } else emptyList()
+    val seenEntries = mutableListOf<Pair<String, List<Pair<String, SimpleChatAdapter.SeenByViewer>>>>()
+    if (array != null) {
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            texts.add(itemFromGroupHistoryJson(obj))
+            val localId = if (obj.isNull("message_id")) null else obj.optString("message_id").ifEmpty { null }
+            if (localId != null) {
+                val viewers = seenViewersFromHistoryJson(obj)
+                if (viewers.isNotEmpty()) seenEntries.add(localId to viewers)
+            }
+        }
+    }
     val attachments = try {
         val att = JSONArray(P2PLib.listGroupAttachmentsBefore(gid, Long.MAX_VALUE, CHAT_PAGE_SIZE))
         (0 until att.length()).map { itemFromGroupAttachmentJson(att.getJSONObject(it), knownIds) }
@@ -228,7 +236,9 @@ internal fun GroupChatActivity.itemFromGroupHistoryJson(obj: JSONObject): Simple
             "scheduled" -> SimpleChatAdapter.Status.SCHEDULED
             else -> SimpleChatAdapter.Status.SENT
         },
-        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+        // No unstable fallback: a missing timestamp stays 0 (bind hides it), matching the
+        // synthetic-id fallback of the same row instead of moving it on every load.
+        timestamp = obj.optLong("timestamp"),
         // Send order: the sender's send time (same note as ChatActivity).
         sentAtMs = obj.optLong("sent_at_ms", 0L).takeIf { it > 0 },
         senderName = sender?.displayName ?: senderIdentityId?.take(8),
@@ -347,7 +357,8 @@ internal fun GroupChatActivity.applyOlderGroupHistory(obj: JSONObject) {
     val array = obj.optJSONArray("messages") ?: return
     // Every member answers; a later answer may carry reactions the first lacked.
     for (i in 0 until array.length()) {
-        val m = array.getJSONObject(i)
+        // A malformed row from a member must not throw out of the UI-thread handler.
+        val m = array.optJSONObject(i) ?: continue
         val reactions = m.optString("reactions")
         if (reactions.isNotEmpty()) adapter.applyReactions(m.optString("message_id"), reactions)
     }
@@ -356,7 +367,7 @@ internal fun GroupChatActivity.applyOlderGroupHistory(obj: JSONObject) {
     // Empty: another source (peer, own device, server) may still answer.
     if (array.length() == 0) return
     fetchHistoryButton.onBackfilled()
-    val items = (0 until array.length()).map { itemFromGroupHistoryJson(array.getJSONObject(it)) }
+    val items = (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let { obj -> itemFromGroupHistoryJson(obj) } }
     prependOlderMessages(items)
 }
 

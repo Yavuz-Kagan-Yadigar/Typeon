@@ -11,8 +11,10 @@ import com.p2p.messenger.R
  * load remote content), so ask once before handing it over.
  */
 fun confirmExternalOpen(context: Context, mime: String?, go: () -> Unit) {
+    // Case-insensitive: a provider returning "IMAGE/SVG+XML" must not skip the confirm.
+    val mimeLower = mime?.lowercase(java.util.Locale.US)
     // SVG is an image type but can load remote URLs ("Open with" sends it to a browser).
-    if (mime != null && ((mime.startsWith("image/") && !mime.contains("svg")) || mime.startsWith("video/"))) {
+    if (mimeLower != null && ((mimeLower.startsWith("image/") && !mimeLower.contains("svg")) || mimeLower.startsWith("video/"))) {
         go()
         return
     }

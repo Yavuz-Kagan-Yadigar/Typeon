@@ -187,9 +187,13 @@ object OutgoingMedia {
             } else {
                 val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
                 val out = sibling(src)
-                // The core reads the pixels straight from the bitmap.
-                val result = P2PLib.encodeJxlLossless(argb, !opaque, out.absolutePath)
-                if (argb !== bitmap) argb.recycle()
+                // The core reads the pixels straight from the bitmap. The ARGB copy
+                // is recycled in the finally: an encode throw must not leak it.
+                val result = try {
+                    P2PLib.encodeJxlLossless(argb, !opaque, out.absolutePath)
+                } finally {
+                    if (argb !== bitmap) argb.recycle()
+                }
                 if (result != "OK") {
                     out.delete()
                     Log.w(TAG, "JPEG XL: $result")
@@ -336,7 +340,15 @@ object OutgoingMedia {
                             f.seek(pos + 4)
                             f.write("free".toByteArray(Charsets.ISO_8859_1))
                             f.seek(pos + header)
-                            f.write(ByteArray((size - header).toInt()))
+                            // Zero in fixed-size chunks: the box payload can be huge
+                            // (a >2 GB box also overflowed the old toInt()).
+                            var remaining = size - header
+                            val zeros = ByteArray(64 * 1024)
+                            while (remaining > 0) {
+                                val n = minOf(remaining, zeros.size.toLong()).toInt()
+                                f.write(zeros, 0, n)
+                                remaining -= n
+                            }
                         }
                         "mvhd", "tkhd", "mdhd" -> {
                             f.seek(pos + header)

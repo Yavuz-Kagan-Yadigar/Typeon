@@ -158,20 +158,24 @@ class GroupChatActivity : AppCompatActivity() {
 
     /**
      * This device's raw `identity_id`: not formatted like `getIdentityCode`, but in the same form as the `sender_identity_id` fields, so they compare directly.
-     * Used to decide whether a reply label shows "You" or a member's name (see `resolveReplyLabel` / `startReply`). `lazy`: resolved on first use only (a JNI call).
+     * Used to decide whether a reply label shows "You" or a member's name (see `resolveReplyLabel` / `startReply`). Resolved on IO in onCreate (a JNI call); see below.
      */
-    internal val ownIdentityId: String? by lazy {
-        try {
-            P2PLib.getOwnIdentityId().takeUnless { it.startsWith("Error:") }
-        } catch (e: Exception) {
-            null
-        }
-    }
+    // Resolved eagerly on IO in onCreate (see below); reads on the main thread never
+    // trigger the JNI call. Until ready this is null and callers fall back gracefully
+    // (e.g. takeQuote leaves the quote sender unset).
+    @Volatile internal var ownIdentityId: String? = null
+    @Volatile internal var ownIdentityIdReady: Boolean = false
 
     /** Last fetched state, used to fill the group info dialog opened by tapping the top bar (see `refreshGroupInfo`). */
     internal var isFounder = false
     internal var currentGroupAvatar: ByteArray? = null
     internal var memberIdentityIds: List<String> = emptyList()
+    /** Cached mention candidates (id to name), keyed by the member list they were built from:
+     *  the popup recomputes on every keystroke otherwise (O(members x contacts) on the main thread). */
+    internal var mentionCandidatesCache: List<Pair<String, String>>? = null
+    internal var mentionCandidatesKey: String? = null
+    /** The group-info sheet while shown: dismissed in onDestroy so its window cannot leak. */
+    internal var groupInfoDialog: com.google.android.material.bottomsheet.BottomSheetDialog? = null
     /** Used so the founder's own row in `showGroupInfoDialog` has no 'remove' button (see the `founder_identity_id` field of `list_groups`). */
     internal var founderIdentityId: String = ""
     /** Same fields as ChatActivity (infinite scroll). */
@@ -186,6 +190,7 @@ class GroupChatActivity : AppCompatActivity() {
     /** Same fields as ChatActivity (in-chat message search). */
     /** Message ids, not list positions: prepending an older page or re-sorting moves every position. */
     internal var searchMatches: List<String> = emptyList()
+    internal var searchDebounceJob: kotlinx.coroutines.Job? = null
     internal var currentSearchMatchIndex: Int = -1
     internal lateinit var layoutSearchMessages: View
     internal lateinit var searchMessagesView: SearchView
@@ -333,8 +338,13 @@ class GroupChatActivity : AppCompatActivity() {
         try {
             val obj = JSONObject(json)
             val type = obj.optString("type")
-            // Queued or scheduled sends of this group changed state: the outbox tab follows (debounced).
-            if (type == "status" || type == "ack" || obj.optString("group_id") == groupId) runOnUiThread { outbox.refreshSoon() }
+            // Queued or scheduled sends of THIS group changed state: the outbox tab follows
+            // (debounced). status/ack events of other chats must not refresh this group's tab:
+            // they carry a peer/group scope too, so check it before refreshing.
+            val mine = obj.optString("group_id") == groupId ||
+                (obj.optString("group_id").isEmpty() && obj.optString("peer").isEmpty())
+            if ((type == "status" || type == "ack") && mine) runOnUiThread { outbox.refreshSoon() }
+            else if (obj.optString("group_id") == groupId) runOnUiThread { outbox.refreshSoon() }
             when {
                 type == "stickers_changed" -> runOnUiThread { stickerPicker.reload() }
                 (type == "group_call_offer" && obj.optString("group_id") == groupId) || type == "call_state" ->
@@ -430,8 +440,15 @@ class GroupChatActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_chat)
-        // Fill the lazy own id and the contact cache off the main thread, so the first main-thread use does not take the core lock.
-        lifecycleScope.launch(Dispatchers.IO) { ownIdentityId }
+        // Fill own id and the contact cache off the main thread, so main-thread reads do not take the core lock.
+        lifecycleScope.launch(Dispatchers.IO) {
+            ownIdentityId = try {
+                P2PLib.getOwnIdentityId().takeUnless { it.startsWith("Error:") }
+            } catch (e: Exception) {
+                null
+            }
+            ownIdentityIdReady = true
+        }
         refreshContactCacheAsync()
         whiteboard = WhiteboardPanel(this, findViewById(R.id.whiteboardHost), findViewById(R.id.whiteboardHandle))
         // Sender names in the hue of each member's whiteboard pen (HSV): dark theme
@@ -470,6 +487,15 @@ class GroupChatActivity : AppCompatActivity() {
         val groupLayoutManager = LinearLayoutManager(this)
         recycler.layoutManager = groupLayoutManager
         recycler.adapter = adapter
+        // Empty chat hint (see txtEmptyChat in activity_chat.xml).
+        adapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+            private fun updateEmpty() {
+                findViewById<View>(R.id.txtEmptyChat)?.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+            override fun onChanged() = updateEmpty()
+            override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = updateEmpty()
+            override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = updateEmpty()
+        })
         adapter.warmPool(recycler)
         // Change animations are off: tick, seen and reaction updates arrive through `notifyItemChanged`, and the default animator
         // would cross-fade each bubble between its old and new state. A new message at the bottom gets a small pop.
@@ -548,6 +574,10 @@ class GroupChatActivity : AppCompatActivity() {
                 onDisappear = { Disappear.tapClock(this, disappearSecs) { secs -> onDisappearPicked(secs) } },
                 onSchedule = { toggleSchedule("", groupId, adapter) })
         }
+        // Long press on "+" (next to the compose menu): text formatting / paste as code.
+        findViewById<View>(R.id.btnPlus).setOnLongClickListener {
+            TextFormatting.showFormattingDialog(this, findViewById(R.id.edtMessage)); true
+        }
 
         // Same note as ChatActivity. The group photo is shown when one is set; otherwise the badge AvatarUtil generates from the name is shown
         // (the same visual language as contacts without a photo).
@@ -592,10 +622,16 @@ class GroupChatActivity : AppCompatActivity() {
         }
         // Only sends on false->true/true->false transitions (see ChatActivity).
         input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            private var pasteStart = -1
+            private var pasteCount = 0
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                pasteStart = start; pasteCount = after
+            }
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (restoringDraft) return
+                // Paste-as-code: a large multi-line paste is fenced (see TextFormatting).
+                s?.let { TextFormatting.wrapPastedAsCode(it, pasteStart, pasteCount) }
                 updateMentionPopup(input)
                 typingHandler.removeCallbacks(stopTypingRunnable)
                 if (s.isNullOrBlank()) {
@@ -811,6 +847,9 @@ class GroupChatActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // finish() before binding (no group in the intent) still delivers onResume: groupId is
+        // unset then, same guard as onPause.
+        if (!::groupId.isInitialized || isFinishing) return
         val wasBackgrounded = backgrounded
         backgrounded = false
         if (wasBackgrounded) promptRecordingDecision()
@@ -840,6 +879,7 @@ class GroupChatActivity : AppCompatActivity() {
         // Members are told the read boundary as soon as the group opens (not only in onPause, and to members as well as sibling devices).
         if (resumedUnlocked) scheduleGroupReadWatermark()
         adapter.setOnScreen(resumedUnlocked)
+        ownStatusDot.resume()
     }
 
     internal val groupReadWatermarkHandler = Handler(Looper.getMainLooper())
@@ -895,6 +935,10 @@ class GroupChatActivity : AppCompatActivity() {
         ownStatusPollHandler.removeCallbacksAndMessages(null)
         groupReadWatermarkHandler.removeCallbacksAndMessages(null)
         mentionPopup?.dismiss()
+        groupInfoDialog?.dismiss()
+        groupInfoDialog = null
+        recordingDialog?.dismiss()
+        recordingDialog = null
         netPack.shutdownNow()
         super.onDestroy()
     }

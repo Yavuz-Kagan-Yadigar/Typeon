@@ -266,7 +266,7 @@
                 android:padding="10dp"
                 android:background="@drawable/round_icon_button_background"
                 android:src="@drawable/ic_play"
-                android:contentDescription="@null" />
+                android:contentDescription="@string/cd_play_pause" />
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -304,22 +304,55 @@
 
             </LinearLayout>
 
+            <!-- ±15 s skip (see SimpleChatAdapter bindVoiceMessage). -->
+            <TextView
+                android:id="@+id/btnVoiceBack15"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:gravity="center"
+                android:padding="4dp"
+                android:text="-15s"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/feature_skip_back_15"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:id="@+id/btnVoiceFwd15"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:gravity="center"
+                android:padding="4dp"
+                android:text="+15s"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/feature_skip_forward_15"
+                android:clickable="true"
+                android:focusable="true" />
+
                         <!-- Speed control: tapping it cycles through 1x, 1.5x, 2x and 0.5x (see
-                 ChatActivity and PlaybackSpeedMenu). The padding was enlarged to give a touch
-                 target of at least 40dp. -->
+                 ChatActivity and PlaybackSpeedMenu). -->
             <TextView
                 android:id="@+id/btnVoiceSpeed"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="2dp"
-                android:minWidth="40dp"
-                android:minHeight="40dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
                 android:gravity="center"
                 android:padding="8dp"
                 android:text="1x"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/lbl_playback_speed"
                 android:clickable="true"
                 android:focusable="true" />
 

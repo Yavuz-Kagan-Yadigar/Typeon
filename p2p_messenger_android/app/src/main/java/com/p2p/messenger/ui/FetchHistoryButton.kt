@@ -26,6 +26,11 @@ class FetchHistoryButton(
     private var request = 0
     private var pending = false
     private var repliesUntil = 0L
+    /** One worker for all fetches: a tap after a timeout queues behind the still-blocked previous
+     *  JNI call instead of starting a second thread that blocks on the same core lock. */
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fetch-history").apply { isDaemon = true }
+    }
 
     /** Several sources answer one request (peer, own devices, server), so
      *  replies count for the whole wait, not only up to the first one. */
@@ -62,7 +67,7 @@ class FetchHistoryButton(
         // a stuck JNI call must not leave the button disabled for good
         // (finish() also drops the late result, `current` no longer matches).
         button.postDelayed({ if (current == request) finish() }, JNI_WAIT_MS)
-        Thread {
+        worker.execute {
             val result = try {
                 P2PLib.fetchServerHistory(key, isGroup, before)
             } catch (e: Throwable) {
@@ -78,7 +83,7 @@ class FetchHistoryButton(
                     button.postDelayed({ if (current == request) finish() }, REPLY_WAIT_MS)
                 }
             }
-        }.start()
+        }
     }
 
     private fun finish() {

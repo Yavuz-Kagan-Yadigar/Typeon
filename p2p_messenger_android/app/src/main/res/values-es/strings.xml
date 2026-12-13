@@ -420,7 +420,6 @@
     <string name="msg_identity_unblocked">Desbloqueado.</string>
     <string name="msg_contact_trusted">Marcado como verificado.</string>
     <!-- %1$s = nombre, %2$s = código corto del dispositivo. -->
-    <string name="notif_new_device_warning">%1$s está escribiendo desde un dispositivo que no has verificado (%2$s). Toca para revisarlo.</string>
     <string name="confirm_block_title">¿Bloquear a esta persona?</string>
     <string name="confirm_block_body">No se aceptará ningún mensaje ni archivo de ningún dispositivo de %1$s. Puedes desbloquearla más tarde desde el menú de su contacto, o volviendo a vincularla en persona.</string>
     <string name="confirm_trust_title">¿Marcar como verificado?</string>
@@ -437,8 +436,6 @@
     <string name="action_retake_photo">Repetir</string>
 
     <!-- Mostrar u ocultar el texto de los mensajes en las notificaciones. -->
-    <string name="lbl_notif_show_message">Mostrar mensajes en las notificaciones</string>
-    <string name="lbl_notif_show_message_desc">Si está desactivado, las notificaciones solo dicen «Nuevo mensaje». El remitente y el texto quedan ocultos.</string>
 
     <!-- Contraseña de bloqueo de la app. -->
     <string name="lbl_app_lock_section">Contraseña de la app</string>
@@ -584,8 +581,16 @@
     <string name="link_device_code_shown">Código para comparar: %1$s\nTu otro dispositivo muestra el mismo código antes de que lo apruebes.</string>
     <string name="link_device_code_check">Código para comparar: %1$s\nApruébalo solo si el dispositivo nuevo muestra el mismo código.</string>
     <string name="notif_new_message">Nuevo mensaje</string>
+    <string name="notif_new_messages_title">Mensajes nuevos</string>
+    <plurals name="notif_count_messages">
+        <item quantity="one">%1$d mensaje nuevo</item>
+        <item quantity="other">%1$d mensajes nuevos</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="one">%1$d mensaje nuevo de %2$d chat</item>
+        <item quantity="other">%1$d mensajes nuevos de %2$d chats</item>
+    </plurals>
     <string name="notif_new_drawing">Nuevo dibujo</string>
-    <string name="notif_new_drawing_from">Nuevo dibujo de %1$s</string>
     <string name="title_scan_qr">Escanear QR</string>
     <string name="tor_off_no_network">Tor está desactivado: la red no se iniciará sin Tor.</string>
     <string name="msg_pairing_contact_limit">Falló la vinculación: tu lista de contactos está llena.</string>
@@ -593,7 +598,6 @@
     <string name="channel_service_name">Servicio en segundo plano</string>
     <string name="channel_messages_name">Mensajes</string>
     <string name="channel_mentions_name">Menciones</string>
-    <string name="notif_mention_title">%1$s te mencionó en %2$s</string>
     <string name="notif_mention_hidden">Te han mencionado en un grupo</string>
     <string name="error_edit_failed">No se pudo editar el mensaje</string>
     <string name="error_delete_failed">No se pudo eliminar el mensaje</string>
@@ -653,6 +657,9 @@
     <string name="storage_prune_done">Eliminado</string>
     <string name="action_forward">Reenviar</string>
     <string name="lbl_forwarded">Reenviado</string>
+    <string name="cd_play_pause">Reproducir o pausar</string>
+    <string name="cd_skip_back_5s">Retroceder 5 segundos</string>
+    <string name="cd_skip_forward_5s">Avanzar 5 segundos</string>
     <string name="msg_forward_pick_chat">Elige un chat al que reenviar</string>
     <string name="confirm_forward">¿Reenviar a %1$s?</string>
     <string name="action_select">Seleccionar</string>
@@ -767,4 +774,45 @@
     <string name="status_lan_only">Solo LAN</string>
     <string name="lan_direct_title">Directo en la misma Wi-Fi</string>
     <string name="lan_direct_desc">Cuando los dos estáis en la misma red local, los mensajes y las llamadas van directos en lugar de por Tor. Tu IP local se comparte con este contacto. Los dos tenéis que activarlo.</string>
+    <string name="hint_manual_add_format">identity_id|device_fingerprint|nonce|device_name|rendezvous_node</string>
+    <string name="action_use_biometric">Usar biometría</string>
+    <string name="lbl_idle_timeout">Bloquear tras inactividad</string>
+    <string name="lbl_idle_timeout_desc">Volver a pedir la contraseña tras este tiempo en segundo plano.</string>
+    <string name="idle_option_never">Nunca</string>
+    <string name="idle_option_1m">1 minuto</string>
+    <string name="idle_option_5m">5 minutos</string>
+    <string name="idle_option_15m">15 minutos</string>
+    <string name="idle_option_30m">30 minutos</string>
+    <string name="idle_option_60m">60 minutos</string>
+    <string name="lbl_device_notifications">Notificaciones de este dispositivo</string>
+    <string name="lbl_device_last_seen">Visto por última vez: %1$s</string>
+    <string name="lbl_device_version">Versión %1$s</string>
+    <string name="lbl_device_out_of_date">Desactualizado: actualiza este dispositivo</string>
+    <string name="action_rename_device">Renombrar dispositivo</string>
+    <string name="action_sign_out_device">Cerrar sesión en este dispositivo</string>
+    <string name="lbl_connection_doctor">Diagnóstico de conexión</string>
+    <string name="lbl_connection_doctor_desc">Tor, puentes, servidores y tu último envío y recepción correctos.</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">Puente</string>
+    <string name="lbl_doctor_server">Servidor</string>
+    <string name="lbl_doctor_last_send">Último envío correcto</string>
+    <string name="lbl_doctor_last_receive">Última recepción correcta</string>
+    <string name="lbl_doctor_never">nunca</string>
+    <string name="msg_doctor_unavailable">No disponible</string>
+    <string name="action_refresh">Actualizar</string>
+    <string name="lbl_update_over_tor">Buscar actualizaciones por Tor</string>
+    <string name="lbl_update_over_tor_desc">Descarga las actualizaciones por Tor en lugar de una conexión directa.</string>
+    <string name="lbl_update_wifi_only">Actualizaciones solo por Wi-Fi</string>
+    <string name="lbl_update_wifi_only_desc">Espera una conexión Wi-Fi sin límite antes de descargar una actualización.</string>
+    <string name="lbl_power_profile">Perfil de energía</string>
+    <string name="lbl_power_profile_desc">Con qué frecuencia la app comprueba la red en segundo plano.</string>
+    <string name="power_profile_balanced">Equilibrado</string>
+    <string name="power_profile_more_awake">Más despierto</string>
+    <string name="power_profile_power_save">Ahorro de energía</string>
+    <string name="lbl_privacy_dashboard">Qué sale de este dispositivo</string>
+    <string name="lbl_privacy_dashboard_desc">Qué puede ver un servidor y qué oculta Tor.</string>
+    <string name="privacy_dashboard_leaves">Qué sale de este dispositivo: solo sobres sellados. Los mensajes se cifran de extremo a extremo y luego se sellan una segunda vez para el buzón del servidor al que van. Un id de buzón es un hash (mk_&lt;hex&gt;) de la clave de prueba del lector, uno por dispositivo y dirección: nombra un buzón, no a ti. Los tamaños de los sobres se rellenan a clases de tamaño y los horarios de envío se ven como tiempos.</string>
+    <string name="privacy_dashboard_server">Qué puede ver un servidor: que un buzón recibió un depósito o fue leído, la clase de tamaño y la hora. No puede leer el contenido ni falsificar mensajes. Puede retrasarlos o descartarlos, y guarda un sobre hasta 14 días antes de borrarlo.</string>
+    <string name="privacy_dashboard_tor">Qué oculta Tor: tu dirección IP al servidor y a los pares, y a tu proveedor de red a qué servidor o par contactas. Tor no oculta los tiempos ni las clases de tamaño al propio servidor.</string>
+    <string name="msg_privacy_dashboard_servers">Tus servidores: %1$s</string>
 </resources>

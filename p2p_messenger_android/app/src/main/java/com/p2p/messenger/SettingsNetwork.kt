@@ -40,8 +40,14 @@ import com.p2p.messenger.util.AppRestarter
 import com.p2p.messenger.util.AvatarUtil
 import com.p2p.messenger.util.ImagePreview
 import com.p2p.messenger.util.MAX_FOREIGN_URI_BYTES
+import com.p2p.messenger.util.ChatListPrefs
+import com.p2p.messenger.util.LanguagePicker
 import com.p2p.messenger.util.NotificationPrefs
+import com.p2p.messenger.util.SpeechText
 import com.p2p.messenger.util.ThemePrefs
+import com.p2p.messenger.util.max
+import com.p2p.messenger.util.onSteps
+import com.p2p.messenger.util.progress
 import com.p2p.messenger.util.copyToCapped
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,14 +94,23 @@ internal fun SettingsFragment.startTorStatusPolling() {
 
 internal fun SettingsFragment.updateTorStatusLabel() {
     val label = torStatusView ?: return
+    if (torStatusInFlight) return
+    torStatusInFlight = true
     // `torStatus()` is a JNI call that takes the core lock, so it is not run on the main thread.
+    // The mode description's two JNI calls are read here too, on IO, instead of on the main
+    // thread in updateTorModeDesc (which the 2 s poll used to call every tick).
     lifecycleScope.launch {
-        val raw = withContext(Dispatchers.IO) {
-            try {
+        try {
+        val nativeLibDir = context?.applicationInfo?.nativeLibraryDir ?: return@launch
+        val (raw, mode) = withContext(Dispatchers.IO) {
+            val status = try {
                 P2PLib.torStatus()
             } catch (e: Exception) {
                 "failed"
             }
+            val transport = try { P2PLib.torTransportAvailable(nativeLibDir) } catch (e: Exception) { false }
+            val bridge = try { P2PLib.torBridgeInUse() } catch (e: Exception) { false }
+            status to (transport to bridge)
         }
         if (torStatusView !== label) return@launch
         val state = raw.substringBefore('|')
@@ -109,7 +124,10 @@ internal fun SettingsFragment.updateTorStatusLabel() {
             "failed" -> getString(R.string.tor_status_failed)
             else -> getString(R.string.tor_status_disabled)
         }
-        updateTorModeDesc()
+        updateTorModeDesc(transportAvailable = mode.first, bridgeInUse = mode.second)
+        } finally {
+            torStatusInFlight = false
+        }
     }
 }
 
@@ -291,8 +309,11 @@ internal fun SettingsFragment.buildServerRow(obj: org.json.JSONObject): View {
 
     // For a freshly set up device: the scroll-up flow assumes the chat is already visible, but here there are no messages and nothing to scroll.
     row.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        val self = this
         text = getString(R.string.action_restore_history)
         setOnClickListener {
+            // One restore at a time: a repeat tap must not start a concurrent second restore.
+            self.isEnabled = false
             lifecycleScope.launch(Dispatchers.IO) {
                 val result = try {
                     P2PLib.restoreServerHistory()
@@ -300,6 +321,7 @@ internal fun SettingsFragment.buildServerRow(obj: org.json.JSONObject): View {
                     "Error: ${e.message}"
                 }
                 withContext(Dispatchers.Main) {
+                    self.isEnabled = true
                     val msg = if (result.startsWith("Error:")) com.p2p.messenger.util.coreErrorText(ctx, result)
                     else ctx.getString(R.string.msg_restore_started)
                     Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
@@ -343,11 +365,19 @@ internal fun SettingsFragment.buildServerRow(obj: org.json.JSONObject): View {
 
 /** Which path is in use now: the bridges are a fallback (Rust `tor::watch_bridge_fallback`).
  *  Refreshed by the Tor status poll, which runs only while this screen is in the foreground. */
-internal fun SettingsFragment.updateTorModeDesc(root: View? = view) {
+internal fun SettingsFragment.updateTorModeDesc(
+    root: View? = view,
+    transportAvailable: Boolean? = null,
+    bridgeInUse: Boolean? = null,
+) {
     val desc = root?.findViewById<TextView>(R.id.tor_mode_desc) ?: return
+    // Precomputed values come from the IO poll; the null path (one-shot setup) reads them here.
+    val available = transportAvailable
+        ?: P2PLib.torTransportAvailable(requireContext().applicationInfo.nativeLibraryDir)
+    val bridge = bridgeInUse ?: P2PLib.torBridgeInUse()
     desc.setText(when {
-        !P2PLib.torTransportAvailable(requireContext().applicationInfo.nativeLibraryDir) -> R.string.tor_mode_unavailable
-        P2PLib.torBridgeInUse() -> R.string.tor_state_bridge
+        !available -> R.string.tor_mode_unavailable
+        bridge -> R.string.tor_state_bridge
         else -> R.string.tor_state_direct
     })
 }
@@ -368,19 +398,29 @@ internal fun SettingsFragment.setupTorMode(view: View) {
     view.findViewById<Button>(R.id.btn_tor_save).setOnClickListener {
         val snowflake = snowflakeInput.text.toString().trim()
         val obfs4 = obfs4Input.text.toString().trim()
-        for ((name, lines) in listOf("Snowflake" to snowflake, "obfs4" to obfs4)) {
-            val check = P2PLib.validateBridgeLines(lines, name.lowercase(java.util.Locale.ROOT))
-            if (check.startsWith("Error")) {
-                errorView.text = getString(R.string.msg_tor_bridges_invalid, "$name: " + check.removePrefix("Error: "))
-                errorView.visibility = View.VISIBLE
-                return@setOnClickListener
+        val always = alwaysBox.isChecked
+        // validateBridgeLines takes the core lock: off the main thread, results applied on Main.
+        lifecycleScope.launch(Dispatchers.IO) {
+            val failure = ("Snowflake" to snowflake).let { (name, lines) ->
+                val check = P2PLib.validateBridgeLines(lines, name.lowercase(java.util.Locale.ROOT))
+                if (check.startsWith("Error")) name to check else null
+            } ?: ("obfs4" to obfs4).let { (name, lines) ->
+                val check = P2PLib.validateBridgeLines(lines, name.lowercase(java.util.Locale.ROOT))
+                if (check.startsWith("Error")) name to check else null
+            }
+            withContext(Dispatchers.Main) {
+                if (failure != null) {
+                    val (name, check) = failure
+                    errorView.text = getString(R.string.msg_tor_bridges_invalid, "$name: " + check.removePrefix("Error: "))
+                    errorView.visibility = View.VISIBLE
+                    return@withContext
+                }
+                errorView.visibility = View.GONE
+                if (snowflake == storedSnowflake && obfs4 == storedObfs4 && always == storedAlways) return@withContext
+                P2PService.setTorBridges(ctx, snowflake, obfs4, always)
+                AppRestarter.restart(ctx)
             }
         }
-        errorView.visibility = View.GONE
-        val always = alwaysBox.isChecked
-        if (snowflake == storedSnowflake && obfs4 == storedObfs4 && always == storedAlways) return@setOnClickListener
-        P2PService.setTorBridges(ctx, snowflake, obfs4, always)
-        AppRestarter.restart(ctx)
     }
 }
 
@@ -409,6 +449,328 @@ internal fun SettingsFragment.setupLanMode(view: View) {
                 .show()
         }
     }
+}
+
+/** Shared prefs file for the rows added programmatically below (same file as everywhere else). */
+private fun SettingsFragment.settingsPrefs() =
+    requireContext().getSharedPreferences("p2p_settings", android.content.Context.MODE_PRIVATE)
+
+private fun SettingsFragment.addTitleDescRow(
+    container: LinearLayout, titleRes: Int, descRes: Int, valueView: TextView? = null
+) {
+    val ctx = requireContext()
+    container.addView(TextView(ctx).apply {
+        text = getString(titleRes); textSize = 14f
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    })
+    container.addView(TextView(ctx).apply { text = getString(descRes); textSize = 12f; alpha = 0.7f })
+    if (valueView != null) container.addView(valueView)
+}
+
+/**
+ * Connection doctor in Settings → Network: rows built from `connectionDoctorJson()`
+ * (tor stage/state, bridge status, per-server reachability, last successful send/receive).
+ * All keys are read defensively (`opt*` + `catch Throwable`): until the parent core wires
+ * the JNI, the section shows the unavailable line instead of crashing.
+ * "Reconnect" calls the existing `notifyNetworkChanged()` JNI (the same reconnect turn the
+ * connectivity callback triggers), off the main thread, then refreshes.
+ */
+internal var doctorContainerView: LinearLayout? = null
+
+internal fun SettingsFragment.setupConnectionDoctor(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val ctx = requireContext()
+    addTitleDescRow(body, R.string.lbl_connection_doctor, R.string.lbl_connection_doctor_desc)
+    val container = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    doctorContainerView = container
+    body.addView(container)
+    val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+    buttons.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_reconnect)
+        setOnClickListener {
+            lifecycleScope.launch(Dispatchers.IO) {
+                try { P2PLib.notifyNetworkChanged() } catch (e: Throwable) { }
+                try { P2PLib.retryAllPendingNow() } catch (e: Throwable) { }
+                withContext(Dispatchers.Main) { refreshConnectionDoctor() }
+            }
+        }
+    })
+    buttons.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_refresh)
+        setOnClickListener { refreshConnectionDoctor() }
+    })
+    body.addView(buttons)
+    refreshConnectionDoctor()
+}
+
+private fun SettingsFragment.doctorRow(label: String, value: String) {
+    val ctx = requireContext()
+    val container = doctorContainerView ?: return
+    container.addView(TextView(ctx).apply {
+        text = "$label: $value"; textSize = 12f; alpha = 0.85f
+    })
+}
+
+internal fun SettingsFragment.refreshConnectionDoctor() {
+    lifecycleScope.launch(Dispatchers.IO) {
+        val raw = try { P2PLib.connectionDoctorJson() } catch (e: Throwable) { "" }
+        withContext(Dispatchers.Main) {
+            val container = doctorContainerView ?: return@withContext
+            container.removeAllViews()
+            val obj = try { org.json.JSONObject(raw.ifEmpty { "{}" }) } catch (e: Exception) { null }
+            if (obj == null || raw.isEmpty()) {
+                doctorRow(getString(R.string.lbl_connection_doctor), getString(R.string.msg_doctor_unavailable))
+                return@withContext
+            }
+            fun str(vararg keys: String): String {
+                for (k in keys) { val v = obj.optString(k); if (v.isNotEmpty() && v != "null") return v }
+                return ""
+            }
+            fun longMs(vararg keys: String): Long {
+                for (k in keys) if (obj.has(k)) return obj.optLong(k, 0L)
+                return 0L
+            }
+            fun fmtMs(ms: Long): String = if (ms <= 0L) getString(R.string.lbl_doctor_never)
+                else SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+            val tor = str("tor_stage", "tor_state", "tor_status", "state")
+            if (tor.isNotEmpty()) doctorRow(getString(R.string.lbl_doctor_tor), tor)
+            val bridge = str("bridge_status", "bridge", "tor_bridge", "bridge_in_use")
+            if (bridge.isNotEmpty()) doctorRow(getString(R.string.lbl_doctor_bridge), bridge)
+            val servers = obj.optJSONArray("servers")
+            if (servers != null) {
+                for (i in 0 until servers.length()) {
+                    val s = servers.optJSONObject(i) ?: continue
+                    val name = s.optString("name").ifEmpty { s.optString("address").ifEmpty { s.optString("server_id") } }
+                    val reach = when {
+                        s.has("reachable") -> s.optBoolean("reachable").toString()
+                        s.has("connected") -> s.optBoolean("connected").toString()
+                        else -> s.optString("state").ifEmpty { s.optString("status") }
+                    }
+                    val err = s.optString("last_error")
+                    doctorRow(
+                        getString(R.string.lbl_doctor_server),
+                        name + if (reach.isNotEmpty()) " — $reach" else "" + if (err.isNotEmpty() && err != "null") " ($err)" else ""
+                    )
+                }
+            }
+            val lastSend = longMs("last_successful_send_ms", "last_send_ms", "last_successful_send", "last_sent_ms")
+            val lastRecv = longMs("last_successful_receive_ms", "last_receive_ms", "last_successful_receive", "last_received_ms")
+            doctorRow(getString(R.string.lbl_doctor_last_send), fmtMs(lastSend))
+            doctorRow(getString(R.string.lbl_doctor_last_receive), fmtMs(lastRecv))
+        }
+    }
+}
+
+/**
+ * Update-over-Tor + Wi-Fi-only switches in Settings → Updates (added programmatically;
+ * default update-over-Tor ON per TODO). Only the preferences are stored here
+ * (`update_over_tor`, `update_wifi_only` in `p2p_settings`); honoring them in the
+ * download path is core/SelfUpdate work for the parent (see report).
+ */
+internal fun SettingsFragment.setupUpdatePrefs(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_updates_body) ?: return
+    val ctx = requireContext()
+    val overTor = SwitchMaterial(ctx).apply {
+        text = getString(R.string.lbl_update_over_tor)
+        isChecked = settingsPrefs().getBoolean("update_over_tor", true)
+        setOnCheckedChangeListener { _, checked -> settingsPrefs().edit().putBoolean("update_over_tor", checked).apply() }
+    }
+    body.addView(overTor)
+    body.addView(TextView(ctx).apply { text = getString(R.string.lbl_update_over_tor_desc); textSize = 12f; alpha = 0.7f })
+    val wifiOnly = SwitchMaterial(ctx).apply {
+        text = getString(R.string.lbl_update_wifi_only)
+        // Default ON preserves the existing SelfUpdate behaviour (waits for unmetered/Wi-Fi).
+        isChecked = settingsPrefs().getBoolean("update_wifi_only", true)
+        setOnCheckedChangeListener { _, checked -> settingsPrefs().edit().putBoolean("update_wifi_only", checked).apply() }
+    }
+    body.addView(wifiOnly)
+    body.addView(TextView(ctx).apply { text = getString(R.string.lbl_update_wifi_only_desc); textSize = 12f; alpha = 0.7f })
+}
+
+/** Power-profile values stored under `power_profile`. `instant` is labelled "More Awake". */
+private val POWER_PROFILE_VALUES = arrayOf("balanced", "instant", "power_save")
+private val POWER_PROFILE_LABELS = intArrayOf(
+    R.string.power_profile_balanced, R.string.power_profile_more_awake, R.string.power_profile_power_save
+)
+
+/**
+ * Power-profile row in Settings → Network. Renames the old "instant" profile label to
+ * "More Awake" (the stored value stays `instant`); the row only stores the preference —
+ * actually changing the poll interval from the profile is core/batch-2 work (report).
+ */
+internal fun SettingsFragment.setupPowerProfileRow(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val ctx = requireContext()
+    val valueView = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
+    fun refreshValue() {
+        val v = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
+        val idx = POWER_PROFILE_VALUES.indexOf(v).coerceAtLeast(0)
+        valueView.text = getString(POWER_PROFILE_LABELS[idx])
+    }
+    refreshValue()
+    addTitleDescRow(body, R.string.lbl_power_profile, R.string.lbl_power_profile_desc, valueView)
+    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_choose)
+        setOnClickListener {
+            val current = settingsPrefs().getString("power_profile", "balanced") ?: "balanced"
+            val checked = POWER_PROFILE_VALUES.indexOf(current).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.lbl_power_profile)
+                .setSingleChoiceItems(POWER_PROFILE_LABELS.map { getString(it) }.toTypedArray(), checked) { dialog, which ->
+                    settingsPrefs().edit().putString("power_profile", POWER_PROFILE_VALUES[which]).apply()
+                    refreshValue()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    })
+}
+
+/**
+ * Transcription (on-device STT) rows: explicit opt-in (default OFF), language
+ * picker from the known language codes plus the system default, and the engine
+ * note. The system SpeechRecognizer is preferred offline (API 31+); nothing is
+ * sent to a network recognizer by this app.
+ * Parent wiring: call `setupTranscriptionRows(view)` from SettingsFragment
+ * alongside setupConnectionDoctor/setupPowerProfileRow.
+ */
+internal fun SettingsFragment.setupTranscriptionRows(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val ctx = requireContext()
+    addTitleDescRow(body, R.string.feature_transcription, R.string.feature_transcription_desc)
+    val available = try { SpeechText.isAvailable(ctx) } catch (e: Throwable) { false }
+    if (!available) {
+        body.addView(TextView(ctx).apply {
+            text = getString(R.string.feature_transcription_unavailable)
+            textSize = 12f; alpha = 0.7f
+        })
+    }
+    val master = SwitchMaterial(ctx).apply {
+        text = getString(R.string.feature_transcription_enable)
+        isChecked = SpeechText.isEnabled(ctx)
+        isEnabled = available
+        setOnCheckedChangeListener { _, checked -> SpeechText.setEnabled(ctx, checked) }
+    }
+    body.addView(master)
+    val langValue = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
+    fun refreshLang() {
+        val tag = SpeechText.languageTag(ctx)
+        val idx = LanguagePicker.codes.indexOf(tag)
+        langValue.text = if (tag.isEmpty()) getString(R.string.feature_transcription_system_lang)
+            else if (idx >= 0) LanguagePicker.labels[idx]
+            else java.util.Locale.forLanguageTag(tag).getDisplayLanguage(java.util.Locale.forLanguageTag(tag))
+    }
+    refreshLang()
+    addTitleDescRow(body, R.string.feature_transcription_language, R.string.feature_transcription_language_desc, langValue)
+    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_choose)
+        isEnabled = available
+        setOnClickListener {
+            val tags = listOf("") + LanguagePicker.codes.toList()
+            val labels = listOf(getString(R.string.feature_transcription_system_lang)) + LanguagePicker.labels.toList()
+            val current = tags.indexOf(SpeechText.languageTag(ctx)).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.feature_transcription_language)
+                .setSingleChoiceItems(labels.toTypedArray(), current) { dialog, which ->
+                    SpeechText.setLanguageTag(ctx, tags[which])
+                    refreshLang()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    })
+    body.addView(TextView(ctx).apply {
+        text = getString(R.string.feature_transcription_note)
+        textSize = 12f; alpha = 0.7f
+    })
+}
+
+/** Auto-download size-limit steps (MB); 0 = no limit. */
+private val AUTODL_MAX_STEPS_MB = intArrayOf(0, 1, 5, 10, 25, 50, 100, 250, 500, 1024, 2048)
+
+/**
+ * Auto-download matrices (Wi-Fi / mobile data × media / voice / file) plus the
+ * size-limit slider, written to ChatListPrefs (`autodl_*`). The core mirror
+ * setter (`P2PLib.setAutodownloadPrefs`) does not exist yet — parent adds it
+ * in the core batch and calls it from these listeners (see report).
+ * Parent wiring: call `setupAutoDownloadRows(view)` from SettingsFragment.
+ */
+internal fun SettingsFragment.setupAutoDownloadRows(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val ctx = requireContext()
+    addTitleDescRow(body, R.string.feature_autodl_title, R.string.feature_autodl_desc)
+    val rows = listOf(
+        Triple("autodl_wifi_media", R.string.feature_autodl_wifi_media, true),
+        Triple("autodl_wifi_voice", R.string.feature_autodl_wifi_voice, true),
+        Triple("autodl_wifi_file", R.string.feature_autodl_wifi_file, true),
+        Triple("autodl_data_media", R.string.feature_autodl_data_media, true),
+        Triple("autodl_data_voice", R.string.feature_autodl_data_voice, true),
+        Triple("autodl_data_file", R.string.feature_autodl_data_file, true),
+    )
+    for ((key, labelRes, _) in rows) {
+        body.addView(SwitchMaterial(ctx).apply {
+            text = getString(labelRes)
+            isChecked = ChatListPrefs.autoDlEnabled(ctx, key)
+            setOnCheckedChangeListener { _, checked -> ChatListPrefs.setAutoDlEnabled(ctx, key, checked) }
+        })
+    }
+    val sizeLabel = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
+    fun refreshSize() {
+        val mb = ChatListPrefs.autoDlMaxMb(ctx)
+        sizeLabel.text = if (mb <= 0) getString(R.string.feature_autodl_size_unlimited)
+            else getString(R.string.feature_autodl_size_value, mb)
+    }
+    refreshSize()
+    addTitleDescRow(body, R.string.feature_autodl_size_title, R.string.feature_autodl_size_desc, sizeLabel)
+    val slider = com.google.android.material.slider.Slider(ctx).apply {
+        max = AUTODL_MAX_STEPS_MB.size - 1
+        progress = AUTODL_MAX_STEPS_MB.indexOf(ChatListPrefs.autoDlMaxMb(ctx)).coerceAtLeast(0)
+    }
+    slider.onSteps(onStop = {
+        ChatListPrefs.setAutoDlMaxMb(ctx, AUTODL_MAX_STEPS_MB[slider.progress])
+        refreshSize()
+    }) { _, _ -> }
+    body.addView(slider)
+}
+
+/**
+ * Quiet-hours preset row (prefs consumed by P2PService.maybeNotify). Parent wiring: call
+ * `setupNotificationExtrasRows(view)` from SettingsFragment. (The former
+ * hide-content-on-lock-screen switch is gone: notification contents are always hidden.)
+ */
+internal fun SettingsFragment.setupNotificationExtrasRows(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val ctx = requireContext()
+    val presets = listOf(
+        0 to 0, 2200 to 700, 2300 to 700, 2200 to 800, 0 to 700,
+    )
+    fun presetLabel(start: Int, end: Int): String =
+        if (start == 0 && end == 0) ctx.getString(R.string.feature_quiet_off)
+        else "%02d:%02d–%02d:%02d".format(start / 100, start % 100, end / 100, end % 100)
+    val quietValue = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
+    fun refreshQuiet() {
+        quietValue.text = presetLabel(ChatListPrefs.quietStart(ctx), ChatListPrefs.quietEnd(ctx))
+    }
+    refreshQuiet()
+    addTitleDescRow(body, R.string.feature_quiet_hours, R.string.feature_quiet_hours_desc, quietValue)
+    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_choose)
+        setOnClickListener {
+            val labels = presets.map { presetLabel(it.first, it.second) }.toTypedArray()
+            val current = presets.indexOf(ChatListPrefs.quietStart(ctx) to ChatListPrefs.quietEnd(ctx)).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.feature_quiet_hours)
+                .setSingleChoiceItems(labels, current) { dialog, which ->
+                    ChatListPrefs.setQuietHours(ctx, presets[which].first, presets[which].second)
+                    refreshQuiet()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    })
 }
 
 private fun SettingsFragment.applyLanMode(button: android.widget.CompoundButton, enabled: Boolean) {

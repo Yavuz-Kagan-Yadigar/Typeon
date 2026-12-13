@@ -22,28 +22,14 @@ android {
         }
     }
 
-        // Fixed, checked-in debug key (app/debug.keystore) instead of each machine's
-        // own auto-generated ~/.android/debug.keystore. Without it, a rebuild on
-        // another machine, or after that file is regenerated, produces an APK with a
-        // different signature. `adb install -r` and Play cannot update across a
-        // signature change, so the app must be uninstalled first. That wipes
-        // /data/data (contacts, identity keys), and existing contacts must be
-        // paired again, even though nothing else about them changed.
-    signingConfigs {
-        debug {
-            storeFile file('debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
-        }
-    }
-
+    // No custom debug signingConfig: debug builds use the ephemeral per-machine
+        // default debug key. (A tracked debug.keystore would let anyone with the
+        // repo sign an update-shaped APK.)
     buildTypes {
         debug {
-            signingConfig signingConfigs.debug
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
                         // The release build is NOT signed by Gradle. Signing it with the tracked
                         // debug key would let anyone with the repo sign an update. `sign-release.sh`

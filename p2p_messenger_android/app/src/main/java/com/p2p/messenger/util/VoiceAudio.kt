@@ -22,7 +22,10 @@ object VoiceAudio {
                     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onStop()
                 }, android.os.Handler(android.os.Looper.getMainLooper()))
                 .build()
-            (app.getSystemService(Context.AUDIO_SERVICE) as AudioManager).requestAudioFocus(req)
+            val result = (app.getSystemService(Context.AUDIO_SERVICE) as AudioManager).requestAudioFocus(req)
+            // Focus denied (e.g. a call is starting): do not register the noisy
+            // receiver or keep the request — playback must not run without focus.
+            if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
             focus = req
             val r = object : BroadcastReceiver() {
                 override fun onReceive(c: Context?, i: Intent?) = onStop()

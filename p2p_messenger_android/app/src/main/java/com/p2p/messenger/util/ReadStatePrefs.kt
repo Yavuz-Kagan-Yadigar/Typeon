@@ -16,11 +16,18 @@ import android.content.Context
 object ReadStatePrefs {
     private const val PREFS_NAME = "chat_read_state"
 
+    /** All writers serialize on this object: markRead (UI thread) and markReadAt
+     *  (service thread) otherwise race check-then-write and an older sibling
+     *  timestamp can overwrite a newer local read time. */
+    private val writeLock = Any()
+
     fun markRead(context: Context, conversationId: String) {
         if (conversationId.isEmpty()) return
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putLong(conversationId, System.currentTimeMillis())
-            .apply()
+        synchronized(writeLock) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putLong(conversationId, System.currentTimeMillis())
+                .apply()
+        }
     }
 
     /**
@@ -29,9 +36,11 @@ object ReadStatePrefs {
      */
     fun markReadAt(context: Context, conversationId: String, timestamp: Long) {
         if (conversationId.isEmpty()) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (timestamp > prefs.getLong(conversationId, 0L)) {
-            prefs.edit().putLong(conversationId, timestamp).apply()
+        synchronized(writeLock) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (timestamp > prefs.getLong(conversationId, 0L)) {
+                prefs.edit().putLong(conversationId, timestamp).apply()
+            }
         }
     }
 
@@ -48,15 +57,17 @@ object ReadStatePrefs {
         if (contactId.isEmpty()) return byDevice
         val key = "contact:$contactId"
         val byContact = prefs.getLong(key, 0L)
-        if (byDevice > byContact) prefs.edit().putLong(key, byDevice).apply()
+        if (byDevice > byContact) synchronized(writeLock) { prefs.edit().putLong(key, byDevice).apply() }
         return maxOf(byDevice, byContact)
     }
 
     /** A deleted contact or group: its read times and pin are removed, so the plain prefs keep no trace of it. */
     fun forget(context: Context, pinKey: String, vararg readKeys: String) {
-        val edit = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-        readKeys.filter { it.isNotEmpty() }.forEach { edit.remove(it) }
-        edit.apply()
+        synchronized(writeLock) {
+            val edit = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            readKeys.filter { it.isNotEmpty() }.forEach { edit.remove(it) }
+            edit.apply()
+        }
         PinnedChatsPrefs.setPinned(context, pinKey, false)
     }
 

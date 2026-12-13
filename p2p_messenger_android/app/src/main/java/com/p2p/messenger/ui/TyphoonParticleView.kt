@@ -164,7 +164,12 @@ class TyphoonParticleView @JvmOverloads constructor(
         }
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
+        if (w <= 0f || h <= 0f) {
+            // Re-post: returning here without scheduling the next frame would stop the
+            // effect advancing while particles remain and the view stays visible.
+            postInvalidateOnAnimation()
+            return
+        }
         val centerX = w / 2f
         // Overall visibility of the effect: it appears quickly and fades out slowly.
         val envelope = if (progress < 0.18f) progress / 0.18f else 1f - (progress - 0.18f) / 0.82f

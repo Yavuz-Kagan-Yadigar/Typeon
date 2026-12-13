@@ -40,13 +40,26 @@ object KeyboardInsets {
             }
         })
         // New items at the end while the user was at the bottom keep them there.
-        recycler.adapter?.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+        // The observer follows adapter changes: it is unregistered from the old
+        // adapter (no leak) and registered on the new one, refreshed whenever the
+        // insets/layout callbacks run (RecyclerView has no adapter-change event).
+        val insertObserver = object : RecyclerView.AdapterDataObserver() {
             override fun onItemRangeInserted(positionStart: Int, itemCount: Int) {
                 if (!recycler.canScrollVertically(1)) wasNearBottomBeforeResize = true
             }
-        })
+        }
+        var observedAdapter: RecyclerView.Adapter<*>? = null
+        fun followAdapter() {
+            val current = recycler.adapter
+            if (current === observedAdapter) return
+            observedAdapter?.unregisterAdapterDataObserver(insertObserver)
+            current?.registerAdapterDataObserver(insertObserver)
+            observedAdapter = current
+        }
+        followAdapter()
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            followAdapter()
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             val navigation = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
             // The navigation bar is already part of the root padding. Only the part BEYOND it belongs to the keyboard.
@@ -73,6 +86,7 @@ object KeyboardInsets {
          * bottom", and it needs no separate branch for opening or closing the keyboard.
          */
         recycler.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            followAdapter()
             val previousHeight = oldBottom - oldTop
             // No previous height on the first layout. Scrolling from 0 would make the list jump when it opens.
             if (previousHeight == 0) return@addOnLayoutChangeListener

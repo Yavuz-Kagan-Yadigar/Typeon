@@ -120,8 +120,13 @@ internal fun GroupChatActivity.refreshGroupInfo() {
             memberIdentityIds = (0 until (members?.length() ?: 0)).map { members!!.getString(it) }
             // A rename by the founder (`group_updated`) shows here too.
             obj.optString("name").takeIf { it.isNotBlank() }?.let { if (txtToolbarTitle.text.toString() != it) txtToolbarTitle.text = it }
-            adapter.mentionNames = mentionCandidates().map { it.second }
-            adapter.notifyDataSetChanged()
+            // Only rebind the bubbles when the mention names actually changed: an avatar-only
+            // update renders into the toolbar ImageView below and needs no adapter notify.
+            val newMentionNames = mentionCandidates().map { it.second }
+            if (newMentionNames != adapter.mentionNames) {
+                adapter.mentionNames = newMentionNames
+                @Suppress("NotifyDataSetChanged") adapter.notifyDataSetChanged()
+            }
             AvatarUtil.renderInto(imgToolbarAvatar, currentGroupAvatar, txtToolbarTitle.text.toString())
             return@launch
         }
@@ -144,6 +149,8 @@ internal fun GroupChatActivity.showGroupInfoDialog() {
     val btnAddMember = view.findViewById<Button>(R.id.btnAddMemberToGroup)
     val layoutMembersList = view.findViewById<LinearLayout>(R.id.layoutMembersList)
     val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+    groupInfoDialog = dialog
+    dialog.setOnDismissListener { if (groupInfoDialog === dialog) groupInfoDialog = null }
 
     AvatarUtil.renderInto(imgAvatar, currentGroupAvatar, txtToolbarTitle.text.toString())
     imgAvatar.setOnClickListener { AvatarUtil.openFullscreen(this, currentGroupAvatar) }
@@ -167,6 +174,16 @@ internal fun GroupChatActivity.showGroupInfoDialog() {
             val contact = resolveContactByIdentity(id)
             Triple(id, contact, if (id == ownIdentityId) getString(R.string.lbl_you) else contact?.displayName ?: (id.take(16) + "…"))
         }.sortedWith(compareBy({ it.first != founderIdentityId }, { it.first !in onlineMemberIds }, { it.third.lowercase() }))
+        if (rows.isEmpty()) {
+            // Empty group (member list not loaded yet / nobody left): say so instead of a blank card.
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            layoutMembersList.addView(TextView(this@showGroupInfoDialog).apply {
+                text = getString(R.string.feature_no_group_members)
+                alpha = 0.7f
+                setPadding(pad, pad / 2, pad, pad)
+            })
+            return
+        }
         for ((identityId, contact, displayName) in rows) {
             val row = layoutInflater.inflate(R.layout.item_group_member, layoutMembersList, false)
             row.findViewById<TextView>(R.id.txtMemberName).text = displayName
@@ -421,10 +438,18 @@ internal fun GroupChatActivity.showAddMembersDialog(contactsJson: String) {
         .show()
 }
 
-/** Other members as (identity id, display name), for @mentions. */
-internal fun GroupChatActivity.mentionCandidates(): List<Pair<String, String>> =
-    memberIdentityIds.filter { it != ownIdentityId }
+/** Other members as (identity id, display name), for @mentions. Cached per member list:
+ *  updateMentionPopup calls this on every keystroke on the main thread. */
+internal fun GroupChatActivity.mentionCandidates(): List<Pair<String, String>> {
+    val key = memberIdentityIds.joinToString(",") + "|" + (ownIdentityId ?: "")
+    val cached = mentionCandidatesCache
+    if (cached != null && mentionCandidatesKey == key) return cached
+    val computed = memberIdentityIds.filter { it != ownIdentityId }
         .map { it to (resolveContactByIdentity(it)?.displayName ?: it.take(8)) }
+    mentionCandidatesCache = computed
+    mentionCandidatesKey = key
+    return computed
+}
 
 /** Ids of the members whose "@Name" is in [text], as a JSON array (null: none).
  *  The name must end at a non-letter/digit or the end of the text ("@Alice"

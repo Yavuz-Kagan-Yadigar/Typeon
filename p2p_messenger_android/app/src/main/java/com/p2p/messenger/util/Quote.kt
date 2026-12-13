@@ -27,6 +27,12 @@ object Quote {
     private const val END = "⁤⁢"
     private val MARKER = Regex("⁢⁤([^⁢-⁤\\s]{1,128})⁣([^⁢-⁤]*)⁤⁢")
 
+    /** Shown instead of a sender-supplied preview that could not be resolved
+     *  to a message held locally: the preview travels inside the sender's
+     *  text, so rendering it verbatim would let a peer put any words under
+     *  the quoted message's name. Parsing of old markers is unchanged. */
+    private const val UNAVAILABLE_PREVIEW = "…"
+
     private fun clean(s: String) = s.replace(Regex("[⁢-⁤]"), "")
 
     /** The preview holds no line break and no breakable space: the box is one
@@ -56,8 +62,10 @@ object Quote {
         return Ref(m.groupValues[1], m.groupValues[2])
     }
 
-    /** Text for places that cannot draw boxes: notifications, chat list, copy. */
-    fun plain(text: String) = MARKER.replace(text) { "> " + it.groupValues[2].replace('\n', ' ') }
+    /** Text for places that cannot draw boxes: notifications, chat list, copy.
+     *  No local resolver exists here, so the sender preview is never shown
+     *  verbatim (see [UNAVAILABLE_PREVIEW]). */
+    fun plain(text: String) = MARKER.replace(text) { "> " + UNAVAILABLE_PREVIEW }
 
     /** Inserts a quote at the cursor, on its own line. */
     fun insert(edit: EditText, messageId: String, preview: String) {
@@ -190,7 +198,13 @@ object Quote {
         var any = false
         for (m in MARKER.findAll(text)) {
             val id = m.groupValues[1]
-            val (label, shown) = resolve(id, m.groupValues[2])
+            val (label, resolved) = resolve(id, m.groupValues[2])
+            // A resolver with no local message returns the sender preview
+            // unchanged and no label (see SimpleChatAdapter.quoteOf); that
+            // text is peer-controlled, so show the generic placeholder
+            // instead. A locally resolved text (label present) passes
+            // through, even when it equals the preview.
+            val shown = if (label == null && resolved == m.groupValues[2]) UNAVAILABLE_PREVIEW else resolved
             val a = m.range.first
             val b = m.range.last + 1
             text.setSpan(Box(label, shown, maxWidth), a, b, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -215,19 +229,75 @@ object Quote {
         private fun closeWidth(paint: Paint) = if (closable) paint.textSize * 1.6f else 0f
 
         private fun dp(paint: Paint, v: Float) = v * paint.textSize / 15f
+
+        // Derived paints and ellipsized strings are cached per paint state: bubbles
+        // redraw while scrolling, and allocating Paint/TextPaint per draw churned the GC.
+        private var boldCache: TextPaint? = null
+        private var boldKeySize = 0f
+        private var boldKeyColor = 0
+        private var boldKeyTypeface: Typeface? = null
+        private var textPaintCache: TextPaint? = null
+        private var textKeySize = 0f
+        private var textKeyColor = 0
+        private var textKeyTypeface: Typeface? = null
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val roundRect = RectF()
+        private val closePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private var cachedWidth = -1
+        private var widthKeySize = 0f
+        private var widthKeyColor = 0
+        private var widthKeyTypeface: Typeface? = null
+        private var ellLabel: String? = null
+        private var ellLabelAvail = -1f
+        private var ellLabelSize = 0f
+        private var ellLabelTypeface: Typeface? = null
+        private var ellText: String? = null
+        private var ellTextAvail = -1f
+        private var ellTextSize = 0f
+        private var ellTextTypeface: Typeface? = null
+
         /** The owner name: bold, smaller and faded. */
-        private fun bold(paint: Paint) = TextPaint(paint).apply {
-            typeface = Typeface.create(typeface, Typeface.BOLD)
-            textSize = paint.textSize * 0.8f
-            color = (paint.color and 0xFFFFFF) or 0x99000000.toInt()
+        private fun bold(paint: Paint): TextPaint {
+            val cached = boldCache
+            if (cached != null && paint.textSize == boldKeySize && paint.color == boldKeyColor && paint.typeface == boldKeyTypeface) return cached
+            val created = TextPaint(paint).apply {
+                typeface = Typeface.create(typeface, Typeface.BOLD)
+                textSize = paint.textSize * 0.8f
+                color = (paint.color and 0xFFFFFF) or 0x99000000.toInt()
+            }
+            boldCache = created
+            boldKeySize = paint.textSize
+            boldKeyColor = paint.color
+            boldKeyTypeface = paint.typeface
+            return created
+        }
+
+        private fun bodyPaint(paint: Paint): TextPaint {
+            val cached = textPaintCache
+            if (cached != null && paint.textSize == textKeySize && paint.color == textKeyColor && paint.typeface == textKeyTypeface) return cached
+            val created = TextPaint(paint)
+            textPaintCache = created
+            textKeySize = paint.textSize
+            textKeyColor = paint.color
+            textKeyTypeface = paint.typeface
+            return created
         }
 
         private fun labelHeight(paint: Paint) = if (label == null) 0 else bold(paint).fontMetricsInt.let { it.descent - it.ascent }
 
         private fun width(paint: Paint): Int {
+            if (cachedWidth >= 0 && paint.textSize == widthKeySize && paint.color == widthKeyColor && paint.typeface == widthKeyTypeface) return cachedWidth
             val pad = dp(paint, 10f)
             val content = maxOf(label?.let { bold(paint).measureText(it) } ?: 0f, paint.measureText(text))
-            return minOf(maxWidth, kotlin.math.ceil(content + pad * 2 + closeWidth(paint)).toInt() + 1)
+            val result = minOf(maxWidth, kotlin.math.ceil(content + pad * 2 + closeWidth(paint)).toInt() + 1)
+            cachedWidth = result
+            widthKeySize = paint.textSize
+            widthKeyColor = paint.color
+            widthKeyTypeface = paint.typeface
+            return result
         }
 
         private fun boxHeight(paint: Paint): Int {
@@ -254,32 +324,42 @@ object Quote {
             val topY = bottomY - boxHeight(paint)
             val pad = dp(paint, 10f)
             val color = paint.color
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = (color and 0xFFFFFF) or 0x26000000 }
+            fillPaint.color = (color and 0xFFFFFF) or 0x26000000
             val radius = dp(paint, 8f)
-            canvas.drawRoundRect(RectF(x, topY, x + w, bottomY), radius, radius, fill)
+            roundRect.set(x, topY, x + w, bottomY)
+            canvas.drawRoundRect(roundRect, radius, radius, fillPaint)
             val cw = closeWidth(paint)
             val avail = w - pad * 2 - cw
             if (closable) {
                 closeRect.set(x + w - cw - pad / 2, topY, x + w, bottomY)
-                val xp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.color = (color and 0xFFFFFF) or 0x99000000.toInt()
-                    strokeWidth = dp(paint, 1.6f)
-                    strokeCap = Paint.Cap.ROUND
-                }
+                closePaint.color = (color and 0xFFFFFF) or 0x99000000.toInt()
+                closePaint.strokeWidth = dp(paint, 1.6f)
                 val cx = x + w - pad / 2 - cw / 2
                 val cy = (topY + bottomY) / 2
                 val h = paint.textSize * 0.3f
-                canvas.drawLine(cx - h, cy - h, cx + h, cy + h, xp)
-                canvas.drawLine(cx - h, cy + h, cx + h, cy - h, xp)
+                canvas.drawLine(cx - h, cy - h, cx + h, cy + h, closePaint)
+                canvas.drawLine(cx - h, cy + h, cx + h, cy - h, closePaint)
             }
             val textX = x + pad
             if (label != null) {
                 val bp = bold(paint)
-                canvas.drawText(TextUtils.ellipsize(label, bp, avail, TextUtils.TruncateAt.END).toString(), textX, topY + dp(paint, 6f) - bp.fontMetricsInt.ascent, bp)
+                if (ellLabel == null || avail != ellLabelAvail || paint.textSize != ellLabelSize || paint.typeface != ellLabelTypeface) {
+                    ellLabel = TextUtils.ellipsize(label, bp, avail, TextUtils.TruncateAt.END).toString()
+                    ellLabelAvail = avail
+                    ellLabelSize = paint.textSize
+                    ellLabelTypeface = paint.typeface
+                }
+                canvas.drawText(ellLabel!!, textX, topY + dp(paint, 6f) - bp.fontMetricsInt.ascent, bp)
             }
             val baseline = topY + dp(paint, 6f) + labelHeight(paint) - fmi.ascent
-            val tp = TextPaint(paint)
-            canvas.drawText(TextUtils.ellipsize(this.text, tp, avail, TextUtils.TruncateAt.END).toString(), textX, baseline, tp)
+            val tp = bodyPaint(paint)
+            if (ellText == null || avail != ellTextAvail || paint.textSize != ellTextSize || paint.typeface != ellTextTypeface) {
+                ellText = TextUtils.ellipsize(this.text, tp, avail, TextUtils.TruncateAt.END).toString()
+                ellTextAvail = avail
+                ellTextSize = paint.textSize
+                ellTextTypeface = paint.typeface
+            }
+            canvas.drawText(ellText!!, textX, baseline, tp)
         }
     }
 }

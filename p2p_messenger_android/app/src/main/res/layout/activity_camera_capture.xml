@@ -54,7 +54,7 @@
             android:layout_height="48dp"
             android:padding="12dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_tor_reconnect"
+            android:src="@drawable/ic_flip_camera"
             app:tint="@android:color/white"
             android:contentDescription="@string/action_flip_camera" />
 

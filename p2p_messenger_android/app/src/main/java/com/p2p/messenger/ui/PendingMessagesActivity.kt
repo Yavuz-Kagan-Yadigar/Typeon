@@ -47,7 +47,10 @@ class PendingMessagesActivity : AppCompatActivity() {
 
     /** A message acknowledged or given up while this screen is open. */
     private val listener: (String) -> Unit = { json ->
-        if (json.contains("\"type\":\"ack\"") || json.contains("\"type\":\"status\"")) {
+        // Parse the event instead of matching raw JSON text: a serde formatting
+        // change (spacing, key order) must not silently stop the live refresh.
+        val type = try { org.json.JSONObject(json).optString("type") } catch (e: Exception) { "" }
+        if (type == "ack" || type == "status") {
             // A burst of acks reloads once: coalesce on the main thread.
             runOnUiThread {
                 if (!reloadQueued) {
@@ -79,8 +82,13 @@ class PendingMessagesActivity : AppCompatActivity() {
         loadPendingMessages()
     }
 
+    private var loadJob: kotlinx.coroutines.Job? = null
+
     private fun loadPendingMessages() {
-        lifecycleScope.launch {
+        // Cancel the previous load: two overlapping loads could otherwise apply
+        // their submitList out of order and resurrect a stale list.
+        loadJob?.cancel()
+        loadJob = lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) { fetchPendingMessages() }
             adapter.submitList(items)
             txtEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE

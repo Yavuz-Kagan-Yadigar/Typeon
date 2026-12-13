@@ -35,6 +35,10 @@ object P2PLib {
     external fun getPendingSecretBundle(): ByteArray
     /** Loads a secret bundle, decrypted by the Keystore, into memory. Called at app start, after initDatabase, once hasStoredIdentity is true. */
     external fun loadSecretBundle(bundleBytes: ByteArray): Boolean
+    /** Cryptographic lock: zeroizes and drops the device secrets loaded into the core, so nothing can sign or
+     *  decrypt until the bundle is loaded again after the next password unlock. Returns true when the core now
+     *  holds no device secrets. Called by [com.p2p.messenger.util.Vault.close]. */
+    external fun lockVault(): Boolean
     external fun getIdentityCode(): String
     external fun getIdentityShortCode(): String
     /** Group reply labels: when the replied-to message is not loaded locally, this decides whether to show "You" or a member's name.
@@ -67,7 +71,8 @@ object P2PLib {
     external fun setHistoryStorageLimitBytes(bytes: Long)
     /** Tor status for the UI. Returns "disabled", "bootstrapping", "ready", "ready|<host>.onion", or "failed". */
     external fun torStatus(): String
-    /** Self-update check (update.rs). Blocking, network. Verified APK path, "" if nothing to do, or "Error: ...". */
+    /** Self-update check (update.rs). Blocking, network. `"<verified APK path>\t<verified SHA-256 hex>"`
+     *  (tab-separated), "" if nothing to do, or "Error: ...". */
     external fun checkUpdate(dir: String, current: String, force: Boolean): String
     /** The general network status of THIS device (not the peer's; see hasActiveSession and isPeerConnected). JSON:
      *  {"connected_peers": Int, "listening": Bool, "tor_enabled": Bool, "tor_status": String, "node_mode": Bool}. Shown in the chat screen's top bar. */
@@ -449,6 +454,8 @@ object P2PLib {
     /** Counterpart of `exportRecovery`, with the SAME pattern as `createIdentity`: on success it returns identity_id and holds the secret bundle, which is then
      *  fetched with [getPendingSecretBundle], encrypted with the Keystore and written to disk (see IdentityManager.persistNewIdentity).
      *  On failure it returns "Error: ..." (wrong passphrase or damaged file). */
+    // Note: `passphrase` is a JNI String and cannot be zeroized from Kotlin;
+    // callers wipe their fileBytes copy and clear the password field.
     external fun importRecovery(fileBytes: ByteArray, passphrase: String, deviceName: String): String
 
     // --- Typing indicator ---
@@ -595,6 +602,20 @@ object P2PLib {
     external fun callTakeAvcRequest(): Boolean
     /** True once after a participant asked us for a keyframe. */
     external fun callTakeKeyframeRequest(): Boolean
+    /** Raise/lower my hand in the call (`callId`); false if there is no such call. */
+    external fun callRaiseHand(callId: String, raised: Boolean): Boolean
+    /** Toggle host mute-all for the call (`callId`); the caller must be the host. */
+    external fun callMuteAll(callId: String): Boolean
+    /** Local screen-share toggle for the current call. */
+    external fun callSetScreenShare(sharing: Boolean): Boolean
+    /** One chat's call history as JSON (`{"chat_key","calls":[...]}`). */
+    external fun callHistory(chatKey: String): String
+    /** Power profile (`instant_more_awake`/`balanced`/`power_saver`); false for an unknown name. */
+    external fun setPowerProfile(name: String): Boolean
+    /** Update-check prefs: over Tor / Wi-Fi only (stored in the core). */
+    external fun setUpdatePrefs(overTor: Boolean, wifiOnly: Boolean)
+    /** Auto-download prefs per network kind and file kind; [maxMb] 0 = unlimited. */
+    external fun setAutodownloadPrefs(wifiMedia: Boolean, wifiVoice: Boolean, wifiFile: Boolean, dataMedia: Boolean, dataVoice: Boolean, dataFile: Boolean, maxMb: Int)
 
     // --- Shared whiteboard (see whiteboard.rs). Every call names a chat: a
     // group by [groupId], or the 1:1 chat with [peer] when [groupId] is "". ---
@@ -616,4 +637,37 @@ object P2PLib {
     external fun whiteboardPage(peer: String, groupId: String, page: Int): ByteArray
     /** Sends batched strokes / the settling summary if they are due. */
     external fun whiteboardTick()
+
+    // --- Verified contacts, message requests, introductions (core batch; JNI wired by parent if absent) ---
+    external fun safetyNumber(identityId: String): String
+    external fun isVerified(identityId: String): Boolean
+    external fun markVerified(identityId: String, verified: Boolean)
+    external fun acceptMessageRequest(identityId: String): Boolean
+    external fun blockMessageRequest(identityId: String): Boolean
+    external fun ignoreMessageRequest(identityId: String): Boolean
+    external fun acceptIntroduction(introId: String): Boolean
+    external fun declineIntroduction(introId: String): Boolean
+    external fun deliverIntroduction(introId: String): Boolean
+    /** Pending message requests as a JSON array of objects, oldest first. */
+    external fun listMessageRequests(): String
+    /** "Re-verify and accept" for an unsigned new device of [identityId] ([fingerprint]). */
+    external fun acceptAlertDevice(identityId: String, fingerprint: String): Boolean
+    /** Ask device [cFp] (C) to consent to meet B ([bIdentity]/[bName]); [bReachJson] is a JSON array of B's reach addresses. */
+    external fun sendIntroductionRequest(cFp: String, bIdentity: String, bName: String, bReachJson: String): Boolean
+    /** B side: accept an incoming introduction ([introId] from [listIntroductionIncoming]). */
+    external fun acceptIntroductionIncoming(introId: String): Boolean
+    external fun declineIntroductionIncoming(introId: String): Boolean
+    /** Pending introduction requests at C as a JSON array of objects. */
+    external fun listIntroductionRequests(): String
+    /** Pending incoming introductions (B side) as a JSON array of objects. */
+    external fun listIntroductionIncoming(): String
+    /** Trust ([trusted] true) or revoke (false) a device fingerprint as an introducer. */
+    external fun setTrustedIntroducer(fp: String, trusted: Boolean)
+    external fun revokeTrustedIntroducer(fp: String)
+    /** Own devices JSON: [{"fp","name","platform","is_primary","last_seen_ms","version"}]. */
+    external fun ownDevicesJson(): String
+    /** Connection doctor JSON (tor stage/state, bridge status, per-server reachability, last send/receive ms). */
+    external fun connectionDoctorJson(): String
+    /** Rekeys the open database from the legacy master key to the derived db/skipped keys. All keys 32 bytes. */
+    external fun rekeyDatabase(oldMaster: ByteArray, newDbKey: ByteArray, newSkippedKey: ByteArray): Boolean
 }

@@ -149,12 +149,18 @@ object CallMedia {
     fun dropSlot(slot: Int) {
         Log.i(TAG, "dropSlot $slot")
         // UI thread, see `stop`.
-        val oldLanes = listOf(KIND_AUDIO, KIND_VIDEO).mapNotNull { lanes.remove(slot * 4 + it) }
+        // The lanes stay in the map as tombstones (alive = false) until their threads
+        // have stopped: a frame for this slot that was already queued in the socket
+        // must not resurrect a decode lane via getOrPut and keep it for the whole call.
+        // Once the tombstones are removed, a participant rejoining on this slot gets
+        // a fresh lane again.
+        val oldLanes = listOf(KIND_AUDIO, KIND_VIDEO).mapNotNull { lanes[slot * 4 + it] }
         oldLanes.forEach { it.alive = false }
         val oldAudio = audioSinks.remove(slot)
         videoSinks.remove(slot)?.release()
         Thread({
             oldLanes.forEach { it.stop() }
+            oldLanes.forEach { lane -> lanes.remove(lane.slot * 4 + lane.kind, lane) }
             oldAudio?.release()
         }, "call-drop").start()
     }
@@ -207,6 +213,7 @@ object CallMedia {
             var stateAt = 0L
             var peak = 0
             var sentBundles = 0
+            var droppedFrames = 0
             var logAt = System.currentTimeMillis()
             var perFrame = PACKETS_PER_FRAME
             var rateAt = 0L
@@ -232,8 +239,8 @@ object CallMedia {
                     stateAt = nowMs
                 }
                 if (nowMs - logAt >= 5000) {
-                    Log.i(TAG, "audio tx: $sentBundles bundles/5s, peak ${dbfs(peak)} dBFS, muted=$muted")
-                    peak = 0; sentBundles = 0; logAt = nowMs
+                    Log.i(TAG, "audio tx: $sentBundles bundles/5s, peak ${dbfs(peak)} dBFS, muted=$muted, droppedFrames=$droppedFrames")
+                    peak = 0; sentBundles = 0; droppedFrames = 0; logAt = nowMs
                 }
                 var read = 0
                 var dry = 0
@@ -247,11 +254,18 @@ object CallMedia {
                 }
                 if (read < pcm.size) continue
                 peak = maxOf(peak, peakOf(pcm))
-                val inIdx = enc.dequeueInputBuffer(10_000)
+                var inIdx = enc.dequeueInputBuffer(10_000)
+                // Under load the first wait can time out with a buffer about to free up:
+                // wait twice more (each ~10 ms) before dropping the frame.
+                var tries = 0
+                while (inIdx < 0 && tries++ < 2) inIdx = enc.dequeueInputBuffer(10_000)
                 if (inIdx >= 0) {
                     enc.getInputBuffer(inIdx)!!.apply { clear(); put(pcm) }
                     enc.queueInputBuffer(inIdx, 0, pcm.size, pts, 0)
                     pts += 20_000
+                } else {
+                    // Counted (and logged every 5 s above) instead of a silent hole.
+                    droppedFrames++
                 }
                 while (true) {
                     val outIdx = enc.dequeueOutputBuffer(info, 0)
@@ -301,6 +315,7 @@ object CallMedia {
             val slot = f[1].toInt() and 0xff
             if (kind != KIND_AUDIO && kind != KIND_VIDEO) continue
             val lane = lanes.getOrPut(slot * 4 + kind) { Lane(slot, kind, gen) }
+            if (!lane.alive) continue // tombstone of a dropped slot, see dropSlot
             if (!lane.queue.offer(f)) {
                 // Lane behind: shed the oldest; a video hole needs a keyframe.
                 lane.queue.poll()
@@ -430,6 +445,11 @@ object CallMedia {
         private var outRate = 48000
         private var outChannels = 1
         private var written = 0L
+        /** Playback-head reading at the moment [written] was last zeroed. AudioTrack.flush()
+         *  does NOT reset the playback head, so subtracting the raw head after a flush made
+         *  `buffered` strongly negative (permanent underrun padding, overflow cap dead).
+         *  The difference is taken modulo 2^32, matching the head counter's own wrap. */
+        private var headBase = 0L
         private var pts = 0L
         private var underruns = 0
         private var lastUnderrunAt = 0L
@@ -502,6 +522,7 @@ object CallMedia {
                         track?.release()
                         track = null
                         written = 0
+                        headBase = 0L
                     }
                     o == MediaCodec.INFO_TRY_AGAIN_LATER -> return
                     o < 0 -> {}
@@ -523,9 +544,14 @@ object CallMedia {
         private fun play(pcm: ByteArray) {
             // A lane still decoding after `release()` (its join timed out) must not open a new track.
             if (released) return
-            val t = track ?: newTrack().also { track = it; written = 0 }
+            val t = track ?: newTrack().also {
+                track = it
+                written = 0
+                headBase = it.playbackHeadPosition.toLong() and 0xffffffffL
+            }
             val frameBytes = 2 * outChannels
-            val buffered = written - (t.playbackHeadPosition.toLong() and 0xffffffffL)
+            val head = t.playbackHeadPosition.toLong() and 0xffffffffL
+            val buffered = written - ((head - headBase) and 0xffffffffL)
             statPackets++
             trackLevel(pcm)
             statPeak = maxOf(statPeak, peakOf(pcm))
@@ -557,7 +583,12 @@ object CallMedia {
                 // Dropping the newest left the stale audio playing.
                 statOverflow++
                 try { t.pause(); t.flush(); t.play() } catch (_: Exception) {}
+                // flush() keeps the playback head where it was: rebase `written`
+                // on the current head reading, or `buffered` goes strongly
+                // negative and stays there (every packet padded as an underrun,
+                // the overflow cap above unreachable) for the rest of the call.
                 written = 0
+                headBase = t.playbackHeadPosition.toLong() and 0xffffffffL
                 overSince = 0
             }
             if (speakerMuted) pcm.fill(0)
@@ -852,17 +883,24 @@ object CallMedia {
         private fun create(w: Int, h: Int): MediaCodec {
             width = w
             height = h
-            val (mime, name) = pickEncoder(w, h)
-            hevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
-            if (!hevc) bitrate = (VideoTuning.START_BITRATE * VideoTuning.AVC_BITRATE_FACTOR).toInt()
-            val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(mime)
+            // `pickEncoder`/`createByCodecName` must be inside the try too: outside it
+            // an exception there never set `failed`, so every camera frame retried (and threw) again.
+            var c: MediaCodec? = null
+            var mime = ""
             try {
-                configureAndStart(c, mime, w, h)
+                val (pickedMime, name) = pickEncoder(w, h)
+                mime = pickedMime
+                hevc = mime == MediaFormat.MIMETYPE_VIDEO_HEVC
+                if (!hevc) bitrate = (VideoTuning.START_BITRATE * VideoTuning.AVC_BITRATE_FACTOR).toInt()
+                val created = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(mime)
+                c = created
+                configureAndStart(created, mime, w, h)
             } catch (e: Exception) {
-                c.release()
+                try { c?.release() } catch (_: Exception) {}
                 failed = true
                 throw e
             }
+            c = c ?: error("encoder creation produced no codec")
             codec = c
             Log.i(TAG, "Video encoder ${c.name} $mime ${w}x$h accepted=${c.outputFormat}")
             return c

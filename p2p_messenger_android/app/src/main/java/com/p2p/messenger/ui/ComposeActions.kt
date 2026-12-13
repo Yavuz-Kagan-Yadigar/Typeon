@@ -75,11 +75,17 @@ internal fun AppCompatActivity.toggleSchedule(peerFp: String, groupId: String, a
     }
 }
 
+/** One shared worker for armSchedule calls: serialized (call order = apply order) instead of a
+ *  raw thread per call, and it outlives a screen because onDestroy also goes through here. */
+private val armedScheduleWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+    Thread(r, "arm-schedule").apply { isDaemon = true }
+}
+
 /** Sets or (`at` null) clears the chat's schedule, in the core and on screen. */
 internal fun AppCompatActivity.setArmedSchedule(peerFp: String, groupId: String, adapter: SimpleChatAdapter, at: Long?) {
     showArmedSchedule(adapter, at)
     // Not `lifecycleScope`: this also runs from onDestroy, when that scope is already cancelled.
-    Thread { try { P2PLib.armSchedule(peerFp, groupId, at ?: 0L) } catch (e: Throwable) { } }.start()
+    armedScheduleWorker.execute { try { P2PLib.armSchedule(peerFp, groupId, at ?: 0L) } catch (e: Throwable) { } }
 }
 
 /** While a time is set, the "+" button is a clock and the empty input says when things go out. */
@@ -177,6 +183,10 @@ internal class OutboxTab(
     /** The list slides up as a bottom sheet (drag down, tap outside or back closes it), topped by the same bulge. */
     private fun showList() {
         if (entries.isEmpty() || sheet?.isShowing == true) return
+        // If a previous sheet was destroyed without its dismiss listener running, rows still has
+        // a parent: detach first or addView below throws "already has a parent".
+        (rows.parent as? android.view.ViewGroup)?.removeView(rows)
+        sheet = null
         val dp = activity.resources.displayMetrics.density
         val fill = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceVariant, 0)
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }

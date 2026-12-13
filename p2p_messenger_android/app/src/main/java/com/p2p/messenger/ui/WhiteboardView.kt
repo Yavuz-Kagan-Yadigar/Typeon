@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import com.p2p.messenger.R
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.hypot
@@ -21,6 +22,19 @@ import kotlin.math.hypot
  */
 @SuppressLint("ViewConstructor")
 class WhiteboardView(context: Context) : View(context) {
+
+    init {
+        // Accessibility: the board handles touches itself; being clickable lets
+        // performClick() run (see onTouchEvent) instead of lint/TalkBack skipping it.
+        isClickable = true
+        try { contentDescription = context.getString(R.string.feature_whiteboard_desc) } catch (e: Exception) { }
+    }
+
+    /** Called on touch-down (see onTouchEvent): the drawing path itself is the click handling. */
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
 
     class Stroke(val id: ByteArray, val shade: Int, val author: Int, val width: Int, val points: FloatArray) {
         val path: Path by lazy {
@@ -117,6 +131,12 @@ class WhiteboardView(context: Context) : View(context) {
         cacheDirty = true
         invalidate()
     }
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cache?.recycle()
+        cache = null
+    }
+
     /** Strokes drawn here that the core has not echoed back in [strokes] yet. */
     val pending = ArrayList<Stroke>()
     var participants = 2
@@ -165,6 +185,7 @@ class WhiteboardView(context: Context) : View(context) {
         if (!cacheDisabled) {
             var page = cache
             if (page == null || page.width != width || page.height != height) {
+                val replaced = page
                 page = try {
                     android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.RGB_565)
                 } catch (e: OutOfMemoryError) {
@@ -177,6 +198,8 @@ class WhiteboardView(context: Context) : View(context) {
                     cacheDisabled = true
                     cache = null
                 }
+                // The replaced (old-size) bitmap is recycled now, not left to the GC.
+                if (replaced != null && replaced !== page) replaced.recycle()
             }
             if (cacheDirty) {
                 cacheDirty = false
@@ -203,6 +226,7 @@ class WhiteboardView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                performClick()
                 // The chat-list drawer and the message list must not steal the gesture.
                 parent?.requestDisallowInterceptTouchEvent(true)
                 clearCurrent()

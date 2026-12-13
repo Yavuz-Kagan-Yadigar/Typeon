@@ -80,8 +80,10 @@ object KeystoreCrypto {
                 keyGenerator.init(baseSpec.setIsStrongBoxBacked(true).build())
                 return keyGenerator.generateKey()
             } catch (e: StrongBoxUnavailableException) {
+                Log.w("KeystoreCrypto", "StrongBox unavailable for $alias, falling back to TEE")
             // Falls back to the TEE path below.
             } catch (e: Exception) {
+                Log.w("KeystoreCrypto", "StrongBox failed for $alias (${e.message}), falling back to TEE")
             // On some OEMs the StrongBox flag fails with different exceptions. Staying on the safe side, it falls back to the TEE.
             }
         }
@@ -99,6 +101,18 @@ object KeystoreCrypto {
     fun deleteAllKeys() {
         for (alias in listOf(ALIAS_IDENTITY, ALIAS_HISTORY, ALIAS_SKIPPED_KEYS, ALIAS_ARCHIVE_ROOT, ALIAS_VAULT, ALIAS_VAULT_KDF)) {
             try { keyStore.deleteEntry(alias) } catch (e: Exception) { }
+            // Verify the alias is actually gone (one retry); a surviving alias
+            // would let recovered .enc files be opened again after a wipe.
+            try {
+                if (keyStore.containsAlias(alias)) {
+                    try { keyStore.deleteEntry(alias) } catch (e: Exception) { }
+                }
+                if (keyStore.containsAlias(alias)) {
+                    Log.w("KeystoreCrypto", "keystore alias still present after delete: $alias")
+                }
+            } catch (e: Exception) {
+                Log.w("KeystoreCrypto", "could not verify deletion of $alias: ${e.message}")
+            }
         }
     }
 
@@ -108,10 +122,21 @@ object KeystoreCrypto {
      * new is written either.
      */
     fun encrypt(plaintext: ByteArray, alias: String = ALIAS_IDENTITY): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(Vault.keyOrThrow(), "AES"))
-        cipher.updateAAD(alias.toByteArray())
-        return keystoreEncrypt(cipher.iv + cipher.doFinal(plaintext), alias)
+        val vaultKey = Vault.keyOrThrow()
+        var inner: ByteArray? = null
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            // SecretKeySpec copies the key bytes; wipe our temp copy right after.
+            val spec = javax.crypto.spec.SecretKeySpec(vaultKey, "AES")
+            vaultKey.fill(0)
+            cipher.init(Cipher.ENCRYPT_MODE, spec)
+            cipher.updateAAD(alias.toByteArray())
+            inner = cipher.iv + cipher.doFinal(plaintext)
+            return keystoreEncrypt(inner, alias)
+        } finally {
+            vaultKey.fill(0)
+            inner?.fill(0)
+        }
     }
 
     /** Opens what [encrypt] wrote. Throws [VaultLockedException] while the vault is closed. */
@@ -121,10 +146,13 @@ object KeystoreCrypto {
         try {
             require(inner.size > 12) { "Encrypted blob too short" }
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(vaultKey, "AES"), GCMParameterSpec(GCM_TAG_LENGTH_BITS, inner, 0, 12))
+            val spec = javax.crypto.spec.SecretKeySpec(vaultKey, "AES")
+            vaultKey.fill(0)
+            cipher.init(Cipher.DECRYPT_MODE, spec, GCMParameterSpec(GCM_TAG_LENGTH_BITS, inner, 0, 12))
             cipher.updateAAD(alias.toByteArray())
             return cipher.doFinal(inner, 12, inner.size - 12)
         } finally {
+            vaultKey.fill(0)
             inner.fill(0)
         }
     }
@@ -135,7 +163,12 @@ object KeystoreCrypto {
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(alias))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(plaintext)
-        return iv + ciphertext
+        try {
+            return iv + ciphertext
+        } finally {
+            iv.fill(0)
+            ciphertext.fill(0)
+        }
     }
 
     /**
@@ -156,13 +189,18 @@ object KeystoreCrypto {
         require(ivAndCiphertext.size > 12) { "Encrypted blob too short" }
         val iv = ivAndCiphertext.copyOfRange(0, 12)
         val ciphertext = ivAndCiphertext.copyOfRange(12, ivAndCiphertext.size)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        // Never create here: a missing alias must fail, not be replaced by a
-        // fresh key that cannot open anything written before.
-        val key = keyStore.getKey(alias, null) as? SecretKey
-            ?: throw java.security.KeyStoreException("Keystore key missing: $alias")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
-        return cipher.doFinal(ciphertext)
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            // Never create here: a missing alias must fail, not be replaced by a
+            // fresh key that cannot open anything written before.
+            val key = keyStore.getKey(alias, null) as? SecretKey
+                ?: throw java.security.KeyStoreException("Keystore key missing: $alias")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            return cipher.doFinal(ciphertext)
+        } finally {
+            iv.fill(0)
+            ciphertext.fill(0)
+        }
     }
 
     private val keyFailureShown = java.util.concurrent.atomic.AtomicBoolean(false)

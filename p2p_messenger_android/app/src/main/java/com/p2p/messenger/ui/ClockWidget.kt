@@ -287,15 +287,22 @@ class PanicActivity : Activity(), OutsideApp {
         window.decorView.alpha = 0f
         val app = applicationContext
         Thread {
-            if (com.p2p.messenger.util.Vault.isOpen()) {
-                val prepare = Thread { try { P2PLib.panicPrepare() } catch (e: Throwable) { } }
-                prepare.isDaemon = true
-                prepare.start()
-                prepare.join(3_500)
+            try {
+                if (com.p2p.messenger.util.Vault.isOpen()) {
+                    val prepare = Thread { try { P2PLib.panicPrepare() } catch (e: Throwable) { } }
+                    prepare.isDaemon = true
+                    prepare.start()
+                    prepare.join(3_500)
+                }
+                try { com.p2p.messenger.util.LocalWipe.deleteRecoveryExports(app) } catch (e: Throwable) { }
+                com.p2p.messenger.util.LocalWipe.wipe(app)
+            } catch (e: Throwable) {
+                // Never leave the thread dead with wiping=true and an invisible window:
+                // the finally below always removes the task and ends the process.
+                com.p2p.messenger.util.Log.w("PanicActivity", "panic wipe failed", e)
+            } finally {
+                Handler(Looper.getMainLooper()).post { try { app.stopService(Intent(app, com.p2p.messenger.service.P2PService::class.java)) } catch (e: Throwable) { }; finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()) }
             }
-            try { com.p2p.messenger.util.LocalWipe.deleteRecoveryExports(app) } catch (e: Throwable) { }
-            com.p2p.messenger.util.LocalWipe.wipe(app)
-            Handler(Looper.getMainLooper()).post { try { app.stopService(Intent(app, com.p2p.messenger.service.P2PService::class.java)) } catch (e: Throwable) { }; finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()) }
         }.start()
     }
 }

@@ -63,7 +63,6 @@ import com.p2p.messenger.util.KeyboardInsets
 import com.p2p.messenger.util.OutgoingMedia
 import com.p2p.messenger.util.PlaybackSpeed
 import com.p2p.messenger.util.PulsingStatusDot
-import com.p2p.messenger.util.hexToBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -146,6 +145,11 @@ internal fun GroupChatActivity.sendNewMessage(text: String, expireSecs: Int = di
         // Use the `group_message_local_id` returned by Rust as the `messageId` of our own bubble (not a random UUID),
         // so the returned 'seen' notices match the right bubble.
         val localId = sent?.first ?: UUID.randomUUID().toString()
+        // Failed send: if the composer still holds this same text, clear it (the ERROR bubble represents it).
+        if (!ok) {
+            val input = findViewById<android.widget.EditText>(R.id.edtMessage)
+            if (input.text.toString() == text) input.text.clear()
+        }
         adapter.addMessage(
             SimpleChatAdapter.Item(
                 messageId = localId,
@@ -310,7 +314,7 @@ internal fun GroupChatActivity.handleIncomingGroupTyping(obj: JSONObject) {
         typingHandler.postDelayed(clearRunnable, TYPING_INDICATOR_TIMEOUT_MS)
     }
     updateTypingIndicatorUi()
-    if (isTyping && isRecyclerNearBottom()) recycler.scrollToPosition(localMessages.size - 1)
+    if (isTyping && isRecyclerNearBottom() && localMessages.isNotEmpty()) recycler.scrollToPosition(localMessages.size - 1)
 }
 
 /** Shows the most recent typer's avatar; falls back to generic text if several are typing. */
@@ -322,7 +326,7 @@ internal fun GroupChatActivity.updateTypingIndicatorUi() {
     val lastIdentityId = typingMembers.keys.last()
     val contact = resolveContactByIdentity(lastIdentityId)
     val displayName = contact?.displayName?.takeIf { it.isNotBlank() } ?: lastIdentityId.take(8)
-    val avatarBytes = contact?.avatarHex?.let { hexToBytes(it) }
+    val avatarBytes = contact?.avatarHex?.let { sharedAvatarBytes(it) }
     AvatarUtil.renderInto(imgTypingAvatar, avatarBytes, displayName)
     imgTypingAvatar.visibility = View.VISIBLE
     txtTypingIndicator.text = if (typingMembers.size == 1) {

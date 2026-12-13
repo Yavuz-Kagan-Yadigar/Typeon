@@ -489,7 +489,6 @@ class P2PService : Service() {
      * This alarm guarantees a periodic wake-up, even under Doze.
      */
     private fun scheduleDozeWakeup() {
-        dozeAlarmSet = true
         try {
             val am = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
             // A broadcast, not a service start: an inexact alarm does not
@@ -506,7 +505,11 @@ class P2PService : Service() {
                 android.os.SystemClock.elapsedRealtime() + DOZE_WAKE_INTERVAL_MS,
                 pending
             )
+            // Only now is an alarm actually pending; setting the flag before the call left it
+            // stuck true when the call threw.
+            dozeAlarmSet = true
         } catch (e: Exception) {
+            dozeAlarmSet = false
             Log.w(TAG, "Doze wake alarm could not be set: ${e.message}")
         }
     }
@@ -656,12 +659,14 @@ class P2PService : Service() {
                 // full-screen permission, screen on): don't leave it ringing.
                 com.p2p.messenger.ui.CallActivity.cancelRing(applicationContext)
                 if (obj.optBoolean("missed")) {
-                    NotificationHelper.showMessageNotification(applicationContext, obj.optString("peer"), getString(R.string.call_missed), "")
+                    // Contents are always hidden: a missed call shows only the generic "Missed call"
+                    // body (no caller name) and does not count as a new message.
+                    NotificationHelper.showMessageNotification(applicationContext, obj.optString("peer"), "", "", countAsNew = false, fixedBody = getString(R.string.call_missed))
                 }
             }
             "message" -> {
                 val peer = obj.optString("peer")
-                if (peer.isNotEmpty() && activeConversationId != peer) {
+                if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(obj, peer)) {
                     NotificationHelper.showMessageNotification(applicationContext, peer, shownText(obj, obj.optString("text")), obj.optString("message_id"))
                 }
             }
@@ -670,13 +675,13 @@ class P2PService : Service() {
                 val peer = obj.optString("peer")
                 val groupId = obj.optString("group_id")
                 val conv = if (groupId.isNotEmpty()) "group:$groupId" else peer
-                if (conv.isNotEmpty() && activeConversationId != conv) {
+                if (conv.isNotEmpty() && activeConversationId != conv && !notifySuppressed(obj, conv)) {
                     NotificationHelper.showWhiteboardNotification(applicationContext, peer, groupId)
                 }
             }
             "group_message" -> {
                 val groupId = obj.optString("group_id")
-                if (groupId.isNotEmpty() && activeConversationId != "group:$groupId") {
+                if (groupId.isNotEmpty() && activeConversationId != "group:$groupId" && !notifySuppressed(obj, "group:$groupId")) {
                     NotificationHelper.showGroupMessageNotification(
                         applicationContext, groupId, obj.optString("sender_identity_id"), shownText(obj, obj.optString("text")),
                         obj.optString("message_id"), mention = obj.optBoolean("mentions_me")
@@ -724,7 +729,7 @@ class P2PService : Service() {
                     obj.optString("mime_type", ""), obj.optString("file_name", ""), obj.optBoolean("sticker")
                 ))
                 if (groupId.isNotEmpty()) {
-                    if (activeConversationId != "group:$groupId") {
+                    if (activeConversationId != "group:$groupId" && !notifySuppressed(obj, "group:$groupId")) {
                         NotificationHelper.showGroupMessageNotification(
                             applicationContext, groupId, obj.optString("sender_identity_id"), label,
                             obj.optString("file_id")
@@ -732,12 +737,30 @@ class P2PService : Service() {
                     }
                 } else {
                     val peer = obj.optString("peer")
-                    if (peer.isNotEmpty() && activeConversationId != peer) {
+                    if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(obj, peer)) {
                         NotificationHelper.showMessageNotification(applicationContext, peer, label, obj.optString("file_id"))
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Quiet hours / per-chat mute / per-device toggle gate for message notifications.
+     * Choice: during quiet hours the notification is not posted at all (no silent
+     * low-importance copy); calls are exempt and ring through the "call" branch.
+     * The per-device toggle (`notif_device_<fp>`, Settings → Devices) applies only
+     * when the event names the sender's own device (`sender_device_fingerprint` /
+     * `own_device_fingerprint`); today's events carry no such field (1:1 `peer` is
+     * the *contact's* device, groups carry `sender_identity_id` only), so this is
+     * inert until the core adds it — see report.
+     */
+    private fun notifySuppressed(obj: JSONObject, conversationId: String): Boolean {
+        if (com.p2p.messenger.util.ChatListPrefs.isQuietNow(applicationContext)) return true
+        if (com.p2p.messenger.util.ChatListPrefs.isMuted(applicationContext, conversationId)) return true
+        val senderDevice = obj.optString("sender_device_fingerprint").ifEmpty { obj.optString("own_device_fingerprint") }
+        if (senderDevice.isNotEmpty() && !NotificationHelper.deviceNotificationsEnabled(applicationContext, senderDevice)) return true
+        return false
     }
 
     /** A disappearing message's content never goes into a notification (it would outlive the message there). */
@@ -870,6 +893,9 @@ class P2PService : Service() {
             handler.post { initAndStart() }
             listenerRemoved = { applyPowerSave() }
             wakePollNow = {
+                // Interrupt a poll thread blocked in waitForNetworkActivity (up to 30 s in deep
+                // idle): re-posting the runnable alone cannot wake that wait.
+                try { P2PLib.wakePoll() } catch (e: Throwable) { }
                 handler.removeCallbacks(pollRunnable)
                 handler.post(pollRunnable)
             }
@@ -1025,7 +1051,9 @@ class P2PService : Service() {
             if (lock.isHeld) {
                                 // A longer lock wins. A shorter request does not shorten a held lock or reduce its expiry.
                 if (wanted <= heldWakeTimeoutMs) return
-                lock.release()
+                // The lock can time out on its own between isHeld and release(); that must not
+                // skip the acquire below for this turn.
+                try { lock.release() } catch (e: Exception) { }
             }
             heldWakeTimeoutMs = wanted
             lock.acquire(wanted)

@@ -79,7 +79,9 @@ object Disappear {
 
     /** The timer picker (mode off only, see [tapClock]). [onPick] gets the new mode. */
     private fun pick(ctx: Context, onPick: (Int) -> Unit) {
-        val labels = ctx.resources.getStringArray(R.array.disappear_stop_labels)
+        val resources = ctx.resources.getStringArray(R.array.disappear_stop_labels)
+        // A resource mismatch must not crash the picker: clamp every index to what exists.
+        val labels = if (resources.size >= STOPS.size) resources else resources + Array(STOPS.size - resources.size) { "" }
         val pad = (16 * ctx.resources.displayMetrics.density).toInt()
         val value = TextView(ctx).apply {
             text = labels[lastStop]

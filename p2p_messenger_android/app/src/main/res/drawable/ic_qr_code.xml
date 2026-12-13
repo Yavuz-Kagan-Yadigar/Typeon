@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "My QR" menu action (see menu/main_menu.xml action_show_qr). The three finder
+     squares are single evenOdd paths (outer square, punched inner square, centre
+     square), followed by data modules. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?attr/colorOnSurface">
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M3,3h8v8H3zM5,5h4v4H5zM6,6h2v2H6z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M13,3h8v8h-8zM15,5h4v4h-4zM16,6h2v2h-2z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M3,13h8v8H3zM5,15h4v4H5zM6,16h2v2H6z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M13,13h2v2h-2zM17,13h2v2h-2zM19,17h2v2h-2zM13,17h2v2h-2zM15,19h2v2h-2zM19,19h2v2h-2zM13,21h2v-2h2v2zM17,21h4v-2h-2v2h-2z" />
+</vector>

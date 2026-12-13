@@ -139,7 +139,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:src="@drawable/ic_skip_back"
                 app:tint="@android:color/white"
-                android:contentDescription="@null" />
+                android:contentDescription="@string/cd_skip_back_5s" />
 
             <ImageButton
                 android:id="@+id/btnPlayPauseVideo"
@@ -149,7 +149,7 @@
                 android:background="@drawable/round_icon_button_background"
                 android:src="@drawable/ic_pause"
                 app:tint="@android:color/white"
-                android:contentDescription="@null" />
+                android:contentDescription="@string/cd_play_pause" />
 
             <ImageButton
                 android:id="@+id/btnSkipForward"
@@ -160,7 +160,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:src="@drawable/ic_skip_forward"
                 app:tint="@android:color/white"
-                android:contentDescription="@null" />
+                android:contentDescription="@string/cd_skip_forward_5s" />
 
         </LinearLayout>
 

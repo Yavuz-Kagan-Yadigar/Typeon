@@ -184,6 +184,7 @@ internal fun GroupChatActivity.startVoiceRecording() {
     } catch (e: Exception) {
         Toast.makeText(this, R.string.error_recording_failed, Toast.LENGTH_SHORT).show()
         recorder.release()
+        file.delete()
         return
     }
     mediaRecorder = recorder
@@ -352,27 +353,43 @@ internal fun GroupChatActivity.loadAndPlayVoiceMessage(item: SimpleChatAdapter.I
             try {
                 val player = MediaPlayer()
                 created = player
-                player.setDataSource(path)
-                player.setOnCompletionListener {
-                    com.p2p.messenger.util.VoiceAudio.end(this@loadAndPlayVoiceMessage)
-                    voicePlaybackHandler.removeCallbacks(voicePlaybackTickRunnable)
-                    adapter.updateVoicePlayback(attachment.fileId, false, 0, voicePlaybackSpeed)
-                }
-                player.prepare()
-                if (startPositionMs > 0) player.seekTo(startPositionMs)
-                voicePlaybackSpeed = attachment.playbackSpeed
-                if (voicePlaybackSpeed != 1f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    player.playbackParams = PlaybackParams().setSpeed(voicePlaybackSpeed)
-                }
-                player.start()
-                com.p2p.messenger.util.VoiceAudio.begin(this@loadAndPlayVoiceMessage) { stopVoicePlayback() }
+                // Held from the start so a pause/second tap during the async prepare stops it.
                 voicePlayer = player
                 voicePlayingFileId = attachment.fileId
-                voicePlaybackHandler.post(voicePlaybackTickRunnable)
-                adapter.updateVoicePlayback(attachment.fileId, true, startPositionMs, voicePlaybackSpeed)
+                player.setDataSource(path)
+                player.setOnCompletionListener {
+                    // Release the decoder and clear the playing state (stopVoicePlayback does that).
+                    stopVoicePlayback()
+                }
+                // prepareAsync instead of a blocking prepare() on the main thread.
+                player.setOnPreparedListener {
+                    if (request != voiceLoadRequest || voicePlayer !== player) {
+                        try { player.release() } catch (e: Exception) { }
+                        return@setOnPreparedListener
+                    }
+                    try {
+                        if (startPositionMs > 0) player.seekTo(startPositionMs)
+                        voicePlaybackSpeed = attachment.playbackSpeed
+                        if (voicePlaybackSpeed != 1f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            player.playbackParams = PlaybackParams().setSpeed(voicePlaybackSpeed)
+                        }
+                        player.start()
+                    } catch (e: Exception) {
+                        try { player.release() } catch (e2: Exception) { }
+                        if (voicePlayer === player) { voicePlayer = null; voicePlayingFileId = null }
+                        com.p2p.messenger.util.VoiceAudio.end(this@loadAndPlayVoiceMessage)
+                        Toast.makeText(this@loadAndPlayVoiceMessage, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
+                        return@setOnPreparedListener
+                    }
+                    com.p2p.messenger.util.VoiceAudio.begin(this@loadAndPlayVoiceMessage) { stopVoicePlayback() }
+                    voicePlaybackHandler.post(voicePlaybackTickRunnable)
+                    adapter.updateVoicePlayback(attachment.fileId, true, startPositionMs, voicePlaybackSpeed)
+                }
+                player.prepareAsync()
             } catch (e: Exception) {
                 // A corrupt file: free the native decoder, it was never stored.
                 created?.release()
+                if (voicePlayer === created) { voicePlayer = null; voicePlayingFileId = null }
                 Toast.makeText(this@loadAndPlayVoiceMessage, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
             }
         }

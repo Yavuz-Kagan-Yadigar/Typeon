@@ -369,7 +369,11 @@ private class EditCanvas(context: Context) : View(context) {
 
     /** Starts over: [working] is a drawable copy of [base]. */
     fun load(base: Bitmap, working: Bitmap) {
+        // The previous base belongs to this board alone (decoded for the editor):
+        // recycle it when the image is replaced (e.g. the Original button).
+        val previousBase = this.base
         this.base = base
+        if (previousBase != null && previousBase !== base && previousBase !== working) previousBase.recycle()
         ops.clear()
         show(working)
     }
@@ -385,7 +389,10 @@ private class EditCanvas(context: Context) : View(context) {
 
     /** [replay]'s result for [undoPlan]; ignored if the image was replaced meanwhile. */
     fun undone(forBase: Bitmap, result: Bitmap) {
-        if (forBase !== base || ops.isEmpty()) return
+        if (forBase !== base || ops.isEmpty()) {
+            result.recycle()
+            return
+        }
         ops.removeAt(ops.lastIndex)
         show(result)
         onEdit()
@@ -423,6 +430,10 @@ private class EditCanvas(context: Context) : View(context) {
         if (old == null || old.width != b.width || old.height != b.height) user.reset()
         fit()
         invalidate()
+        // The replaced working bitmap is ours alone (commit/undo/load copies): recycle
+        // it now instead of leaving several full-size ARGB copies for the GC. The base
+        // is never recycled here — undo replays from it.
+        if (old != null && old !== b && old !== base) old.recycle()
     }
 
     private fun fit() {
@@ -615,7 +626,11 @@ private class EditCanvas(context: Context) : View(context) {
         /** [ops] on a fresh copy of [base]; null when memory runs out (nothing half-done is kept). */
         fun replay(base: Bitmap, ops: List<Op>): Bitmap? {
             var b = try { base.copy(Bitmap.Config.ARGB_8888, true) } catch (e: Throwable) { null } ?: return null
-            for (op in ops) b = apply(op, b) ?: run { b.recycle(); return null }
+            for (op in ops) {
+                val prev = b
+                b = apply(op, prev) ?: run { prev.recycle(); return null }
+                if (prev !== b) prev.recycle()
+            }
             return b
         }
 

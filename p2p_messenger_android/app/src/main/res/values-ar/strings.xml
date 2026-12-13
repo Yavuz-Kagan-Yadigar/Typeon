@@ -392,7 +392,6 @@
     <string name="msg_identity_blocked">تم الحظر. لن يصل أي شيء من هذا الشخص حتى تلغي حظره.</string>
     <string name="msg_identity_unblocked">تم إلغاء الحظر.</string>
     <string name="msg_contact_trusted">تم وضع علامة «موثّق».</string>
-    <string name="notif_new_device_warning">%1$s يكتب من جهاز لم تتحقق منه (%2$s). اضغط للمراجعة.</string>
     <string name="confirm_block_title">هل تريد حظر هذا الشخص؟</string>
     <string name="confirm_block_body">لن يتم قبول أي رسالة أو ملف من أي جهاز يخص %1$s. يمكنك إلغاء الحظر لاحقًا من قائمة جهة الاتصال، أو بإعادة الاقتران وجهًا لوجه.</string>
     <string name="confirm_trust_title">وضع علامة «موثّق»؟</string>
@@ -407,8 +406,6 @@
     <string name="action_flip_camera">تبديل الكاميرا</string>
     <string name="action_retake_photo">إعادة التقاط</string>
 
-    <string name="lbl_notif_show_message">إظهار الرسائل في الإشعارات</string>
-    <string name="lbl_notif_show_message_desc">عند الإيقاف، تعرض الإشعارات فقط «رسالة جديدة». يبقى المرسل والنص مخفيين.</string>
 
     <string name="lbl_app_lock_section">كلمة مرور التطبيق</string>
     <string name="lbl_app_lock_section_desc">تُطلب في كل مرة تفتح فيها التطبيق. يمكنك تغيير كلمة المرور لكن لا يمكن إزالتها.</string>
@@ -548,8 +545,24 @@
     <string name="link_device_code_shown">رمز المقارنة: %1$s\nجهازك الآخر يعرض الرمز نفسه قبل أن توافق.</string>
     <string name="link_device_code_check">رمز المقارنة: %1$s\nوافق فقط إذا عرض الجهاز الجديد الرمز نفسه.</string>
     <string name="notif_new_message">رسالة جديدة</string>
+    <string name="notif_new_messages_title">رسائل جديدة</string>
+    <plurals name="notif_count_messages">
+        <item quantity="zero">لا رسائل جديدة</item>
+        <item quantity="one">رسالة جديدة واحدة</item>
+        <item quantity="two">رسالتان جديدتان</item>
+        <item quantity="few">%1$d رسائل جديدة</item>
+        <item quantity="many">%1$d رسالة جديدة</item>
+        <item quantity="other">%1$d رسالة جديدة</item>
+    </plurals>
+    <plurals name="notif_summary_from_chats">
+        <item quantity="zero">لا رسائل جديدة</item>
+        <item quantity="one">رسالة جديدة واحدة من محادثة واحدة</item>
+        <item quantity="two">رسالتان جديدتان من محادثتين</item>
+        <item quantity="few">%1$d رسائل جديدة من %2$d محادثة</item>
+        <item quantity="many">%1$d رسالة جديدة من %2$d محادثة</item>
+        <item quantity="other">%1$d رسالة جديدة من %2$d محادثة</item>
+    </plurals>
     <string name="notif_new_drawing">رسم جديد</string>
-    <string name="notif_new_drawing_from">رسم جديد من %1$s</string>
     <string name="title_scan_qr">مسح QR</string>
     <string name="tor_off_no_network">Tor متوقف: لن تبدأ الشبكة دون Tor.</string>
     <string name="msg_pairing_contact_limit">فشل الاقتران: قائمة جهات الاتصال ممتلئة.</string>
@@ -557,7 +570,6 @@
     <string name="channel_service_name">خدمة الخلفية</string>
     <string name="channel_messages_name">الرسائل</string>
     <string name="channel_mentions_name">الإشارات</string>
-    <string name="notif_mention_title">أشار إليك %1$s في %2$s</string>
     <string name="notif_mention_hidden">تمت الإشارة إليك في مجموعة</string>
     <string name="error_edit_failed">تعذّر تعديل الرسالة</string>
     <string name="error_delete_failed">تعذّر حذف الرسالة</string>
@@ -614,6 +626,9 @@
     <string name="storage_prune_done">تم الحذف</string>
     <string name="action_forward">إعادة توجيه</string>
     <string name="lbl_forwarded">تمت إعادة التوجيه</string>
+    <string name="cd_play_pause">تشغيل أو إيقاف مؤقت</string>
+    <string name="cd_skip_back_5s">رجوع 5 ثوانٍ</string>
+    <string name="cd_skip_forward_5s">تقدّم 5 ثوانٍ</string>
     <string name="msg_forward_pick_chat">اختر محادثة لإعادة التوجيه إليها</string>
     <string name="confirm_forward">هل تريد إعادة التوجيه إلى %1$s؟</string>
     <string name="action_select">تحديد</string>
@@ -733,4 +748,45 @@
     <string name="status_lan_only">الشبكة المحلية فقط</string>
     <string name="lan_direct_title">اتصال مباشر على نفس شبكة Wi-Fi</string>
     <string name="lan_direct_desc">عندما تكونان على نفس الشبكة المحلية، تنتقل الرسائل والمكالمات مباشرة بدلًا من المرور عبر Tor. يُشارَك عنوان IP المحلي الخاص بك مع جهة الاتصال هذه. يجب أن يفعّل كلاكما هذا الخيار.</string>
+    <string name="hint_manual_add_format">identity_id|device_fingerprint|nonce|device_name|rendezvous_node</string>
+    <string name="action_use_biometric">استخدام القياسات الحيوية</string>
+    <string name="lbl_idle_timeout">القفل بعد الخمول</string>
+    <string name="lbl_idle_timeout_desc">اطلب كلمة المرور مجددًا بعد هذه المدة في الخلفية.</string>
+    <string name="idle_option_never">أبدًا</string>
+    <string name="idle_option_1m">دقيقة واحدة</string>
+    <string name="idle_option_5m">5 دقائق</string>
+    <string name="idle_option_15m">15 دقيقة</string>
+    <string name="idle_option_30m">30 دقيقة</string>
+    <string name="idle_option_60m">60 دقيقة</string>
+    <string name="lbl_device_notifications">إشعارات هذا الجهاز</string>
+    <string name="lbl_device_last_seen">آخر ظهور: %1$s</string>
+    <string name="lbl_device_version">الإصدار %1$s</string>
+    <string name="lbl_device_out_of_date">قديم — حدّث هذا الجهاز</string>
+    <string name="action_rename_device">إعادة تسمية الجهاز</string>
+    <string name="action_sign_out_device">تسجيل الخروج من هذا الجهاز</string>
+    <string name="lbl_connection_doctor">تشخيص الاتصال</string>
+    <string name="lbl_connection_doctor_desc">Tor والجسور والخوادم وآخر إرسال واستلام ناجحين.</string>
+    <string name="lbl_doctor_tor">Tor</string>
+    <string name="lbl_doctor_bridge">جسر</string>
+    <string name="lbl_doctor_server">خادم</string>
+    <string name="lbl_doctor_last_send">آخر إرسال ناجح</string>
+    <string name="lbl_doctor_last_receive">آخر استلام ناجح</string>
+    <string name="lbl_doctor_never">أبدًا</string>
+    <string name="msg_doctor_unavailable">غير متاح</string>
+    <string name="action_refresh">تحديث</string>
+    <string name="lbl_update_over_tor">التحقق من التحديثات عبر Tor</string>
+    <string name="lbl_update_over_tor_desc">تنزيل التحديثات عبر Tor بدلاً من الاتصال المباشر.</string>
+    <string name="lbl_update_wifi_only">التحديثات على Wi-Fi فقط</string>
+    <string name="lbl_update_wifi_only_desc">انتظر اتصال Wi-Fi غير محدود قبل تنزيل تحديث.</string>
+    <string name="lbl_power_profile">ملف الطاقة</string>
+    <string name="lbl_power_profile_desc">مدى تكرار فحص التطبيق للشبكة في الخلفية.</string>
+    <string name="power_profile_balanced">متوازن</string>
+    <string name="power_profile_more_awake">يقظ أكثر</string>
+    <string name="power_profile_power_save">توفير الطاقة</string>
+    <string name="lbl_privacy_dashboard">ما يغادر هذا الجهاز</string>
+    <string name="lbl_privacy_dashboard_desc">ما يمكن أن يراه الخادم، وما يخفيه Tor.</string>
+    <string name="privacy_dashboard_leaves">ما يغادر هذا الجهاز: أظرف مختومة فقط. تُشفّر الرسائل من الطرف إلى الطرف، ثم تُختم مرة ثانية لصندوق بريد الخادم الذي تذهب إليه. معرّف صندوق البريد هو تجزئة (mk_&lt;hex&gt;) لمفتاح إثبات القارئ، واحد لكل جهاز واتجاه — يسمّي صندوق بريد لا أنت. تُحشى أحجام الأظرف إلى فئات حجم، وأوقات الإرسال ظاهرة كتوقيت.</string>
+    <string name="privacy_dashboard_server">ما يمكن أن يراه الخادم: أنه تم الإيداع في صندوق بريد أو قراءته، وفئة الحجم، والوقت. لا يمكنه قراءة المحتوى ولا تزوير الرسائل. يمكنه تأخيرها أو إسقاطها، ويحتفظ بالظرف حتى 14 يومًا قبل حذفه.</string>
+    <string name="privacy_dashboard_tor">ما يخفيه Tor: عنوان IP الخاص بك عن الخادم والأقران، وعن مزود الشبكة الخادم أو النظير الذي تتصل به. لا يخفي Tor التوقيت أو فئات الحجم عن الخادم نفسه.</string>
+    <string name="msg_privacy_dashboard_servers">خوادمك: %1$s</string>
 </resources>

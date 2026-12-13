@@ -122,7 +122,13 @@ class StickerPicker(
         }
         sheet.findViewById<View>(R.id.btnStickerImportWhatsapp).setOnClickListener {
             AppLock.beginTrustedExcursion()
-            pickTree.launch(whatsAppStickersUri())
+            // A document URI is not always accepted as the tree picker's initial URI:
+            // some providers reject it. Fall back to the picker home.
+            try {
+                pickTree.launch(whatsAppStickersUri())
+            } catch (e: Exception) {
+                try { pickTree.launch(null) } catch (_: Exception) {}
+            }
         }
         selected.clear()
         selectAllButton = sheet.findViewById<View>(R.id.btnStickerSelectAll).apply {
@@ -144,14 +150,19 @@ class StickerPicker(
         dialog = BottomSheetDialog(activity).apply {
             setContentView(sheet)
             // Back closes an open folder first, then the sheet.
-            backCallback = object : androidx.activity.OnBackPressedCallback(false) {
+            val cb = object : androidx.activity.OnBackPressedCallback(false) {
                 override fun handleOnBackPressed() = showFolder(null)
             }.also { onBackPressedDispatcher.addCallback(it) }
+            backCallback = cb
             behavior.peekHeight = height
             behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             behavior.skipCollapsed = true
             // The shared adapter would keep every dismissed sheet's grid and bitmaps alive.
             setOnDismissListener {
+                // Remove this sheet's back callback: without it every open left one
+                // registered (capturing this sheet) for the activity's lifetime.
+                cb.remove()
+                if (backCallback === cb) backCallback = null
                 grid.adapter = null
                 if (bar === sheet) bar = null
                 if (dialog === this) dialog = null
@@ -170,9 +181,12 @@ class StickerPicker(
     fun provideBubbleImages(adapter: SimpleChatAdapter) {
         adapter.stickerImageProvider = { fileId, done ->
             scope.launch(Dispatchers.IO) {
+                // Bubble is 160dp (item_message_bubble.xml): decode capped near
+                // that size, never at the stored size uncapped (peer file).
+                val maxPx = (256 * activity.resources.displayMetrics.density).toInt().coerceAtLeast(1)
                 // First frame at once, the (maybe slow) animation after it.
-                drawableAt { P2PLib.getAttachmentFirstFrame(fileId) }?.let { p -> withContext(Dispatchers.Main) { done(p) } }
-                val drawable = drawableAt { P2PLib.getAttachmentPlaintextPath(fileId) }
+                drawableAt(maxPx) { P2PLib.getAttachmentFirstFrame(fileId) }?.let { p -> withContext(Dispatchers.Main) { done(p) } }
+                val drawable = drawableAt(maxPx) { P2PLib.getAttachmentPlaintextPath(fileId) }
                 withContext(Dispatchers.Main) { done(drawable) }
             }
         }
@@ -188,7 +202,10 @@ class StickerPicker(
         }
     }
 
+    @Volatile private var refreshSeq = 0
+
     private fun refresh() {
+        val seq = ++refreshSeq
         scope.launch(Dispatchers.IO) {
             val rows = try {
                 val array = JSONArray(P2PLib.listStickers())
@@ -208,6 +225,7 @@ class StickerPicker(
                 emptyList()
             }
             withContext(Dispatchers.Main) {
+                if (seq != refreshSeq) return@withContext // a newer refresh superseded this one
                 allIds.clear()
                 allIds.addAll(list)
                 favorites.clear()
@@ -522,7 +540,10 @@ class StickerPicker(
     /** Every `.webp` under [treeUri], subfolders included. */
     private fun webpFilesIn(treeUri: Uri): List<Uri> {
         val out = mutableListOf<Uri>()
-        fun walk(parentId: String) {
+        // Depth limit: a pathologically deep tree (peer/provider-controlled) must not
+        // overflow the stack by recursion. Real sticker folders are a few levels deep.
+        fun walk(parentId: String, depth: Int) {
+            if (depth > 16) return
             activity.contentResolver.query(
                 DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId),
                 arrayOf(
@@ -534,14 +555,14 @@ class StickerPicker(
             )?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0) ?: continue
-                    if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) walk(id)
+                    if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) walk(id, depth + 1)
                     else if (cursor.getString(1)?.endsWith(".webp", true) == true) {
                         out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, id))
                     }
                 }
             }
         }
-        walk(DocumentsContract.getTreeDocumentId(treeUri))
+        walk(DocumentsContract.getTreeDocumentId(treeUri), 0)
         return out
     }
 
@@ -735,19 +756,23 @@ internal fun stickerDrawableBytes(d: Drawable): Int {
     return n.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 }
 
-/** A sticker picture: a `.gif` plays, anything else is a still. At most [maxPx] a side (0 = as stored). */
+/** Fallback cap when a caller passes no [maxPx]: never decode a (peer) sticker uncapped. */
+private const val STICKER_DEFAULT_MAX_PX = 1024
+
+/** A sticker picture: a `.gif` plays, anything else is a still. At most [maxPx] a side (0 = [STICKER_DEFAULT_MAX_PX]). */
 private fun loadStickerDrawable(context: Context, file: File, maxPx: Int = 0): Drawable? {
     if (!file.exists()) return null
+    val cap = if (maxPx > 0) maxPx else STICKER_DEFAULT_MAX_PX
     return try {
-        if (maxPx > 0) {
+        if (Build.VERSION.SDK_INT >= 28) {
             val scaled = ImageDecoder.OnHeaderDecodedListener { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val (w, h) = info.size.width to info.size.height
                 val big = maxOf(w, h)
-                if (big > maxPx) decoder.setTargetSize(maxOf(1, w * maxPx / big), maxOf(1, h * maxPx / big))
+                if (big > cap) decoder.setTargetSize(maxOf(1, w * cap / big), maxOf(1, h * cap / big))
             }
             val source = ImageDecoder.createSource(file)
-            return if (file.extension.equals("gif", true)) {
+            if (file.extension.equals("gif", true)) {
                 ImageDecoder.decodeDrawable(source, scaled).also {
                     (it as? AnimatedImageDrawable)?.apply {
                         repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
@@ -757,16 +782,18 @@ private fun loadStickerDrawable(context: Context, file: File, maxPx: Int = 0): D
             } else {
                 BitmapDrawable(context.resources, ImageDecoder.decodeBitmap(source, scaled))
             }
-        }
-        if (file.extension.equals("gif", true) && Build.VERSION.SDK_INT >= 28) {
-            ImageDecoder.decodeDrawable(ImageDecoder.createSource(file)).also {
-                (it as? AnimatedImageDrawable)?.apply {
-                    repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                    start()
-                }
-            }
         } else {
-            BitmapDrawable(context.resources, BitmapFactory.decodeFile(file.absolutePath) ?: return null)
+            // Pre-API-28: bounds + inSampleSize to the same cap (still / first frame).
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > cap) sampleSize *= 2
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            BitmapDrawable(context.resources, BitmapFactory.decodeFile(file.absolutePath, options) ?: return null)
         }
     } catch (e: Throwable) {
         null

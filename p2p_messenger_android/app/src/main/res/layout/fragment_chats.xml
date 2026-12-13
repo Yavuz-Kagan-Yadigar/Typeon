@@ -37,8 +37,8 @@
             <!-- Search in the messages of every chat (ui/MessageSearchActivity). -->
             <ImageButton
                 android:id="@+id/btnSearchMessages"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:padding="8dp"
                 android:scaleType="fitCenter"
                 android:background="?attr/selectableItemBackgroundBorderless"
@@ -51,8 +51,28 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:iconifiedByDefault="false"
+            app:iconifiedByDefault="false"
             app:queryHint="@string/hint_search_chats" />
+        <!-- Archived chats (local only, see ChatListPrefs): toggles the list between
+             active and archived chats. -->
+        <TextView
+            android:id="@+id/btnArchivedChats"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:gravity="center_vertical"
+            android:text="@string/feature_archived_chats"
+            android:textColor="?attr/colorPrimary"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:focusable="true" />
+        <TextView
+            android:id="@+id/txtNoSearchResults"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/feature_no_search_results"
+            android:layout_marginTop="8dp"
+            android:visibility="gone" />
         <TextView
             android:id="@+id/txtNoContacts"
             android:layout_width="wrap_content"

@@ -15,6 +15,7 @@ import androidx.appcompat.widget.SearchView
 import androidx.lifecycle.lifecycleScope
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
+import com.p2p.messenger.util.Transcripts
 import com.p2p.messenger.util.formatAbsoluteTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,7 +45,9 @@ class MessageSearchActivity : AppCompatActivity() {
         /** Splits [query] into the free text and its `key:value` filters (keys lower case). */
         fun parse(query: String): Pair<String, Map<String, String>> {
             val filters = HashMap<String, String>()
-            for (m in FILTER.findAll(query)) filters[m.groupValues[1].lowercase()] = m.groupValues[3].ifEmpty { m.groupValues[2] }
+            // groups[3] is null for an unquoted value and "" for an empty quoted one
+            // (`from:""`): only the null case falls back to the whole-value group.
+            for (m in FILTER.findAll(query)) filters[m.groupValues[1].lowercase()] = m.groups[3]?.value ?: m.groupValues[2]
             return FILTER.replace(query, " ").trim().replace(Regex("\\s+"), " ") to filters
         }
     }
@@ -191,16 +194,32 @@ class MessageSearchActivity : AppCompatActivity() {
         running?.cancel()
         running = lifecycleScope.launch {
             val hits = withContext(Dispatchers.IO) {
-                val names = loadNames()
+                // Reuse the lists loaded in onCreate (reloading per search was two JNI
+                // calls per keystroke batch and could reorder with the debounce).
+                val loadedNames = this@MessageSearchActivity.names ?: loadNames().also { this@MessageSearchActivity.names = it }
                 val (text, filters) = parse(query)
-                val raw = try { P2PLib.searchMessages(text, filtersJson(filters, names).toString(), LIMIT) } catch (e: Throwable) { "[]" }
+                val raw = try { P2PLib.searchMessages(text, filtersJson(filters, loadedNames).toString(), LIMIT) } catch (e: Throwable) { "[]" }
                 val a = try { JSONArray(raw) } catch (e: Exception) { JSONArray() }
-                (0 until a.length()).map { toHit(a.getJSONObject(it), names) }
+                val coreHits = (0 until a.length()).map { toHit(a.getJSONObject(it), loadedNames) }
+                // Local voice transcripts (util/Transcripts) are searchable too: the core
+                // only indexes message text, so scan the sidecar store for the free text.
+                val seen = coreHits.map { it.messageId }.toHashSet()
+                val transcriptHits = if (text.isBlank()) emptyList()
+                    else Transcripts.search(applicationContext, text)
+                        .filter { it.messageId !in seen }
+                        .map { toTranscriptHit(it) }
+                coreHits + transcriptHits
             }
             results.clear()
             results.addAll(hits)
             empty.visibility = if (hits.isEmpty() && query.isNotBlank()) View.VISIBLE else View.GONE
         }
+    }
+
+    private fun toTranscriptHit(t: Transcripts.Hit): Hit {
+        val title = t.chatName.ifBlank { getString(R.string.feature_transcript_title) }
+        val kind = if (t.chatId.isNotEmpty()) t.chatKind.ifEmpty { "contact" } else "transcript"
+        return Hit(title, "🎙 " + t.snippet, kind, t.chatId, t.chatName, t.messageId)
     }
 
     private fun toHit(o: JSONObject, names: Names): Hit {
@@ -218,13 +237,21 @@ class MessageSearchActivity : AppCompatActivity() {
     }
 
     private fun open(hit: Hit) {
+        // Transcript hit without chat meta (saved before/without a chat): just show the transcript.
+        if (hit.kind == "transcript") {
+            Transcripts.showDialog(this, hit.messageId)
+            return
+        }
         val intent = if (hit.kind == "group") {
             Intent(this, GroupChatActivity::class.java)
                 .putExtra(GroupChatActivity.EXTRA_GROUP_ID, hit.chatId)
                 .putExtra(GroupChatActivity.EXTRA_GROUP_NAME, hit.chatName)
         } else {
             Intent(this, ChatActivity::class.java)
-                .putExtra(ChatActivity.EXTRA_PEER_DEVICE_FINGERPRINT, hit.chatId)
+                // A saved hit's chatId is the core's peer string for saved messages:
+                // pass the well-known constant instead of trusting that string.
+                .putExtra(ChatActivity.EXTRA_PEER_DEVICE_FINGERPRINT,
+                    if (hit.kind == "saved") ChatActivity.SAVED_CHAT else hit.chatId)
                 .putExtra(ChatActivity.EXTRA_PEER_DISPLAY_NAME, hit.chatName)
         }
         startActivity(intent.putExtra(EXTRA_JUMP_TO, hit.messageId))

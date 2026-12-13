@@ -41,7 +41,6 @@
             android:layout_gravity="center_horizontal"
             android:layout_marginTop="8dp"
             android:fontFamily="monospace"
-            android:textIsSelectable="true"
             android:textSize="12sp" />
 
                 <!-- Copy to clipboard, for when the QR code cannot be scanned. -->

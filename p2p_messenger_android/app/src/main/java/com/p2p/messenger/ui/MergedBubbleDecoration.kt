@@ -109,7 +109,18 @@ class MergedBubbleDecoration(
         val separate = SEPARATE_DP * density
         fun sepOf(view: View, position: Int) =
             if (adapter.isSelectedAt(position)) 1f else minOf(1f, kotlin.math.abs(view.translationX) / separate)
-        fun widthAt(childIndex: Int) = parent.getChildAt(childIndex)?.let { bubbleOf(it)?.width?.toFloat() } ?: 0f
+        // Neighbours are found by ADAPTER position, not child index: child order can differ
+        // from adapter order (prefetched children, hidden GONE rows still attached).
+        fun widthAtAdapterPosition(target: Int): Float {
+            if (target < 0) return 0f
+            for (i in 0 until childCount) {
+                val child = parent.getChildAt(i) ?: continue
+                if (parent.getChildAdapterPosition(child) == target) {
+                    return bubbleOf(child)?.width?.toFloat() ?: 0f
+                }
+            }
+            return 0f
+        }
         // A corner stays round when its bubble is wider than the neighbour across the cut (it was a loose end).
         fun joint(own: Float, other: Float, sep: Float) = if (own > other + 0.5f) 1f else sep
         // Top factors for the next group: set when a swiped bubble was just drawn above it.
@@ -165,12 +176,12 @@ class MergedBubbleDecoration(
                 val sep = sepOf(child, position)
                 val own = widths[0]
                 if (position > 0 && adapter.isGroupedWithNextPublic(position - 1)) {
-                    topAligned = sep; topVariable = joint(own, widthAt(index - 1), sep)
+                    topAligned = sep; topVariable = joint(own, widthAtAdapterPosition(position - 1), sep)
                 } else {
                     topAligned = 1f; topVariable = 1f
                 }
                 if (adapter.isGroupedWithNextPublic(position)) {
-                    val below = widthAt(index + 1)
+                    val below = widthAtAdapterPosition(position + 1)
                     bottomAligned = sep; bottomVariable = joint(own, below, sep)
                     carryAligned = sep; carryVariable = joint(below, own, sep)
                 } else {

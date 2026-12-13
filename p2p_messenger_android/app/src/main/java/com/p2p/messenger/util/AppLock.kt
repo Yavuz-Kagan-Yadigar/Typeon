@@ -59,6 +59,27 @@ object AppLock {
     private const val BACKGROUND_LOCK_MS = 60_000L
     @Volatile private var backgroundedAt = 0L
 
+    /** Configurable idle timeout (Settings → Privacy, key `idle_timeout_minutes`).
+     *  Default 1 minute preserves the previous fixed 60 s background lock. 0 = never lock on idle
+     *  (a cold start still always asks for the password; see `guard`/`Vault`). */
+    const val KEY_IDLE_TIMEOUT_MINUTES = "idle_timeout_minutes"
+    const val IDLE_TIMEOUT_DEFAULT_MINUTES = 1
+
+    fun idleTimeoutMinutes(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_IDLE_TIMEOUT_MINUTES, IDLE_TIMEOUT_DEFAULT_MINUTES).coerceAtLeast(0)
+
+    fun setIdleTimeoutMinutes(context: Context, minutes: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_IDLE_TIMEOUT_MINUTES, minutes.coerceAtLeast(0)).apply()
+    }
+
+    /** Background-lock threshold in ms; [Long.MAX_VALUE] when idle lock is off (0). */
+    fun backgroundLockMs(context: Context): Long {
+        val minutes = idleTimeoutMinutes(context)
+        return if (minutes <= 0) Long.MAX_VALUE else minutes * 60_000L
+    }
+
     fun hasPassword(context: Context): Boolean = Vault.exists(context)
 
     /** Why [password] is refused (first missed rule of api `password_check`), or null when it is accepted. */
@@ -122,14 +143,14 @@ object AppLock {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, on).apply()
     }
 
-    /** A strong biometric is enrolled and usable. */
+    /** A strong biometric is enrolled and usable. Below API 30 the platform
+     *  prompt cannot be restricted to BIOMETRIC_STRONG (and no AndroidX
+     *  biometric dependency is present), so biometric unlock is disabled
+     *  there and the PIN/password path is the only way in. */
     fun biometricAvailable(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 30) return false
         val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
-        val result = if (android.os.Build.VERSION.SDK_INT >= 30) {
-            manager.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
-        } else {
-            @Suppress("DEPRECATION") manager.canAuthenticate()
-        }
+        val result = manager.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
         return result == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
     }
 
@@ -227,6 +248,9 @@ object AppLock {
     /** Our screen is back without the app having left: the excursion ended. */
     fun excursionResumed() {
         excursionCovered = false
+        // Also clear the window: leaving it set let a Home press within the remaining
+        // 5 s skip the lock (lock() treated it as still in excursion).
+        excursionValidUntil = 0L
     }
 
     /** See P2PApplication.onActivityStopped. Called when the app goes fully to the background. */
@@ -251,6 +275,9 @@ object AppLock {
     fun lockNow(context: Context?) {
         if (!unlocked) return
         unlocked = false
+        // Close the vault too, not just the screen: without this the vault key
+        // stayed usable for KeystoreCrypto seals/opens while "locked".
+        Vault.close()
         if (context == null) return
         val leftAt = excursionLeftAt
         if (leftAt == 0L) {
@@ -312,12 +339,19 @@ object AppLock {
         val leftAt = excursionLeftAt
         if (leftAt != 0L) {
             excursionLeftAt = 0L
-            if (SystemClock.elapsedRealtime() - leftAt > excursionLimitMs) unlocked = false
+            val idleMs = backgroundLockMs(activity)
+            val excursionEffective = if (idleMs == Long.MAX_VALUE) Long.MAX_VALUE else maxOf(excursionLimitMs, idleMs)
+            if (SystemClock.elapsedRealtime() - leftAt > excursionEffective) unlocked = false
         }
         val bgAt = backgroundedAt
         backgroundedAt = 0L
-        if (bgAt != 0L && SystemClock.elapsedRealtime() - bgAt > BACKGROUND_LOCK_MS) unlocked = false
+        // Idle timeout is configurable (Settings → Privacy); default 1 min = the old BACKGROUND_LOCK_MS.
+        // Cold start / reboot never reaches here unlocked: `unlocked` starts false in a new process.
+        if (bgAt != 0L && SystemClock.elapsedRealtime() - bgAt > backgroundLockMs(activity)) unlocked = false
         if ((wasUnlocked && !unlocked) || purgePending) {
+            // The timeout locked the screen here, not `lockNow`: close the vault too (idempotent), or the
+            // vault key and the core's device secrets would stay usable behind the password screen.
+            if (wasUnlocked && !unlocked) Vault.close()
             purgePending = false
             activity.getSystemService(android.app.AlarmManager::class.java).cancel(purgeLater)
             purgePlainCache(activity)

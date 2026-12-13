@@ -73,6 +73,10 @@ class LinkDeviceActivity : AppCompatActivity() {
     /** A QR retry that came due while the screen was paused; `onResume` runs it. */
     private var pausedQrAttempts: Int? = null
 
+    /** Single-chain guard: a thread started before pause must not let a resume start a second
+     *  QR-build chain whose retry posts interleave with the first one's. */
+    @Volatile private var qrBuildRunning = false
+
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(pollAdopted)
@@ -80,6 +84,8 @@ class LinkDeviceActivity : AppCompatActivity() {
 
     /** Retries QR generation until the network address is ready. */
     private fun tryBuildQr(attemptsLeft: Int) {
+        if (qrBuildRunning) return
+        qrBuildRunning = true
         // The JNI call (core lock) and the QR encode run off the main thread.
         Thread {
             val bytes = try { P2PLib.buildDeviceLinkRequest() } catch (e: Exception) { ByteArray(0) }
@@ -92,6 +98,7 @@ class LinkDeviceActivity : AppCompatActivity() {
             }
             val text = if (bytes.isNotEmpty()) try { P2PLib.deviceLinkRequestText() } catch (e: Throwable) { "" } else ""
             handler.post {
+                qrBuildRunning = false
                 if (isDestroyed) return@post
                 showQr(bytes.isNotEmpty(), bmp, code, attemptsLeft)
                 if (text.isNotEmpty()) showLinkText(text)
@@ -108,7 +115,11 @@ class LinkDeviceActivity : AppCompatActivity() {
             return
         }
         if (bmp == null) {
+            // QR encoding failed although the request bytes exist: retry like the no-bytes
+            // path instead of leaving a dead screen that only reopening can recover.
             statusText.text = getString(R.string.link_device_network_not_ready)
+            val next = maxOf(attemptsLeft - 1, 0)
+            handler.postDelayed({ if (onScreen) tryBuildQr(next) else { pausedQrAttempts = next } }, if (attemptsLeft > 0) 500L else 5000L)
             return
         }
         qrImage.setImageBitmap(bmp)

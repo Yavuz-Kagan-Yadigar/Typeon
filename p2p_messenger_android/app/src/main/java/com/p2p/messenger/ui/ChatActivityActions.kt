@@ -154,7 +154,9 @@ internal fun ChatActivity.showEditDeleteDialog(item: SimpleChatAdapter.Item, bub
     // Our own message: Retry when sending failed, else who got it. Other people's messages: no edit, delete or delivery info
     // (the other side would reject an edit anyway; see Rust `message_owned_by_sender`).
     if (item.isMine) {
-        if (item.status == SimpleChatAdapter.Status.ERROR) add(R.drawable.ic_tor_reconnect, R.string.action_retry_message) { retryFailedMessage(item) }
+        // No Retry for attachment bubbles: retryFailedMessage resends TEXT, so a failed file
+        // would go out as an empty text message instead of the file.
+        if (item.status == SimpleChatAdapter.Status.ERROR && item.attachment == null) add(R.drawable.ic_tor_reconnect, R.string.action_retry_message) { retryFailedMessage(item) }
         if (!item.isDeleted && !isSaved) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item) { retryFailedMessage(item) } }
     }
     // Saved messages have no reactions.
@@ -418,6 +420,9 @@ internal fun ChatActivity.scrollToMessage(targetMessageId: String) {
 
 /** Resends a FAILED message in the SAME bubble. It does not create a second bubble (see SimpleChatAdapter.retryMessage). */
 internal fun ChatActivity.retryFailedMessage(item: SimpleChatAdapter.Item) {
+    // Attachment bubbles carry no text to resend (and there is no resend-by-file-id path):
+    // never send an empty text message for one. The menu hides Retry for them; this is the guard.
+    if (item.attachment != null) return
     val peer = peerDeviceFingerprint
     lifecycleScope.launch {
         val result = withContext(Dispatchers.IO) {
@@ -461,6 +466,8 @@ internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
                 val result = withContext(Dispatchers.IO) {
                     try { P2PLib.editMessage(peer, item.messageId, newText) } catch (e: Throwable) { "Error: ${e.message}" }
                 }
+                // Rebound to another peer meanwhile: this adapter holds that chat now.
+                if (peerDeviceFingerprint != peer) return@launch
                 if (result.startsWith("Error:")) {
                     Toast.makeText(this@showEditMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
                 } else {
@@ -481,6 +488,7 @@ internal fun ChatActivity.confirmDeleteMessage(item: SimpleChatAdapter.Item) {
                 val result = withContext(Dispatchers.IO) {
                     try { P2PLib.deleteMessage(peer, item.messageId) } catch (e: Throwable) { "Error: ${e.message}" }
                 }
+                if (peerDeviceFingerprint != peer) return@launch
                 if (result.startsWith("Error:")) {
                     Toast.makeText(this@confirmDeleteMessage, R.string.error_delete_failed, Toast.LENGTH_SHORT).show()
                 } else {

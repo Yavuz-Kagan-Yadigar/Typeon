@@ -344,7 +344,10 @@ object ThemePrefs {
         val original = chatWallpaperFile(context)
         if (!original.exists()) return null
         val src = decodeWallpaper(original.absolutePath, side, side) ?: return null
-        return applyWallpaperEffects(src, blur, darkness)
+        val out = applyWallpaperEffects(src, blur, darkness)
+        // Effects may return a new bitmap: don't leak the full-size source per slider tick.
+        if (out !== src) src.recycle()
+        return out
     }
 
     /** Blur on a downscaled copy, scaled back to [src] size, then a black alpha overlay. */
@@ -525,14 +528,7 @@ object ThemePrefs {
             ?: chatWallpaperFile(activity)
         if (wallpaperFile.exists()) {
             val key = "${wallpaperFile.absolutePath}:${wallpaperFile.length()}:${wallpaperFile.lastModified()}"
-            val cached = chatWallpaperCache
-            val bitmap = if (cached != null && key == chatWallpaperKey) cached else try {
-                decodeWallpaper(wallpaperFile.absolutePath, activity.resources.displayMetrics.widthPixels,
-                    activity.resources.displayMetrics.heightPixels)
-            } catch (e: Exception) {
-                null
-            }
-            if (bitmap != null) {
+            fun showBitmap(bitmap: Bitmap) {
                 // The bitmap is decoded at the screen's sampled size, not at full resolution on every
                 // onCreate and onResume of both chat screens. One bitmap,
                 // refreshed only when the wallpaper file itself changes, is all this view needs.
@@ -545,8 +541,32 @@ object ThemePrefs {
                 wallpaperView.layoutParams.height = android.util.DisplayMetrics()
                     .also { activity.windowManager.defaultDisplay.getRealMetrics(it) }.heightPixels
                 wallpaperView.visibility = View.VISIBLE
+            }
+            val cached = chatWallpaperCache
+            if (cached != null && key == chatWallpaperKey) {
+                showBitmap(cached)
             } else {
-                wallpaperView.visibility = View.GONE
+                // Cache miss (the wallpaper changed): decode off the main thread instead
+                // of a 10s-100s-of-ms sample decode inside onCreate/onResume, and post
+                // the result (dropped if the screen is gone by then).
+                val path = wallpaperFile.absolutePath
+                val w = activity.resources.displayMetrics.widthPixels
+                val h = activity.resources.displayMetrics.heightPixels
+                Thread {
+                    val bitmap = try { decodeWallpaper(path, w, h) } catch (e: Exception) { null }
+                    wallpaperView.post {
+                        if (activity.isFinishing || activity.isDestroyed) return@post
+                        // Another call may already have shown this key meanwhile.
+                        if (chatWallpaperKey == key && chatWallpaperCache != null) {
+                            wallpaperView.setImageBitmap(chatWallpaperCache)
+                            wallpaperView.visibility = View.VISIBLE
+                        } else if (bitmap != null) {
+                            showBitmap(bitmap)
+                        } else {
+                            wallpaperView.visibility = View.GONE
+                        }
+                    }
+                }.start()
             }
         } else {
             wallpaperView.visibility = View.GONE

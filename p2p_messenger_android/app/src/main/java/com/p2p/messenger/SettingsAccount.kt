@@ -63,6 +63,41 @@ import com.p2p.messenger.SettingsFragment.Companion.closestStepIndex
 // SettingsFragment, account card: profile name and picture, recovery export, logout and account deletion.
 
 /**
+ * Recovery-file export entry in Settings → Account (same dialog flow as the Privacy entry:
+ * `withAppPassword { showExportRecoveryDialog() }`, SAF via `createRecoveryFileLauncher`).
+ * Added programmatically into `section_account_body` because `fragment_settings.xml` is not
+ * owned by this change; the old Privacy block in that layout should be removed by its owner
+ * (kept for now so both entries work until then).
+ */
+internal fun SettingsFragment.setupAccountRecoveryEntry(view: View) {
+    val body = view.findViewById<LinearLayout>(R.id.section_account_body) ?: return
+    val ctx = requireContext()
+    val density = resources.displayMetrics.density
+    val title = TextView(ctx).apply {
+        text = getString(R.string.lbl_recovery_export)
+        textSize = 14f
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+    val desc = TextView(ctx).apply {
+        text = getString(R.string.lbl_recovery_export_desc)
+        textSize = 12f
+        alpha = 0.7f
+    }
+    val button = Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.action_export_recovery)
+        setOnClickListener { withAppPassword { showExportRecoveryDialog() } }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (8 * density).toInt() }
+    }
+    // Untouched existing-account button id (`btn_export_recovery`, Privacy) keeps working; this
+    // one has no id so no duplicate-id lookup breaks. Insert at the top of the account body.
+    body.addView(title, 0)
+    body.addView(desc, 1)
+    body.addView(button, 2)
+}
+
+/**
  * Logout, and the recovery path after a crash during 'Link as a secondary device' (`LinkDeviceActivity`).
  * The identity is written to disk before that screen starts (`createIdentityAndStart` → `IdentityManager.persistNewIdentity`). If the app crashes right after,
  * the next launch sees `hasStoredIdentity()==true` in `MainActivity.onCreate` and continues with that half-finished, unpaired identity as if it were a normal
@@ -85,7 +120,11 @@ internal fun isRootDevice(): Boolean = try {
     val arr = org.json.JSONArray(P2PLib.listLinkedDevices())
     (0 until arr.length()).map { arr.getJSONObject(it) }
         .any { it.optBoolean("is_this_device") && it.optString("device_fingerprint") == P2PLib.getOwnIdentityId() }
-} catch (e: Exception) { true }
+} catch (e: Exception) {
+    // Fail closed: a transient core error must not offer delete/revoke actions the core will refuse.
+    com.p2p.messenger.util.Log.w("SettingsAccount", "isRootDevice check failed, treating as linked device", e)
+    false
+}
 
 /** Deletes the account. First a notice goes to all contacts, groups and sibling devices (see Rust `delete_account`). It waits for confirmations, or at most
  *  [ACCOUNT_DELETE_WAIT_MS] (offline contacts get it through the server), then the local data is wiped with `LocalWipe.wipe` and the app restarts. */

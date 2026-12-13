@@ -146,7 +146,7 @@ class CameraCaptureActivity : AppCompatActivity() {
                     if (isDestroyed) { image.close(); return }
                     // The JPEG decode + rotate of a full-size frame: off the
                     // main thread; the shutter stays disabled meanwhile.
-                    lifecycleScope.launch {
+                    val job = lifecycleScope.launch {
                         val bitmap = try {
                             withContext(Dispatchers.Default) {
                                 try {
@@ -173,6 +173,9 @@ class CameraCaptureActivity : AppCompatActivity() {
                         }
                         finishWithPhoto(bitmap)
                     }
+                    // If the activity is destroyed before the coroutine body ever runs, its
+                    // finally never executes: close here too (ImageProxy.close is idempotent).
+                    job.invokeOnCompletion { image.close() }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -232,6 +235,9 @@ class CameraCaptureActivity : AppCompatActivity() {
                 null
             } catch (e: OutOfMemoryError) {
                 null
+            } finally {
+                // A full-resolution bitmap held until GC is ~96 MB; free it once compressed.
+                bitmap.recycle()
             }
             withContext(Dispatchers.Main) {
                 if (jpeg == null) {

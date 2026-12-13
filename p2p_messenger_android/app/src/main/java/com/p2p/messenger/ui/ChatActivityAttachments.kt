@@ -143,12 +143,12 @@ internal fun ChatActivity.flushPendingShare() {
 // ---------------------------------------------------------------
 
 /**
- * Copies a resolved attachment into the 'Downloads/P2P' folder. API 29+ uses MediaStore (no permission needed). Below that, direct file writes
- * (WRITE_EXTERNAL_STORAGE; see the permission request in onCreate).
+ * Copies a resolved attachment into the 'Downloads/P2P' folder via MediaStore (no permission
+ * needed on API 29+, which is the minimum supported version).
  *
  * The file name sent by the other side is made harmless before it is used as a FILE NAME. The core does the same cleaning (Rust `safe_file_name`,
- * `receive_file_offer`), but only for offers received AFTER that change. Rows already in the `files` table keep the raw name, and the API 26-28 branch
- * below does `File(p2pDir, displayName)`. A name such as "../../DCIM/Camera/IMG_0001.jpg" would write to an arbitrary path in shared storage.
+ * `receive_file_offer`), but only for offers received AFTER that change. Rows already in the `files` table may keep the raw name.
+ * A name such as "../../DCIM/Camera/IMG_0001.jpg" must never reach a file path unsanitized.
  */
 internal fun ChatActivity.saveToPublicDownloads(source: File, displayName: String, mimeType: String): Boolean {
     return try {
@@ -177,17 +177,9 @@ internal fun ChatActivity.saveToPublicDownloads(source: File, displayName: Strin
             }
             true
         } else {
-            @Suppress("DEPRECATION")
-            val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-            val p2pDir = File(downloadsDir, "P2P").apply { mkdirs() }
-            // Never over an earlier file of the same name.
-            val dest = File(p2pDir, safeName).let {
-                if (it.exists()) File(p2pDir, "${System.currentTimeMillis()}_$safeName") else it
-            }
-            source.inputStream().use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
-            // So the gallery and file manager see the new file at once.
-            MediaScannerConnection.scanFile(this, arrayOf(dest.absolutePath), arrayOf(mimeType), null)
-            true
+            // Unreachable: minSdk is 29, so the MediaStore branch always runs. (The pre-29 direct
+            // file branch and WRITE_EXTERNAL_STORAGE were removed as dead code.)
+            false
         }
     } catch (e: Exception) {
         false
@@ -330,7 +322,9 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        val inViewer = openAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        val inViewer = openAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce }) {
+                            if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
+                        }
                         // Its one view: the bubble becomes the "opened" row.
                         if (item.viewOnce && inViewer) adapter.markViewOnceOpened(item.messageId)
                     }
@@ -346,7 +340,7 @@ internal fun ChatActivity.onAttachmentClicked(item: SimpleChatAdapter.Item) {
 /** Photos and videos open in the in-app viewer (MediaViewerActivity); other types go to the system default. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
 /** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
-internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null): Boolean {
+internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null, onOpened: (() -> Unit)? = null): Boolean {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -362,6 +356,7 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
+            onOpened?.invoke()
             return true
         }
         if (protected) {
@@ -374,12 +369,20 @@ internal fun ChatActivity.openAttachmentFile(path: String, protected: Boolean = 
             setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        var opened = false
         com.p2p.messenger.util.confirmExternalOpen(this, intent.type) {
             AppLock.beginTrustedExcursion()
-            try { startActivity(intent) } catch (e: Exception) {
+            try {
+                startActivity(intent)
+                opened = true
+                // Fires also when confirmation was asynchronous (dialog): the
+                // caller marks view-once/sensitive files opened only now.
+                onOpened?.invoke()
+            } catch (e: Exception) {
                 Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
             }
         }
+        return opened
     } catch (e: Exception) {
         Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
     }
@@ -451,8 +454,9 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
                 Toast.makeText(this@onPhotoCaptured, getString(R.string.error_send_failed), Toast.LENGTH_SHORT).show()
             }
         } finally {
+            // OutgoingMedia.prepare may return the input file itself: delete each distinct file once.
             tempFile.delete()
-            sent.delete()
+            if (sent !== tempFile) sent.delete()
         }
     }
 }
@@ -555,8 +559,9 @@ internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Bo
                 if (e.message == "too_large") Toast.makeText(this@onFilePicked, getString(R.string.error_file_too_large_named, fileName), Toast.LENGTH_LONG).show() else Toast.makeText(this@onFilePicked, getString(R.string.error_send_failed), Toast.LENGTH_SHORT).show()
             }
         } finally {
+            // OutgoingMedia.prepare may return the input file itself: delete each distinct file once.
             tempFile.delete()
-            sent.delete()
+            if (sent !== tempFile) sent.delete()
         }
     }
 }
@@ -593,15 +598,17 @@ internal fun ChatActivity.generateImagePreview(file: File): ByteArray? =
 
 internal fun ChatActivity.generateVideoPreview(file: File): ByteArray? {
     val retriever = MediaMetadataRetriever()
+    var frame: android.graphics.Bitmap? = null
     return try {
         retriever.setDataSource(file.absolutePath)
-        val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             ?: return null
         ImagePreview.compressBitmap(frame, PREVIEW_MAX_DIMENSION, PREVIEW_JPEG_QUALITY)
     } catch (e: Exception) {
         null
     } finally {
+        frame?.recycle()
         retriever.release()
     }
 }

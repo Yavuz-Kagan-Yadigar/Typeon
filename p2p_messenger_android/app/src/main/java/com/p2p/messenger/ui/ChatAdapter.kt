@@ -14,6 +14,9 @@ import androidx.recyclerview.widget.RecyclerView
 import com.p2p.messenger.R
 import com.p2p.messenger.util.AvatarUtil
 import com.p2p.messenger.util.ImagePreview
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Adapter for the chat and contact list. It uses `ListAdapter` with `DiffUtil`, so that when the list changes (a new contact, a changed
@@ -191,7 +194,10 @@ class ChatAdapter(
                 diff < 60000 -> context.getString(R.string.lbl_time_just_now)
                 diff < 3600000 -> context.getString(R.string.lbl_time_minutes_ago, diff / 60000)
                 diff < 86400000 -> context.getString(R.string.lbl_time_hours_ago, diff / 3600000)
-                else -> context.getString(R.string.lbl_time_days_ago, diff / 86400000)
+                diff < 7 * 86400000L -> context.getString(R.string.lbl_time_days_ago, diff / 86400000)
+                // Older chats show the absolute date instead of an ever-growing "N days ago".
+                else -> android.text.format.DateUtils.formatDateTime(context, timestamp,
+                    android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_YEAR)
             }
         }
     }
@@ -225,7 +231,18 @@ class ChatAdapter(
 /** Full-screen raw avatar JPEG in a plain Dialog — no temp file on disk
  *  (unlike AvatarUtil.openFullscreen, which needs a URI for MediaViewer). */
 private fun showAvatarFullscreen(context: Context, bytes: ByteArray) {
-    val bitmap = ImagePreview.decodeBytes(bytes, 2048) ?: return
+    // Decode off the main thread; show the dialog on Main once ready.
+    val scope = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycleScope
+        ?: kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val bitmap = ImagePreview.decodeBytes(bytes, 2048) ?: return@launch
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            showAvatarFullscreenBitmap(context, bitmap)
+        }
+    }
+}
+
+private fun showAvatarFullscreenBitmap(context: Context, bitmap: android.graphics.Bitmap) {
     val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
     val image = ImageView(context).apply {
         setImageBitmap(bitmap)

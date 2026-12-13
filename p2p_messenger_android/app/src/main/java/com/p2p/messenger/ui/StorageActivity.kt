@@ -157,6 +157,11 @@ class StorageActivity : AppCompatActivity() {
             }
             chatAdapter.submitList(chats)
             txtNoChats.visibility = if (chats.isEmpty()) View.VISIBLE else View.GONE
+            // Fully empty install (nothing stored anywhere): say so under the zero totals
+            // instead of leaving just "0 B" rows next to the no-chats line.
+            if (chats.isEmpty() && parts.all { it.second == 0L }) {
+                txtBreakdown.text = getString(R.string.feature_storage_empty)
+            }
         }
     }
 
@@ -226,6 +231,11 @@ class StorageActivity : AppCompatActivity() {
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
                 java.io.File(filesDir, "attachments/plain_cache").listFiles()?.forEach { it.deleteRecursively() }
+                // Same plaintext cache dirs P2PApplication clears at startup,
+                // incl. cacheDir/avatar_view (AvatarUtil.openFullscreen).
+                for (name in listOf("voice", "outgoing", "attachment_edit", "attachment_preview", "avatar_view", "sticker_import")) {
+                    java.io.File(cacheDir, name).deleteRecursively()
+                }
             }
             Toast.makeText(this@StorageActivity, R.string.msg_decrypted_cache_cleared, Toast.LENGTH_SHORT).show()
             loadUsage()
@@ -349,6 +359,9 @@ class StorageAttachmentsAdapter(
     )
 
     class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        /** The file this holder is bound to, written on the main thread and read by the
+         *  decoder thread (a View field like the image tag is not safe to read off-thread). */
+        @Volatile var boundFileId: String? = null
         val check: CheckBox = itemView.findViewById(R.id.checkStorageAttachment)
         val image: ImageView? = itemView.findViewById(R.id.imgStorageAttachment)
         val name: TextView? = itemView.findViewById(R.id.txtStorageAttachmentName)
@@ -371,19 +384,20 @@ class StorageAttachmentsAdapter(
         val item = items[position]
         val context = holder.itemView.context
         val fileId = item.fileId
+        holder.boundFileId = fileId
         holder.image?.tag = fileId
         val cached = thumbs.get(fileId)
         holder.image?.setImageBitmap(cached)
         val bytes = item.preview
         if (cached == null && bytes != null && holder.image != null) {
-            // Decode off the main thread; a recycled cell (tag changed) drops the result.
+            // Decode off the main thread; a recycled cell (boundFileId changed) drops the result.
             decoder.execute {
                 // Scrolled past before its turn: nobody shows it.
-                if (holder.image.tag != fileId) return@execute
+                if (holder.boundFileId != fileId) return@execute
                 val bmp = ImagePreview.decodeBytes(bytes, 256) ?: return@execute
                 holder.image.post {
                     thumbs.put(fileId, bmp)
-                    if (holder.image.tag == fileId) holder.image.setImageBitmap(bmp)
+                    if (holder.boundFileId == fileId) holder.image.setImageBitmap(bmp)
                 }
             }
         }
@@ -402,6 +416,11 @@ class StorageAttachmentsAdapter(
             onToggle()
         }
         holder.itemView.setOnClickListener { holder.check.isChecked = !holder.check.isChecked }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView)
+        decoder.shutdown()
     }
 
     fun submitList(newItems: List<StorageAttachment>) {
@@ -518,10 +537,15 @@ class PrunePanel(root: View, private val scope: CoroutineScope, private val onDo
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
-        // Bound to the screen: a recreate must not leak the window.
-        (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle?.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+        // Bound to the screen: a recreate must not leak the window. The observer is
+        // removed on dismiss, so confirmations do not accumulate observers (and their
+        // captures of this dialog) until the activity is destroyed.
+        val lifecycle = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+        val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { dialog.dismiss() }
-        })
+        }
+        lifecycle?.addObserver(observer)
+        dialog.setOnDismissListener { lifecycle?.removeObserver(observer) }
         dialog.show()
     }
 

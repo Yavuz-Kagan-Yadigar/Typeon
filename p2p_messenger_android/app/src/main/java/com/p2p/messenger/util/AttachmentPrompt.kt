@@ -112,7 +112,11 @@ fun AppCompatActivity.promptAttachmentCaption(
         .setOnCancelListener { onCancel() }
         .create()
     dialog.setOnDismissListener {
-        previewDir.deleteRecursively()
+        // Age sweep only: a preview file handed to MediaViewerActivity may still be
+        // on screen when this dialog goes, and an in-flight write can recreate files.
+        // Files older than an hour are nobody's viewer anymore.
+        val stale = System.currentTimeMillis() - 3_600_000
+        previewDir.listFiles()?.forEach { if (it.lastModified() < stale) it.delete() }
         // Unsent, or removed from the strip before sending: nobody will read these.
         edited.forEachIndexed { i, e -> if (!sent || i !in kept) (e as? File)?.parentFile?.deleteRecursively() }
     }
@@ -199,7 +203,9 @@ fun AppCompatActivity.promptAttachmentCaption(
                     }
                 }
                 // The in-app camera's shot opens straight in the editor; OK lands on this dialog.
-                if (jpeg != null && dialog.isShowing) image.performClick()
+                // Only if the tile was not already removed (its click would edit a
+                // discarded picture whose file the dismiss then deletes anyway).
+                if (jpeg != null && dialog.isShowing && i in kept) image.performClick()
             }
         }
     }

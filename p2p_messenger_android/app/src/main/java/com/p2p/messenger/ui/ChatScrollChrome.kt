@@ -42,7 +42,15 @@ fun attachScrollDatePill(recycler: RecyclerView, pill: TextView, timestampAt: (I
         override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
             if (dy == 0) return
             val pos = (rv.layoutManager as? LinearLayoutManager)?.findFirstVisibleItemPosition() ?: return
-            val ts = timestampAt(pos) ?: return
+            val ts = timestampAt(pos)
+            if (ts == null) {
+                // No date for this row: hide the pill instead of leaving the previous date over it.
+                pill.removeCallbacks(hide)
+                pill.animate().cancel()
+                pill.alpha = 0f
+                pill.visibility = View.GONE
+                return
+            }
             pill.text = chatDayLabel(rv.context, ts)
             pill.animate().cancel()
             pill.alpha = 1f

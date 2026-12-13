@@ -52,9 +52,11 @@ class MainActivity : AppCompatActivity() {
     /** The single security dialog that is open at a time. A second dialog on top would block the
      *  answer to the one below it. */
     private var alertDialog: androidx.appcompat.app.AlertDialog? = null
+    /** A device-alert check is still running: ticks skip instead of piling up coroutines behind a long core-lock turn. */
+    @Volatile private var alertCheckRunning = false
     private val alertPollRunnable = object : Runnable {
         override fun run() {
-            checkPendingDeviceAlerts()
+            if (!alertCheckRunning) checkPendingDeviceAlerts()
             alertPollHandler.postDelayed(this, 5000)
         }
     }
@@ -166,10 +168,12 @@ class MainActivity : AppCompatActivity() {
             showDeviceNameDialog()
         }
 
-        handleJoinLink(intent)
         // Only on a real start. A rotation, a theme change or a restore after process death replays the
-        // same intent and would queue the share again.
-        if (savedInstanceState == null) handleShare(intent)
+        // same intent and would queue the share (or show the join dialog) again.
+        if (savedInstanceState == null) {
+            handleJoinLink(intent)
+            handleShare(intent)
+        }
         ready = true
         if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) resumeWork()
     }
@@ -242,7 +246,9 @@ class MainActivity : AppCompatActivity() {
         // from the intent as soon as it is consumed.
         intent.data = null
 
-        val code = data.toString().take(300)
+        // The FULL code is used for the history check and for addServer: a valid code can be
+        // longer than any display limit. Only the dialog text is truncated (addServerQuestion).
+        val code = data.toString()
 
         // Whether THIS server would become the history server is a JNI and SQLite read. It runs off the
         // main thread (see SettingsFragment `refreshServers`). The history warning is added only for the
@@ -271,7 +277,8 @@ class MainActivity : AppCompatActivity() {
     /** The add-server question. The history warning, and what joining it uploads, is shown only when
      *  this server would become the history server. */
     private fun addServerQuestion(code: String, historyServer: Boolean): String =
-        getString(R.string.msg_join_link_confirm, ltr(code)) +
+        // Display only: keep the dialog readable; the stored/used code stays whole.
+        getString(R.string.msg_join_link_confirm, ltr(if (code.length > 300) code.take(300) + "…" else code)) +
             if (historyServer) {
                 "\n\n" + getString(R.string.lbl_server_history_warn) + " " + getString(R.string.msg_server_history_upload)
             } else ""
@@ -339,12 +346,18 @@ class MainActivity : AppCompatActivity() {
             .setView(input)
             .setCancelable(false)
             .setPositiveButton(R.string.action_restore_from_recovery) { _, _ ->
-                val passphrase = input.text.toString()
-                if (passphrase.isEmpty()) {
-                    Toast.makeText(this, R.string.error_recovery_password_empty, Toast.LENGTH_SHORT).show()
-                    showDeviceNameDialog()
-                } else {
-                    importRecoveryFrom(uri, passphrase)
+                // The String itself cannot be wiped (JNI limitation, see P2PLib);
+                // the field is cleared on every outcome.
+                try {
+                    val passphrase = input.text.toString()
+                    if (passphrase.isEmpty()) {
+                        Toast.makeText(this, R.string.error_recovery_password_empty, Toast.LENGTH_SHORT).show()
+                        showDeviceNameDialog()
+                    } else {
+                        importRecoveryFrom(uri, passphrase)
+                    }
+                } finally {
+                    input.text.clear()
                 }
             }
             .setNegativeButton(android.R.string.cancel) { _, _ -> showDeviceNameDialog() }
@@ -392,6 +405,8 @@ class MainActivity : AppCompatActivity() {
                 P2PLib.importRecovery(bytes, passphrase, pendingImportDeviceName)
             } catch (e: Exception) {
                 "Error: ${e.message}"
+            } finally {
+                bytes.fill(0)
             }
             if (identityId.startsWith("Error:")) {
                 withContext(Dispatchers.Main) {
@@ -648,11 +663,16 @@ class MainActivity : AppCompatActivity() {
      */
     private fun checkPendingDeviceAlerts() {
         // Every 5 seconds. The JNI call takes the core lock, so it does not run on the main thread.
+        alertCheckRunning = true
         lifecycleScope.launch {
-            val json = withContext(Dispatchers.IO) {
-                try { P2PLib.listPendingDeviceAlerts() } catch (e: Exception) { null }
-            } ?: return@launch
-            if (!isFinishing && !isDestroyed) showPendingDeviceAlert(json)
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    try { P2PLib.listPendingDeviceAlerts() } catch (e: Exception) { null }
+                } ?: return@launch
+                if (!isFinishing && !isDestroyed) showPendingDeviceAlert(json)
+            } finally {
+                alertCheckRunning = false
+            }
         }
     }
 

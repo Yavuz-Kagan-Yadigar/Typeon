@@ -65,6 +65,11 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     }
 
     private val ui = Handler(Looper.getMainLooper())
+    /** Set in onDestroy: io tasks that finish afterwards must not ui.post into a dead screen. */
+    @Volatile private var destroyed = false
+    /** An undo/redo flip is queued/running on io: its buttons stay disabled meanwhile,
+     *  so a second tap cannot flip the same step twice or race the state change. */
+    private var flipBusy = false
     /** Discards after shutdown: a board event still in flight when the screen
      *  is destroyed must not throw RejectedExecutionException on the UI thread. */
     private val io = java.util.concurrent.ThreadPoolExecutor(
@@ -148,6 +153,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
                 pagePulse.running = false
             }
             override fun onDestroy(owner: LifecycleOwner) {
+                destroyed = true
                 ui.removeCallbacksAndMessages(null)
                 // Whatever is still queued goes out before the screen is gone.
                 io.execute { P2PLib.whiteboardTick() }
@@ -231,8 +237,10 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         io.execute {
             val info = try { JSONObject(P2PLib.whiteboardInfo(peer, groupId)) } catch (e: Exception) { return@execute }
             ui.post {
+                if (destroyed) return@post
                 if (peer != this.peer || groupId != this.groupId) return@post
-                pageCount = maxOf(pageCount, info.optInt("pages", 1), page + 1)
+                // The core's count wins (it can shrink); never below the page on screen.
+                pageCount = maxOf(info.optInt("pages", 1).coerceAtLeast(1), page + 1)
                 val people = info.optJSONArray("participants")
                 board.participants = people?.length() ?: 2
                 board.me = info.optInt("me", 0)
@@ -252,6 +260,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         io.execute {
             val strokes = WhiteboardView.parsePage(P2PLib.whiteboardPage(peer, groupId, shown))
             ui.post {
+                if (destroyed) return@post
                 if (shown != page || peer != this.peer || groupId != this.groupId) return@post
                 board.strokes = strokes
                 // Read only once it is on screen.
@@ -327,13 +336,18 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
             val result = P2PLib.whiteboardAddStroke(peer, groupId, shown, stroke.shade, stroke.width, pointBytes(stroke))
             // Invalid input from the core takes the error path as well, not a NumberFormatException (see hexToBytesOrNull above).
             val ids = if (result.startsWith("Error")) null else hexToBytes(result)
-            val failed = ids == null
+            val failed = ids == null || ids.isEmpty() || ids.size % 8 != 0
             // The stroke disappears from the board without a word otherwise.
-            if (failed || result.length != 16) com.p2p.messenger.util.Log.w("Whiteboard", "addStroke: '$result' page=$shown points=${stroke.points.size}")
+            if (failed) com.p2p.messenger.util.Log.w("Whiteboard", "addStroke: '$result' page=$shown points=${stroke.points.size}")
             if (ids != null) step.ids = ids
             ui.post {
+                if (destroyed) return@post
                 board.pending.remove(stroke)
                 if (shown == page && peer == this.peer && groupId == this.groupId) {
+                    // A stroke over 512 points comes back as several 8-byte segment ids:
+                    // accept any whole number of segments. The common single-segment
+                    // case is appended locally; a multi-segment stroke reloads the page
+                    // (the local Stroke carries one 8-byte id, erase() assumes that).
                     if (!failed && step.ids.size == 8) {
                         // The call returned the new id: keep the stroke. No
                         // whole-page fetch here: an older snapshot could bring
@@ -368,8 +382,15 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
      *  every device), so it is drawn again as a new stroke — in my colour,
      *  also when the erased one was somebody else's. */
     private fun flip(from: ArrayDeque<Step>, to: ArrayDeque<Step>) {
+        if (flipBusy) return
+        // A live step whose addStroke reply has not arrived has no ids yet: flipping
+        // it now would erase nothing and leave a duplicate after redo. Wait for the
+        // reply (its ui.post re-enables the tools via styleTools).
+        val peek = from.lastOrNull() ?: return
+        if (peek.live && peek.ids.isEmpty()) return
         val step = from.removeLastOrNull() ?: return
         to.addLast(step)
+        flipBusy = true
         styleTools()
         val (peer, groupId) = Pair(peer, groupId)
         io.execute {
@@ -401,10 +422,13 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
                     // not left half-redone, and the redo can be tried again.
                     com.p2p.messenger.util.Log.w("Whiteboard", "redo: page ${step.page} full or malformed id")
                     P2PLib.whiteboardErase(peer, groupId, ids)
-                    ui.post { Toast.makeText(activity, R.string.whiteboard_page_full, Toast.LENGTH_SHORT).show() }
+                    ui.post { if (!destroyed) Toast.makeText(activity, R.string.whiteboard_page_full, Toast.LENGTH_SHORT).show() }
                 }
             }
             ui.post {
+                flipBusy = false
+                styleTools()
+                if (destroyed) return@post
                 if (peer != this.peer || groupId != this.groupId) return@post
                 if (step.page == page) loadPage() else goToPage(step.page)
             }
@@ -578,8 +602,10 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     /** Marks the active tool: pen, eraser, and the three colour swatches. */
     private fun styleTools() {
         if (!built) return
-        undoButton.alpha = if (undoStack.isEmpty()) 0.3f else 1f
-        redoButton.alpha = if (redoStack.isEmpty()) 0.3f else 1f
+        undoButton.alpha = if (flipBusy || undoStack.isEmpty()) 0.3f else 1f
+        redoButton.alpha = if (flipBusy || redoStack.isEmpty()) 0.3f else 1f
+        undoButton.isEnabled = !flipBusy
+        redoButton.isEnabled = !flipBusy
         toolButtons[0].background = pill(!board.erasing)
         toolButtons[1].background = pill(board.erasing)
         for (shade in 0..2) {

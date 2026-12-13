@@ -235,12 +235,28 @@ object HsvColorPickerDialog {
         root.addView(svPicker)
         root.addView(huePicker)
 
-        MaterialAlertDialogBuilder(context)
+        val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(titleRes)
             .setView(root)
             .setPositiveButton(android.R.string.ok) { _, _ -> onPicked(currentColor()) }
             .setNegativeButton(android.R.string.cancel, null)
             .setNeutralButton(R.string.action_reset) { _, _ -> onPicked(null) }
             .show()
+        // OK validates the typed hex: an invalid/partial value keeps the dialog open
+        // with an error hint instead of silently returning the picker's old colour
+        // (which the preview still showed while the typed text was ignored).
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text = hexInput.text.toString()
+            val parsed = if (text.length == 7 && text.startsWith("#")) {
+                try { Color.parseColor(text) } catch (e: Exception) { null }
+            } else null
+            if (parsed != null) {
+                onPicked(parsed)
+                dialog.dismiss()
+            } else {
+                hexInput.error = "#RRGGBB"
+                hexInput.requestFocus()
+            }
+        }
     }
 }

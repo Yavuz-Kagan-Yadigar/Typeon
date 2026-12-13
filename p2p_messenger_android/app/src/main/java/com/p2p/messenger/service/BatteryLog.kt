@@ -18,8 +18,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Battery diary of this app, written to
- * `Android/data/com.p2p.messenger/files/battery_log.txt`.
+ * Battery diary of this app, written to `battery_log.txt` in the app-private
+ * no-backup files dir (not external storage, readable by other apps/USB).
  *
  * batterystats resets on charge and cannot split one app's traffic by network,
  * so the app keeps its own: one line per plug/unplug, network switch and hour,
@@ -218,7 +218,7 @@ object BatteryLog {
     }
 
     private fun append(line: String) {
-        val dir = app.getExternalFilesDir(null) ?: app.filesDir
+        val dir = app.noBackupFilesDir ?: app.filesDir
         val f = File(dir, "battery_log.txt")
         if (f.length() > MAX_BYTES) f.renameTo(File(dir, "battery_log.old.txt"))
         f.appendText(line + "\n")

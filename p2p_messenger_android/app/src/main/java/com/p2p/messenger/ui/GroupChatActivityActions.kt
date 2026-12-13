@@ -278,7 +278,10 @@ internal fun GroupChatActivity.setupSwipeToReply() {
             super.onChildDraw(c, recyclerView, viewHolder, clampedDx, dY, actionState, isCurrentlyActive)
         }
 
-        /** Same fix as ChatActivity.setupSwipeToReply: the target is the message the gesture STARTED on, not the one it ended on. */
+        /** Same fix as ChatActivity.setupSwipeToReply: the target is the message the gesture STARTED on, not the one it ended on.
+         *  The adapter position indexes localMessages directly only because SimpleChatAdapter's
+         *  itemCount IS localMessages.size with no extra rows; if header/extra rows are ever
+         *  added, resolve the started row through the holder instead of the position. */
         override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
             super.onSelectedChanged(viewHolder, actionState)
             if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE && viewHolder != null) {
@@ -361,6 +364,8 @@ internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapte
                 val result = withContext(Dispatchers.IO) {
                     try { P2PLib.editGroupMessage(gid, item.messageId, newText) } catch (e: Throwable) { "Error: ${e.message}" }
                 }
+                // Rebound to another group meanwhile: do not apply to this adapter.
+                if (groupId != gid) return@launch
                 if (result.startsWith("Error:")) {
                     Toast.makeText(this@showEditGroupMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
                 } else {
@@ -381,6 +386,7 @@ internal fun GroupChatActivity.confirmDeleteGroupMessage(item: SimpleChatAdapter
                 val result = withContext(Dispatchers.IO) {
                     try { P2PLib.deleteGroupMessage(gid, item.messageId) } catch (e: Throwable) { "Error: ${e.message}" }
                 }
+                if (groupId != gid) return@launch
                 if (result.startsWith("Error:")) {
                     Toast.makeText(this@confirmDeleteGroupMessage, R.string.error_delete_failed, Toast.LENGTH_SHORT).show()
                 } else {

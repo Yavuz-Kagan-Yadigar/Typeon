@@ -43,18 +43,28 @@ object Forward {
         val items = all.filterNot { com.p2p.messenger.ui.Disappear.locked(it) }
         if (items.isEmpty()) return
         activity.lifecycleScope.launch {
-            val pending = items.map { item ->
-                val attachment = item.attachment ?: return@map Pending(mark(item.text), null)
+            // One unreadable attachment skips only that message; the rest still forward.
+            val pending = ArrayList<Pending>()
+            var firstFailure: String? = null
+            for (item in items) {
+                val attachment = item.attachment
+                if (attachment == null) {
+                    pending.add(Pending(mark(item.text), null))
+                    continue
+                }
                 val path = withContext(Dispatchers.IO) {
                     try { P2PLib.getAttachmentPlaintextPath(attachment.fileId) } catch (e: Exception) { "Error: ${e.message}" }
                 }
                 if (path.startsWith("Error:")) {
-                    Toast.makeText(activity, coreErrorText(activity, path), Toast.LENGTH_SHORT).show()
-                    return@launch
+                    if (firstFailure == null) firstFailure = path
+                    continue
                 }
-                Pending(null, File(path), attachment.fileName, attachment.mimeType, mark(item.caption))
+                pending.add(Pending(null, File(path), attachment.fileName, attachment.mimeType, mark(item.caption)))
             }
-            open(activity, pending)
+            if (firstFailure != null) {
+                Toast.makeText(activity, coreErrorText(activity, firstFailure), Toast.LENGTH_SHORT).show()
+            }
+            if (pending.isNotEmpty()) open(activity, pending)
         }
     }
 

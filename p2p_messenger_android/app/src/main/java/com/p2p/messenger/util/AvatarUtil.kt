@@ -56,16 +56,47 @@ object AvatarUtil {
         return (bytes.contentHashCode().toLong() shl 32) or (fnv.toLong() and 0xffffffffL)
     }
 
-    /** If `avatarBytes` is set, the real photo is shown (cropped to a square and masked to a circle). Otherwise a deterministic coloured badge is
-     *  made from the initial letter of `displayName`. */
-    fun renderInto(imageView: ImageView, avatarBytes: ByteArray?, displayName: String) {
-        val bitmap = avatarBytes?.let { bytes ->
-            val key = cacheKey(bytes)
-            // A failed decode is cached too (as the placeholder), so a bad image is not re-decoded on every bind.
-            avatarBitmapCache.get(key) ?: (decodeCircularSquare(bytes) ?: placeholderCircle(displayName)).also { avatarBitmapCache.put(key, it) }
-        } ?: placeholderCache.get(displayName) ?: placeholderCircle(displayName).also { placeholderCache.put(displayName, it) }
-        imageView.setImageBitmap(bitmap)
+    private val avatarIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "avatar-decode").apply { isDaemon = true }
     }
+    /** Cache key each view is currently waiting for (WeakHashMap: views are recycled). */
+    private val pendingAvatarKeys = java.util.Collections.synchronizedMap(java.util.WeakHashMap<ImageView, Long>())
+
+    /** If `avatarBytes` is set, the real photo is shown (cropped to a square and masked to a circle). Otherwise a deterministic coloured badge is
+     *  made from the initial letter of `displayName`.
+     *  A cache miss decodes on a worker (the placeholder shows meanwhile) instead of
+     *  doing the decode/crop/scale/mask on the RecyclerView bind thread; the result is
+     *  applied only if the view is still bound to the same avatar when it arrives. */
+    fun renderInto(imageView: ImageView, avatarBytes: ByteArray?, displayName: String) {
+        if (avatarBytes == null) {
+            pendingAvatarKeys.remove(imageView)
+            imageView.setImageBitmap(placeholder(displayName))
+            return
+        }
+        val key = cacheKey(avatarBytes)
+        val cached = avatarBitmapCache.get(key)
+        if (cached != null) {
+            pendingAvatarKeys.remove(imageView)
+            imageView.setImageBitmap(cached)
+            return
+        }
+        pendingAvatarKeys[imageView] = key
+        imageView.setImageBitmap(placeholder(displayName))
+        val bytes = avatarBytes
+        avatarIo.execute {
+            // A failed decode is cached too (as the placeholder), so a bad image is not re-decoded on every bind.
+            val bitmap = avatarBitmapCache.get(key) ?: (decodeCircularSquare(bytes) ?: placeholder(displayName)).also { avatarBitmapCache.put(key, it) }
+            imageView.post {
+                if (pendingAvatarKeys[imageView] == key) {
+                    pendingAvatarKeys.remove(imageView)
+                    imageView.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    private fun placeholder(displayName: String): Bitmap =
+        placeholderCache.get(displayName) ?: placeholderCircle(displayName).also { placeholderCache.put(displayName, it) }
 
     /**
      * Tapping the profile photo opens it full screen with pinch-to-zoom (single-tap close is implemented in
@@ -105,7 +136,11 @@ object AvatarUtil {
         val y = (raw.height - edge) / 2
         val square = Bitmap.createBitmap(raw, x, y, edge, edge)
         val scaled = Bitmap.createScaledBitmap(square, SIZE_PX, SIZE_PX, true)
-        return toCircular(scaled)
+        val out = toCircular(scaled)
+        if (scaled !== square) square.recycle()
+        if (square !== raw) raw.recycle()
+        if (scaled !== raw && scaled !== square) scaled.recycle()
+        return out
     }
 
     private fun toCircular(bitmap: Bitmap): Bitmap {

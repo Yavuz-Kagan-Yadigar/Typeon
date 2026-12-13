@@ -71,8 +71,19 @@ class PendingMessagesAdapter(
     }
 
     fun submitList(newItems: List<Item>) {
+        // Targeted updates instead of notifyDataSetChanged: a full invalidation on
+        // every ack burst reset the scroll position and flickered the rows.
+        val old = items.toList()
+        val diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(object : androidx.recyclerview.widget.DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = newItems.size
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int) =
+                old[oldItemPosition].messageId == newItems[newItemPosition].messageId
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) =
+                old[oldItemPosition] == newItems[newItemPosition]
+        })
         items.clear()
         items.addAll(newItems)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 }

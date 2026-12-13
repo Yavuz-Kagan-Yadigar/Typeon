@@ -9,7 +9,20 @@ import java.util.Locale
  * format used both under EVERY message bubble (see SimpleChatAdapter) and in the "last try"
  * column of the pending-messages list in Settings (see PendingMessagesAdapter). Both must look the same.
  */
+/** One formatter per locale, reused across binds (SimpleDateFormat is expensive to
+ *  build and this runs per bubble while scrolling). ThreadLocal: it is not thread-safe,
+ *  and binds happen on main/IO threads alike. */
+private val absoluteTimeFormat = ThreadLocal<SimpleDateFormat>()
+private val absoluteTimeLocale = ThreadLocal<Locale>()
+
 fun formatAbsoluteTime(timestampMs: Long): String {
     if (timestampMs <= 0) return ""
-    return SimpleDateFormat("HH:mm, d MMM", Locale.getDefault()).format(Date(timestampMs))
+    val locale = Locale.getDefault()
+    var format = absoluteTimeFormat.get()
+    if (format == null || absoluteTimeLocale.get() != locale) {
+        format = SimpleDateFormat("HH:mm, d MMM", locale)
+        absoluteTimeFormat.set(format)
+        absoluteTimeLocale.set(locale)
+    }
+    return format.format(Date(timestampMs))
 }

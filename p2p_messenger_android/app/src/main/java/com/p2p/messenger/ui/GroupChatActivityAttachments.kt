@@ -346,7 +346,9 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
                     if (path.startsWith("Error:")) {
                         Toast.makeText(this@onGroupAttachmentClicked, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
                     } else {
-                        val inViewer = openGroupAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce })
+                        val inViewer = openGroupAttachmentFile(path, Disappear.locked(item), attachment.fileId.takeIf { item.viewOnce }) {
+                            if (item.viewOnce) adapter.markViewOnceOpened(item.messageId)
+                        }
                         // Its one view: the bubble becomes the "opened" row.
                         if (item.viewOnce && inViewer) adapter.markViewOnceOpened(item.messageId)
                     }
@@ -360,7 +362,7 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
 /** Same as ChatActivity.openAttachmentFile; it does not depend on the peer. */
 /** `protected`: a disappearing file. Shown only in the in-app viewer, with screenshots blocked; never handed to another app. */
 /** `viewOnce`: the file id of a received view-once photo or video, see MediaViewerActivity.EXTRA_VIEW_ONCE. */
-internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null): Boolean {
+internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: Boolean = false, viewOnce: String? = null, onOpened: (() -> Unit)? = null): Boolean {
     // The file's own extension picks the viewer and the handler, not the
     // type the sender declared.
     val mimeType = android.webkit.MimeTypeMap.getSingleton()
@@ -376,6 +378,7 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
             }
             grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(intent)
+            onOpened?.invoke()
             return true
         }
         if (protected) {
@@ -388,12 +391,18 @@ internal fun GroupChatActivity.openGroupAttachmentFile(path: String, protected: 
             setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        var opened = false
         com.p2p.messenger.util.confirmExternalOpen(this, intent.type) {
             AppLock.beginTrustedExcursion()
-            try { startActivity(intent) } catch (e: Exception) {
+            try {
+                startActivity(intent)
+                opened = true
+                onOpened?.invoke()
+            } catch (e: Exception) {
                 Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
             }
         }
+        return opened
     } catch (e: Exception) {
         Toast.makeText(this, getString(R.string.error_attachment_open_failed), Toast.LENGTH_SHORT).show()
     }
@@ -527,16 +536,8 @@ internal fun GroupChatActivity.saveToPublicDownloads(source: File, displayName: 
             }
             true
         } else {
-            @Suppress("DEPRECATION")
-            val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-            val p2pDir = File(downloadsDir, "P2P").apply { mkdirs() }
-            // Never over an earlier file of the same name.
-            val dest = File(p2pDir, safeName).let {
-                if (it.exists()) File(p2pDir, "${System.currentTimeMillis()}_$safeName") else it
-            }
-            source.inputStream().use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
-            android.media.MediaScannerConnection.scanFile(this, arrayOf(dest.absolutePath), arrayOf(mimeType), null)
-            true
+            // Unreachable: minSdk is 29 (see the 1:1 twin, ChatActivity.saveToPublicDownloads).
+            false
         }
     } catch (e: Exception) {
         false
@@ -551,52 +552,59 @@ internal fun GroupChatActivity.handleIncomingGroupFileOffer(obj: JSONObject) {
     val senderIdentityId = obj.optString("sender_identity_id")
     val sender = resolveContactByIdentity(senderIdentityId)
     val autoDownloading = obj.optBoolean("auto_downloading", false)
-    val previewHex = obj.optString("preview_hex", "")
-    val previewJpeg = if (previewHex.isNotEmpty() && previewHex != "null") hexToBytes(previewHex) else null
-    val durationMs = obj.optInt("duration_ms", -1).let { if (it < 0) null else it }
-    // Attachment bubble with incoming caption and reply context.
-    val attachmentCaption = obj.optString("caption", "")
-    val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
-    val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
-    adapter.addIncoming(
-        SimpleChatAdapter.Item(
-            messageId = obj.optString("file_id"),
-            text = "",
-            isMine = obj.optString("type") == "sibling_file",
-            expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
-            senderName = sender?.displayName ?: senderIdentityId.take(8),
-            senderAvatarJpeg = sender?.avatarHex?.let { sharedAvatarBytes(it) },
-            attachment = SimpleChatAdapter.AttachmentInfo(
-                fileId = obj.optString("file_id"),
-                fileName = obj.optString("file_name"),
-                mimeType = obj.optString("mime_type"),
-                totalSize = obj.optLong("total_size"),
-                status = if (obj.optBoolean("complete", false)) SimpleChatAdapter.AttachmentStatus.COMPLETE
-                          else if (autoDownloading) SimpleChatAdapter.AttachmentStatus.DOWNLOADING
-                          else SimpleChatAdapter.AttachmentStatus.OFFERED,
-                previewJpeg = previewJpeg,
-                durationMs = durationMs,
-                peerDeviceFingerprint = obj.optString("peer"),
-                isSticker = obj.optBoolean("sticker", false)
-            ),
-            // Attachment + caption + reply.
-            caption = attachmentCaption,
-            replyToMessageId = attachmentReplyId,
-            replyToPreview = attachmentReplyPreview,
-            senderIdentityId = senderIdentityId,
-            replyToSenderLabel = resolveReplyLabel(attachmentReplyId)
+    // preview_hex is JSON null when there is no preview (Rust Option): optString alone returns
+    // the literal "null", so check isNull explicitly like the other call sites.
+    val previewHex = if (obj.isNull("preview_hex")) "" else obj.optString("preview_hex", "")
+    lifecycleScope.launch(Dispatchers.IO) {
+        val previewJpeg = if (previewHex.isNotEmpty() && previewHex != "null") try { hexToBytes(previewHex) } catch (e: Exception) { null } else null
+        val senderAvatarJpeg = sender?.avatarHex?.let { sharedAvatarBytes(it) }
+        withContext(Dispatchers.Main) {
+        val durationMs = obj.optInt("duration_ms", -1).let { if (it < 0) null else it }
+        // Attachment bubble with incoming caption and reply context.
+        val attachmentCaption = obj.optString("caption", "")
+        val attachmentReplyId = if (obj.isNull("reply_to_message_id")) null else obj.optString("reply_to_message_id").ifEmpty { null }
+        val attachmentReplyPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
+        adapter.addIncoming(
+            SimpleChatAdapter.Item(
+                messageId = obj.optString("file_id"),
+                text = "",
+                isMine = obj.optString("type") == "sibling_file",
+                expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"), expireAtMs = Disappear.fromEvent(obj).second,
+                senderName = sender?.displayName ?: senderIdentityId.take(8),
+                senderAvatarJpeg = senderAvatarJpeg,
+                attachment = SimpleChatAdapter.AttachmentInfo(
+                    fileId = obj.optString("file_id"),
+                    fileName = obj.optString("file_name"),
+                    mimeType = obj.optString("mime_type"),
+                    totalSize = obj.optLong("total_size"),
+                    status = if (obj.optBoolean("complete", false)) SimpleChatAdapter.AttachmentStatus.COMPLETE
+                              else if (autoDownloading) SimpleChatAdapter.AttachmentStatus.DOWNLOADING
+                              else SimpleChatAdapter.AttachmentStatus.OFFERED,
+                    previewJpeg = previewJpeg,
+                    durationMs = durationMs,
+                    peerDeviceFingerprint = obj.optString("peer"),
+                    isSticker = obj.optBoolean("sticker", false)
+                ),
+                // Attachment + caption + reply.
+                caption = attachmentCaption,
+                replyToMessageId = attachmentReplyId,
+                replyToPreview = attachmentReplyPreview,
+                senderIdentityId = senderIdentityId,
+                replyToSenderLabel = resolveReplyLabel(attachmentReplyId)
+            )
         )
-    )
-    onNewIncomingItemAdded()
-    // Sibling devices keep the notification until the watermark moves.
-    if (obj.optString("type") == "file_offer") {
-        // The watermark covers text rows only: the sender gets "seen" for
-        // an attachment from this receipt, as on the 1:1 screen.
-        val fileId = obj.optString("file_id")
-        if (AppLock.isUnlocked()) netPack.execute {
-            try { P2PLib.sendSeenReceipt(obj.optString("peer"), fileId, fileId) } catch (e: Exception) { }
+        onNewIncomingItemAdded()
+        // Sibling devices keep the notification until the watermark moves.
+        if (obj.optString("type") == "file_offer") {
+            // The watermark covers text rows only: the sender gets "seen" for
+            // an attachment from this receipt, as on the 1:1 screen.
+            val fileId = obj.optString("file_id")
+            if (AppLock.isUnlocked()) netPack.execute {
+                try { P2PLib.sendSeenReceipt(obj.optString("peer"), fileId, fileId) } catch (e: Exception) { }
+            }
+            scheduleGroupReadWatermark()
         }
-        scheduleGroupReadWatermark()
+        }
     }
 }
 
@@ -633,15 +641,17 @@ internal fun GroupChatActivity.generateImagePreview(file: File): ByteArray? =
 /** Same as ChatActivity.generateVideoPreview. */
 internal fun GroupChatActivity.generateVideoPreview(file: File): ByteArray? {
     val retriever = MediaMetadataRetriever()
+    var frame: android.graphics.Bitmap? = null
     return try {
         retriever.setDataSource(file.absolutePath)
-        val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             ?: return null
         ImagePreview.compressBitmap(frame, PREVIEW_MAX_DIMENSION, PREVIEW_JPEG_QUALITY)
     } catch (e: Exception) {
         null
     } finally {
+        frame?.recycle()
         retriever.release()
     }
 }

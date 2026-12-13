@@ -55,7 +55,12 @@ object ImagePreview {
         } catch (e: OutOfMemoryError) {
             null
         } ?: return null
-        return compressBitmap(applyExifOrientation(sampled, file), maxDimension, quality)
+        val oriented = applyExifOrientation(sampled, file)
+        return try {
+            compressBitmap(oriented, maxDimension, quality)
+        } finally {
+            oriented.recycle()
+        }
     }
 
     /** Largest power of two that keeps the LONG edge at or above
@@ -109,23 +114,27 @@ object ImagePreview {
         return rotated
     }
 
-    /** Fits the longest side into `maxDimension`. The aspect ratio is kept. This function never crops the source. Then it compresses to JPEG. */
+    /** Fits the longest side into `maxDimension`. The aspect ratio is kept. This function never crops the source. Then it compresses to JPEG.
+     *  Ownership stays with the caller: [bitmap] is never recycled here (when no
+     *  downscale is needed it IS the scaled bitmap, and recycling it destroyed the
+     *  caller's image). Only a scaled copy made here is recycled. */
     fun compressBitmap(bitmap: Bitmap, maxDimension: Int, quality: Int): ByteArray {
         val longEdge = maxOf(bitmap.width, bitmap.height)
         val scaled = if (longEdge > maxDimension) {
             val scale = maxDimension.toFloat() / longEdge
-            val scaledBitmap = Bitmap.createScaledBitmap(
+            Bitmap.createScaledBitmap(
                 bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1),
                 (bitmap.height * scale).toInt().coerceAtLeast(1), true
             )
-            if (scaledBitmap !== bitmap) bitmap.recycle()
-            scaledBitmap
         } else {
             bitmap
         }
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        scaled.recycle()
+        try {
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
         return out.toByteArray()
     }
 }

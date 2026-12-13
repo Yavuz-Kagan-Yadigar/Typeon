@@ -147,6 +147,11 @@ class SettingsFragment : Fragment() {
     private var updateLastCheckView: TextView? = null
     private var updateProgressView: View? = null
     private var checkUpdatesButton: Button? = null
+    /** A Tor status check is still running (its JNI calls wait on the core lock): ticks skip
+     *  instead of launching another coroutine every 2 s behind a slow turn. */
+    @Volatile internal var torStatusInFlight = false
+    /** Last update-card refresh: the 2 s Tor poll re-reads that card at most every 30 s. */
+    @Volatile internal var lastUpdateRefreshAt = 0L
     internal val torStatusHandler = Handler(Looper.getMainLooper())
     internal val torStatusRunnable = object : Runnable {
         override fun run() {
@@ -158,7 +163,10 @@ class SettingsFragment : Fragment() {
     }
 
     /** Update card: status line, last check, spinner while a check runs. A file read: off the main thread. */
-    private fun refreshUpdateStatus() {
+    private fun refreshUpdateStatus(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUpdateRefreshAt < 30_000L) return
+        lastUpdateRefreshAt = now
         val ctx = context ?: return
         lifecycleScope.launch {
             val status = withContext(Dispatchers.IO) { com.p2p.messenger.service.SelfUpdate.status(ctx) }
@@ -229,16 +237,19 @@ class SettingsFragment : Fragment() {
         for ((key, ids) in sections) {
             val header = root.findViewById<TextView>(ids.first)
             val body = root.findViewById<View>(ids.second)
-            // Chevron points down when folded, up when open (level 0 / 10000).
-            val chevron = android.graphics.drawable.RotateDrawable().apply {
-                drawable = header.compoundDrawablesRelative[2]
-                fromDegrees = 0f; toDegrees = 180f
+            // Chevron points down when folded, up when open (level 0 / 10000). Null-safe: if the
+            // layout ever drops the end drawable, fold/unfold still works without a chevron.
+            val chevron = header.compoundDrawablesRelative.getOrNull(2)?.let {
+                android.graphics.drawable.RotateDrawable().apply {
+                    drawable = it
+                    fromDegrees = 0f; toDegrees = 180f
+                }
             }
-            header.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, chevron, null)
+            if (chevron != null) header.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, chevron, null)
             fun render() {
                 val open = key in expandedSections
                 body.visibility = if (open) View.VISIBLE else View.GONE
-                chevron.level = if (open) 10000 else 0
+                chevron?.level = if (open) 10000 else 0
             }
             render()
             header.setOnClickListener {
@@ -331,7 +342,7 @@ class SettingsFragment : Fragment() {
         checkUpdatesButton = view.findViewById(R.id.btn_check_updates)
         checkUpdatesButton?.setOnClickListener {
             com.p2p.messenger.service.SelfUpdate.checkNow(requireContext())
-            refreshUpdateStatus()
+            refreshUpdateStatus(force = true)
         }
         betaSwitch.isChecked = com.p2p.messenger.service.SelfUpdate.beta(requireContext())
         betaSwitch.setOnCheckedChangeListener { _, isChecked ->
@@ -373,8 +384,16 @@ class SettingsFragment : Fragment() {
         setupAppearanceControls(view)
         setupLanguageControl(view)
         setupChatAppearanceControls(view)
-        setupNotificationControls(view)
         setupAppLockControls(view)
+        setupIdleTimeoutRow(view)
+        setupPrivacyDashboard(view)
+        setupConnectionDoctor(view)
+        setupTranscriptionRows(view)
+        setupAutoDownloadRows(view)
+        setupNotificationExtrasRows(view)
+        setupPowerProfileRow(view)
+        setupUpdatePrefs(view)
+        setupAccountRecoveryEntry(view)
 
         // Show whether the keys are kept in the hardware security module (StrongBox or TEE): a concrete security indicator for the user.
         val securityStatus = view.findViewById<android.widget.TextView>(R.id.key_security_status)
@@ -384,10 +403,8 @@ class SettingsFragment : Fragment() {
             getString(R.string.lbl_keys_software_backed)
         }
 
-        // Trigger for the recovery-file export flow (see `pendingRecoveryPassphrase` and `createRecoveryFileLauncher`).
-        view.findViewById<Button>(R.id.btn_export_recovery).setOnClickListener {
-            withAppPassword { showExportRecoveryDialog() }
-        }
+        // Recovery export lives in the Account card now (setupAccountRecoveryEntry): same
+        // withAppPassword { showExportRecoveryDialog() } flow, no second entry in Privacy.
 
         // Pending messages list (not yet acknowledged): see ui.PendingMessagesActivity.
         view.findViewById<Button>(R.id.btn_pending_messages).setOnClickListener {
@@ -467,6 +484,7 @@ class SettingsFragment : Fragment() {
         updateProgressView = null
         checkUpdatesButton = null
         serversContainer = null
+        doctorContainerView = null
         displayNameValue = null
     }
 

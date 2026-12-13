@@ -33,7 +33,10 @@ object LanguagePicker {
     private const val TAG_KEY = "language_tag"
 
     fun apply(context: Context, index: Int) {
-        prefs(context).edit().putString(TAG_KEY, codes[index]).commit()
+        // apply(), not commit(): the synchronous disk write janked the UI thread right
+        // before the recreate, and apply() is already visible to readers in this
+        // process (the recreate reads it back from memory).
+        prefs(context).edit().putString(TAG_KEY, codes[index]).apply()
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(codes[index]))
     }
 

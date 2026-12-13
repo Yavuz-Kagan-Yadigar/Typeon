@@ -8,6 +8,10 @@
          through @color/md_*, so one theme definition resolves the right colour in both light
          and dark mode. -->
     <color name="md_primary">#6750A4</color>
+    <!-- Toolbar background (layout/toolbar.xml): equals md_primary here so the
+         ThemeOverlay.Material3.Dark.ActionBar white text/icons keep contrast.
+         values-night uses the dark primary_container tone instead (see there). -->
+    <color name="toolbar_bg">#6750A4</color>
     <color name="md_on_primary">#FFFFFF</color>
     <color name="md_primary_container">#EADDFF</color>
     <color name="md_on_primary_container">#21005D</color>

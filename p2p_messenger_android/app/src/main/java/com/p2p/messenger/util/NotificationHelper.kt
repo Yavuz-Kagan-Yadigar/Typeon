@@ -39,6 +39,92 @@ object NotificationHelper {
         ))
     }
 
+    /** Per-chat channel id: sanitized conversation key + a hash suffix (no truncation collisions). */
+    fun chatChannelId(conversationKey: String): String {
+        val safe = conversationKey.replace(Regex("[^A-Za-z0-9_]"), "_").take(48)
+        val suffix = (conversationKey.hashCode().toLong() and 0xFFFF_FFFFL).toString(16)
+        return "notif_chat_${safe}_$suffix"
+    }
+
+    /**
+     * Creates (once) the per-conversation channel, so the user can give each chat its own sound/vibration.
+     * Owner decision: sender/group names are never shown in notifications, so a NEW channel gets the
+     * generic "Messages" name instead of the contact/group name ([displayName] is kept only for the
+     * call sites; Android never renames an already-created channel).
+     */
+    private fun ensureChatChannel(context: Context, conversationKey: String, displayName: String): String {
+        val id = chatChannelId(conversationKey)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(id) == null) {
+                manager.createNotificationChannel(NotificationChannel(
+                    id,
+                    context.getString(R.string.channel_messages_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ))
+            }
+        }
+        return id
+    }
+
+    /** Per-device notification toggle written by Settings → Devices (`notif_device_<fp>` in `p2p_settings`, default ON). */
+    fun deviceNotificationsEnabled(context: Context, deviceFingerprint: String): Boolean {
+        if (deviceFingerprint.isEmpty()) return true
+        return context.getSharedPreferences("p2p_settings", Context.MODE_PRIVATE)
+            .getBoolean("notif_device_$deviceFingerprint", true)
+    }
+
+    /** Unread-seen count per conversation for the summary notification (reset when the chat's notifications clear). */
+    private val groupCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun summaryId(conversationKey: String) = ("summary:$conversationKey").hashCode()
+
+    /** The ONE global summary slot: "N new messages from M chats" (counts only, never a name or text). */
+    private val GLOBAL_SUMMARY_ID = "summary:all".hashCode()
+
+    /**
+     * Posts/updates (or cancels, when nothing is counted) the global count summary from [groupCounts]:
+     * total unread-seen messages and the number of distinct chats. Never alerts on update.
+     */
+    private fun refreshGlobalSummary(context: Context, pendingIntent: PendingIntent? = null, channel: String = MESSAGE_CHANNEL_ID) {
+        @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val total = groupCounts.values.sum()
+        val chats = groupCounts.values.count { it > 0 }
+        if (total <= 0 || chats <= 0) {
+            manager.cancel(GLOBAL_SUMMARY_ID)
+            return
+        }
+        val intent = pendingIntent ?: PendingIntent.getActivity(
+            context, GLOBAL_SUMMARY_ID,
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.setPackage(null)
+                ?: Intent(context, com.p2p.messenger.MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val summaryText = context.resources.getQuantityString(R.plurals.notif_summary_from_chats, total, total, chats)
+        val publicVersion = NotificationCompat.Builder(context, channel)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_new_message))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        val summary = NotificationCompat.Builder(context, channel)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(Quote.plain(summaryText))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(intent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(Quote.plain(summaryText))
+            )
+            .build()
+        manager.notify(GLOBAL_SUMMARY_ID, summary)
+    }
+
     /** The message that each chat's single slot shows now. See `clearIfShowing`. */
     private val shownMessageId = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
@@ -57,39 +143,47 @@ object NotificationHelper {
     /** A delete removes the chat's notification only when the slot shows that message, or when the slot's content is
      *  unknown. Deleting an old, read message does not remove the notification of the unread ones. */
     fun clearIfShowing(context: Context, conversationId: String, messageId: String) {
+        groupCounts.remove(conversationId)
         for (id in slotIds(conversationId)) {
             val shown = shownMessageId[id]
             if (shown != null && shown != messageId) continue
             shownMessageId.remove(id)
             context.getSystemService(NotificationManager::class.java).cancel(id)
         }
+        refreshGlobalSummary(context)
     }
 
     /** A group has two slots: its messages and its @mentions (`"mention:$groupId"`). So a plain message does not
      *  replace a mention alert. */
     private fun slotIds(conversationId: String): List<Int> =
         if (conversationId.startsWith("group:")) {
-            listOf(conversationId.hashCode(), ("mention:" + conversationId.removePrefix("group:")).hashCode())
+            listOf(conversationId.hashCode(), ("mention:" + conversationId.removePrefix("group:")).hashCode(), summaryId(conversationId))
         } else {
-            listOf(conversationId.hashCode())
+            listOf(conversationId.hashCode(), summaryId(conversationId))
         }
 
-    fun showMessageNotification(context: Context, peerDeviceFingerprint: String, text: String, messageId: String = "", alert: Boolean = true) {
+    /**
+     * [text] and the sender name are NEVER put into the notification (owner decision: contents are
+     * always hidden; the body is a per-chat count, see `show`). The name is resolved only for the
+     * (internal, post-unlock) intent extra. [fixedBody], when given (e.g. a missed call), is shown
+     * verbatim instead of the count and is not counted as a new message.
+     */
+    fun showMessageNotification(context: Context, peerDeviceFingerprint: String, text: String, messageId: String = "", alert: Boolean = true, countAsNew: Boolean = true, fixedBody: String? = null) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
-        val displayName = resolveContactNameByFingerprint(peerDeviceFingerprint) ?: peerDeviceFingerprint.take(8)
+        if (ChatListPrefs.isMuted(context, peerDeviceFingerprint)) return
+        val resolved = resolveContactNameByFingerprint(peerDeviceFingerprint) ?: peerDeviceFingerprint.take(8)
+        // Local nickname (ChatListPrefs, set from the contact info dialog) wins over the contact's own name here.
+        val nickname = identityIdForFingerprint(peerDeviceFingerprint)?.let { ChatListPrefs.nickname(context, it) }
+        val displayName = nickname ?: resolved
         val intent = Intent(context, ChatActivity::class.java).apply {
             putExtra(ChatActivity.EXTRA_PEER_DEVICE_FINGERPRINT, peerDeviceFingerprint)
             putExtra(ChatActivity.EXTRA_PEER_DISPLAY_NAME, displayName)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        // The notification title is always the app name ("Typeon"), not the contact or group name. Who sent it, and from
-        // where, is in the body, as "{name}: message".
-        //
-        // With the "show messages in notifications" switch off (see NotificationPrefs), the body carries ONLY the sender.
-        // The message text is never written.
-        val body = if (NotificationPrefs.showMessageText(context)) "$displayName: $text" else context.getString(R.string.notif_new_message)
         if (messageId.isNotEmpty()) shownMessageId[peerDeviceFingerprint.hashCode()] = messageId else shownMessageId.remove(peerDeviceFingerprint.hashCode())
-        show(context, peerDeviceFingerprint.hashCode(), context.getString(R.string.app_name), body, intent, alert)
+        val channel = ensureChatChannel(context, peerDeviceFingerprint, displayName)
+        val title = if (fixedBody != null) context.getString(R.string.app_name) else context.getString(R.string.notif_new_messages_title)
+        show(context, peerDeviceFingerprint.hashCode(), title, fixedBody ?: context.getString(R.string.notif_new_message), intent, alert, channel = channel, groupKey = peerDeviceFingerprint, countAsNew = countAsNew, countText = fixedBody == null)
     }
 
     /** Shown once, when the primary device has revoked this device. The app data is deleted and the app returns to
@@ -119,10 +213,8 @@ object NotificationHelper {
         show(
             context, DEVICE_ALERT_NOTIFICATION_ID,
             context.getString(R.string.title_security_warning_dialog),
-            // No contact name while the message text is hidden: the lock screen may show the body. The app shows the name
-            // after unlock.
-            if (NotificationPrefs.showMessageText(context)) context.getString(R.string.notif_new_device_warning, contactName, ltr(shortCode))
-            else context.getString(R.string.msg_security_warning),
+            // Contents are always hidden: no contact name in the notification body. The app shows the name after unlock.
+            context.getString(R.string.msg_security_warning),
             intent, security = true
         )
     }
@@ -134,8 +226,8 @@ object NotificationHelper {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         show(context, ("pairing-failed:$displayName").hashCode(), context.getString(R.string.app_name),
+            // Contents are always hidden: the hidden variant never names the other side.
             if (codeRefused) context.getString(R.string.msg_pairing_code_refused)
-            else if (NotificationPrefs.showMessageText(context) && displayName.isNotBlank()) context.getString(R.string.msg_pairing_no_answer, displayName)
             else context.getString(R.string.msg_pairing_no_answer_hidden), intent)
     }
 
@@ -149,44 +241,41 @@ object NotificationHelper {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val id = ("deleted:$peerDeviceFingerprint").hashCode()
+        // Contents are always hidden: the hidden variant never names the contact.
         show(context, id, context.getString(R.string.app_name),
-            if (NotificationPrefs.showMessageText(context)) context.getString(R.string.msg_contact_deleted_account, name)
-            else context.getString(R.string.notif_contact_deleted_account_hidden), intent, security = true)
+            context.getString(R.string.notif_contact_deleted_account_hidden), intent, security = true)
     }
 
-    fun showGroupMessageNotification(context: Context, groupId: String, senderIdentityId: String, text: String, messageId: String = "", mention: Boolean = false) {
+    fun showGroupMessageNotification(context: Context, groupId: String, senderIdentityId: String, text: String, messageId: String = "", mention: Boolean = false, countAsNew: Boolean = true) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
+        val conversationKey = "group:$groupId"
+        if (ChatListPrefs.isMuted(context, conversationKey)) return
         val groupName = resolveGroupName(groupId) ?: groupId.take(8)
-        val senderName = resolveContactNameByIdentity(senderIdentityId) ?: senderIdentityId.take(8)
+        // Local nickname (ChatListPrefs) wins over the contact's own name here.
+        val senderName = ChatListPrefs.nickname(context, senderIdentityId)
+            ?: resolveContactNameByIdentity(senderIdentityId) ?: senderIdentityId.take(8)
         val intent = Intent(context, GroupChatActivity::class.java).apply {
             putExtra(GroupChatActivity.EXTRA_GROUP_ID, groupId)
             putExtra(GroupChatActivity.EXTRA_GROUP_NAME, groupName)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        // See the `showMessageNotification` note. The title is always the app name, and the body carries the sender
-        // (with the group name in brackets). With "show messages" off, the sender and group are visible but the TEXT is not.
-        val body = if (NotificationPrefs.showMessageText(context)) {
-            "$senderName ($groupName): $text"
-        } else {
-            context.getString(R.string.notif_new_message)
-        }
+        // See `showMessageNotification`: sender, group name and text are NEVER put into the notification;
+        // the body is a per-chat count (see `show`), the title is the generic "New messages".
         if (mention) {
             // Its own slot (see `slotIds`), so a later plain message does not replace it. Opening or reading the group clears
-            // both. Hidden text hides who and where too, like the plain group notification.
+            // both. Who and where stay hidden, like the plain group notification.
             val id = ("mention:$groupId").hashCode()
             if (messageId.isNotEmpty()) shownMessageId[id] = messageId else shownMessageId.remove(id)
-            val shown = NotificationPrefs.showMessageText(context)
-            val title = if (shown) context.getString(R.string.notif_mention_title, senderName, groupName) else context.getString(R.string.app_name)
-            val mentionBody = if (shown) text else context.getString(R.string.notif_mention_hidden)
-            show(context, id, title, mentionBody, intent, channel = MENTION_CHANNEL_ID)
+            show(context, id, context.getString(R.string.notif_new_messages_title), context.getString(R.string.notif_mention_hidden), intent, channel = MENTION_CHANNEL_ID)
             return
         }
         if (messageId.isNotEmpty()) shownMessageId[("group:$groupId").hashCode()] = messageId else shownMessageId.remove(("group:$groupId").hashCode())
-        show(context, ("group:$groupId").hashCode(), context.getString(R.string.app_name), body, intent)
+        val channel = ensureChatChannel(context, conversationKey, groupName)
+        show(context, ("group:$groupId").hashCode(), context.getString(R.string.notif_new_messages_title), context.getString(R.string.notif_new_message), intent, channel = channel, groupKey = conversationKey, countAsNew = countAsNew)
     }
 
-    /** "New drawing" alert for a shared whiteboard. Own slot, so it does not replace a message notification. With the
-     *  "show messages" switch off, the body does not name the chat. */
+    /** "New drawing" alert for a shared whiteboard. Own slot, so it does not replace a message notification.
+     *  The body never names the chat (contents are always hidden). */
     fun showWhiteboardNotification(context: Context, peerDeviceFingerprint: String, groupId: String) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val intent: Intent
@@ -206,10 +295,12 @@ object NotificationHelper {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
         }
-        val body = if (NotificationPrefs.showMessageText(context)) context.getString(R.string.notif_new_drawing_from, chatName)
-        else context.getString(R.string.notif_new_drawing)
+        val body = context.getString(R.string.notif_new_drawing)
         // Every stroke batch posts again: ring only for the first one until the notification is dismissed.
-        show(context, ("wb:$groupId:$peerDeviceFingerprint").hashCode(), context.getString(R.string.app_name), body, intent, alert = false)
+        val conversationKey = if (groupId.isNotEmpty()) "group:$groupId" else peerDeviceFingerprint
+        if (ChatListPrefs.isMuted(context, conversationKey)) return
+        val channel = ensureChatChannel(context, conversationKey, chatName)
+        show(context, ("wb:$groupId:$peerDeviceFingerprint").hashCode(), context.getString(R.string.app_name), body, intent, alert = false, channel = channel)
     }
 
     /**
@@ -221,6 +312,9 @@ object NotificationHelper {
      * from the message notifications, so the user cannot lose an alert before reading it.
      */
     fun clearAll(context: Context) {
+        groupCounts.clear()
+        shownMessageId.clear()
+        context.getSystemService(NotificationManager::class.java).cancel(GLOBAL_SUMMARY_ID)
         // Not cancelAll(): that also removes a ringing call's notification, which is the only way to answer when the call
         // screen cannot open itself.
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -235,9 +329,17 @@ object NotificationHelper {
     /** A sibling device read [conversationId] up to [readAt]. Its notification is removed, unless a newer message posted it after that. */
     fun clearIfReadUpTo(context: Context, conversationId: String, readAt: Long) {
         val manager = context.getSystemService(NotificationManager::class.java)
+        var cleared = false
         for (id in slotIds(conversationId)) {
             val shown = manager.activeNotifications.firstOrNull { it.id == id } ?: continue
-            if (shown.postTime <= readAt) manager.cancel(id)
+            if (shown.postTime <= readAt) {
+                manager.cancel(id)
+                cleared = true
+            }
+        }
+        if (cleared) {
+            groupCounts.remove(conversationId)
+            refreshGlobalSummary(context)
         }
     }
 
@@ -245,15 +347,21 @@ object NotificationHelper {
      *  `showMessageNotification`. It is narrower than `clearAll`. ChatActivity calls it from onResume, when unlocked. */
     fun clearForPeer(context: Context, peerDeviceFingerprint: String) {
         shownMessageId.remove(peerDeviceFingerprint.hashCode()) // no stale mapping
-        context.getSystemService(NotificationManager::class.java).cancel(peerDeviceFingerprint.hashCode())
+        groupCounts.remove(peerDeviceFingerprint)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.cancel(peerDeviceFingerprint.hashCode())
+        manager.cancel(summaryId(peerDeviceFingerprint))
+        refreshGlobalSummary(context)
     }
 
     /** See the `clearForPeer` note. This is for group chats. */
     fun clearForGroup(context: Context, groupId: String) {
+        groupCounts.remove("group:$groupId")
         for (id in slotIds("group:$groupId")) {
             shownMessageId.remove(id)
             context.getSystemService(NotificationManager::class.java).cancel(id)
         }
+        refreshGlobalSummary(context)
     }
 
     /** When a message is edited, the notification for that contact is updated with the new text, if it still shows
@@ -262,7 +370,7 @@ object NotificationHelper {
     fun updateMessageNotificationIfShowing(context: Context, peerDeviceFingerprint: String, messageId: String, newText: String) {
         val id = peerDeviceFingerprint.hashCode()
         if (messageId.isEmpty() || shownMessageId[id] != messageId || !isNotificationActive(context, id)) return
-        showMessageNotification(context, peerDeviceFingerprint, newText, alert = false)
+        showMessageNotification(context, peerDeviceFingerprint, newText, messageId = messageId, alert = false, countAsNew = false)
     }
 
     /** See `updateMessageNotificationIfShowing`. This is the group version. */
@@ -270,17 +378,17 @@ object NotificationHelper {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val id = ("group:$groupId").hashCode()
         if (messageId.isEmpty() || shownMessageId[id] != messageId || !isNotificationActive(context, id)) return
-        // The sender's name is not carried by the live edit event (see the Rust `group_edit` event). The existing notification
-        // already contains the sender name, so a generic label is enough here.
+        // Contents are always hidden: the edited text/sender name is never re-posted, only the count body.
         val groupName = resolveGroupName(groupId) ?: groupId.take(8)
         val intent = Intent(context, GroupChatActivity::class.java).apply {
             putExtra(GroupChatActivity.EXTRA_GROUP_ID, groupId)
             putExtra(GroupChatActivity.EXTRA_GROUP_NAME, groupName)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        // See `showGroupMessageNotification`. Same "show messages" rule.
-        val body = if (NotificationPrefs.showMessageText(context)) "$groupName: $newText" else context.getString(R.string.notif_new_message)
-        show(context, ("group:$groupId").hashCode(), context.getString(R.string.app_name), body, intent, alert = false)
+        // See `showGroupMessageNotification`: contents are always hidden; `show` re-posts the count body.
+        shownMessageId[id] = messageId
+        val channel = ensureChatChannel(context, "group:$groupId", groupName)
+        show(context, ("group:$groupId").hashCode(), context.getString(R.string.notif_new_messages_title), context.getString(R.string.notif_new_message), intent, alert = false, channel = channel, countAsNew = false)
     }
 
     private fun isNotificationActive(context: Context, notificationId: Int): Boolean {
@@ -288,9 +396,16 @@ object NotificationHelper {
         return manager.activeNotifications.any { it.id == notificationId }
     }
 
-    /** Consecutive messages from the same chat share one notification ID (a hash of conversationId). So they update one
-     *  notification instead of stacking and filling the notification bar. */
-    private fun show(context: Context, notificationId: Int, title: String, text: String, contentIntent: Intent, alert: Boolean = true, channel: String = MESSAGE_CHANNEL_ID, security: Boolean = false) {
+    /**
+     * Consecutive messages from the same chat share one notification ID (a hash of conversationId). So they update one
+     * notification instead of stacking and filling the notification bar.
+     *
+     * Owner decision: contents are ALWAYS hidden. When [groupKey] is set and [countText] is true, the
+     * body is replaced here with the per-chat count ("3 new messages"); callers pass only a generic
+     * placeholder. Every notification is VISIBILITY_PRIVATE with a generic publicVersion, so the lock
+     * screen never shows a name or text either. [countAsNew] increments the per-chat/global counters.
+     */
+    private fun show(context: Context, notificationId: Int, title: String, text: String, contentIntent: Intent, alert: Boolean = true, channel: String = MESSAGE_CHANNEL_ID, security: Boolean = false, groupKey: String? = null, countAsNew: Boolean = true, countText: Boolean = true) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         // Tapping the notification opens the app in the normal launcher way, not the specific chat. One back press also
         // leaves it.
@@ -306,13 +421,18 @@ object NotificationHelper {
             context, notificationId, launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        // The whole purpose of this app is end-to-end encryption. Still, notifications showed the decrypted message TEXT
-        // with no redaction on the lock screen. The system setting "hide sensitive notification content on the lock screen"
-        // could fix that, but only if the user found and turned it on. Relying on a system setting that may be off by default
-        // is not enough. So, as Signal does, this sets `VISIBILITY_PRIVATE` plus a `publicVersion` with no content. With the
-        // system "hide sensitive content" setting ON, the lock screen shows only "New message" (the public version below).
-        // The message text and the sender are not shown there.
-        // On an unlocked phone, or when that setting is OFF, the full preview is shown.
+        // The whole purpose of this app is end-to-end encryption. Contents are always hidden: as Signal
+        // does, every notification is `VISIBILITY_PRIVATE` with a generic publicVersion ("New message"),
+        // so neither an unlocked phone nor the lock screen ever shows a sender name or message text —
+        // only counts. (The publicVersion is what the lock screen shows when the system "hide sensitive
+        // content" setting is ON.)
+        val groupCount = if (groupKey != null) {
+            if (countAsNew) groupCounts.merge(groupKey, 1, Int::plus) ?: 1 else groupCounts[groupKey] ?: 0
+        } else 0
+        val effectiveText = if (groupKey != null && countText) {
+            if (groupCount > 0) context.resources.getQuantityString(R.plurals.notif_count_messages, groupCount, groupCount)
+            else context.getString(R.string.notif_new_message)
+        } else text
         val publicVersion = NotificationCompat.Builder(context, channel)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notif_new_message))
@@ -321,7 +441,7 @@ object NotificationHelper {
             .build()
         val notification = NotificationCompat.Builder(context, channel)
             .setContentTitle(title)
-            .setContentText(Quote.plain(text))
+            .setContentText(Quote.plain(effectiveText))
             .setSmallIcon(R.drawable.ic_notification)
             .setAutoCancel(true)
             // An edit updates the slot silently, instead of ringing again.
@@ -330,10 +450,39 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
-            .apply { if (security) addExtras(android.os.Bundle().apply { putBoolean(EXTRA_SECURITY_ALERT, true) }) }
+            .apply {
+                if (groupKey != null) setStyle(NotificationCompat.BigTextStyle().bigText(Quote.plain(effectiveText)))
+                if (security) addExtras(android.os.Bundle().apply { putBoolean(EXTRA_SECURITY_ALERT, true) })
+                // Per-chat grouping: children fold under the per-chat summary below.
+                if (groupKey != null) setGroup(groupKey).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            }
             .build()
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.notify(notificationId, notification)
+        // Per-chat summary once more than one message is grouped there, plus the ONE global count
+        // summary. Children alert (above); both summaries never alert, so a burst still rings once
+        // per message slot, not per summary.
+        if (groupKey != null && countAsNew) {
+            if (groupCount > 1) {
+                val summaryText = context.resources.getQuantityString(R.plurals.notif_count_messages, groupCount, groupCount)
+                val summary = NotificationCompat.Builder(context, channel)
+                    .setContentTitle(context.getString(R.string.app_name))
+                    .setContentText(Quote.plain(summaryText))
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setAutoCancel(true)
+                    .setContentIntent(pendingIntent)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicVersion)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(Quote.plain(summaryText)))
+                    .setGroup(groupKey)
+                    .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    .build()
+                manager.notify(summaryId(groupKey), summary)
+            }
+            if (countText) refreshGlobalSummary(context, pendingIntent, channel)
+        }
     }
 
     /** Names are cached for 30 s, so a burst of messages does not parse the whole contact list for each one. */
@@ -341,6 +490,7 @@ object NotificationHelper {
     private var namesLoadedAt = 0L
     private var namesByFingerprint = emptyMap<String, String>()
     private var namesByIdentity = emptyMap<String, String>()
+    private var identityByFingerprint = emptyMap<String, String>()
     private var groupNames = emptyMap<String, String>()
 
     @Synchronized
@@ -350,12 +500,14 @@ object NotificationHelper {
         try {
             val byFp = HashMap<String, String>()
             val byId = HashMap<String, String>()
+            val idByFp = HashMap<String, String>()
             val contacts = JSONArray(P2PLib.listContacts())
             for (i in 0 until contacts.length()) {
                 val obj = contacts.getJSONObject(i)
                 val name = obj.optString("display_name")
                 byFp[obj.optString("active_device_fingerprint")] = name
                 byId[obj.optString("identity_id")] = name
+                idByFp[obj.optString("active_device_fingerprint")] = obj.optString("identity_id")
             }
             val groups = HashMap<String, String>()
             val array = JSONArray(P2PLib.listGroups())
@@ -365,6 +517,7 @@ object NotificationHelper {
             }
             namesByFingerprint = byFp
             namesByIdentity = byId
+            identityByFingerprint = idByFp
             groupNames = groups
             namesLoadedAt = now
         } catch (e: Exception) {
@@ -386,6 +539,9 @@ object NotificationHelper {
 
     private fun resolveContactNameByFingerprint(peerDeviceFingerprint: String): String? =
         lookup(peerDeviceFingerprint) { namesByFingerprint }
+
+    private fun identityIdForFingerprint(peerDeviceFingerprint: String): String? =
+        lookup(peerDeviceFingerprint) { identityByFingerprint }
 
     private fun resolveContactNameByIdentity(identityId: String): String? =
         lookup(identityId) { namesByIdentity }

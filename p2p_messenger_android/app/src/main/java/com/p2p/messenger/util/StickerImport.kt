@@ -25,6 +25,9 @@ object StickerImport {
     private const val MAX_PIXELS = 24_000_000L
     /** Animated WebP canvas cap (~16 MB a full-size copy). */
     private const val MAX_WEBP_CANVAS_PIXELS = 4_000_000L
+    /** Peer-controlled ANMF frame caps: a frame must also fit the canvas decoded above. */
+    private const val MAX_WEBP_FRAME_EDGE = 4096
+    private const val MAX_WEBP_FRAME_PIXELS = 16_000_000L
 
     /** [file] is a GIF, PNG, JPEG or WebP. Returns the sticker id or "Error: ...". */
     fun importFile(file: File, origin: String? = null): String {
@@ -58,22 +61,35 @@ object StickerImport {
     private fun importAnimated(gif: GifFrames, origin: String?): String {
         var w = gif.width
         var h = gif.height
-        var frames = gif.frames
+        // Budget first: the core's pixel budget for all frames together decides how
+        // many frames survive, and only those are scaled. (Scaling every frame of a
+        // 24M-pixel GIF first allocated a second full set on top of GifFrames' own.)
+        var nw = w
+        var nh = h
         if (maxOf(w, h) > MAX_SIDE) {
             val scale = MAX_SIDE.toFloat() / maxOf(w, h)
-            val nw = (w * scale).roundToInt().coerceAtLeast(1)
-            val nh = (h * scale).roundToInt().coerceAtLeast(1)
-            frames = Array(frames.size) { scaleFrame(frames[it], w, h, nw, nh) }
-            w = nw
-            h = nh
+            nw = (w * scale).roundToInt().coerceAtLeast(1)
+            nh = (h * scale).roundToInt().coerceAtLeast(1)
         }
-        // The core's budget for all frames together: a longer animation is
-        // cut short (the first frames are kept).
-        val budget = (MAX_PIXELS / (w.toLong() * h)).toInt().coerceAtLeast(1)
-        val count = minOf(frames.size, budget)
-        return P2PLib.importStickerFrames(
-            frames.copyOfRange(0, count), w, h, gif.delaysMs.copyOfRange(0, count), origin
-        )
+        val budget = (MAX_PIXELS / (nw.toLong() * nh)).toInt().coerceAtLeast(1)
+        val count = minOf(gif.frames.size, MAX_FRAMES, budget)
+        // Throwable, like the WebP path in importFile: an OOM scaling a frame fails
+        // this import with an error string instead of crashing the app.
+        val frames = try {
+            if (nw == w && nh == h) gif.frames.copyOfRange(0, count)
+            else Array(count) { scaleFrame(gif.frames[it], w, h, nw, nh) }
+        } catch (e: Throwable) {
+            return "Error: ${e.message}"
+        }
+        w = nw
+        h = nh
+        return try {
+            P2PLib.importStickerFrames(
+                frames, w, h, gif.delaysMs.copyOfRange(0, count), origin
+            )
+        } catch (e: Throwable) {
+            "Error: ${e.message}"
+        }
     }
 
     /**
@@ -109,6 +125,12 @@ object StickerImport {
                     val y = u24(body + 3) * 2f
                     val fw = u24(body + 6) + 1
                     val fh = u24(body + 9) + 1
+                    // fw/fh/x/y are peer-controlled: a frame larger than the
+                    // (already capped) canvas, or past the absolute caps, must
+                    // never reach the decoder (it would allocate fw*fh pixels).
+                    if (fw <= 0 || fh <= 0 || fw > MAX_WEBP_FRAME_EDGE || fh > MAX_WEBP_FRAME_EDGE ||
+                        fw.toLong() * fh > MAX_WEBP_FRAME_PIXELS || fw > w || fh > h ||
+                        x + fw > w || y + fh > h) return null
                     val flags = d[body + 15].toInt()
                     val data = d.copyOfRange(body + 16, body + size)
                     // A still WebP: RIFF + VP8X (alpha flag, frame size) + the frame's own chunks.
@@ -126,7 +148,24 @@ object StickerImport {
                     val still = "RIFF".toByteArray(Charsets.ISO_8859_1) +
                         byteArrayOf(riffSize.toByte(), (riffSize shr 8).toByte(), (riffSize shr 16).toByte(), (riffSize shr 24).toByte()) +
                         "WEBP".toByteArray(Charsets.ISO_8859_1) + vp8x + data
-                    val frame = BitmapFactory.decodeByteArray(still, 0, still.size) ?: return null
+                    // Bounds first: the decoder's own size must match the
+                    // (capped) header size, and sampling keeps the decoded
+                    // frame within the canvas even if a header lied.
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(still, 0, still.size, bounds)
+                    if (bounds.outWidth != fw || bounds.outHeight != fh) return null
+                    var sampleSize = 1
+                    while (bounds.outWidth / sampleSize > w || bounds.outHeight / sampleSize > h ||
+                        (bounds.outWidth / sampleSize).toLong() * (bounds.outHeight / sampleSize) > MAX_WEBP_CANVAS_PIXELS) {
+                        sampleSize *= 2
+                    }
+                    val frame = BitmapFactory.decodeByteArray(
+                        still, 0, still.size,
+                        BitmapFactory.Options().apply {
+                            inSampleSize = sampleSize
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                    ) ?: return null
                     canvas.drawBitmap(frame, x, y, if (flags and 0x02 != 0) replace else null)
                     frame.recycle()
                     frames.add(toRgba(canvasBitmap))

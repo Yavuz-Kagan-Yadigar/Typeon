@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A simple in-app viewer. Completed photos and videos show inside the app, at full size and quality (not the system default app,
@@ -99,6 +100,15 @@ class MediaViewerActivity : AppCompatActivity() {
     private var hasMovedPastSlop = false
     private var hadMultiTouch = false
     private var viewOnceId: String? = null
+    /** The "viewed" ack is sent once, whether the screen ends via onStop or onDestroy. */
+    private val viewOnceAckSent = AtomicBoolean(false)
+
+    /** Sends the view-once closed ack exactly once for this screen instance. */
+    private fun sendViewOnceClosedOnce() {
+        val id = viewOnceId ?: return
+        if (!viewOnceAckSent.compareAndSet(false, true)) return
+        Thread { try { com.p2p.messenger.P2PLib.viewOnceOpened(id, true) } catch (e: Throwable) { } }.start()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -235,7 +245,17 @@ class MediaViewerActivity : AppCompatActivity() {
         imageView.post {
             val viewWidth = imageView.width.toFloat()
             val viewHeight = imageView.height.toFloat()
-            if (viewWidth <= 0f || viewHeight <= 0f) return@post
+            if (viewWidth <= 0f || viewHeight <= 0f) {
+                // Not laid out yet: retry after layout instead of leaving an identity matrix
+                // (the image drawn 1:1 at the top-left).
+                imageView.addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
+                    override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                        v.removeOnLayoutChangeListener(this)
+                        setupZoomableImage(v as android.widget.ImageView, bitmap)
+                    }
+                })
+                return@post
+            }
             val bmpWidth = bitmap.width.toFloat()
             val bmpHeight = bitmap.height.toFloat()
             val scale = minOf(viewWidth / bmpWidth, viewHeight / bmpHeight)
@@ -249,12 +269,44 @@ class MediaViewerActivity : AppCompatActivity() {
             imageView.imageMatrix = currentMatrix
         }
 
+        // Keep the transformed image covering/inside the view: an axis larger than the view may
+        // not show a gap, a smaller axis stays centered. Without this a pan can drag the image
+        // completely off screen with no way back except a closing tap.
+        fun clampPan() {
+            val viewW = imageView.width.toFloat()
+            val viewH = imageView.height.toFloat()
+            if (viewW <= 0f || viewH <= 0f) return
+            val rect = android.graphics.RectF(0f, 0f, bitmap.width.toFloat(), bitmap.height.toFloat())
+            currentMatrix.mapRect(rect)
+            val dx = when {
+                rect.width() >= viewW -> when {
+                    rect.left > 0f -> -rect.left
+                    rect.right < viewW -> viewW - rect.right
+                    else -> 0f
+                }
+                else -> (viewW - rect.width()) / 2f - rect.left
+            }
+            val dy = when {
+                rect.height() >= viewH -> when {
+                    rect.top > 0f -> -rect.top
+                    rect.bottom < viewH -> viewH - rect.bottom
+                    else -> 0f
+                }
+                else -> (viewH - rect.height()) / 2f - rect.top
+            }
+            if (dx != 0f || dy != 0f) {
+                currentMatrix.postTranslate(dx, dy)
+                imageView.imageMatrix = currentMatrix
+            }
+        }
+
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val newScale = (currentScale * detector.scaleFactor).coerceIn(MIN_SCALE, MAX_SCALE)
                 val factor = if (currentScale == 0f) 1f else newScale / currentScale
                 currentScale = newScale
                 currentMatrix.postScale(factor, factor, detector.focusX, detector.focusY)
+                clampPan()
                 imageView.imageMatrix = currentMatrix
                 return true
             }
@@ -284,6 +336,7 @@ class MediaViewerActivity : AppCompatActivity() {
                         val y = event.getY(pointerIndex)
                         if (!scaleDetector.isInProgress && currentScale > MIN_SCALE) {
                             currentMatrix.postTranslate(x - lastTouchX, y - lastTouchY)
+                            clampPan()
                             imageView.imageMatrix = currentMatrix
                         }
                         // Also during a pinch: with a stale point the image
@@ -436,7 +489,10 @@ class MediaViewerActivity : AppCompatActivity() {
         // The hidden window takes VideoView's surface, and VideoView releases this player with it. `onPrepared` sets the new one.
         videoMediaPlayer = null
         // View once: leaving the screen (Home, recents, screen off) ends the one view. A rotation does not.
-        if (viewOnceId != null && !isChangingConfigurations) finish()
+        if (viewOnceId != null && !isChangingConfigurations) {
+            sendViewOnceClosedOnce()
+            finish()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -460,8 +516,10 @@ class MediaViewerActivity : AppCompatActivity() {
         try { findViewById<VideoView>(R.id.videoViewer)?.stopPlayback() } catch (e: Exception) { }
         // The full-size avatar copy of `AvatarUtil.openFullscreen` is plaintext
         // on disk and has no other use.
+        // Fallback for any path that reached onDestroy without onStop acking
+        // (a rotation recreate must not ack: the new instance is still viewing).
+        if (!isChangingConfigurations) sendViewOnceClosedOnce()
         if (isFinishing) {
-            viewOnceId?.let { id -> Thread { try { com.p2p.messenger.P2PLib.viewOnceOpened(id, true) } catch (e: Throwable) { } }.start() }
             intent.getParcelableExtra<Uri>(EXTRA_URI)
                 ?.takeIf { it.authority == "$packageName.fileprovider" && it.pathSegments.firstOrNull() == "avatar_view" }
                 ?.lastPathSegment
