@@ -520,6 +520,7 @@
     <string name="link_device_code_shown">Код для сверки: %1$s\nДругое ваше устройство показывает тот же код до вашего подтверждения.</string>
     <string name="link_device_code_check">Код для сверки: %1$s\nПодтверждайте, только если новое устройство показывает тот же код.</string>
     <string name="notif_new_message">Новое сообщение</string>
+    <string name="notif_message_request">Новый запрос сообщения</string>
     <string name="notif_new_messages_title">Новые сообщения</string>
     <plurals name="notif_count_messages">
         <item quantity="one">%1$d новое сообщение</item>

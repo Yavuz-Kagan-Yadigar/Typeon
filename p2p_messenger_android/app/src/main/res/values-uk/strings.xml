@@ -588,6 +588,7 @@
     <string name="link_device_code_shown">Порівняйте код: %1$s\nВаш інший пристрій показує той самий код до того, як ви підтвердите.</string>
     <string name="link_device_code_check">Порівняйте код: %1$s\nПідтверджуйте, лише якщо новий пристрій показує той самий код.</string>
     <string name="notif_new_message">Нове повідомлення</string>
+    <string name="notif_message_request">Новий запит повідомлення</string>
     <string name="notif_new_messages_title">Нові повідомлення</string>
     <plurals name="notif_count_messages">
         <item quantity="one">%1$d нове повідомлення</item>

@@ -538,6 +538,7 @@
     <string name="link_device_code_shown">对比码：%1$s\n在你批准之前，另一台设备会显示相同的代码。</string>
     <string name="link_device_code_check">对比码：%1$s\n仅当新设备显示相同代码时才批准。</string>
     <string name="notif_new_message">新消息</string>
+    <string name="notif_message_request">新消息请求</string>
     <string name="notif_new_messages_title">新消息</string>
     <plurals name="notif_count_messages">
         <item quantity="other">%1$d 条新消息</item>

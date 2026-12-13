@@ -120,4 +120,5 @@
     <string name="search_result_you_to">You to %1$s</string>
     <string name="search_result_to_you">%1$s to you</string>
     <string name="search_result_sender_in">%1$s in %2$s</string>
+    <string name="notif_message_request">New message request</string>
 </resources>

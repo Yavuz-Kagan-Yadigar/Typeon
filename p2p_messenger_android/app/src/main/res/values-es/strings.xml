@@ -581,6 +581,7 @@
     <string name="link_device_code_shown">Código para comparar: %1$s\nTu otro dispositivo muestra el mismo código antes de que lo apruebes.</string>
     <string name="link_device_code_check">Código para comparar: %1$s\nApruébalo solo si el dispositivo nuevo muestra el mismo código.</string>
     <string name="notif_new_message">Nuevo mensaje</string>
+    <string name="notif_message_request">Nueva solicitud de mensaje</string>
     <string name="notif_new_messages_title">Mensajes nuevos</string>
     <plurals name="notif_count_messages">
         <item quantity="one">%1$d mensaje nuevo</item>

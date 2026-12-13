@@ -201,6 +201,25 @@ object NotificationHelper {
         )
     }
 
+    /** One slot for new message requests (the inbox in ChatsFragment): several pending requests coalesce into
+     *  this one notification. Tapping it opens MainActivity, where the inbox pill shows the count. */
+    private val MESSAGE_REQUEST_NOTIFICATION_ID = "message_request".hashCode()
+
+    /** A stranger's first message is held as a message request (core `message_request` event, fired once per
+     *  new request). Contents are always hidden: no sender name or preview, only the generic body. */
+    fun showMessageRequestNotification(context: Context) {
+        @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
+        val intent = Intent(context, com.p2p.messenger.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        show(
+            context, MESSAGE_REQUEST_NOTIFICATION_ID,
+            context.getString(R.string.app_name),
+            context.getString(R.string.notif_message_request),
+            intent
+        )
+    }
+
     /**
      * "New device" alert as a notification, so it is seen when the app is not in front. Tapping it opens MainActivity,
      * where the accept, reject or block dialog is shown.

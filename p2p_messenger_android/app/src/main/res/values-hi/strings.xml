@@ -518,6 +518,7 @@
     <string name="link_device_code_shown">तुलना कोड: %1$s\nमंज़ूरी देने से पहले आपका दूसरा डिवाइस यही कोड दिखाता है।</string>
     <string name="link_device_code_check">तुलना कोड: %1$s\nतभी मंज़ूरी दें जब नया डिवाइस यही कोड दिखाए।</string>
     <string name="notif_new_message">नया संदेश</string>
+    <string name="notif_message_request">नया संदेश अनुरोध</string>
     <string name="notif_new_messages_title">नए संदेश</string>
     <plurals name="notif_count_messages">
         <item quantity="one">%1$d नया संदेश</item>

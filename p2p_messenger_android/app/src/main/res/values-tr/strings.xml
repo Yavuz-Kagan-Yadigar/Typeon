@@ -557,6 +557,7 @@
     <string name="link_device_code_shown">Karşılaştırma kodu: %1$s\nOnaylamadan önce diğer cihazınız aynı kodu gösterir.</string>
     <string name="link_device_code_check">Karşılaştırma kodu: %1$s\nYalnızca yeni cihaz aynı kodu gösteriyorsa onaylayın.</string>
     <string name="notif_new_message">Yeni mesaj</string>
+    <string name="notif_message_request">Yeni mesaj isteği</string>
     <string name="notif_new_messages_title">Yeni mesajlar</string>
     <plurals name="notif_count_messages">
         <item quantity="other">%1$d yeni mesaj</item>

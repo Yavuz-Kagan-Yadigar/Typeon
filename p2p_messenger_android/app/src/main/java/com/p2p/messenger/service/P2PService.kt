@@ -611,6 +611,9 @@ class P2PService : Service() {
                     "code_refused" -> NotificationHelper.showPairingFailedNotification(applicationContext, obj.optString("display_name"), codeRefused = true)
                 }
             }
+            // A stranger's first message held as a contact (message) request: notify like a message,
+            // contents hidden (the inbox in ChatsFragment shows who). The core fires this once per new request.
+            "message_request" -> NotificationHelper.showMessageRequestNotification(applicationContext)
             "core_panic" -> Log.e(TAG, "Core caught a panic (see logcat 'PANIC caught')")
             // The restore button already said "loading": say that it stopped short.
             "history_restore_incomplete" -> android.os.Handler(android.os.Looper.getMainLooper()).post {

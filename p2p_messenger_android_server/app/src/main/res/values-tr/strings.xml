@@ -120,4 +120,5 @@
     <string name="search_result_you_to">Sen → %1$s</string>
     <string name="search_result_to_you">%1$s → sana</string>
     <string name="search_result_sender_in">%1$s, %2$s grubunda</string>
+    <string name="notif_message_request">Yeni mesaj isteği</string>
 </resources>

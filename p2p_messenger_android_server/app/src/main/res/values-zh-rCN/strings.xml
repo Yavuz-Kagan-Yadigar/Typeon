@@ -120,4 +120,5 @@
     <string name="search_result_you_to">你对 %1$s</string>
     <string name="search_result_to_you">%1$s 对你</string>
     <string name="search_result_sender_in">%2$s 中的 %1$s</string>
+    <string name="notif_message_request">新消息请求</string>
 </resources>

@@ -545,6 +545,7 @@
     <string name="link_device_code_shown">رمز المقارنة: %1$s\nجهازك الآخر يعرض الرمز نفسه قبل أن توافق.</string>
     <string name="link_device_code_check">رمز المقارنة: %1$s\nوافق فقط إذا عرض الجهاز الجديد الرمز نفسه.</string>
     <string name="notif_new_message">رسالة جديدة</string>
+    <string name="notif_message_request">طلب رسالة جديد</string>
     <string name="notif_new_messages_title">رسائل جديدة</string>
     <plurals name="notif_count_messages">
         <item quantity="zero">لا رسائل جديدة</item>

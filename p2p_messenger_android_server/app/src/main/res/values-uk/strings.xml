@@ -120,4 +120,5 @@
     <string name="search_result_you_to">Ви → %1$s</string>
     <string name="search_result_to_you">%1$s → вам</string>
     <string name="search_result_sender_in">%1$s у %2$s</string>
+    <string name="notif_message_request">Новий запит повідомлення</string>
 </resources>

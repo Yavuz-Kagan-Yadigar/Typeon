@@ -120,4 +120,5 @@
     <string name="search_result_you_to">आपने %1$s को</string>
     <string name="search_result_to_you">%1$s ने आपको</string>
     <string name="search_result_sender_in">%1$s, %2$s में</string>
+    <string name="notif_message_request">नया संदेश अनुरोध</string>
 </resources>

@@ -592,6 +592,7 @@
     <string name="link_device_code_shown">Compare code: %1$s\nYour other device shows the same code before you approve.</string>
     <string name="link_device_code_check">Compare code: %1$s\nApprove only if the new device shows the same code.</string>
     <string name="notif_new_message">New message</string>
+    <string name="notif_message_request">New message request</string>
     <string name="notif_new_messages_title">New messages</string>
     <plurals name="notif_count_messages">
         <item quantity="one">%1$d new message</item>
