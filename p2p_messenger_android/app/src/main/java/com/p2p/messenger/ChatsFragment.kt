@@ -265,11 +265,14 @@ class ChatsFragment : Fragment() {
 
     private fun refreshPillCounts() {
         offMain({
-            val inbox = try { JSONArray(P2PLib.listMessageRequests()).length() } catch (e: Throwable) { 0 }
-            val share = try { JSONArray(P2PLib.listIntroductionIncoming()).length() } catch (e: Throwable) { 0 }
+            val inbox = try { P2PLib.messageRequestCount() } catch (e: Throwable) { 0 }.coerceAtLeast(0)
+            val share = try { P2PLib.introductionIncomingCount() } catch (e: Throwable) { 0 }.coerceAtLeast(0)
             // Share approvals are merged into the Inbox pill: one combined count.
             inbox + share
         }) { total ->
+            if (total == 0) {
+                context?.let { com.p2p.messenger.util.NotificationHelper.clearMessageRequestNotification(it) }
+            }
             pillInboxView?.let { stylePill(it, pillInboxLabel, pillInboxIcon, R.string.feature_inbox, total) }
         }
     }
@@ -385,7 +388,7 @@ class ChatsFragment : Fragment() {
             .setPositiveButton(positiveRes) { _, _ ->
                 offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
                     if (!ok) {
-                        Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
+                        if (isAdded) Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
                     } else {
                         refreshList()
                         refreshPillCounts()
@@ -415,13 +418,21 @@ class ChatsFragment : Fragment() {
             .setView(scroll)
             .setNegativeButton(android.R.string.cancel, null)
             .create()
+        var inboxRebuildGen = 0
         fun rebuild() {
+            val gen = ++inboxRebuildGen
+            container.removeAllViews()
+            container.addView(TextView(ctx).apply {
+                text = "…"
+                setPadding((16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt())
+            })
             offMain({
                 val shareJson = try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" }
                 val requestJson = try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" }
                 val contactsJson = try { P2PLib.listContacts() } catch (e: Throwable) { "" }
                 Triple(shareJson, requestJson, contactsJson)
             }) { (shareJson, requestJson, contactsJson) ->
+                if (gen != inboxRebuildGen) return@offMain
                 if (!isAdded || view == null) return@offMain
                 container.removeAllViews()
                 val shareArr = try { JSONArray(shareJson) } catch (e: Exception) { JSONArray() }

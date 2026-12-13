@@ -350,7 +350,7 @@ internal fun GroupChatActivity.scrollToMessage(targetMessageId: String) {
 /** Editing happens in place, inside the message's own bubble. A scheduled
  *  (not yet due, hidden) bubble cannot be edited in place, so it keeps the dialog. */
 internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapter.Item) {
-    if (adapter.scheduledAt(item) != null) {
+    if (adapter.scheduledAt(item) != null || item.attachment != null) {
         showEditGroupMessageDialogLegacy(item)
         return
     }
@@ -364,7 +364,7 @@ internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapte
             if (groupId != gid) return@launch
             if (result.startsWith("Error:")) {
                 Toast.makeText(this@showEditGroupMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
-                adapter.cancelEditInline()
+                if (adapter.currentEditingMessageId == edited.messageId) adapter.cancelEditInline()
             } else {
                 adapter.applyEdit(edited.messageId, newText)
             }

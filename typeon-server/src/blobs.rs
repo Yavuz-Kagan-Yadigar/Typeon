@@ -273,8 +273,8 @@ impl ServerCore {
         match attachments::read_chunk_from_disk_with(&self.blob_path(&file_id), chunk_index, state.chunk_size as usize) {
             Ok(Some(data)) => {
                 self.stats.blob_chunks_served += 1;
-                // A served chunk is activity for the blob's owner (see archive idle deletion).
-                self.store.touch_enrollment(&state.owner, now_ms());
+                // No `touch_enrollment`: an anonymous chunk fetch is capability-only
+                // activity, not authenticated owner activity (see archive idle deletion).
                 // A download in progress keeps its anonymous connection (see `UNENROLLED_GRACE_MS`).
                 if let Some(c) = self.conns.get_mut(&peer) {
                     c.last_anon_at = mono_ms();

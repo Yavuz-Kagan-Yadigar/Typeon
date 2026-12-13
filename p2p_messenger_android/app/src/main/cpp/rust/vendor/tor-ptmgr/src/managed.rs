@@ -144,8 +144,10 @@ impl<R: Runtime> PtReactor<R> {
         for transport in pt.transport_methods().keys() {
             state.managed_cmethods.remove(transport);
         }
-        // to satisfy clippy, and make it clear that this is a desired side-effect: doing this
-        // shuts down the PT (asynchronously).
+        // Kill the PT now (bounded wait) rather than relying on drop: a PT
+        // that never writes a line would otherwise linger, since the reader
+        // thread only shuts it down after stdout closes or errors.
+        pt.kill_and_wait();
         drop(pt);
     }
 

@@ -88,6 +88,11 @@ impl P2PCore {
         //
         // An entry is only useful while the message is still awaiting confirmation (the only thing a cancel can withdraw). So the rule is simple:
         // drop every entry whose message is not in `awaiting_confirmation`.
+        // Restart recovery for scheduled withdraws interrupted before the
+        // server acked the cancel: reloads their durable locations (no-op
+        // once the ack deleted the rows). Must run even when the in-memory
+        // map is empty, which is exactly the post-restart case.
+        self.restore_cancelling_locations();
         if !self.server_deposit_locations.is_empty() {
             let before = self.server_deposit_locations.len();
             let mut pending: std::collections::HashSet<String> =
@@ -624,7 +629,25 @@ impl P2PCore {
             (ServerInflight::Cancel { .. }, ServerResponse::Err(ServerErrorCode::RateLimited)) => {}
             // Any other answer settles it: done, or the server cannot do it (sending again would not change that).
             (ServerInflight::Cancel { server_id, key }, _) => {
-                self.server_deposit_locations.remove(&(server_id, key));
+                self.server_deposit_locations.remove(&(server_id.clone(), key.clone()));
+                // Durable scheduled withdraw settles here: this ack is the first
+                // proof the server dropped its copy, so the kept DB rows go.
+                // `key` is "mailbox|<id>"; for a scheduled capsule the id is the
+                // capsule id (for plain messages the deletes simply match nothing).
+                // Only this server's location row goes; `scheduled_out` and the
+                // `wc:` marker go once the last server copy is acked.
+                if let Some(capsule_id) = key.rsplit('|').next().filter(|id| !id.is_empty()) {
+                    let remaining = self.db.as_ref().map(|conn| {
+                        let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1 AND server_id = ?2", rusqlite::params![capsule_id, server_id]);
+                        conn.query_row("SELECT COUNT(*) FROM scheduled_loc WHERE capsule_id = ?1", rusqlite::params![capsule_id], |r| r.get::<_, i64>(0)).unwrap_or(0)
+                    });
+                    if remaining == Some(0) {
+                        if let Some(conn) = &self.db {
+                            let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", rusqlite::params![capsule_id]);
+                        }
+                        self.meta_del(&format!("wc:{capsule_id}"));
+                    }
+                }
             }
 
             // --- Fetch ---
@@ -974,9 +997,13 @@ impl P2PCore {
             (inflight, response @ ServerResponse::ErrDetail { .. }) => {
                 let code = response.error_code().unwrap_or(ServerErrorCode::Internal);
                 if let ServerResponse::ErrDetail { min_version, message, .. } = &response {
-                    warn!("Server error detail ({:?}, min_version {}): {}", code, min_version, message);
+                    // Server-supplied text never reaches the log raw (control
+                    // characters could forge log lines); same strip as the UI
+                    // detail below, capped at 200 chars.
+                    let safe_message: String = message.chars().filter(|c| !c.is_control()).take(200).collect();
+                    warn!("Server error detail ({:?}, min_version {}): {}", code, min_version, safe_message);
                     if *min_version > 0 || !message.is_empty() {
-                        let detail: String = message.chars().filter(|c| !c.is_control()).take(120).collect();
+                        let detail: String = safe_message.chars().take(120).collect();
                         let text = if *min_version > 0 {
                             format!("Server needs protocol version {}: {}", min_version, detail)
                         } else {

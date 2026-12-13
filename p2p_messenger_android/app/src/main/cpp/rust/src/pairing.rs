@@ -452,11 +452,21 @@ impl P2PCore {
                 "type": "introduction_incoming", "intro_id": r.intro_id,
                 "introducer_identity_id": r.introducer_identity_id,
                 "c_name": r.c_name, "c_identity_id": r.c_identity_id,
-                "avatar_hex": r.c_avatar.as_ref().map(|a| hex::encode(a)),
+                "avatar_hex": if r.verified { r.c_avatar.as_ref().map(|a| hex::encode(a)) } else { None },
                 "expires_at_ms": r.expires_at_ms, "accepted": r.accepted_at_ms > 0,
                 "verified": r.verified,
             }).to_string())
         }).collect()
+    }
+
+    /// Number of pending incoming introductions: same source as
+    /// `list_introduction_incoming` (prune + `intro_incoming:` keys that
+    /// deserialize), without serializing any avatar.
+    pub(crate) fn count_introduction_incoming(&self) -> usize {
+        self.prune_intro_states();
+        self.intro_meta_keys("intro_incoming:").iter()
+            .filter(|k| self.intro_meta_get::<IntroIncomingRecord>(k.as_str()).is_some())
+            .count()
     }
 
     /// Pending introduction requests at C (JSON strings) for UI listing.
@@ -481,7 +491,7 @@ impl P2PCore {
             if r.expires_at_ms <= now || r.drop_deposit_secret.len() < 16 {
                 continue;
             }
-            if ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
+            if r.b_identity_id == exchange.identity_id && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
                 return Some(r.created_at_ms);
             }
         }
@@ -499,7 +509,7 @@ impl P2PCore {
             if r.expires_at_ms <= now || r.drop_deposit_secret.len() < 16 {
                 continue;
             }
-            if ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
+            if r.b_identity_id == exchange.identity_id && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
                 return Some(r.drop_deposit_secret[..16].to_vec());
             }
         }
@@ -510,7 +520,7 @@ impl P2PCore {
     fn consume_intro_drop_for(&self, exchange: &IdentityExchange) {
         for k in self.intro_meta_keys("intro_drop:") {
             let Some(r) = self.intro_meta_get::<IntroDropRecord>(&k) else { continue };
-            if r.drop_deposit_secret.len() >= 16
+            if r.b_identity_id == exchange.identity_id && r.drop_deposit_secret.len() >= 16
                 && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof)
             {
                 self.meta_del(&format!("pk:{}", r.intro_id));
@@ -523,7 +533,8 @@ impl P2PCore {
 
     /// After C's IdentityExchange lands at B, C's consent signature can be
     /// verified with C's real device keys. Failure is reported, not hidden:
-    /// the contact B accepted stays, but the introduction is flagged.
+    /// the introduction record is deleted, and a contact marked
+    /// `added_via_introduction` is deleted with it (see the Err arm).
     pub(crate) fn verify_pending_introductions_for(&mut self, c_identity_id: &str) {
         for k in self.intro_meta_keys("intro_incoming:") {
             let Some(r) = self.intro_meta_get::<IntroIncomingRecord>(&k) else { continue };
@@ -563,6 +574,23 @@ impl P2PCore {
                 }
                 Err(e) => {
                     warn!("Introduction consent signature from {} did not verify: {}", crate::log_id(c_identity_id), e);
+                    // Quarantine the record: this intro's name/reach/photo
+                    // were never bound to C. The contact is deleted ONLY if
+                    // it was marked `added_via_introduction` at creation
+                    // (marker-gated deletion): a pre-existing contact is
+                    // untouched, so a malicious introducer cannot wipe a
+                    // long-standing contact by fabricating a failing
+                    // introduction for it.
+                    let marked: Vec<String> = self.contacts.values()
+                        .filter(|c| c.trusted_identity_id == r.c_identity_id && c.added_via_introduction)
+                        .map(|c| c.contact_id.clone())
+                        .collect();
+                    for cid in marked {
+                        if let Err(e) = self.delete_contact(&cid, false) {
+                            warn!("Could not delete intro-created contact {}: {}", crate::log_id(&cid), e);
+                        }
+                    }
+                    self.meta_del(&k);
                     self.attachment_events.push(serde_json::json!({
                         "type": "introduction_failed", "intro_id": r.intro_id,
                     }).to_string());
@@ -1766,6 +1794,22 @@ impl P2PCore {
                         self.send_code_refused(source);
                     }
                     return Ok(());
+                }
+                // A contact created by THIS exchange on an introduction proof
+                // (`evaluate_sender_device` just created it via
+                // `register_contact_from_pairing`) is marked intro-created, so a
+                // later failed consent verification quarantines only it (see
+                // `verify_pending_introductions_for`). A pre-existing contact
+                // (`had_contact`) is NOT marked.
+                if intro_proved_at.is_some() && !had_contact {
+                    if let Some(cid) = self.identity_to_contact.get(&exchange.identity_id).cloned() {
+                        if let Some(c) = self.contacts.get_mut(&cid) {
+                            c.added_via_introduction = true;
+                        }
+                        if let Some(c) = self.contacts.get(&cid).cloned() {
+                            self.persist_contact(&c);
+                        }
+                    }
                 }
                 // Stored only for an accepted device, so a stranger with a
                 // self-made root cannot fill `app_meta` with `da:` rows (10 KB each, never deleted).

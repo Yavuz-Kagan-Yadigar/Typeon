@@ -598,6 +598,8 @@
   "Connected via Tor · node": "Tor के ज़रिए कनेक्टेड · नोड",
   "Connected via Tor": "Tor के ज़रिए कनेक्टेड",
   "Tor failed": "Tor विफल",
+  "Tor is off": "Tor बंद है",
+  "Update via your system package manager": "अपने सिस्टम पैकेज मैनेजर के ज़रिए अपडेट करें",
   "Starting Tor…": "Tor शुरू हो रहा है…",
   "Settings": "सेटिंग्स",
   "Main menu": "मुख्य मेनू",

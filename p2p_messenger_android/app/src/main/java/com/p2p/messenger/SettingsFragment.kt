@@ -148,6 +148,9 @@ class SettingsFragment : Fragment() {
     private var updateProgressView: View? = null
     private var checkUpdatesButton: Button? = null
     private var installUpdateButton: Button? = null
+    /** An install-pending tap is running (re-hash + session commit off the main thread):
+     *  further taps are ignored until the status refresh after it completes. */
+    private val installUpdateInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     /** A Tor status check is still running (its JNI calls wait on the core lock): ticks skip
      *  instead of launching another coroutine every 2 s behind a slow turn. */
     @Volatile internal var torStatusInFlight = false
@@ -176,7 +179,7 @@ class SettingsFragment : Fragment() {
             updateProgressView?.visibility = if (status.busy) View.VISIBLE else View.GONE
             checkUpdatesButton?.isEnabled = !status.busy
             // Re-prompting an install only makes sense once an update is downloaded (and not while a check runs).
-            installUpdateButton?.isEnabled = status.installable && !status.busy
+            installUpdateButton?.isEnabled = status.installable && !status.busy && !installUpdateInFlight.get()
         }
     }
 
@@ -351,10 +354,18 @@ class SettingsFragment : Fragment() {
         installUpdateButton?.setOnClickListener {
             // Re-prompt the install of the already-downloaded (and verified) APK. The verify re-hashes
             // ~85 MB, so off the main thread; if nothing pending verifies any more, a fresh check re-derives it.
+            if (!installUpdateInFlight.compareAndSet(false, true)) return@setOnClickListener
+            installUpdateButton?.isEnabled = false
             val ctx = requireContext()
             lifecycleScope.launch(Dispatchers.IO) {
-                if (!com.p2p.messenger.service.SelfUpdate.installPending(ctx)) {
-                    com.p2p.messenger.service.SelfUpdate.checkNow(ctx)
+                try {
+                    if (!com.p2p.messenger.service.SelfUpdate.installPending(ctx)) {
+                        com.p2p.messenger.service.SelfUpdate.checkNow(ctx)
+                    }
+                } catch (e: Throwable) {
+                    android.util.Log.w("SelfUpdate", "install: ${e.message}")
+                } finally {
+                    installUpdateInFlight.set(false)
                 }
                 withContext(Dispatchers.Main) { refreshUpdateStatus(force = true) }
             }

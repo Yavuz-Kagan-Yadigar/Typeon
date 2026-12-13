@@ -598,6 +598,8 @@
   "Connected via Tor · node": "已通过 Tor 连接 · 节点",
   "Connected via Tor": "已通过 Tor 连接",
   "Tor failed": "Tor 连接失败",
+  "Tor is off": "Tor 已关闭",
+  "Update via your system package manager": "通过系统包管理器更新",
   "Starting Tor…": "正在启动 Tor…",
   "Settings": "设置",
   "Main menu": "主菜单",

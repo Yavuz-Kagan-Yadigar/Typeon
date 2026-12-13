@@ -770,6 +770,7 @@ pub fn connection_doctor(app: &Rc<App>) {
                     "ready" if status.node_mode => t("Connected via Tor · node"),
                     "ready" => t("Connected via Tor"),
                     "failed" => t("Tor failed"),
+                    "disabled" => t("Tor is off"),
                     _ => t("Starting Tor…"),
                 });
                 peers.set_subtitle(&status.connected_peers.to_string());

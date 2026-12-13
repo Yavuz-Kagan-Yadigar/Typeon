@@ -226,7 +226,15 @@ pub(crate) fn sanitize_display_name(name: &str) -> Option<String> {
     let mut trimmed = cut.trim_end();
     // A peer built its name as "<name>-<something>" with the something null
     // (seen in the inbox as e.g. "sdf-null"): never display that suffix.
-    while trimmed.len() >= 5 && trimmed[trimmed.len() - 5..].eq_ignore_ascii_case("-null") {
+    while trimmed.len() >= 5 {
+        // Compare via a lowercased copy: slicing the last 5 *bytes* of
+        // `trimmed` panics when the cut lands inside a multi-byte char
+        // (e.g. "aééé", CJK names). Once the suffix matches, the trailing
+        // 5 bytes are pure ASCII ("-null"), so that slice is on a boundary.
+        let low = trimmed.to_lowercase();
+        if !low.ends_with("-null") {
+            break;
+        }
         trimmed = trimmed[..trimmed.len() - 5].trim_end();
     }
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }

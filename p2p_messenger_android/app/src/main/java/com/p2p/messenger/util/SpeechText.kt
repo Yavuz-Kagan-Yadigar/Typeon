@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.StringRes
 import com.p2p.messenger.R
+import java.util.Locale
 
 /**
  * On-device speech-to-text preferences and engine (explicit opt-in, default OFF).
@@ -64,6 +65,11 @@ object SpeechText {
         false
     }
 
+    /** `isOnDeviceRecognitionAvailable` attests an on-device pack for the system-default locale only, so a
+     *  non-default [tag] cannot be promised offline and must not start a session. Empty tag = system default. */
+    fun isAvailableForTag(tag: String): Boolean =
+        tag.isEmpty() || tag.equals(Locale.getDefault().toLanguageTag(), ignoreCase = true)
+
     /**
      * Why transcription is unavailable, as a string resource, or null when
      * [isAvailable]. The gate is the same as [isAvailable]: API 31+ with a
@@ -74,7 +80,7 @@ object SpeechText {
      */
     @StringRes
     fun unavailableReason(context: Context): Int? =
-        if (isAvailable(context)) null else R.string.ui2_stt_no_ondevice
+        if (isAvailable(context) && isAvailableForTag(languageTag(context))) null else R.string.ui2_stt_no_ondevice
 
     internal fun buildIntent(context: Context): Intent {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -118,7 +124,7 @@ object SpeechText {
         onResult: (String) -> Unit,
         onError: (Int) -> Unit = {},
     ): Session? {
-        if (!isAvailable(context)) { onError(SpeechRecognizer.ERROR_CLIENT); return null }
+        if (!isAvailable(context) || !isAvailableForTag(languageTag(context))) { onError(SpeechRecognizer.ERROR_CLIENT); return null }
         val appContext = context.applicationContext
         val main = Handler(Looper.getMainLooper())
         val s = Session()

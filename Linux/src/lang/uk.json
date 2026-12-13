@@ -598,6 +598,8 @@
   "Connected via Tor · node": "Підключено через Tor · вузол",
   "Connected via Tor": "Підключено через Tor",
   "Tor failed": "Помилка Tor",
+  "Tor is off": "Tor вимкнено",
+  "Update via your system package manager": "Оновіть через системний менеджер пакунків",
   "Starting Tor…": "Запуск Tor…",
   "Settings": "Налаштування",
   "Main menu": "Головне меню",

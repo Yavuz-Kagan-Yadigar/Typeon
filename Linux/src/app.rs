@@ -136,6 +136,11 @@ pub struct App {
     whiteboard_notified: RefCell<std::collections::HashMap<String, std::time::Instant>>,
 }
 
+thread_local! {
+    static SUMMARY_COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 impl App {
     pub fn new(
         application: adw::Application,
@@ -329,8 +334,12 @@ impl App {
             "self_revoked" | "remote_wipe" => {
                 // Stop the poll thread before erasing the files it works on
                 // (it would otherwise keep polling a deleted database until
-                // the process exits).
-                stop_poll_loop();
+                // the process exits). A `remote_wipe` stops it later, inside
+                // the background closure after `panic_prepare`, which needs
+                // the poll thread alive to flush the purge.
+                if event.kind == "self_revoked" {
+                    stop_poll_loop();
+                }
                 let profile = self.data_dir.to_string_lossy().to_string();
                 // A D-Bus round trip (or a wallet unlock prompt): not on the
                 // GTK thread. Started now, joined before the erase below.
@@ -357,6 +366,7 @@ impl App {
                             // A panic wipe also purges my server archive and mailboxes first.
                             if purge_servers {
                                 crate::core::panic_prepare();
+                                stop_poll_loop();
                             }
                             crate::core::shutdown();
                             // Plaintext copies first, file by file: one open
@@ -670,30 +680,18 @@ impl App {
     }
 
     fn summary_counts(&self) -> (u64, u64) {
-        thread_local! {
-            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
-                std::cell::RefCell::new(std::collections::HashMap::new());
-        }
-        COUNTS.with(|c| {
+        SUMMARY_COUNTS.with(|c| {
             let m = c.borrow();
             (m.values().sum(), m.len() as u64)
         })
     }
 
     fn note_arrival(&self, conversation_id: &str) {
-        thread_local! {
-            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
-                std::cell::RefCell::new(std::collections::HashMap::new());
-        }
-        COUNTS.with(|c| *c.borrow_mut().entry(conversation_id.to_string()).or_insert(0) += 1);
+        SUMMARY_COUNTS.with(|c| *c.borrow_mut().entry(conversation_id.to_string()).or_insert(0) += 1);
     }
 
     fn note_read(&self, conversation_id: &str) {
-        thread_local! {
-            static COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
-                std::cell::RefCell::new(std::collections::HashMap::new());
-        }
-        COUNTS.with(|c| { c.borrow_mut().remove(conversation_id); });
+        SUMMARY_COUNTS.with(|c| { c.borrow_mut().remove(conversation_id); });
     }
 
     fn post_summary(&self) {

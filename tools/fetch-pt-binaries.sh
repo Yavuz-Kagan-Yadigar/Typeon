@@ -49,8 +49,8 @@ if [ "$PRINT" = 0 ]; then
         TOR_KR=$(cd "$(dirname "$TYPEON_TOR_KEYRING")" && pwd)/$(basename "$TYPEON_TOR_KEYRING")
         fps=$(gpg --batch --no-default-keyring --keyring "$TOR_KR" --with-colons --with-fingerprint --list-keys 2>/dev/null | awk -F: '$1=="fpr"{printf "%s ", $10}') || fps=""
         case " $fps " in *" $TOR_FPR "*) ;; *) echo "TYPEON_TOR_KEYRING does not contain Tor Browser key $TOR_FPR" >&2; exit 1 ;; esac
-        curl -fsSL --proto '=https' --tlsv1.2 -o "$WORK/sha256sums-signed-build.txt" "$BASE/sha256sums-signed-build.txt"
-        curl -fsSL --proto '=https' --tlsv1.2 -o "$WORK/sha256sums-signed-build.txt.asc" "$BASE/sha256sums-signed-build.txt.asc"
+        curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$WORK/sha256sums-signed-build.txt" "$BASE/sha256sums-signed-build.txt"
+        curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$WORK/sha256sums-signed-build.txt.asc" "$BASE/sha256sums-signed-build.txt.asc"
         gpgv --keyring "$TOR_KR" "$WORK/sha256sums-signed-build.txt.asc" "$WORK/sha256sums-signed-build.txt" || { echo "Tor signed-list signature verification failed" >&2; exit 1; }
         TOR_LIST="$WORK/sha256sums-signed-build.txt"
     else
@@ -61,7 +61,7 @@ fi
 echo "$TARGETS" | while read -r platform pin outdir lyre; do
     [ -n "$platform" ] || continue
     tarball="tor-expert-bundle-$platform-$TB_VERSION.tar.gz"
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$WORK/$tarball" "$BASE/$tarball"
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$WORK/$tarball" "$BASE/$tarball"
     sum=$(sha256sum "$WORK/$tarball" | cut -d' ' -f1)
     if [ "$PRINT" = 1 ]; then
         echo "$platform $sum"

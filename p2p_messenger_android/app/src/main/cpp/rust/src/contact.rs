@@ -54,6 +54,15 @@ pub struct Contact {
     /// `#[serde(default)]`: a contact stored without this field counts as added directly (`false`).
     #[serde(default)]
     pub added_via_group: bool,
+    /// Whether this contact was created by an introduction (on the introducer's
+    /// word, C's consent not yet verified at creation). If that consent later
+    /// fails verification, ONLY such a contact is deleted with the quarantined
+    /// introduction (see `verify_pending_introductions_for`); a pre-existing
+    /// contact must never be wiped by a fabricated failing introduction.
+    /// `#[serde(default)]`: a contact stored without this field counts as not
+    /// intro-created (`false`).
+    #[serde(default)]
+    pub added_via_introduction: bool,
 }
 
 /// The outcome that decides what to do when a connection is set up with an `(identity_id, device_fingerprint)` pair.
@@ -79,6 +88,7 @@ impl Contact {
             last_device_change: None,
             avatar_jpeg: None,
             added_via_group: false,
+            added_via_introduction: false,
         }
     }
 

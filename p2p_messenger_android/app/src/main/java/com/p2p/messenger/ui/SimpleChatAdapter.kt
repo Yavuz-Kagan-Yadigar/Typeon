@@ -427,6 +427,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
      *  unsaved draft, kept here so a scroll-off rebind does not lose typed text. */
     private var editingMessageId: String? = null
     private var editingDraft: String? = null
+    /** The message currently being edited in place, if any. Callers compare it
+     *  against the edited item before cancelling, so a late failure for an
+     *  earlier edit does not cancel a newer edit. */
+    internal val currentEditingMessageId: String? get() = editingMessageId
+    /** True while a Save-triggered edit commit is in flight: further Save taps
+     *  are ignored until [applyEdit] (success) or [cancelEditInline] (failure)
+     *  clears it. Also marks an [applyEdit] for the editing message as ours. */
+    internal var editCommitInFlight = false
     /** Set by the chat screen before [startEditInline]: runs the edit JNI for the
      *  bubble's edited text. A successful result comes back through [applyEdit]. */
     var onEditCommit: ((Item, String) -> Unit)? = null
@@ -439,9 +447,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun startEditInline(item: Item) {
         val idx = indexOfMessageId(item.messageId)
         if (idx < 0) return
+        val previousId = editingMessageId
+        if (previousId != null && previousId != item.messageId) {
+            val previousIdx = indexOfMessageId(previousId)
+            if (previousIdx >= 0) notifyItemChanged(previousIdx)
+        }
         editingMessageId = item.messageId
         editingDraft = null
         editFocusPending = true
+        editCommitInFlight = false
         notifyItemChanged(idx)
         recyclerView?.scrollToPosition(idx)
     }
@@ -452,6 +466,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         editingMessageId = null
         editingDraft = null
         editFocusPending = false
+        editCommitInFlight = false
         val idx = indexOfMessageId(id)
         if (idx >= 0) notifyItemChanged(idx)
     }
@@ -1011,6 +1026,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun removeMessage(messageId: String) {
         val i = indexOfMessageId(messageId)
         if (i < 0) return
+        if (editingMessageId == messageId) {
+            editingMessageId = null
+            editingDraft = null
+            editFocusPending = false
+            editCommitInFlight = false
+        }
         items.removeAt(i)
         notifyItemRemoved(i)
         if (i > 0) notifyItemChanged(i - 1)
@@ -1128,9 +1149,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val idx = indexOfMessageId(targetMessageId)
         if (idx < 0) return
         if (editingMessageId == targetMessageId) {
-            editingMessageId = null
-            editingDraft = null
-            editFocusPending = false
+            // A remote edit must not clobber an unsaved local draft: keep the
+            // editing state (the draft is re-shown on rebind) unless this edit
+            // is the result of our own commit, or there is no unsaved change.
+            val draft = editingDraft
+            val hasUnsavedChanges = draft != null &&
+                draft != com.p2p.messenger.util.Forward.strip(items[idx].text) &&
+                draft != com.p2p.messenger.util.Forward.strip(newText)
+            if (editCommitInFlight || !hasUnsavedChanges) {
+                editingMessageId = null
+                editingDraft = null
+                editFocusPending = false
+                editCommitInFlight = false
+            }
         }
         items[idx].text = newText
         items[idx].isEdited = true
@@ -1140,6 +1171,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun applyDelete(targetMessageId: String) {
         val idx = indexOfMessageId(targetMessageId)
         if (idx < 0) return
+        if (editingMessageId == targetMessageId) {
+            editingMessageId = null
+            editingDraft = null
+            editFocusPending = false
+            editCommitInFlight = false
+        }
         items[idx].isDeleted = true
         notifyItemChanged(idx)
         // A selected row that is deleted leaves the selection.
@@ -1479,9 +1516,21 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                     holder.edtBubbleEdit.setText(want)
                     holder.edtBubbleEdit.setSelection(want.length)
                 }
+                holder.btnBubbleEditSave.isEnabled = !editCommitInFlight
                 holder.btnBubbleEditSave.setOnClickListener {
+                    if (editCommitInFlight) return@setOnClickListener
                     val t = holder.edtBubbleEdit.text.toString()
-                    if (t.isNotBlank()) onEditCommit?.invoke(item, t)
+                    if (t.isNotBlank()) {
+                        editCommitInFlight = true
+                        holder.btnBubbleEditSave.isEnabled = false
+                        try {
+                            onEditCommit?.invoke(item, t)
+                        } catch (e: Throwable) {
+                            editCommitInFlight = false
+                            holder.btnBubbleEditSave.isEnabled = true
+                            throw e
+                        }
+                    }
                 }
                 holder.btnBubbleEditCancel.setOnClickListener { cancelEditInline() }
                 // Focus from here: bind runs before layout, so post until the

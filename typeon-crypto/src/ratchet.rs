@@ -352,7 +352,23 @@ impl DeviceRatchetState {
     /// `skipped_keys`: must be loaded separately from the `skipped_message_keys` table on disk and
     /// passed in here (see `load_skipped_keys_from_db` in archive.rs). This function does not touch
     /// that table itself. ratchet.rs stays a crypto-only layer.
-    pub fn from_persistable(mut s: SerializableRatchetState, skipped_keys: HashMap<u32, [u8; 32]>) -> Result<Self, RatchetError> {
+    pub fn from_persistable(mut s: SerializableRatchetState, mut skipped_keys: HashMap<u32, [u8; 32]>) -> Result<Self, RatchetError> {
+        // A crash between the persist tx and the used-key deletions can
+        // leave excess rows on disk; keep the newest (largest message
+        // numbers) MAX_SKIPPED_KEYS entries instead of dropping the session.
+        fn trim_skipped_keys(map: &mut HashMap<u32, [u8; 32]>) {
+            if map.len() <= MAX_SKIPPED_KEYS {
+                return;
+            }
+            if MAX_SKIPPED_KEYS == 0 {
+                map.clear();
+                return;
+            }
+            let mut keys: Vec<u32> = map.keys().copied().collect();
+            keys.sort_unstable();
+            let threshold = keys[keys.len() - MAX_SKIPPED_KEYS];
+            map.retain(|k, _| *k >= threshold);
+        }
         if [&s.root_key, &s.ck_send, &s.ck_recv, &s.mailbox_seed].iter().any(|k| k.len() != 32) {
             return Err(RatchetError::Invalid("Bad ratchet key length"));
         }
@@ -361,12 +377,14 @@ impl DeviceRatchetState {
         if s.prev_root_key.as_deref().is_some_and(|k| !matches!(k.len(), 0 | 32)) {
             return Err(RatchetError::Invalid("Bad prev_root_key length"));
         }
-        if s.old_recv.as_ref().is_some_and(|old| !matches!(old.ck.len(), 0 | 32) || old.skipped.len() > MAX_SKIPPED_KEYS) {
-            return Err(RatchetError::Invalid("Bad old_recv chain key length"));
+        if let Some(old) = s.old_recv.as_mut() {
+            if !matches!(old.ck.len(), 0 | 32) {
+                return Err(RatchetError::Invalid("Bad old_recv chain key length"));
+            }
+            // Tolerate+trim (see below) instead of failing the whole session.
+            trim_skipped_keys(&mut old.skipped);
         }
-        if skipped_keys.len() > MAX_SKIPPED_KEYS {
-            return Err(RatchetError::Invalid("Too many skipped keys"));
-        }
+        trim_skipped_keys(&mut skipped_keys);
         let own_kyber_secret = mlkem_dk_from_bytes(&s.own_kyber_secret)?;
         Ok(DeviceRatchetState {
             root_key: std::mem::take(&mut s.root_key),

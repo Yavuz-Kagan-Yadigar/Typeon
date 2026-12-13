@@ -77,6 +77,21 @@ object SkippedKeyManager {
             dbKey = derive(master, DB_LABEL)
             if (P2PLib.initDatabaseKeyed(filesDir.absolutePath, dbKey)) {
                 legacyDb = false
+                // Crash-window recovery: a kill between PRAGMA rekey and the
+                // re-seal leaves this DB openable on the derived key but with
+                // blobs still sealed under the legacy master. Rust finishes
+                // the re-seal iff the pending flag is set; failures are logged
+                // and retried next start (the flag stays set), never fatal here.
+                try {
+                    val skippedKey2 = derive(master, SKIPPED_LABEL)
+                    try {
+                        P2PLib.completePendingRekey(master, skippedKey2)
+                    } finally {
+                        skippedKey2.fill(0)
+                    }
+                } catch (e: Throwable) {
+                    com.p2p.messenger.util.Log.e(TAG, "completing interrupted rekey failed; will retry next start", e)
+                }
                 return true
             }
             // Legacy fallback: a DB written before key separation opens with

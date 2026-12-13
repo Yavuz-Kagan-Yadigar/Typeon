@@ -198,6 +198,20 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_listMessageRequests<'local>
     safe_new_jstring(&mut env, json)
 }
 
+/// Pending message-request count for UI badges (no avatar hexing).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_messageRequestCount<'local>(mut _env: JNIEnv<'local>, _class: JClass<'local>) -> jni::sys::jint {
+    let result = catch_panic(|| core_lock_read().count_message_requests());
+    result.unwrap_or_else(|e| { error!("messageRequestCount panicked: {}", e); 0 }).min(i32::MAX as usize) as jni::sys::jint
+}
+
+/// Pending incoming-introduction count for UI badges (no avatar hexing).
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_introductionIncomingCount<'local>(mut _env: JNIEnv<'local>, _class: JClass<'local>) -> jni::sys::jint {
+    let result = catch_panic(|| core_lock_read().count_introduction_incoming());
+    result.unwrap_or_else(|e| { error!("introductionIncomingCount panicked: {}", e); 0 }).min(i32::MAX as usize) as jni::sys::jint
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptMessageRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
     let id: String = jstr(&mut env, &identity_id).unwrap_or_default();

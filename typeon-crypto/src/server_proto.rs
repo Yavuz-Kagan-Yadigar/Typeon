@@ -1031,7 +1031,9 @@ pub fn is_onion_server_addr(addr: &str) -> bool {
     let head = (parts.next(), parts.next(), parts.next(), parts.next());
     let tail_ok = match (parts.next(), parts.next(), parts.next()) {
         (None, _, _) => true,
-        (Some("p2p"), Some(id), None) => !id.is_empty(),
+        (Some("p2p"), Some(id), None) => {
+            !id.is_empty() && id.chars().all(|c| !c.is_whitespace() && !c.is_control())
+        }
         _ => false,
     };
     if !tail_ok {
@@ -1047,6 +1049,8 @@ pub fn is_onion_server_addr(addr: &str) -> bool {
             !label.is_empty()
                 && label.len() <= 63
                 && label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|p| p != 0)
         }
         // `/onion3/` is refused: the dial transport takes only `/dns*/<host>.onion/tcp/<port>`.

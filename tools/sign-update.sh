@@ -71,11 +71,10 @@ for apk in "$T/a"/*.apk; do
     digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
         | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
     [ -n "$digests" ] || die "$(basename "$apk"): no SHA-256 signer digest in apksigner output"
-    found=0
-    for d in $digests; do
-        [ "$d" = "$CERT" ] && found=1
-    done
-    [ "$found" -eq 1 ] || die "$(basename "$apk") is not signed with the release key"
+    # Only the LAST (current) signer's digest must equal the pin; a pin anywhere
+    # in the lineage (e.g. the old debug signer) does not count.
+    digest=$(printf '%s' "$digests" | tail -n 1)
+    [ "$digest" = "$CERT" ] || die "$(basename "$apk") is not signed with the release key"
 done
 
 cat "$T/SHA256SUMS"
@@ -84,7 +83,10 @@ read -r ok || ok=
 if [ "$ok" != y ]; then echo "not signed" >&2; exit 1; fi
 # Must match update::signed_message: header, tag, then SHA256SUMS verbatim.
 { printf 'typeon-update v1\n%s\n' "$TAG"; cat "$T/SHA256SUMS"; } > "$T/msg"
-openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$T/msg" | od -An -tx1 | tr -d ' \n' > "$T/SHA256SUMS.sig"
+openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$T/msg" -out "$T/sig.raw" || die "openssl signing failed"
+test -s "$T/sig.raw" || die "openssl signing produced no signature"
+od -An -tx1 "$T/sig.raw" | tr -d ' \n' > "$T/SHA256SUMS.sig"
+test -s "$T/SHA256SUMS.sig" || die "openssl signing produced no signature"
 gh release upload "$TAG" --clobber "$T/SHA256SUMS.sig"
 cp "$T/SHA256SUMS.sig" dist/ || die "copying SHA256SUMS.sig into dist/ failed"
 echo "signed $TAG"

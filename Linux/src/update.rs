@@ -361,8 +361,17 @@ fn install_now(app: &Rc<App>, version: String, path: PathBuf) {
 }
 
 #[cfg(not(windows))]
-fn platform_install(bundle: &Path, _version: &str) -> Result<(), String> {
+fn platform_install(bundle: &Path, version: &str) -> Result<(), String> {
     use std::process::Command;
+    // In the Flatpak sandbox this cannot talk to the host any more (the
+    // manifest dropped the Flatpak talk-name), so `flatpak-spawn` would only
+    // fail on every retry. Leave the same failed marker the Windows install
+    // leaves, so this version is not retried, and say to update via the system.
+    if Path::new("/.flatpak-info").exists() || std::env::var_os("FLATPAK_ID").is_some() {
+        let message = t("Update via your system package manager");
+        let _ = std::fs::write(failed_marker(version), message);
+        return Err(message.to_string());
+    }
     // The installation this sandbox runs from: a user install must not ask for root, a system one has to.
     let info = std::fs::read_to_string("/.flatpak-info").unwrap_or_default();
     let scope = if info

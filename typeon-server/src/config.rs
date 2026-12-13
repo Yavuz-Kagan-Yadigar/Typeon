@@ -93,6 +93,9 @@ pub fn set_disk_budget_bytes(store: &Store, bytes: u64) -> Result<(), String> {
 /// the hash is stored under `PUBLIC_JOIN_TOKEN_HASH_KEY` and the clear value is dropped.
 pub(crate) fn public_join_token_hash(store: &Store) -> Option<Vec<u8>> {
     if let Some(h) = store.meta_get(PUBLIC_JOIN_TOKEN_HASH_KEY).filter(|h| h.len() == 32) {
+        // A crash in a pre-transaction migration could leave the clear token
+        // behind next to the hash; drop it on this path too.
+        store.meta_delete(PUBLIC_JOIN_TOKEN_KEY);
         return Some(h);
     }
     let raw = store
@@ -100,8 +103,13 @@ pub(crate) fn public_join_token_hash(store: &Store) -> Option<Vec<u8>> {
         .and_then(|v| hex::decode(String::from_utf8_lossy(&v).trim().as_bytes()).ok())
         .filter(|raw| !raw.is_empty())?;
     let hash = Sha256::digest(&raw).to_vec();
-    let _ = store.meta_set(PUBLIC_JOIN_TOKEN_HASH_KEY, &hash);
-    store.meta_delete(PUBLIC_JOIN_TOKEN_KEY);
+    // One transaction: a crash cannot leave the hash stored with the clear
+    // token still present (which the early return above would never delete).
+    let _ = store.in_transaction(|| {
+        store.meta_set(PUBLIC_JOIN_TOKEN_HASH_KEY, &hash)?;
+        store.meta_delete(PUBLIC_JOIN_TOKEN_KEY);
+        Ok(())
+    });
     Some(hash)
 }
 

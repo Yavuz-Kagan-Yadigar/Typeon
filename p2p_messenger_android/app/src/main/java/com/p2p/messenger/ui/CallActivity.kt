@@ -133,7 +133,7 @@ class CallActivity : AppCompatActivity() {
                 .setSmallIcon(R.drawable.ic_notification)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
-                .setContentTitle(name)
+                .setContentTitle(context.getString(R.string.app_name))
                 .setContentText(text)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -414,7 +414,7 @@ class CallActivity : AppCompatActivity() {
             ContextCompat.startForegroundService(this, intent)
         } catch (e: Exception) {
             Log.w(TAG, "Screen share service start failed", e)
-            stopScreenShare(restoreCamera = false)
+            stopScreenShare(restoreCamera = true)
             Toast.makeText(this, R.string.feature_screen_share_denied, Toast.LENGTH_LONG).show()
             return
         }

@@ -494,22 +494,59 @@ impl P2PCore {
                 let rows = st.query_map(params![capsule_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?;
                 Some(rows.flatten().collect())
             }).unwrap_or_default();
+            // Only a successfully queued cancel makes the withdraw durable-holding
+            // below worthwhile; an undecryptable location falls back to deleting.
+            let mut queued = false;
             for (server_id, mailbox, seq, enc, nonce) in locs {
                 let Some(secret) = enc_key.and_then(|k| open_with(&k, &enc, &nonce)) else { continue };
                 let Ok(secret) = <[u8; 32]>::try_from(secret.as_slice()) else { continue };
                 self.server_deposit_locations
                     .entry((server_id, format!("{}|{}", mailbox, capsule_id)))
                     .or_insert(crate::server_client::DepositLocation { mailbox, seq: seq.max(0) as u64, cancel: crate::server_client::CancelSecret::new(secret), cancelling: true });
+                queued = true;
             }
             self.cancel_server_deposit(capsule_id);
             let notice = MessageContent::ScheduledCancel { capsule_id: capsule_id.clone() };
             if let Err(e) = self.send_message_content(target_fp.clone(), &notice, None) {
                 warn!("Scheduled message cancel could not be sent ({}): {}", crate::log_id(target_fp), e);
             }
-            if let Some(conn) = &self.db {
+            if queued {
+                // Durable withdraw: the server cancel above is in-memory only until
+                // acked, so keep `scheduled_out` (which also keeps `scheduled_loc`
+                // alive past the sweep cleanup, and `deposited = 1` stops any
+                // re-deposit) plus the durable `wc:` marker. The Cancel ack in
+                // connection.rs deletes both rows and the marker; a restart
+                // reloads the locations from them (`restore_cancelling_locations`).
+                self.meta_put(&format!("wc:{capsule_id}"), "1");
+            } else if let Some(conn) = &self.db {
                 let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", params![capsule_id]);
                 let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1", params![capsule_id]);
             }
+        }
+    }
+
+    /// Reloads the locations of withdrawn-but-unacked capsules (`scheduled_loc`
+    /// rows whose capsule carries the durable `wc:` marker, see
+    /// `withdraw_capsules`) into `server_deposit_locations` as cancelling, so a
+    /// restart resumes the server cancels instead of losing them and leaving the
+    /// copies on the servers until they expire. Idempotent (`or_insert`): called
+    /// on every server sweep, where `resend_cancels` picks the entries up.
+    pub(crate) fn restore_cancelling_locations(&mut self) {
+        let Some(enc_key) = self.skipped_key_encryption_key else { return };
+        let locs: Vec<(String, String, String, i64, Vec<u8>, Vec<u8>)> = self.db.as_ref().and_then(|c| {
+            let mut st = c.prepare("SELECT capsule_id, server_id, mailbox, seq, cancel_enc, nonce FROM scheduled_loc").ok()?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).ok()?;
+            Some(rows.flatten().collect())
+        }).unwrap_or_default();
+        for (capsule_id, server_id, mailbox, seq, enc, nonce) in locs {
+            if self.meta_str(&format!("wc:{capsule_id}")).as_deref() != Some("1") {
+                continue;
+            }
+            let Some(secret) = open_with(&enc_key, &enc, &nonce) else { continue };
+            let Ok(secret) = <[u8; 32]>::try_from(secret.as_slice()) else { continue };
+            self.server_deposit_locations
+                .entry((server_id, format!("{}|{}", mailbox, capsule_id)))
+                .or_insert(crate::server_client::DepositLocation { mailbox, seq: seq.max(0) as u64, cancel: crate::server_client::CancelSecret::new(secret), cancelling: true });
         }
     }
 
@@ -654,6 +691,11 @@ impl P2PCore {
         }).unwrap_or_default();
         let now = current_time_ms() as i64;
         for (row_id, target_fp, copy_id, sealed, nonce, bubble_id, deliver_at, group_id, chat_fp) in rows {
+            // Throttle: a capsule whose last attempt failed is not retried
+            // every poll turn, only once its retry time has passed.
+            if self.scheduled_retry_at.get(&row_id).copied().unwrap_or(0) > mono_ms() {
+                continue;
+            }
             let content = open_with(&enc_key, &sealed, &nonce).map(zeroize::Zeroizing::new).and_then(|raw| MessageContent::from_cbor(&raw).ok());
             let unreadable = content.is_none();
             let sent = match content {
@@ -668,8 +710,11 @@ impl P2PCore {
             // Marked only once sent; a copy that keeps failing is retried for an hour, then its bubble fails.
             let give_up = sent.is_err() && (unreadable || deliver_at < now - 3600 * 1000);
             if sent.is_err() && !give_up {
+                self.scheduled_retry_at.insert(row_id.clone(), mono_ms() + 60_000);
                 continue;
             }
+            // Sent (or given up and deposited below): no retry pending.
+            self.scheduled_retry_at.remove(&row_id);
             if let Some(conn) = &self.db {
                 let _ = conn.execute("UPDATE scheduled_out SET deposited = 1 WHERE capsule_id = ?1", params![row_id]);
                 if give_up {

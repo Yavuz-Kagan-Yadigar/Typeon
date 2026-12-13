@@ -30,16 +30,14 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 B="$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/ | sort -V | tail -1)"
 
-# True iff apksigner's printed SHA-256 digest field(s) include the pin exactly.
+# True iff apksigner's LAST printed SHA-256 digest (the current signer) equals the pin exactly.
 apk_has_pinned_cert() {
     certs=$("$B/apksigner" verify --print-certs "$1" 2>/dev/null) || return 1
     digests=$(printf '%s' "$certs" | tr 'A-F' 'a-f' | tr -d ':' \
         | sed -n 's/.*sha-256[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
     [ -n "$digests" ] || return 1
-    for d in $digests; do
-        [ "$d" = "$PIN" ] && return 0
-    done
-    return 1
+    digest=$(printf '%s' "$digests" | tail -n 1)
+    [ "$digest" = "$PIN" ]
 }
 
 echo "waiting for the CI release run of $TAG…"

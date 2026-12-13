@@ -16,9 +16,9 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{io, thread};
 use tor_basic_utils::PathExt as _;
 use tor_error::{internal, warn_report};
@@ -373,6 +373,11 @@ pub(crate) mod sealed {
         stdout: Receiver<io::Result<String>>,
         /// Identifier to put in logging messages.
         pub identifier: String,
+        /// Shared handle to the child process, so it can be killed even
+        /// while the reader thread is blocked on a silent PT.
+        pub child: Arc<Mutex<Child>>,
+        /// Shared stdin handle (`None` once dropped), likewise.
+        pub stdin: Arc<Mutex<Option<ChildStdin>>>,
     }
 
     impl AsyncPtChild {
@@ -390,9 +395,12 @@ pub(crate) mod sealed {
             // TODO RELAY #1649 We don't use a tor_memquota::mq_queue here yet
             let (mut tx, rx) = tor_async_utils::mpsc_channel_no_memquota(PT_STDIO_BUFFER);
             let ident = identifier.clone();
+            let child = Arc::new(Mutex::new(child));
+            let stdin = Arc::new(Mutex::new(Some(stdin)));
+            let thread_child = Arc::clone(&child);
+            let thread_stdin = Arc::clone(&stdin);
             thread::spawn(move || {
                 let reader = BufReader::new(stdout);
-                let _stdin = stdin;
                 let mut noted_full = false;
                 // Forward lines from the blocking reader to the async channel.
                 for line in reader.lines() {
@@ -425,38 +433,46 @@ pub(crate) mod sealed {
                     }
                 }
                 // Has it already quit? If so, just exit now.
-                if let Ok(Some(_)) = child.try_wait() {
-                    // FIXME(eta): We currently throw away the exit code, which might be useful
-                    //             for debugging purposes!
-                    debug!("PT {} has exited.", ident);
-                    return;
+                {
+                    let mut child = thread_child.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Ok(Some(_)) = child.try_wait() {
+                        // FIXME(eta): We currently throw away the exit code, which might be useful
+                        //             for debugging purposes!
+                        debug!("PT {} has exited.", ident);
+                        return;
+                    }
                 }
                 // Otherwise, tell it to exit.
                 // Dropping stdin should tell the PT to exit, since we set the correct environment
                 // variable for that to happen.
                 trace!("Asking PT {} to exit, nicely.", ident);
-                drop(_stdin);
+                drop(thread_stdin.lock().unwrap_or_else(|e| e.into_inner()).take());
                 // Give it some time to exit.
                 thread::sleep(GRACEFUL_EXIT_TIME);
-                match child.try_wait() {
-                    Ok(None) => {
-                        // Kill it.
-                        debug!("Sending kill signal to PT {}", ident);
-                        if let Err(e) = child.kill() {
-                            warn_report!(e, "Failed to kill() spawned PT {}", ident);
+                {
+                    let mut child = thread_child.lock().unwrap_or_else(|e| e.into_inner());
+                    match child.try_wait() {
+                        Ok(None) => {
+                            // Kill it.
+                            debug!("Sending kill signal to PT {}", ident);
+                            if let Err(e) = child.kill() {
+                                warn_report!(e, "Failed to kill() spawned PT {}", ident);
+                            }
                         }
-                    }
-                    Ok(Some(_)) => {
-                        debug!("PT {} shut down successfully.", ident);
-                    } // It exited.
-                    Err(e) => {
-                        warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                        Ok(Some(_)) => {
+                            debug!("PT {} shut down successfully.", ident);
+                        } // It exited.
+                        Err(e) => {
+                            warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                        }
                     }
                 }
             });
             Ok(AsyncPtChild {
                 stdout: rx,
                 identifier,
+                child,
+                stdin,
             })
         }
 
@@ -894,6 +910,65 @@ impl PluggableClientTransport {
             binary_path,
             inner: None,
             cmethods: Default::default(),
+        }
+    }
+
+    /// Kill the child if it is still running and wait (bounded) for it to exit.
+    ///
+    /// Unlike dropping this transport, this works even for a PT that never
+    /// writes a line, where the reader thread stays blocked on stdout.
+    pub fn kill_and_wait(&self) {
+        let Some(inner) = &self.inner else {
+            return;
+        };
+        let ident = &inner.identifier;
+        // Drop stdin if still stored; the reader thread shares the same slot.
+        let had_stdin = inner
+            .stdin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some();
+        let mut child = inner.child.lock().unwrap_or_else(|e| e.into_inner());
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(e) => {
+                warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                return;
+            }
+        }
+        if !had_stdin {
+            if let Err(e) = child.kill() {
+                warn_report!(e, "Failed to kill() spawned PT {}", ident);
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        // Still running (e.g. it ignored stdin EOF): kill it,
+                        // then wait briefly once more.
+                        if let Err(e) = child.kill() {
+                            warn_report!(e, "Failed to kill() spawned PT {}", ident);
+                        }
+                        for _ in 0..20 {
+                            thread::sleep(std::time::Duration::from_millis(50));
+                            if let Ok(Some(_)) = child.try_wait() {
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                }
+                Err(e) => {
+                    warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                    return;
+                }
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 

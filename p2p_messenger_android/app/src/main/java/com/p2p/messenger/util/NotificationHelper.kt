@@ -143,13 +143,15 @@ object NotificationHelper {
     /** A delete removes the chat's notification only when the slot shows that message, or when the slot's content is
      *  unknown. Deleting an old, read message does not remove the notification of the unread ones. */
     fun clearIfShowing(context: Context, conversationId: String, messageId: String) {
-        groupCounts.remove(conversationId)
+        var cancelledAny = false
         for (id in slotIds(conversationId)) {
             val shown = shownMessageId[id]
             if (shown != null && shown != messageId) continue
             shownMessageId.remove(id)
             context.getSystemService(NotificationManager::class.java).cancel(id)
+            cancelledAny = true
         }
+        if (cancelledAny) groupCounts.remove(conversationId)
         refreshGlobalSummary(context)
     }
 
@@ -218,6 +220,11 @@ object NotificationHelper {
             context.getString(R.string.notif_message_request),
             intent
         )
+    }
+
+    /** Cancels the message-request notification (its slot is never otherwise cleared). */
+    fun clearMessageRequestNotification(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(MESSAGE_REQUEST_NOTIFICATION_ID)
     }
 
     /**

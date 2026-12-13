@@ -19,12 +19,12 @@ impl P2PCore {
         };
         let known_devices_json = serde_json::to_string(&contact.known_devices).map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT OR REPLACE INTO contacts (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO contacts (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 contact.contact_id, contact.display_name, contact.trusted_identity_id,
                 known_devices_json, contact.last_device_change.map(|v| v as i64), contact.avatar_jpeg,
-                contact.added_via_group as i32,
+                contact.added_via_group as i32, contact.added_via_introduction as i32,
             ],
         ).map_err(|e| e.to_string())?;
         Ok(())
@@ -37,7 +37,7 @@ impl P2PCore {
             None => return,
         };
         let mut stmt = match conn.prepare(
-            "SELECT contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group FROM contacts ORDER BY rowid"
+            "SELECT contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction FROM contacts ORDER BY rowid"
         ) {
             Ok(s) => s,
             Err(e) => { log::error!("contacts could not be loaded: {e}"); return }
@@ -52,6 +52,8 @@ impl P2PCore {
                 row.get::<_, Option<Vec<u8>>>(5)?,
                 // A NULL here (no value stored) counts as directly added (false).
                 row.get::<_, Option<i64>>(6)?.unwrap_or(0) != 0,
+                // A NULL here (no value stored) counts as not intro-created (false).
+                row.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
             ))
         });
         let mut loaded = Vec::new();
@@ -60,7 +62,7 @@ impl P2PCore {
                 // A row that does not load is left alone on disk and logged.
                 // Loaded with an empty device list it was written back that
                 // way by the next `persist_contact`.
-                let (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group) = match row {
+                let (contact_id, display_name, trusted_identity_id, known_devices_json, last_device_change, avatar_jpeg, added_via_group, added_via_introduction) = match row {
                     Ok(r) => r,
                     Err(e) => { error!("Could not read contact row, skipped: {}", e); continue; }
                 };
@@ -82,6 +84,7 @@ impl P2PCore {
                     last_device_change: last_device_change.map(|v| v as u64),
                     avatar_jpeg,
                     added_via_group,
+                    added_via_introduction,
                 });
             }
         }
@@ -570,6 +573,15 @@ impl P2PCore {
                 "requested_at_ms": req.max(0) as u64, "expires_at_ms": exp.max(0) as u64,
             }).to_string()
         }).collect()).unwrap_or_default()
+    }
+
+    /// Pending message-request count for UI badges: same ensure+prune as
+    /// `list_message_requests`, but a COUNT(*) instead of hexing every avatar.
+    pub(crate) fn count_message_requests(&self) -> usize {
+        self.ensure_message_request_table();
+        self.prune_message_requests();
+        let Some(conn) = &self.db else { return 0 };
+        conn.query_row("SELECT COUNT(*) FROM message_requests", [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as usize).unwrap_or(0)
     }
 
     fn load_message_request(&self, identity_id: &str) -> Option<(String, String, Option<Vec<u8>>)> {
@@ -1764,6 +1776,7 @@ impl P2PCore {
         self.fast_reconnect_fps.clear();
         self.keepalive_state.clear();
         self.peer_went_offline_at.clear();
+        self.scheduled_retry_at.clear();
         self.message_rate_limiter.clear();
         self.server_mail_rate = (0, 0);
         self.unknown_peer_rate = (0, 0);

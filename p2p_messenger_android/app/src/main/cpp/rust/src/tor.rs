@@ -808,6 +808,7 @@ async fn watch_bridge_fallback(
         // a slow cold bootstrap) stranded a device on dead bridges for the
         // whole 24 h marker TTL, never retrying the path that worked for
         // months. `always` (never Direct) skips this entirely.
+        let mut direct_was_ready = false;
         if !always && reconfigure(&direct).is_some() {
             match wait_ready(&client, &dormant, DIRECT_GRACE).await {
                 Some(true) => {
@@ -821,7 +822,7 @@ async fn watch_bridge_fallback(
                     if let Err(e) = std::fs::write(&blocked_file, b"") {
                         log::warn!("Tor: could not note the Direct block: {e}");
                     }
-                    BRIDGE_IN_USE.store(true, std::sync::atomic::Ordering::SeqCst);
+                    direct_was_ready = true;
                 }
                 Some(false) => {
                     if let Err(e) = std::fs::write(&blocked_file, b"") {
@@ -833,10 +834,15 @@ async fn watch_bridge_fallback(
         }
         // Only now park: while Direct was just retried above there is no
         // reason to sit idle, and a working Direct recovers immediately.
-        tokio::time::sleep(pause).await;
+        // If Direct was ready this round and then flapped away, skip the
+        // park entirely and reconfigure the bridge right away.
+        if !direct_was_ready {
+            tokio::time::sleep(pause).await;
+        }
         if reconfigure(&bridges[at]).is_none() {
             return;
         }
+        BRIDGE_IN_USE.store(true, std::sync::atomic::Ordering::SeqCst);
         (tried, pause) = (1, (pause * 2).min(BRIDGE_PAUSE_MAX));
     }
 }

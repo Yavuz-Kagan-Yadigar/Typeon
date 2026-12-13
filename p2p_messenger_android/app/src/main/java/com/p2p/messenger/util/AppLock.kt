@@ -132,7 +132,7 @@ object AppLock {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_BIOMETRIC, true)
 
     fun setBiometricEnabled(context: Context, on: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, on).apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_BIOMETRIC, on).commit()
     }
 
     /** A strong biometric is enrolled and usable. Below API 30 the platform
@@ -273,7 +273,7 @@ object AppLock {
         // vault to stay open (it only unlocks the screen gate), so closing it
         // here would make biometric unlock impossible after a lock. The
         // password path then still opens/reopens the vault as before.
-        if (context == null || !biometricEnabled(context)) Vault.close()
+        if (context == null || !(biometricEnabled(context) && biometricAvailable(context))) Vault.close()
         if (context == null) return
         val leftAt = excursionLeftAt
         if (leftAt == 0L) {
@@ -347,7 +347,7 @@ object AppLock {
             // The timeout locked the screen here, not `lockNow`: close the vault too (idempotent), or the
             // vault key and the core's device secrets would stay usable behind the password screen.
             // Except with biometric enabled (see lockNow): the vault must stay open for the prompt.
-            if (wasUnlocked && !unlocked && !biometricEnabled(activity)) Vault.close()
+            if (wasUnlocked && !unlocked && !(biometricEnabled(activity) && biometricAvailable(activity))) Vault.close()
             purgePending = false
             activity.getSystemService(android.app.AlarmManager::class.java).cancel(purgeLater)
             purgePlainCache(activity)

@@ -557,6 +557,8 @@ pub struct SyncedContact {
     #[serde(default)]
     pub added_via_group: bool,
     #[serde(default)]
+    pub added_via_introduction: bool,
+    #[serde(default)]
     #[serde(with = "serde_bytes")]
     pub avatar_jpeg: Option<Vec<u8>>,
     #[serde(deserialize_with = "bounded::seq_256")]
@@ -2374,7 +2376,7 @@ mod parse_limit_tests {
             device_add: add.clone(),
             sync: SyncPayload {
                 contacts: vec![SyncedContact {
-                    identity_id: "c".into(), display_name: "n".into(), added_via_group: false, avatar_jpeg: None,
+                    identity_id: "c".into(), display_name: "n".into(), added_via_group: false, added_via_introduction: false, avatar_jpeg: None,
                     devices: vec![device.clone()],
                     device_proofs: vec![DeviceAddProof { device_add: add, signer: device.clone() }],
                     added_at_ms: 0,

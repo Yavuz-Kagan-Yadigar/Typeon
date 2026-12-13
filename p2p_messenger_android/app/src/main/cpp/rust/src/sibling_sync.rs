@@ -25,6 +25,7 @@ impl P2PCore {
                 identity_id: contact.trusted_identity_id.clone(),
                 display_name: contact.display_name.clone(),
                 added_via_group: contact.added_via_group,
+                added_via_introduction: contact.added_via_introduction,
                 // Avatars are deliberately NOT part of the sync: an envelope is capped at `MAX_ENVELOPE_BYTES` (1 MiB),
                 // and a large contact list plus avatars could exceed it. Avatars travel separately, in each contact's `ProfileUpdate`
                 // (contacts re-send them when the sibling introduces itself). Messaging does not need them.
@@ -175,6 +176,7 @@ impl P2PCore {
                     identity_id: c.trusted_identity_id.clone(),
                     display_name: c.display_name.clone(),
                     added_via_group: c.added_via_group,
+                    added_via_introduction: c.added_via_introduction,
                     avatar_jpeg: Some(avatar),
                     devices: Vec::new(),
                     device_proofs: Vec::new(),
@@ -323,6 +325,7 @@ impl P2PCore {
                 let contact_id = self.new_contact_id(&sc.identity_id);
                 let mut contact = Contact::new(contact_id.clone(), sanitize_display_name(&sc.display_name).unwrap_or_default(), sc.identity_id.clone());
                 contact.added_via_group = sc.added_via_group;
+                contact.added_via_introduction = sc.added_via_introduction;
                 contact.avatar_jpeg = sc.avatar_jpeg.clone();
                 for fp in &usable {
                     contact.add_device_via_signed_chain(fp.clone(), now);

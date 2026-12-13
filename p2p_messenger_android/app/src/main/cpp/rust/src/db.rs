@@ -120,6 +120,7 @@ impl P2PCore {
             fast_reconnect_fps: std::collections::HashSet::new(),
             keepalive_state: HashMap::new(),
             peer_went_offline_at: HashMap::new(),
+            scheduled_retry_at: HashMap::new(),
             deferred_swarm_events: Vec::new(),
             message_rate_limiter: HashMap::new(),
             chunk_rate_limiter: HashMap::new(),
@@ -228,7 +229,8 @@ impl P2PCore {
                 sign_pk_ed25519 BLOB, sign_pk_mldsa BLOB, kem_pk_x25519 BLOB, kem_pk_mlkem BLOB,
                 device_name TEXT, is_active INTEGER, last_seen INTEGER);
              CREATE TABLE IF NOT EXISTS contacts (contact_id TEXT PRIMARY KEY, display_name TEXT,
-                trusted_identity_id TEXT, known_devices_json TEXT, last_device_change INTEGER, avatar_jpeg BLOB);
+                trusted_identity_id TEXT, known_devices_json TEXT, last_device_change INTEGER, avatar_jpeg BLOB,
+                added_via_introduction INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS groups (group_id TEXT PRIMARY KEY, founder TEXT, name TEXT,
                 version INTEGER, members_json TEXT, created_at INTEGER, avatar_jpeg BLOB);
              -- Not in the spec. A user request (WhatsApp-style reactions): emojis left on a
@@ -457,6 +459,8 @@ impl P2PCore {
         migrate("ALTER TABLE contacts ADD COLUMN avatar_jpeg BLOB")?;
         // Whether a contact was added through a group (with the founder's vouch). See Contact.added_via_group.
         migrate("ALTER TABLE contacts ADD COLUMN added_via_group INTEGER")?;
+        // Whether a contact was created by an introduction. See Contact.added_via_introduction.
+        migrate("ALTER TABLE contacts ADD COLUMN added_via_introduction INTEGER NOT NULL DEFAULT 0")?;
         conn.execute_batch(CONTACTS_ONE_ROW_PER_IDENTITY_SQL)
             .map_err(|e| { error!("contacts unique index could not be created: {}", e); e })?;
         migrate("ALTER TABLE groups ADD COLUMN avatar_jpeg BLOB")?;
@@ -670,6 +674,15 @@ impl P2PCore {
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok::<(), rusqlite::Error>(())).map_err(|e| e.to_string())?;
         // Read-only collection: an unusable old key aborts here, DB untouched.
         let ops = self.collect_reseal_ops(old_master, new_skipped_key)?;
+        // Crash-window marker, committed on the legacy-open connection BEFORE
+        // the rekey: a kill below leaves the DB on the derived key with
+        // legacy-sealed blobs, and this flag (read after the next derived
+        // open) tells `complete_pending_rekey` to finish the re-seal.
+        {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES ('db_rekey_pending', '1')", []).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         rekey_database(conn, &new_pragma).map_err(|e| format!("PRAGMA rekey failed: {e}"))?;
         // From here the DB is on the new key: any failure rolls the re-seal
         // transaction back and rekeys back to the legacy pragma.
@@ -679,6 +692,7 @@ impl P2PCore {
                 tx.execute(&sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
             }
             tx.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES ('db_key_derived', '1')", []).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM app_meta WHERE k = 'db_rekey_pending'", []).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())
         })(ops);
         if let Err(e) = apply {
@@ -703,6 +717,35 @@ impl P2PCore {
         }
         info!("database rekeyed to the derived key (legacy migration complete)");
         Ok(())
+    }
+
+    /// Finishes an interrupted `rekey_with`: the DB was rekeyed to the derived
+    /// key (so it opened above) but the process died before the re-seal
+    /// transaction, leaving `db_rekey_pending=1` and blobs still sealed with
+    /// the legacy master key. Re-seals from `old_master` to `new_skipped`
+    /// (the same `collect_reseal_ops` the migration uses), stamps
+    /// `db_key_derived=1` and clears the pending flag, all in one
+    /// transaction. `Ok(false)`: no pending rekey. Errors propagate so the
+    /// caller can log them; the flag stays set, so the next start retries.
+    pub(crate) fn complete_pending_rekey(&mut self, old_master: &[u8], new_skipped: &[u8]) -> Result<bool, String> {
+        let conn = self.db.as_ref().ok_or("No database")?;
+        let pending = conn.query_row("SELECT v FROM app_meta WHERE k = 'db_rekey_pending'", [], |r| r.get::<_, String>(0))
+            .map(|v| v == "1").unwrap_or(false);
+        if !pending {
+            return Ok(false);
+        }
+        let old_key: [u8; 32] = <[u8; 32]>::try_from(old_master).map_err(|_| "old_master is not 32 bytes".to_string())?;
+        let new_key: [u8; 32] = <[u8; 32]>::try_from(new_skipped).map_err(|_| "new_skipped is not 32 bytes".to_string())?;
+        let ops = self.collect_reseal_ops(&old_key, &new_key)?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (sql, vals) in ops {
+            tx.execute(&sql, rusqlite::params_from_iter(vals)).map_err(|e| e.to_string())?;
+        }
+        tx.execute("INSERT OR REPLACE INTO app_meta (k, v) VALUES ('db_key_derived', '1')", []).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM app_meta WHERE k = 'db_rekey_pending'", []).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        info!("completed interrupted database rekey (pending re-seal applied)");
+        Ok(true)
     }
 
     /// Multi-device: if this device was linked to an identity as a secondary device, loads the stored signed `DeviceAdd`

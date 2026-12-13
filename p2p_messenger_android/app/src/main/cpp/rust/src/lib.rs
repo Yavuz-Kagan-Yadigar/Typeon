@@ -593,6 +593,11 @@ struct P2PCore {
     /// keepalive timeouts on a congested circuit) trained users to distrust a working connection.
     /// Removed when the peer reconnects. Pruned to the grace window on insert.
     peer_went_offline_at: HashMap<PeerId, u64>,
+    /// Per-capsule earliest next retry (`mono_ms`) for a local scheduled message
+    /// whose send just failed in `send_due_local_scheduled`: a failed capsule is
+    /// not retried on every poll turn, only after this time. Removed on
+    /// success/deposit. Key = capsule_id.
+    scheduled_retry_at: HashMap<String, u64>,
     /// Events that leave the swarm in the flush at the END of `poll_events` (see the block at
     /// the end of that function) and cannot be handled yet. They are handled at the START of the
     /// NEXT turn, before the fresh events. Why: the swarm is polled only inside `poll_events`.

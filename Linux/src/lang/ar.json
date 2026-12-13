@@ -598,6 +598,8 @@
   "Connected via Tor · node": "متصل عبر Tor · عقدة",
   "Connected via Tor": "متصل عبر Tor",
   "Tor failed": "فشل Tor",
+  "Tor is off": "Tor متوقف",
+  "Update via your system package manager": "حدّث عبر مدير حزم النظام",
   "Starting Tor…": "جارٍ تشغيل Tor…",
   "Settings": "الإعدادات",
   "Main menu": "القائمة الرئيسية",

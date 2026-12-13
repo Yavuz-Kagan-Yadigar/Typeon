@@ -101,13 +101,69 @@ object SelfUpdate {
         if (raw.isEmpty()) return null
         val apk = File(raw.substringBefore('\t'))
         if (!apk.isFile) return null
-        return apk to raw.substringAfter('\t', "").ifEmpty { null }
+        val digest = raw.substringAfter('\t', "").ifEmpty { null }
+        // A pending APK that deterministically fails verification (outside the
+        // update dir, unreadable/signer-mismatched/older, malformed digest) is
+        // cleared here, so Settings does not offer (and re-hash) it forever.
+        // A missing own-signer config is inconclusive and keeps the entry.
+        if (pendingVerificationFailed(context, apk, digest)) {
+            clearPending(context)
+            return null
+        }
+        return apk to digest
+    }
+
+    /** Drops the stored pending entry (the downloaded file itself is left alone). */
+    internal fun clearPending(context: Context) {
+        try { File(dir(context), "pending").delete() } catch (e: Exception) {}
+    }
+
+    /** True only for deterministic verification failures of [apk] short of the
+     *  streaming SHA-256 re-hash (done in [verifyUpdateApk] at install time).
+     *  False when our own signing certs cannot be read: that is inconclusive,
+     *  not a failure of the pending APK. */
+    private fun pendingVerificationFailed(context: Context, apk: File, digest: String?): Boolean {
+        val pm = context.packageManager
+        val updateDir = dir(context).canonicalFile
+        val apkFile = apk.canonicalFile
+        if (apkFile.path != updateDir.path && !apkFile.path.startsWith(updateDir.path + File.separator)) return true
+        val expected = digest?.trim()?.lowercase()
+        if (expected == null || expected.length != 64 || expected.any { it !in '0'..'9' && it !in 'a'..'f' }) return true
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val candidate = try { pm.getPackageArchiveInfo(apkFile.absolutePath, flags) } catch (e: Exception) { null }
+            ?: return true
+        val own = try { pm.getPackageInfo(context.packageName, flags) } catch (e: Exception) { null }
+            ?: return false
+        fun signers(info: android.content.pm.PackageInfo): Set<String> {
+            val signing = info.signingInfo ?: return emptySet()
+            val sigs = if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+            return sigs.map { it.toByteArray().joinToString("") { b -> "%02x".format(b) } }.toSet()
+        }
+        val ownSigners = signers(own)
+        if (ownSigners.isEmpty()) return false
+        if (signers(candidate) != ownSigners) return true
+        return candidate.longVersionCode <= own.longVersionCode
+    }
+
+    /** True when our own signing certs cannot be read (inconclusive, see [pendingVerificationFailed]). */
+    private fun missingSignerConfig(context: Context): Boolean {
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val own = try { context.packageManager.getPackageInfo(context.packageName, flags) } catch (e: Exception) { null }
+            ?: return true
+        val signing = own.signingInfo ?: return true
+        val sigs = if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+        return sigs.isEmpty()
     }
 
     /** Re-runs the verified install of the already-downloaded APK (see `pending`). False: nothing pending, or verification refused it. */
     fun installPending(context: Context): Boolean {
         val (apk, digest) = pending(context) ?: return false
-        return install(context, apk, digest)
+        val installed = install(context, apk, digest)
+        // Refused by the full verification (incl. the SHA-256 re-hash): clear
+        // the pending entry so it is not re-verified on every tap, except when
+        // our own signer config is unreadable (inconclusive; a retry may work).
+        if (!installed && !missingSignerConfig(context)) clearPending(context)
+        return installed
     }
 
     /** A `checking` or `downloading` state older than this is dead: the process stopped mid-check. */

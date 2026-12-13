@@ -598,6 +598,8 @@
   "Connected via Tor · node": "Tor üzerinden bağlı · düğüm",
   "Connected via Tor": "Tor üzerinden bağlı",
   "Tor failed": "Tor başarısız",
+  "Tor is off": "Tor kapalı",
+  "Update via your system package manager": "Sistem paket yöneticiniz üzerinden güncelleyin",
   "Starting Tor…": "Tor başlatılıyor…",
   "Settings": "Ayarlar",
   "Main menu": "Ana menü",

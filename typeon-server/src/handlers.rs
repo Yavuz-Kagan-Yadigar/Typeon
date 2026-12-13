@@ -604,6 +604,7 @@ impl ServerCore {
                 }
                 let win = self.deposit_window.entry(mailbox.clone()).or_insert((mono, 0, 0));
                 if let Err(code) = box_window_admit(win, mono, row_bytes as u64, 1) {
+                    win.2 = win.2.saturating_sub(1);
                     if let Some(c) = self.conns.get_mut(&peer) {
                         if let Some(w) = c.anon_boxes.get_mut(&mailbox) {
                             w.2 = w.2.saturating_sub(1);
@@ -631,8 +632,8 @@ impl ServerCore {
                     // Held rows count toward the disk budget, the box and the owner quota from now (see the checks above).
                     return match self.store.deposit_scheduled(&mailbox, &sealed, &owner, &cancel_hash, not_before_ms as i64) {
                         Ok(()) => {
-                            // A deposit to the owner's box is owner activity (see archive idle deletion).
-                            self.store.touch_enrollment(&owner, now);
+                            // No `touch_enrollment`: an anonymous deposit is capability-only
+                            // activity, not authenticated owner activity (see archive idle deletion).
                             self.note_total_written(store::mail_row_bytes(&mailbox, &sealed));
                             self.note_anon_done(peer, mono);
                             if let Some(win) = self.deposit_window.get_mut(&mailbox) {
@@ -645,6 +646,18 @@ impl ServerCore {
                             ServerResponse::Deposited { seq: 0 }
                         }
                         Err(msg) => {
+                            // Nothing was written: roll every window count taken above back.
+                            if let Some(w) = self.owner_deposit_window.get_mut(&owner) {
+                                w.1 = w.1.saturating_sub(1);
+                            }
+                            if let Some(w) = self.deposit_window.get_mut(&mailbox) {
+                                w.2 = w.2.saturating_sub(1);
+                            }
+                            if let Some(c) = self.conns.get_mut(&peer) {
+                                if let Some(w) = c.anon_boxes.get_mut(&mailbox) {
+                                    w.2 = w.2.saturating_sub(1);
+                                }
+                            }
                             error!("Scheduled deposit could not be written: {msg}");
                             ServerResponse::Err(ServerErrorCode::Internal)
                         }
@@ -653,7 +666,6 @@ impl ServerCore {
                 match self.store.deposit_written(&mailbox, &sealed, &owner, &cancel_hash, now, limits.mailbox_ttl_ms as i64) {
                     // A repeat wrote nothing: no charge, no push.
                     Ok((_, false)) => {
-                        self.store.touch_enrollment(&owner, now);
                         self.note_anon_done(peer, mono);
                         // The real seq is never handed to an anonymous depositor: it would leak the box's
                         // item count. The client only logs it and stores it for `Cancel`, which matches by
@@ -661,7 +673,6 @@ impl ServerCore {
                         ServerResponse::Deposited { seq: 0 }
                     }
                     Ok((seq, true)) => {
-                        self.store.touch_enrollment(&owner, now);
                         self.note_anon_done(peer, mono);
                         if let Some(win) = self.deposit_window.get_mut(&mailbox) {
                             win.1 += row_bytes as u64;
@@ -676,6 +687,18 @@ impl ServerCore {
                         ServerResponse::Deposited { seq: 0 }
                     }
                     Err(msg) => {
+                        // Nothing was written: roll every window count taken above back.
+                        if let Some(w) = self.owner_deposit_window.get_mut(&owner) {
+                            w.1 = w.1.saturating_sub(1);
+                        }
+                        if let Some(w) = self.deposit_window.get_mut(&mailbox) {
+                            w.2 = w.2.saturating_sub(1);
+                        }
+                        if let Some(c) = self.conns.get_mut(&peer) {
+                            if let Some(w) = c.anon_boxes.get_mut(&mailbox) {
+                                w.2 = w.2.saturating_sub(1);
+                            }
+                        }
                         error!("Deposit could not be written: {msg}");
                         ServerResponse::Err(ServerErrorCode::Internal)
                     }
@@ -694,10 +717,8 @@ impl ServerCore {
                 if self.store.cancel_deposit(&mailbox, &cancel_secret) > 0 {
                     self.mail_recount_due = true;
                     self.note_anon_done(peer, mono);
-                    // Box activity counts for its readers (see archive idle deletion).
-                    for owner in self.store.mailbox_owners(&mailbox) {
-                        self.store.touch_enrollment(&owner, now);
-                    }
+                    // No `touch_enrollment`: an anonymous cancel is capability-only
+                    // activity, not authenticated owner activity (see archive idle deletion).
                     info!("Sender withdrew a packet");
                 } else {
                     self.note_anon_miss(peer);

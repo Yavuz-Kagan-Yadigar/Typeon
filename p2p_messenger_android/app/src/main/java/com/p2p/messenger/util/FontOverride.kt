@@ -58,7 +58,7 @@ object FontOverride {
         }
     }
 
-    private var cachedFile: Pair<Pair<String, Long>, Typeface>? = null
+    private var cachedFile: Pair<Triple<String, Long, Long>, Typeface>? = null
 
     /** A null or empty `familyName` restores the system font (see `restoreOriginals`). Otherwise the new font replaces any earlier override. */
     fun apply(familyName: String?) {
@@ -85,7 +85,7 @@ object FontOverride {
     fun applyFile(file: java.io.File) {
         // P2PApplication calls this on EVERY Activity creation. `createFromFile` has no cache, so every call would read the font
         // again and allocate a new native Typeface. For the same file, the previous one is reused.
-        val key = file.path to file.lastModified()
+        val key = Triple(file.path, file.lastModified(), file.length())
         val newTypeface = cachedFile?.takeIf { it.first == key }?.second ?: try {
             Typeface.createFromFile(file).also { cachedFile = key to it }
         } catch (e: Exception) {

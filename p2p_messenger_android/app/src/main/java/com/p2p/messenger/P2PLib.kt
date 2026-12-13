@@ -648,6 +648,8 @@ object P2PLib {
     external fun deliverIntroduction(introId: String): Boolean
     /** Pending message requests as a JSON array of objects, oldest first. */
     external fun listMessageRequests(): String
+    /** Number of pending message requests (cheap count for the inbox pill). */
+    external fun messageRequestCount(): Int
     /** "Re-verify and accept" for an unsigned new device of [identityId] ([fingerprint]). */
     external fun acceptAlertDevice(identityId: String, fingerprint: String): Boolean
     /** Ask device [cFp] (C) to consent to meet B ([bIdentity]/[bName]); [bReachJson] is a JSON array of B's reach addresses. */
@@ -659,6 +661,8 @@ object P2PLib {
     external fun listIntroductionRequests(): String
     /** Pending incoming introductions (B side) as a JSON array of objects. */
     external fun listIntroductionIncoming(): String
+    /** Number of pending incoming introductions (cheap count for the inbox pill). */
+    external fun introductionIncomingCount(): Int
     /** Trust ([trusted] true) or revoke (false) a device fingerprint as an introducer. */
     external fun setTrustedIntroducer(fp: String, trusted: Boolean)
     external fun revokeTrustedIntroducer(fp: String)
@@ -668,4 +672,6 @@ object P2PLib {
     external fun connectionDoctorJson(): String
     /** Rekeys the open database from the legacy master key to the derived db/skipped keys. All keys 32 bytes. */
     external fun rekeyDatabase(oldMaster: ByteArray, newDbKey: ByteArray, newSkippedKey: ByteArray): Boolean
+    /** Completes a rekey interrupted between PRAGMA rekey and blob reseal (db_rekey_pending flag). */
+    external fun completePendingRekey(master: ByteArray, skippedKey: ByteArray): Boolean
 }

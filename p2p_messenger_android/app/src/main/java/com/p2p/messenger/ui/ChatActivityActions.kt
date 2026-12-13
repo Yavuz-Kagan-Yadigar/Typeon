@@ -452,7 +452,7 @@ internal fun ChatActivity.retryFailedMessage(item: SimpleChatAdapter.Item) {
 /** Editing happens in place, inside the message's own bubble. A scheduled
  *  (not yet due, hidden) bubble cannot be edited in place, so it keeps the dialog. */
 internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
-    if (adapter.scheduledAt(item) != null) {
+    if (adapter.scheduledAt(item) != null || item.attachment != null) {
         showEditMessageDialogLegacy(item)
         return
     }
@@ -467,7 +467,7 @@ internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
             if (peerDeviceFingerprint != peer) return@launch
             if (result.startsWith("Error:")) {
                 Toast.makeText(this@showEditMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
-                adapter.cancelEditInline()
+                if (adapter.currentEditingMessageId == edited.messageId) adapter.cancelEditInline()
             } else {
                 adapter.applyEdit(edited.messageId, newText)
             }

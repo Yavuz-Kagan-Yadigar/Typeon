@@ -177,7 +177,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                             })
                             .collect();
                         main.app.set_tray_unread(
-                        visible.iter().filter(|row| row.unread).count() as u32,
+                        rows.iter().filter(|row| row.unread).count() as u32,
                     );
 
                         // The rebuild must not throw the reader back to the top.

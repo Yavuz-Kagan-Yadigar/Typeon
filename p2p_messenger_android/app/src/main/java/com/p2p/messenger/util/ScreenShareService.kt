@@ -66,7 +66,21 @@ class ScreenShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null || stopping) { stopSelf(); return START_NOT_STICKY }
+        if (intent == null || stopping) {
+            // A start on an already-stopping instance never becomes a session, but the caller has
+            // already entered its sharing UI/state: run the normal stop path (forced past the
+            // `stopping` guard) so `onStopped` fires exactly once for this start. The following
+            // `onDestroy` -> `stopCapture()` early-returns, so it cannot fire a second time.
+            stopCapture(force = true)
+            return START_NOT_STICKY
+        }
+        if (running) {
+            // Second start on a live instance: tear the previous session down in place (without
+            // `onStopped`/`stopSelf`, which would cancel the replacement) before the fields
+            // below are overwritten.
+            releaseCapture()
+            running = false
+        }
         // Foreground first: Android 14+ requires this service to be in the
         // foreground (as mediaProjection) before the token is used.
         startForeground(
@@ -128,11 +142,9 @@ class ScreenShareService : Service() {
             setSilent(true)
         }.build()
 
-    /** Idempotent: the button, the projection callback and onDestroy all land here. */
-    private fun stopCapture() {
-        if (stopping) return
-        stopping = true
-        running = false
+    /** Releases the capture session's resources and clears its fields, without stopping the
+     *  service or notifying [onStopped]. Shared by [stopCapture] and by a superseding start. */
+    private fun releaseCapture() {
         try { display?.release() } catch (_: Exception) {}
         display = null
         try { reader?.close() } catch (_: Exception) {}
@@ -143,6 +155,16 @@ class ScreenShareService : Service() {
         thread?.quitSafely()
         thread = null
         handler = null
+    }
+
+    /** Idempotent: the button, the projection callback and onDestroy all land here. [force] runs
+     *  the cleanup (and the single [onStopped]) even when already [stopping], for a start that
+     *  arrived on a stopping instance and so never became a session. */
+    private fun stopCapture(force: Boolean = false) {
+        if (stopping && !force) return
+        stopping = true
+        running = false
+        releaseCapture()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         onStopped?.invoke()

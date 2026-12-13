@@ -598,6 +598,8 @@
   "Connected via Tor · node": "Conectado mediante Tor · nodo",
   "Connected via Tor": "Conectado mediante Tor",
   "Tor failed": "Falló Tor",
+  "Tor is off": "Tor está desactivado",
+  "Update via your system package manager": "Actualiza a través del gestor de paquetes de tu sistema",
   "Starting Tor…": "Iniciando Tor…",
   "Settings": "Ajustes",
   "Main menu": "Menú principal",

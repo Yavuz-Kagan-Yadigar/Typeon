@@ -39,18 +39,11 @@ chmod 600 "$PASSFILE"
 CERTS=$("$B/apksigner" verify --print-certs "$2") || die "output APK does not verify"
 printf '%s\n' "$CERTS"
 # Assert the printed certificate SHA-256 equals the pin. apksigner prints one
-# digest per signer (debug lineage signer + release signer); extract the
-# digest FIELD of each, and require the pinned (release) digest among them
-# exactly — no substring grep. If only one digest is printed it must equal.
+# digest per signer (debug lineage signer + release signer) in order; only the
+# LAST (current) signer's digest FIELD must equal the pin exactly — a pin
+# anywhere in the lineage does not count, and no substring grep.
 DIGESTS=$(printf '%s' "$CERTS" | tr 'A-Z' 'a-z' | tr -d ':' \
     | sed -n 's/.*sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
 [ -n "$DIGESTS" ] || die "no SHA-256 signer digest in apksigner output"
-found=0; count=0
-for d in $DIGESTS; do
-    count=$((count + 1))
-    [ "$d" = "$PIN" ] && found=1
-done
-if [ "$count" -eq 1 ]; then
-    [ "$DIGESTS" = "$PIN" ] || die "signer cert SHA-256 $DIGESTS != pinned $PIN"
-fi
-[ "$found" -eq 1 ] || die "pinned release cert $PIN not among printed signer digests"
+DIGEST=$(printf '%s' "$DIGESTS" | tail -n 1)
+[ "$DIGEST" = "$PIN" ] || die "signer cert SHA-256 $DIGEST != pinned $PIN"
