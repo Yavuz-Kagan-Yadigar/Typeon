@@ -175,6 +175,21 @@ impl P2PCore {
         true
     }
 
+    /// Same daily cap for Introduction packets delivered to B (a separate
+    /// counter from the request cap above, so neither flow starves the other):
+    /// a known introducer cannot flood this device with pending incoming
+    /// introductions, each of which is stored and surfaced to the user.
+    pub(crate) fn intro_rate_allow_incoming(&self, introducer_identity_id: &str) -> bool {
+        let day = current_time_ms() / (24 * 60 * 60 * 1000);
+        let key = format!("intro_rate_in:{}:{}", introducer_identity_id, day);
+        let count = self.meta_str(&key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if count >= INTRO_MAX_PER_DAY {
+            return false;
+        }
+        self.meta_put(&key, &(count + 1).to_string());
+        true
+    }
+
     pub(crate) fn sign_intro_input(&self, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
         let own_fp = self.get_active_own_device_fingerprint()?;
         let keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
@@ -227,8 +242,15 @@ impl P2PCore {
         self.intro_meta_put(&format!("intro_drop:{}", req.intro_id), &drop);
         // Registers the drop box with the existing first-contact machinery:
         // `first_contact_secrets` scans `pk:` rows whose `pt:` is < 7 days
-        // old, so deleting both rows (prune/consume) deregisters it.
-        self.put_pairing_secret("pk", &req.intro_id, &drop_secret[..16]);
+        // old, so deleting both rows (prune/consume) deregisters it. The
+        // registered secret is the DEPOSIT secret's first half, not the drop
+        // secret's: B pairs with `drop_deposit_secret[..16]` as its pairing
+        // nonce (`accept_introduction_incoming`), so B deposits its
+        // IdentityExchange to the first-contact mailbox derived from that
+        // secret and C must fetch from the same mailbox. Registering
+        // `drop_secret[..16]` here would derive a different mailbox and the
+        // server path would never deliver B's exchange.
+        self.put_pairing_secret("pk", &req.intro_id, &drop_deposit_secret[..16]);
         let c_name = self.own_display_name().unwrap_or_default();
         let c_reach = self.own_reach();
         let input = packet::intro_consent_signing_input(
@@ -454,6 +476,24 @@ impl P2PCore {
         None
     }
 
+    /// The 16-byte first-contact nonce `exchange` proved possession of via an
+    /// introduction drop (`drop_deposit_secret[..16]`), for storing as this
+    /// device's `pk:` secret so our reply reaches B on the same first-contact
+    /// mailbox B used. `None` when the proof is not an introduction proof.
+    pub(crate) fn intro_deposit_nonce_for(&self, exchange: &IdentityExchange) -> Option<Vec<u8>> {
+        let now = current_time_ms();
+        for k in self.intro_meta_keys("intro_drop:") {
+            let Some(r) = self.intro_meta_get::<IntroDropRecord>(&k) else { continue };
+            if r.expires_at_ms <= now || r.drop_deposit_secret.len() < 16 {
+                continue;
+            }
+            if ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof) {
+                return Some(r.drop_deposit_secret[..16].to_vec());
+            }
+        }
+        None
+    }
+
     /// Deregisters the drop box of the introduction this exchange proved.
     fn consume_intro_drop_for(&self, exchange: &IdentityExchange) {
         for k in self.intro_meta_keys("intro_drop:") {
@@ -478,14 +518,29 @@ impl P2PCore {
             if r.c_identity_id != c_identity_id || r.verified || r.accepted_at_ms == 0 {
                 continue;
             }
-            let Some(device_fp) = self.known_remote_devices.values()
-                .find(|d| d.identity_id == c_identity_id && d.is_active)
-                .map(|d| d.device_fingerprint.clone()) else { continue };
+            // C may have several active devices and only the one that signed
+            // the consent verifies: try every active device of this identity,
+            // not an arbitrary first (HashMap order would fail spuriously for
+            // a multi-device C, and report a forged introduction).
+            let device_fps: Vec<String> = self.known_remote_devices.values()
+                .filter(|d| d.identity_id == c_identity_id && d.is_active)
+                .map(|d| d.device_fingerprint.clone())
+                .collect();
+            if device_fps.is_empty() {
+                continue;
+            }
             let input = packet::intro_consent_signing_input(
                 &r.intro_id, &r.c_identity_id, &r.c_name, &r.c_reach, &r.drop_box_id,
                 &r.drop_deposit_secret, &r.c_eph_x25519_pub, r.expires_at_ms as i64,
             );
-            match self.verify_intro_with_peer(&device_fp, &input, &r.c_sig_ed, &r.c_sig_pq) {
+            let mut last_err = "no device to verify with".to_string();
+            let verdict = device_fps.iter().find_map(|device_fp| {
+                match self.verify_intro_with_peer(device_fp, &input, &r.c_sig_ed, &r.c_sig_pq) {
+                    Ok(()) => Some(Ok(())),
+                    Err(e) => { last_err = e; None }
+                }
+            }).unwrap_or_else(|| Err(last_err));
+            match verdict {
                 Ok(()) => {
                     let mut r2 = r.clone();
                     r2.verified = true;
@@ -1781,14 +1836,18 @@ impl P2PCore {
         if newly_active && !as_sibling && self.identity_to_contact.contains_key(&exchange.identity_id) {
             self.sync_to_siblings();
         }
-        // The code of ours this device read: kept past the code's 24 h as
+        // The code of ours this device read: kept past the code's window as
         // the secret of the first-contact mailboxes between the two devices
-        // (see `first_contact_secrets`).
+        // (see `first_contact_secrets`). An introduction proof names no code
+        // of ours; its drop-deposit nonce is kept the same way, so our reply
+        // reaches B on the mailbox B deposited from (`bind_pairing_nonce`
+        // below no-ops for a nonce that is not one of our codes).
         let proved_nonce = if link_proved {
             Some(self.link_request_nonce.clone())
         } else {
             self.pairing_nonces().into_iter().map(|(n, _)| n)
                 .find(|n| ct_eq(&packet::pairing_nonce_proof(n, &fp), &exchange.pairing_proof))
+                .or_else(|| self.intro_deposit_nonce_for(exchange))
         };
         if let Some(nonce) = proved_nonce {
             self.put_pairing_secret("pk", &fp, &nonce);

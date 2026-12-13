@@ -186,6 +186,27 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(total)
 }
 
+/// Whether an ISO-BMFF file's major brand is an image brand (HEIC/AVIF
+/// family, mirroring `IMAGE_BRANDS` in the client's `OutgoingMedia.kt`):
+/// those carry EXIF/XMP behind `iloc` offsets and must be re-encoded by the
+/// client before sending. Video brands (mp4/isom/avc1/3gp… and `qt`) are not
+/// refused here: the clients remux and scrub video before this point, and
+/// the remuxed MP4 still starts with an ftyp box. `src` is positioned just
+/// past the 8-byte magic already read; the caller re-seeks before use.
+fn ftyp_image_brand(src: &mut File, got: usize, magic: &[u8; 8]) -> bool {
+    if got != 8 || magic[4..8] != *b"ftyp" {
+        return false;
+    }
+    let mut brand = [0u8; 4];
+    if read_full(src, &mut brand).unwrap_or(0) != 4 {
+        return false;
+    }
+    matches!(
+        &brand,
+        b"heic" | b"heix" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"hevc" | b"hevx" | b"mif1" | b"mif2" | b"msf1" | b"avif" | b"avis"
+    )
+}
+
 /// Reads `source_path` (the file the user picked; Kotlin has already copied it to a local path, content:// URIs are not handled here) in
 /// `FILE_CHUNK_SIZE` chunks, encrypts each chunk separately, and writes them to `dest_enc_path`. The WHOLE file is never in memory at once
 /// (required for files up to 4 GB). Returns (total bytes, SHA-256 hex of the plaintext).
@@ -217,15 +238,20 @@ pub fn encrypt_file_to_disk_with(
         skip = patched.len() as u64;
         head = patched;
         (ranges, None)
-    } else if (got == 8 && magic[4..8] == *b"ftyp")
+    } else if ftyp_image_brand(&mut src, got, &magic)
         || (got >= 4 && (magic[..4] == *b"II*\0" || magic[..4] == *b"MM\0*"))
         || (got >= 6 && (magic[..6] == *b"GIF87a" || magic[..6] == *b"GIF89a"))
     {
-        // ISO-BMFF (HEIC/AVIF/MP4/MOV and every other `ftyp` brand), TIFF and
-        // GIF keep their metadata/comments here: it sits behind item offsets
-        // (`iloc`), IFD offsets or extension blocks that a byte cut would
-        // break, and sending it unstripped leaks EXIF/GPS. Refuse, not pass
-        // through: only a re-encode by the client may send these.
+        // ISO-BMFF image brands (HEIC/AVIF), TIFF and GIF keep their
+        // metadata/comments here: it sits behind item offsets (`iloc`), IFD
+        // offsets or extension blocks that a byte cut would break, and
+        // sending it unstripped leaks EXIF/GPS. Refuse, not pass through:
+        // only a re-encode by the client may send these. Video brands pass:
+        // the clients remux video into a fresh container and scrub it
+        // (`OutgoingMedia.remuxVideo` / desktop `prepare_outgoing`) before
+        // it reaches this function, and a blanket ftyp refusal would reject
+        // that scrubbed MP4 (its first box is ftyp too) and break sending
+        // videos altogether.
         return Err(DOUBT.to_string());
     } else {
         (Vec::new(), None)

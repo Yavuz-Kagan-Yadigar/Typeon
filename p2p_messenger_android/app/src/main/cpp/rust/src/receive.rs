@@ -506,8 +506,19 @@ impl P2PCore {
             warn!("IntroductionConsent signature invalid, ignored");
             return noop();
         }
-        let b_identity_id = self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id))
-            .map(|o| o.b_identity_id).unwrap_or_default();
+        // A consent answers an IntroductionRequest WE sent: without the
+        // outstanding `intro_out` record it is unsolicited junk (and storing
+        // it would let any known device grow app_meta without bound, one
+        // record per invented intro id). The record is written before the
+        // request goes out can be answered (same core lock), so a legitimate
+        // reply always finds it.
+        let Some(out) = self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id)) else {
+            return noop();
+        };
+        if out.c_identity_id != c_identity_id {
+            return noop();
+        }
+        let b_identity_id = out.b_identity_id;
         self.intro_meta_put(&format!("intro_consent:{}", intro_id), &IntroConsentRecord {
             intro_id: intro_id.clone(),
             b_identity_id,
@@ -550,6 +561,12 @@ impl P2PCore {
         if self.intro_meta_get::<IntroIncomingRecord>(&key).is_some() {
             return noop();
         }
+        // No signature can be checked yet, so the daily cap is the bound on
+        // stored pending introductions (and UI events) per introducer.
+        if !self.intro_rate_allow_incoming(&introducer_identity_id) {
+            warn!("Introduction over the daily cap for this introducer, dropped");
+            return noop();
+        }
         self.prune_intro_states();
         self.intro_meta_put(&key, &IntroIncomingRecord {
             intro_id: intro_id.clone(),
@@ -584,6 +601,12 @@ impl P2PCore {
         let input = packet::intro_decline_signing_input(&intro_id);
         if self.verify_intro_with_peer(peer_fp, &input, &sig_ed, &sig_pq).is_err() {
             warn!("IntroductionDecline signature invalid, ignored");
+            return noop();
+        }
+        // A decline answers our outstanding request: without the `intro_out`
+        // record it is junk, and recording every invented id would grow
+        // app_meta without bound.
+        if self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id)).is_none() {
             return noop();
         }
         self.meta_put(&format!("intro_declined:{}", intro_id), &current_time_ms().to_string());

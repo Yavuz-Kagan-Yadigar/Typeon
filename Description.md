@@ -3,7 +3,7 @@
 > This is the protocol design spec. Where it disagrees with the code, the code is right.
 > Wire details and constants: `TECHNICAL_HANDOFF.md`. Threat model: `SECURITY.md`.
 > - Delivery is direct envelope → server deposit → retry queue (sections 4.4, 7). There is no gossipsub; "topic" below means a mailbox id only.
-> - Server protocol version 10, server DB schema 7.
+> - Server protocol version 12 (11 also accepted), server DB schema 10.
 > - Desktop clients (Linux, Windows) are link-only secondary devices.
 
 ## 1. Identity
@@ -134,7 +134,7 @@ A single-line, `|`-separated pairing code with 5 fields (`process_manual_entry`)
 The device shows both the QR and this text on its own settings screen (copyable).
 
 **Pairing code lifetime:** the `nonce` of a QR/manual
-code is a bearer secret. It is valid for **24 hours** (`PAIRING_WINDOW_MS`), counted
+code is a bearer secret. It is valid for **30 minutes** (`PAIRING_WINDOW_MS`), counted
 until the reader's `IdentityExchange` arrives, and makes a contact of the **first
 identity** that uses it only (`bind_pairing_nonce`). At most 16 unused nonces are
 valid at the same time (`MAX_UNUSED_PAIRING_NONCES`; a code produced again within
