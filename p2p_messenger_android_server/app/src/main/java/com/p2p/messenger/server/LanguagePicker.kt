@@ -37,14 +37,26 @@ object LanguagePicker {
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(codes[index]))
     }
 
+    // Cache per language tag: getResources() on the service calls this for every
+    // string lookup below API 33, and building a Configuration each time is wasteful.
+    @Volatile private var cachedTag: String? = null
+    @Volatile private var cachedContext: Context? = null
+
     /** [context] in the picked language. Android 12 and lower give the app language to activities only,
      *  so services, receivers and workers take their strings from this. */
     fun localized(context: Context): Context {
         if (android.os.Build.VERSION.SDK_INT >= 33) return context
         val tag = prefs(context).getString(TAG_KEY, null) ?: return context
-        val config = android.content.res.Configuration(context.resources.configuration)
-        config.setLocale(java.util.Locale.forLanguageTag(tag))
-        return context.createConfigurationContext(config)
+        if (tag == cachedTag) cachedContext?.let { return it }
+        return synchronized(this) {
+            if (tag == cachedTag) cachedContext?.let { return@synchronized it }
+            val config = android.content.res.Configuration(context.resources.configuration)
+            config.setLocale(java.util.Locale.forLanguageTag(tag))
+            context.createConfigurationContext(config).also {
+                cachedTag = tag
+                cachedContext = it
+            }
+        }
     }
 
     fun showFirstRun(activity: AppCompatActivity, done: () -> Unit = {}): AlertDialog {
@@ -68,7 +80,10 @@ object LanguagePicker {
                 // Stored first: applying the language recreates the activity.
                 prefs(activity).edit().putBoolean(KEY, true).commit()
                 apply(activity, spinner.selectedItemPosition)
-                done()
+                // A locale change recreates the activity: calling done() now could
+                // build the next dialog on the dying instance. The recreated
+                // activity's onResume re-enters guardLock and continues the flow.
+                if (!activity.isChangingConfigurations) done()
             }
             .show()
     }

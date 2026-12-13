@@ -27,7 +27,7 @@
     <string name="stats_fmt">Cihaz: %1$d\nSaklanan: %2$d · Çekilen: %3$d · Servis edilen dosya parçası: %4$d\nDisk: %5$s</string>
 
     <string name="lbl_options">Seçenekler</string>
-    <string name="lbl_tor_always">Bu sunucu her zaman bir onion service barındırır. Operatör NAT\'ı arkasındaki bir telefonun ulaşılabilir olmasının tek yolu bu — port yönlendirme, alan adı, sertifika gerekmez — bu yüzden kapatılabilir bir seçenek değil.</string>
+    <string name="lbl_tor_always">"Bu sunucu her zaman bir onion service barındırır. Operatör NAT\'ı arkasındaki bir telefonun ulaşılabilir olmasının tek yolu bu — port yönlendirme, alan adı, sertifika gerekmez — bu yüzden kapatılabilir bir seçenek değil."</string>
     <string name="lbl_node">Ayrıca röle ol</string>
     <string name="lbl_node_desc">Birbirini tanımayan kullanıcıların birbirine bağlanmasına yardım eder. Posta kutusundan bağımsızdır: canlı trafiği kör taşır, hiçbir şey saklamaz.</string>
     <string name="action_battery">Pil optimizasyonundan muaf tut</string>
@@ -38,7 +38,7 @@
     <string name="notif_starting">Başlatılıyor…</string>
     <string name="notif_running">Sunucu çalışıyor</string>
 
-    <string name="footer_note">Android, bellek baskısı altında bir foreground service\'i yine de öldürebilir. Bu uygulama fişte duran yedek bir telefon içindir; hiçbir şeyi kaçırmaması gereken bir sunucu için küçük bir VPS\'te typeon-server daemon\'ını çalıştırın.</string>
+    <string name="footer_note">"Android, bellek baskısı altında bir foreground service\'i yine de öldürebilir. Bu uygulama fişte duran yedek bir telefon içindir; hiçbir şeyi kaçırmaması gereken bir sunucu için küçük bir VPS\'te typeon-server daemon\'ını çalıştırın."</string>
     <string name="lbl_storage">Depolama konumu</string>
     <string name="lbl_storage_desc">Dosya ekleri burada tutulur. Kimlik ve Tor durumu her zaman dahili depolamada kalır.</string>
     <string name="action_choose_storage">Depolama seç</string>
@@ -67,16 +67,16 @@
     <string name="err_no_address">Hata: sunucunun henüz ulaşılabilir bir adresi yok (Tor açılıyor olabilir)</string>
     <string name="err_invalid_id">Hata: geçersiz kimlik</string>
     <string name="err_record_not_found">Hata: kayıt bulunamadı</string>
-    <string name="btn_pin">Uygulama PIN\'i</string>
+    <string name="btn_pin">"Uygulama PIN\'i"</string>
     <string name="pin_unlock_title">Typeon Server kilitli</string>
     <string name="pin_hint">PIN</string>
     <string name="pin_unlock">Kilidi aç</string>
     <string name="pin_exit">Çık</string>
     <string name="pin_wrong">Yanlış PIN</string>
     <string name="pin_wait_fmt">Çok fazla deneme. %1$d sn sonra tekrar deneyin</string>
-    <string name="pin_settings_title">Uygulama PIN\'i</string>
+    <string name="pin_settings_title">"Uygulama PIN\'i"</string>
     <string name="pin_set_msg">Önce bir PIN belirleyin. Katılım kodunu, cihaz listesini ve ayarları korur. Uygulama kilitliyken sunucu çalışmaya devam eder.</string>
-    <string name="pin_change_msg">Mevcut PIN\'i ve yeni bir PIN girin.</string>
+    <string name="pin_change_msg">"Mevcut PIN\'i ve yeni bir PIN girin."</string>
     <string name="pin_current_hint">Mevcut PIN</string>
     <string name="pin_new_hint">Yeni PIN</string>
     <string name="pin_too_short_fmt">PIN en az %1$d karakter olmalı</string>
@@ -98,4 +98,22 @@
     <string name="update_ready_title">Güncelleme hazır</string>
     <string name="update_ready_text">Typeon Sunucu %1$s kurmak için dokun</string>
     <string name="lbl_language">Dil</string>
+    <string name="lbl_blob_retention">Dosya saklama süresi</string>
+    <string name="blob_retention_fmt">Dosyalar tutuluyor: %1$s · Disk kullanımı: %2$s</string>
+    <string name="lbl_archive_idle">Etkin olmayan cihazların arşivlerini şundan sonra sil</string>
+    <string name="archive_idle_fmt">Etkin olmayan arşivler tutuluyor: %1$s</string>
+    <string name="action_confirm_archive">Arşiv silmeyi onayla</string>
+    <string name="confirm_archive_body">Bu süreden uzun süredir etkin olmayan cihazların arşivleri bir sonraki temizlikte silinir. Bu geri alınamaz. Bu değerde silmeyi etkinleştirmek için onayla.</string>
+    <string name="warn_archive_forever">Uyarı: etkin olmayan cihazların mühürlü arşivleri sonsuza dek tutulur.</string>
+    <string name="opt_never">Asla</string>
+    <string name="opt_days_fmt">%1$d gün</string>
+    <string name="lbl_disk_used">kullanıldı</string>
+    <string name="err_service_start_fmt">Sunucu hizmeti başlatılamadı: %1$s</string>
+    <string name="err_db_key_unrecoverable">Hata: veritabanı anahtarı çözülemedi. Kayıtlı anahtar bozuk veya geçersiz kılındı; tek kurtarma yolu uygulama verilerini temizlemektir ve posta kutusunu siler.</string>
+    <string name="pin_save_failed">PIN kaydedilemedi. Tekrar deneyin.</string>
+    <string name="update_failed_title">Güncelleme başarısız</string>
+    <string name="update_failed_text">Güncelleme yüklenemedi. Ayrıntılar için Typeon Server\'ı açın.</string>
+    <string name="update_install_permission_text">Bu uygulamaya paket yükleme izni verilmediği için güncelleme yüklenemedi. İzin vermek için dokunun.</string>
+    <string name="notif_service_start_failed">Sunucu durdu ve arka planda yeniden başlatılamadı. Yeniden başlatmak için Typeon Server\'ı açın.</string>
+    <string name="msg_storage_leftovers_fmt">Depolama taşındı ancak %1$d dosya eski konumdan silinemedi.</string>
 </resources>

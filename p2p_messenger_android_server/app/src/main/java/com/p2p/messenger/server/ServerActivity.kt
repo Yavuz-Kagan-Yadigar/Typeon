@@ -53,7 +53,7 @@ class ServerActivity : AppCompatActivity() {
     private var lastDisk = 0L
 
     /**
-     * The raw JSON of the last device list drawn, and the last status and statistics text written. The refresh loop runs every 2 seconds. Tearing down and
+     * The raw JSON of the last device list drawn, and the last status and statistics text written. The refresh loop runs every 10 seconds. Tearing down and
      * rebuilding rows when nothing changed made the ScrollView lose focus and jump back to the top of the list (the screen scrolled up by itself).
      */
     private var lastDevicesJson: String? = null
@@ -61,11 +61,37 @@ class ServerActivity : AppCompatActivity() {
     private var lastAddresses: String? = null
     private var lastStats: String? = null
 
+    /** Last JNI poll failure, shown instead of an endless "Starting…" while it lasts. */
+    @Volatile
+    private var lastPollError: String? = null
+
+    // Retention rows (built in code below, like the device rows): blob retention + idle archive deletion.
+    private lateinit var blobRetentionInfo: TextView
+    private lateinit var blobRetentionButton: Button
+    private lateinit var archiveIdleInfo: TextView
+    private lateinit var archiveIdleButton: Button
+    private lateinit var archiveWarn: TextView
+    private lateinit var confirmArchiveButton: Button
+    private var lastBlobInfo: String? = null
+    private var lastArchiveInfo: String? = null
+    private var lastSettingsJson: String? = null
+    private var blobDays = 30
+    private var archiveDays = 30
+
+    // JNI retention settings (declared here: these bind to ServerActivity; see jni.rs).
+    private external fun retentionSettings(): String
+    private external fun setBlobRetentionDays(days: Long): String
+    private external fun setArchiveIdleDays(days: Long): String
+    private external fun confirmArchiveIdle(): String
+
     private val refreshRunnable = object : Runnable {
         override fun run() {
             refreshStatus()
             refreshUpdate()
-            handler.postDelayed(this, 2000)
+            // 10 s, not 2 s: this screen may sit open for days on a plugged-in
+            // spare phone, and every tick is JNI/SQLite plus a directory walk
+            // every fifth tick. onPause stops the loop entirely.
+            handler.postDelayed(this, 10_000)
         }
     }
 
@@ -84,12 +110,22 @@ class ServerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The join code is a bearer token for unlimited enrolments. Keep the QR out of the recents thumbnail and screen recordings. Debuggable builds
-        // stay capturable, for adb screenshots.
-        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        try { System.loadLibrary("typeon_server") } catch (e: Throwable) { }
+        // The join code is a bearer token for unlimited enrolments. Keep the QR out of the recents thumbnail and screen recordings. Set
+        // unconditionally, including debuggable builds: the QR/token stays sensitive there too.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(R.layout.activity_server)
+        // Edge-to-edge with explicit insets, instead of relying on the
+        // targetSdk-35 windowOptOutEdgeToEdgeEnforcement opt-out (ignored
+        // once targetSdk moves to 36): content pads by the system bars.
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val contentRoot = findViewById<android.view.View>(android.R.id.content)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { v, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(contentRoot)
         // Android 13+: without this the service notification, the only place
         // a start error is shown after a boot, is suppressed.
         // On the first start the language popup comes first (see guardLock).
@@ -152,6 +188,8 @@ class ServerActivity : AppCompatActivity() {
                     .show()
             }
         }
+        buildRetentionRows()
+
         findViewById<Button>(R.id.btn_pin).setOnClickListener { ServerLock.showSettings(this) }
         // Screen off locks at once; leaving the app locks after a short grace (ServerLock).
         androidx.core.content.ContextCompat.registerReceiver(
@@ -255,7 +293,7 @@ class ServerActivity : AppCompatActivity() {
         } catch (e: Exception) {
             // Android 12+ refuses this while the app is in the background
             // (the end of a long storage move, the delayed restart).
-            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.err_service_start_fmt, e.message ?: ""), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -271,10 +309,18 @@ class ServerActivity : AppCompatActivity() {
             val running = status.optBoolean("running")
             // Stats every file in the data and blob dirs: not every 2 s.
             if (running && withDisk) lastDisk = ServerLib.diskUsage().toLongOrNull() ?: 0L
-            status to (if (running) ServerLib.listDevices() else "[]")
-        }, { JSONObject() to "[]" }) { (status, devices) ->
+            val devices = if (running) ServerLib.listDevices() else "[]"
+            val settings = try { retentionSettings() } catch (e: Throwable) { "{}" }
+            lastPollError = null
+            Triple(status, devices, settings)
+        }, { e ->
+            lastPollError = "Error: ${e.message}"
+            Triple(JSONObject(), "[]", "{}")
+        }) { (status, devices, settings) ->
             refreshing = false
             render(status, devices)
+            renderRetention(settings)
+            if (withDisk) refreshStorageLabel()
         }
     }
 
@@ -284,11 +330,18 @@ class ServerActivity : AppCompatActivity() {
             // (20+ s): "Stopped" there invited a second toggle.
             val state = when {
                 !ServerService.isEnabled(this) -> getString(R.string.state_stopped)
-                else -> ServerService.lastError?.let { serverErrorText(this, it) } ?: getString(R.string.notif_starting)
+                else -> lastPollError?.let { serverErrorText(this, it) }
+                    ?: ServerService.lastError?.let { serverErrorText(this, it) }
+                    ?: getString(R.string.notif_starting)
             }
             lastStatus = setTextIfChanged(statusText, state, lastStatus)
             lastAddresses = setTextIfChanged(addressText, "", lastAddresses)
             lastStats = setTextIfChanged(statsText, "", lastStats)
+            // A stopped server must not keep showing the old join code/QR
+            // (it may have been rotated, and the code is a bearer token).
+            lastInvite = null
+            if (qrImage.drawable != null) qrImage.setImageBitmap(null)
+            if (inviteCodeText.text.isNotEmpty()) inviteCodeText.text = ""
             renderDevices("[]")
             return
         }
@@ -473,12 +526,35 @@ class ServerActivity : AppCompatActivity() {
     }
 
     private fun copyInvite() {
-        val code = lastInvite
-        if (code == null) {
-            showJoinCode()
-            Toast.makeText(this, R.string.msg_no_invite_yet, Toast.LENGTH_SHORT).show()
-            return
+        // Re-read the code first: `lastInvite` may be stale (rotated/expired,
+        // server down) or still null while showJoinCode() is in flight.
+        bg<Pair<String, Bitmap?>>({
+            val code = ServerLib.joinCode(false)
+            code to (if (code.startsWith("Error:") || code == lastInvite) null else encodeQr(code, 900, 900))
+        }, { "Error: ${it.message}" to null }) { (code, qr) ->
+            if (code.startsWith("Error:")) {
+                Toast.makeText(this, R.string.msg_no_invite_yet, Toast.LENGTH_SHORT).show()
+                return@bg
+            }
+            lastInvite = code
+            lastInviteRead = android.os.SystemClock.elapsedRealtime()
+            if (qr != null) {
+                qrImage.setImageBitmap(qr)
+                inviteCodeText.text = code
+            }
+            copyCodeToClipboard(code)
         }
+    }
+
+    /** Current clipboard text, or null when it cannot be read (background/locked, API 29+). */
+    private fun clipboardText(clipboard: android.content.ClipboardManager): String? = try {
+        val clip = clipboard.primaryClip
+        if (clip == null || clip.itemCount == 0) null else clip.getItemAt(0).text?.toString()
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun copyCodeToClipboard(code: String) {
         // The application's manager: the delayed clear below outlives this
         // activity and must not hold it.
         val clipboard = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -487,13 +563,22 @@ class ServerActivity : AppCompatActivity() {
         clip.description.extras = android.os.PersistableBundle().apply {
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
-        // The clip cannot be read back from the background or a locked screen
-        // (API 29+), so "still ours" is tracked by listening for the next
-        // change; the first event is our own set.
-        var ownEventPending = true
+        // "Still ours" is decided by comparing clip CONTENT, not by counting
+        // events: if another app copies between addListener and setPrimaryClip,
+        // the counted-event heuristic consumed that foreign event as ours and
+        // then never cleared our real copy. Events whose content equals ours
+        // reset the flag (we were the last writer); unreadable clips (API 29+
+        // background/locked) fall back to counting only as a last resort.
         var foreignCopy = false
+        var ownEventPending = true
         val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
-            if (ownEventPending) ownEventPending = false else foreignCopy = true
+            val cur = clipboardText(clipboard)
+            when {
+                cur == code -> { foreignCopy = false; ownEventPending = false }
+                cur != null -> foreignCopy = true
+                ownEventPending -> ownEventPending = false
+                else -> foreignCopy = true
+            }
         }
         clipboard.addPrimaryClipChangedListener(listener)
         clipboard.setPrimaryClip(clip)
@@ -502,7 +587,9 @@ class ServerActivity : AppCompatActivity() {
         Handler(Looper.getMainLooper()).postDelayed({
             try {
                 clipboard.removePrimaryClipChangedListener(listener)
-                if (!foreignCopy) {
+                val cur = clipboardText(clipboard)
+                val stillOurs = if (cur != null) cur == code else !foreignCopy
+                if (stillOurs) {
                     if (Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
                     else clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
                 }
@@ -524,17 +611,117 @@ class ServerActivity : AppCompatActivity() {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.RGB_565)
     }
 
-    /** Shows the selected location and its free space. */
+    /** Retention rows, inserted before the PIN button (same section as the storage row). */
+    private fun buildRetentionRows() {
+        val pin = findViewById<Button>(R.id.btn_pin)
+        val parent = pin.parent as LinearLayout
+        val at = parent.indexOfChild(pin)
+        fun infoText(): TextView = TextView(this).apply {
+            alpha = 0.7f
+            textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        blobRetentionInfo = infoText()
+        blobRetentionButton = Button(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setOnClickListener { pickRetention(true) }
+        }
+        archiveIdleInfo = infoText()
+        archiveIdleButton = Button(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setOnClickListener { pickRetention(false) }
+        }
+        archiveWarn = infoText().apply {
+            setText(R.string.warn_archive_forever)
+            visibility = View.GONE
+        }
+        confirmArchiveButton = Button(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            setText(R.string.action_confirm_archive)
+            visibility = View.GONE
+            setOnClickListener { confirmArchiveDeletion() }
+        }
+        val rows = listOf<View>(blobRetentionInfo, blobRetentionButton, archiveIdleInfo, archiveIdleButton, archiveWarn, confirmArchiveButton)
+        for ((i, row) in rows.withIndex()) parent.addView(row, at + i)
+    }
+
+    private fun daysLabel(days: Int): String =
+        if (days < 0) getString(R.string.opt_never) else getString(R.string.opt_days_fmt, days)
+
+    /** One-choice picker, like the language row. `blob`: file retention; otherwise idle archive deletion. */
+    private fun pickRetention(blob: Boolean) {
+        val options = if (blob) intArrayOf(30, 90, 365, -1) else intArrayOf(30, 90, 180, -1)
+        val current = if (blob) blobDays else archiveDays
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (blob) R.string.lbl_blob_retention else R.string.lbl_archive_idle)
+            .setSingleChoiceItems(options.map { daysLabel(it) }.toTypedArray(), options.indexOf(current)) { dialog, which ->
+                dialog.dismiss()
+                val days = options[which].toLong()
+                bg({ if (blob) setBlobRetentionDays(days) else setArchiveIdleDays(days) }, { "Error: ${it.message}" }) { res ->
+                    if (res.startsWith("Error:")) Toast.makeText(this, serverErrorText(this, res), Toast.LENGTH_LONG).show()
+                    lastSettingsJson = null
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmArchiveDeletion() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.lbl_archive_idle)
+            .setMessage(R.string.confirm_archive_body)
+            .setPositiveButton(R.string.action_confirm_archive) { _, _ ->
+                bg({ confirmArchiveIdle() }, { "Error: ${it.message}" }) { res ->
+                    if (res.startsWith("Error:")) Toast.makeText(this, serverErrorText(this, res), Toast.LENGTH_LONG).show()
+                    lastSettingsJson = null
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Applies one retention-settings JSON (`retentionSettings`) to the rows. Days < 0 mean ∞/never. */
+    private fun renderRetention(raw: String) {
+        if (raw == lastSettingsJson && raw.isNotEmpty()) {
+            // Still refresh the usage part of the blob line (disk changes on its own poll).
+        } else {
+            lastSettingsJson = raw
+        }
+        val json = try { JSONObject(raw) } catch (e: Exception) { return }
+        if (!json.has("blob_days")) return
+        blobDays = json.optInt("blob_days", 30)
+        archiveDays = json.optInt("archive_days", 30)
+        lastBlobInfo = setTextIfChanged(
+            blobRetentionInfo,
+            getString(R.string.blob_retention_fmt, daysLabel(blobDays), formatBytes(lastDisk)),
+            lastBlobInfo
+        )
+        lastArchiveInfo = setTextIfChanged(
+            archiveIdleInfo,
+            getString(R.string.archive_idle_fmt, daysLabel(archiveDays)),
+            lastArchiveInfo
+        )
+        blobRetentionButton.text = getString(R.string.lbl_blob_retention) + ": " + daysLabel(blobDays)
+        archiveIdleButton.text = getString(R.string.lbl_archive_idle) + " " + daysLabel(archiveDays)
+        archiveWarn.visibility = if (archiveDays < 0) View.VISIBLE else View.GONE
+        confirmArchiveButton.visibility = if (json.optBoolean("archive_unconfirmed")) View.VISIBLE else View.GONE
+    }
+
+    /** Shows the selected location and its free space. StatFs (possibly an SD card) runs off the UI thread. */
     private fun refreshStorageLabel() {
         val dir = ServerService.blobDir(this)
-        val free = try {
-            android.os.StatFs(dir.absolutePath).availableBytes
-        } catch (e: Throwable) {
-            0L
+        bg({
+            val free = try {
+                android.os.StatFs(dir.absolutePath).availableBytes
+            } catch (_: Throwable) {
+                0L
+            }
+            Pair(dir, free)
+        }, { Pair(dir, 0L) }) { (d, free) ->
+            findViewById<TextView>(R.id.txt_storage_current).text =
+                getString(R.string.lbl_storage_desc) + "\n" + d.absolutePath +
+                    " — " + (free / (1024 * 1024)) + " MB " + getString(R.string.lbl_free_suffix) +
+                    (if (lastDisk > 0) "\n" + formatBytes(lastDisk) + " " + getString(R.string.lbl_disk_used) else "")
         }
-        findViewById<TextView>(R.id.txt_storage_current).text =
-            getString(R.string.lbl_storage_desc) + "\n" + dir.absolutePath +
-                " — " + (free / (1024 * 1024)) + " MB " + getString(R.string.lbl_free_suffix)
     }
 
     /**
@@ -547,32 +734,36 @@ class ServerActivity : AppCompatActivity() {
     private fun chooseStorage() {
         val vols = ServerService.storageVolumes(this)
         val current = ServerService.blobDir(this)
-        val labels = vols.map { v ->
-            val free = try { android.os.StatFs(v.absolutePath).availableBytes } catch (e: Throwable) { 0L }
-            // Guessing the label from the path gave wrong results. `getExternalFilesDirs` also returns the internal unit's `Android/data` directory, and that
-            // looked like an "SD card". With both showing the same free space, the user could not tell which one to pick. `isExternalStorageRemovable` is the
-            // only correct API that tells a removable unit apart.
-            val name = when {
-                v.absolutePath == filesDir.absolutePath -> getString(R.string.lbl_internal)
-                isRemovable(v) -> getString(R.string.lbl_sdcard)
-                else -> getString(R.string.lbl_external)
-            }
-            val mark = if (java.io.File(v, "blobs").absolutePath == current.absolutePath) " ✓" else ""
-            "$name$mark\n${free / (1024 * 1024)} MB " + getString(R.string.lbl_free_suffix)
-        }.toTypedArray()
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.dlg_storage_title)
-            .setItems(labels) { _, which ->
-                val target = java.io.File(vols[which], "blobs")
-                if (target.absolutePath == current.absolutePath) {
-                    Toast.makeText(this, R.string.msg_storage_same, Toast.LENGTH_SHORT).show()
-                    return@setItems
+        // StatFs on possibly-removable volumes: off the UI thread, dialog on it.
+        bg({
+            val labels = vols.map { v ->
+                val free = try { android.os.StatFs(v.absolutePath).availableBytes } catch (e: Throwable) { 0L }
+                // Guessing the label from the path gave wrong results. `getExternalFilesDirs` also returns the internal unit's `Android/data` directory, and that
+                // looked like an "SD card". With both showing the same free space, the user could not tell which one to pick. `isExternalStorageRemovable` is the
+                // only correct API that tells a removable unit apart.
+                val name = when {
+                    v.absolutePath == filesDir.absolutePath -> getString(R.string.lbl_internal)
+                    isRemovable(v) -> getString(R.string.lbl_sdcard)
+                    else -> getString(R.string.lbl_external)
                 }
-                moveStorage(current, target)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+                val mark = if (java.io.File(v, "blobs").absolutePath == current.absolutePath) " ✓" else ""
+                "$name$mark\n${free / (1024 * 1024)} MB " + getString(R.string.lbl_free_suffix)
+            }.toTypedArray()
+            labels
+        }, { emptyArray<String>() }) { labels ->
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.dlg_storage_title)
+                .setItems(labels) { _, which ->
+                    val target = java.io.File(vols[which], "blobs")
+                    if (target.absolutePath == current.absolutePath) {
+                        Toast.makeText(this, R.string.msg_storage_same, Toast.LENGTH_SHORT).show()
+                        return@setItems
+                    }
+                    moveStorage(current, target)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
     }
 
 
@@ -600,6 +791,7 @@ class ServerActivity : AppCompatActivity() {
         // Files this move created; a failure removes only those, not what was in the target before.
         val created = java.util.concurrent.CopyOnWriteArrayList<java.io.File>()
         Thread {
+            var leftoverDeletes = 0
             val error = try {
                 // Queued behind a start that is still initialising, and back
                 // only once the native loop has ended: nothing writes to the
@@ -615,7 +807,7 @@ class ServerActivity : AppCompatActivity() {
                 // callback: if the activity is gone by then, the setting would
                 // still point at the directory that was just emptied.
                 ServerService.setBlobDir(app, to)
-                deleteTree(from, keepRoot = true)
+                leftoverDeletes = deleteTree(from, keepRoot = true)
                 null
             } catch (e: Throwable) {
                 // Do not leave a partial copy filling the target.
@@ -629,8 +821,11 @@ class ServerActivity : AppCompatActivity() {
                 if (isDestroyed) return@runOnUiThread
                 progress.dismiss()
                 refreshStorageLabel()
-                val message = if (error == null) getString(R.string.msg_storage_moved)
-                else getString(R.string.msg_storage_failed, error)
+                val message = when {
+                    error != null -> getString(R.string.msg_storage_failed, error)
+                    leftoverDeletes > 0 -> getString(R.string.msg_storage_leftovers_fmt, leftoverDeletes)
+                    else -> getString(R.string.msg_storage_moved)
+                }
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
         }.start()
@@ -643,21 +838,37 @@ class ServerActivity : AppCompatActivity() {
             if (child.isDirectory) {
                 copyTree(child, dest, created)
             } else {
-                if (!dest.exists()) created.add(dest)
-                java.io.FileOutputStream(dest).use { output ->
+                // Copy to a temp name in the same directory and rename on
+                // success: a failed/interrupted copy never leaves a partial
+                // file under the real blob name (and overwriting a same-named
+                // file from an earlier attempt stays atomic).
+                val destExisted = dest.exists()
+                val tmp = java.io.File(to, child.name + ".tmp-move")
+                created.add(tmp)
+                try { tmp.delete() } catch (_: Exception) {}
+                java.io.FileOutputStream(tmp).use { output ->
                     child.inputStream().use { input -> input.copyTo(output, 1 shl 16) }
                     // On disk before the original is deleted.
                     output.fd.sync()
                 }
+                if (!tmp.renameTo(dest)) {
+                    throw java.io.IOException("could not move ${child.name} into place")
+                }
+                created.remove(tmp)
+                if (!destExisted) created.add(dest)
             }
         }
     }
 
-    private fun deleteTree(dir: java.io.File, keepRoot: Boolean) {
+    /** Deletes the tree; returns how many files/dirs could not be deleted (reported to the user). */
+    private fun deleteTree(dir: java.io.File, keepRoot: Boolean): Int {
+        var failures = 0
         dir.listFiles()?.forEach { child ->
-            if (child.isDirectory) deleteTree(child, keepRoot = false) else child.delete()
+            if (child.isDirectory) failures += deleteTree(child, keepRoot = false)
+            else if (!child.delete()) failures++
         }
-        if (!keepRoot) dir.delete()
+        if (!keepRoot && !dir.delete()) failures++
+        return failures
     }
 
     /**

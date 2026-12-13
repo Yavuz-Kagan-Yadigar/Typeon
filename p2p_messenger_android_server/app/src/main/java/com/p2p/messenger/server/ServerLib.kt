@@ -16,6 +16,7 @@ fun serverErrorText(ctx: android.content.Context, raw: String): String {
         raw.startsWith("Error: server has no reachable address") -> R.string.err_no_address
         raw == "Error: invalid id" -> R.string.err_invalid_id
         raw == "Error: record not found" -> R.string.err_record_not_found
+        raw.startsWith("Error: database key unrecoverable") -> R.string.err_db_key_unrecoverable
         else -> return raw
     }
     return ctx.getString(id)
@@ -104,6 +105,7 @@ object ServerLib {
      */
     external fun notifyNetworkChanged()
 
-    /** Self-update check (update.rs). Blocking, network. Verified APK path, "" if nothing to do, or "Error: ...". */
+    /** Self-update check (update.rs). Blocking, network. `"<verified APK path>\t<verified SHA-256 hex>"`
+     *  (tab-separated), "" if nothing to do, or "Error: ...". */
     external fun checkUpdate(dir: String, current: String, force: Boolean): String
 }

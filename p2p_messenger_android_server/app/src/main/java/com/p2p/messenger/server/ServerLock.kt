@@ -80,9 +80,10 @@ object ServerLock {
         return MessageDigest.isEqual(Base64.decode(hash, Base64.NO_WRAP), derive(pin, Base64.decode(salt, Base64.NO_WRAP), iterations))
     }
 
-    private fun setPin(c: Context, pin: String) {
+    /** False when the write failed: the old PIN stays valid and the UI must not claim success. */
+    private fun setPin(c: Context, pin: String): Boolean {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        prefs(c).edit()
+        return prefs(c).edit()
             .putString(KEY_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString(KEY_HASH, Base64.encodeToString(derive(pin, salt, ITERATIONS), Base64.NO_WRAP))
             .putInt(KEY_ITERATIONS, ITERATIONS)
@@ -152,6 +153,8 @@ object ServerLock {
                 cpu.execute {
                     val ok = tryPin(a, pin)
                     a.runOnUiThread {
+                        // User may have pressed Exit (or rotated) while hashing.
+                        if (a.isDestroyed || a.isFinishing) return@runOnUiThread
                         btn.isEnabled = true
                         if (ok) { unlocked = true; dlg.dismiss(); onOk() }
                         else {
@@ -194,8 +197,10 @@ object ServerLock {
                 val curPin = cur.text.toString()
                 cpu.execute {
                     val curOk = !has || tryPin(a, curPin)
-                    if (curOk && n.length >= MIN_LEN) setPin(a, n)
+                    val saved = curOk && n.length >= MIN_LEN && setPin(a, n)
                     a.runOnUiThread {
+                        // User may have pressed Exit (or rotated) while hashing.
+                        if (a.isDestroyed || a.isFinishing) return@runOnUiThread
                         btn.isEnabled = true
                         if (!curOk) {
                             Toast.makeText(a, R.string.pin_wrong, Toast.LENGTH_SHORT).show()
@@ -204,10 +209,14 @@ object ServerLock {
                         if (n.length < MIN_LEN) {
                             Toast.makeText(a, a.getString(R.string.pin_too_short_fmt, MIN_LEN), Toast.LENGTH_SHORT).show()
                             return@runOnUiThread
-                        } else {
-                            unlocked = true
-                            Toast.makeText(a, R.string.pin_saved, Toast.LENGTH_SHORT).show()
                         }
+                        if (!saved) {
+                            // commit() failed: the old PIN is still valid, keep the dialog open.
+                            Toast.makeText(a, R.string.pin_save_failed, Toast.LENGTH_SHORT).show()
+                            return@runOnUiThread
+                        }
+                        unlocked = true
+                        Toast.makeText(a, R.string.pin_saved, Toast.LENGTH_SHORT).show()
                         dlg.dismiss()
                         onSaved()
                     }

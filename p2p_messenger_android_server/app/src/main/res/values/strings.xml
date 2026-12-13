@@ -98,4 +98,22 @@
     <string name="update_ready_title">Update ready</string>
     <string name="update_ready_text">Tap to install Typeon Server %1$s</string>
     <string name="lbl_language">Language</string>
+    <string name="lbl_blob_retention">File retention</string>
+    <string name="blob_retention_fmt">Files kept: %1$s · Disk used: %2$s</string>
+    <string name="lbl_archive_idle">Delete archives of inactive devices after</string>
+    <string name="archive_idle_fmt">Inactive archives kept: %1$s</string>
+    <string name="action_confirm_archive">Confirm archive deletion</string>
+    <string name="confirm_archive_body">Archives of devices inactive longer than this will be deleted by the next sweep. This cannot be undone. Confirm to enable deletion at this value.</string>
+    <string name="warn_archive_forever">Warning: sealed archives of inactive devices are kept forever.</string>
+    <string name="opt_never">Never</string>
+    <string name="opt_days_fmt">%1$d days</string>
+    <string name="lbl_disk_used">used</string>
+    <string name="err_service_start_fmt">Could not start the server service: %1$s</string>
+    <string name="err_db_key_unrecoverable">Error: the database key could not be decrypted. The saved key is damaged or was invalidated; clearing app data is the only recovery and deletes the mailbox.</string>
+    <string name="pin_save_failed">Could not save the PIN. Try again.</string>
+    <string name="update_failed_title">Update failed</string>
+    <string name="update_failed_text">The update could not be installed. Open Typeon Server for details.</string>
+    <string name="update_install_permission_text">The update could not be installed because this app is not allowed to install packages. Tap to allow it.</string>
+    <string name="notif_service_start_failed">The server stopped and could not restart in the background. Open Typeon Server to restart it.</string>
+    <string name="msg_storage_leftovers_fmt">Storage moved, but %1$d file(s) could not be deleted from the old location.</string>
 </resources>

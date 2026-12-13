@@ -91,4 +91,22 @@
     <string name="update_ready_title">Обновление готово</string>
     <string name="update_ready_text">Нажмите, чтобы установить Typeon Сервер %1$s</string>
     <string name="lbl_language">Язык</string>
+    <string name="lbl_blob_retention">Хранение файлов</string>
+    <string name="blob_retention_fmt">Файлы хранятся: %1$s · Диск занят: %2$s</string>
+    <string name="lbl_archive_idle">Удалять архивы неактивных устройств после</string>
+    <string name="archive_idle_fmt">Неактивные архивы хранятся: %1$s</string>
+    <string name="action_confirm_archive">Подтвердить удаление архивов</string>
+    <string name="confirm_archive_body">Архивы устройств, неактивных дольше этого срока, будут удалены при следующей очистке. Это нельзя отменить. Подтвердите, чтобы включить удаление при этом значении.</string>
+    <string name="warn_archive_forever">Предупреждение: запечатанные архивы неактивных устройств хранятся вечно.</string>
+    <string name="opt_never">Никогда</string>
+    <string name="opt_days_fmt">%1$d дн.</string>
+    <string name="lbl_disk_used">занято</string>
+    <string name="err_service_start_fmt">Не удалось запустить службу сервера: %1$s</string>
+    <string name="err_db_key_unrecoverable">Ошибка: не удалось расшифровать ключ базы данных. Сохранённый ключ повреждён или был отозван; единственный способ восстановления — очистить данные приложения, что удалит почтовый ящик.</string>
+    <string name="pin_save_failed">Не удалось сохранить PIN. Попробуйте ещё раз.</string>
+    <string name="update_failed_title">Не удалось обновить</string>
+    <string name="update_failed_text">Не удалось установить обновление. Откройте Typeon Server для подробностей.</string>
+    <string name="update_install_permission_text">Не удалось установить обновление, поскольку этому приложению не разрешена установка пакетов. Нажмите, чтобы разрешить.</string>
+    <string name="notif_service_start_failed">Сервер остановился и не смог перезапуститься в фоне. Откройте Typeon Server, чтобы перезапустить его.</string>
+    <string name="msg_storage_leftovers_fmt">Хранилище перемещено, но не удалось удалить %1$d файл(ов) из прежнего расположения.</string>
 </resources>

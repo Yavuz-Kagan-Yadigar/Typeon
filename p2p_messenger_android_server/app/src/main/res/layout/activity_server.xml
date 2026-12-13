@@ -107,16 +107,18 @@
             <Button
                 android:id="@+id/btn_new_invite"
                 style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:text="@string/action_new_invite" />
 
             <Button
                 android:id="@+id/btn_copy_invite"
                 style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:layout_weight="1"
                 android:text="@string/action_copy_invite" />
         </LinearLayout>
 

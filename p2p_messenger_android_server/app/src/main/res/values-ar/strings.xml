@@ -98,4 +98,22 @@
     <string name="update_ready_title">التحديث جاهز</string>
     <string name="update_ready_text">اضغط لتثبيت Typeon Server %1$s</string>
     <string name="lbl_language">اللغة</string>
+    <string name="lbl_blob_retention">الاحتفاظ بالملفات</string>
+    <string name="blob_retention_fmt">تُحتفظ بالملفات: %1$s · مساحة القرص المستخدمة: %2$s</string>
+    <string name="lbl_archive_idle">حذف أرشيف الأجهزة غير النشطة بعد</string>
+    <string name="archive_idle_fmt">تُحتفظ بالأرشيفات غير النشطة: %1$s</string>
+    <string name="action_confirm_archive">تأكيد حذف الأرشيف</string>
+    <string name="confirm_archive_body">سيتم حذف أرشيفات الأجهزة غير النشطة لأكثر من هذه المدة في التنظيف التالي. لا يمكن التراجع عن هذا. أكّد لتفعيل الحذف عند هذه القيمة.</string>
+    <string name="warn_archive_forever">تحذير: تُحتفظ بأرشيفات الأجهزة غير النشطة المختومة إلى الأبد.</string>
+    <string name="opt_never">أبداً</string>
+    <string name="opt_days_fmt">%1$d يوم</string>
+    <string name="lbl_disk_used">مستخدم</string>
+    <string name="err_service_start_fmt">تعذّر تشغيل خدمة الخادم: %1$s</string>
+    <string name="err_db_key_unrecoverable">خطأ: تعذّر فك تشفير مفتاح قاعدة البيانات. المفتاح المحفوظ تالف أو تم إبطاله؛ الطريقة الوحيدة للاسترداد هي مسح بيانات التطبيق، وهذا يحذف صندوق البريد.</string>
+    <string name="pin_save_failed">تعذّر حفظ الرقم السري. حاول مرة أخرى.</string>
+    <string name="update_failed_title">فشل التحديث</string>
+    <string name="update_failed_text">تعذّر تثبيت التحديث. افتح Typeon Server لعرض التفاصيل.</string>
+    <string name="update_install_permission_text">تعذّر تثبيت التحديث لأن هذا التطبيق غير مسموح له بتثبيت الحزم. انقر للسماح بذلك.</string>
+    <string name="notif_service_start_failed">توقف الخادم وتعذرت إعادة تشغيله في الخلفية. افتح Typeon Server لإعادة تشغيله.</string>
+    <string name="msg_storage_leftovers_fmt">نُقل التخزين، لكن تعذّر حذف %1$d ملف من الموقع القديم.</string>
 </resources>

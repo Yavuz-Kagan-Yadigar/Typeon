@@ -98,4 +98,22 @@
     <string name="update_ready_title">Actualización lista</string>
     <string name="update_ready_text">Toca para instalar Typeon Server %1$s</string>
     <string name="lbl_language">Idioma</string>
+    <string name="lbl_blob_retention">Retención de archivos</string>
+    <string name="blob_retention_fmt">Archivos conservados: %1$s · Disco usado: %2$s</string>
+    <string name="lbl_archive_idle">Eliminar archivos de dispositivos inactivos tras</string>
+    <string name="archive_idle_fmt">Archivos inactivos conservados: %1$s</string>
+    <string name="action_confirm_archive">Confirmar eliminación de archivos</string>
+    <string name="confirm_archive_body">Los archivos de dispositivos inactivos más de este tiempo se eliminarán en la próxima limpieza. No se puede deshacer. Confirma para activar la eliminación con este valor.</string>
+    <string name="warn_archive_forever">Advertencia: los archivos sellados de dispositivos inactivos se conservan para siempre.</string>
+    <string name="opt_never">Nunca</string>
+    <string name="opt_days_fmt">%1$d días</string>
+    <string name="lbl_disk_used">usado</string>
+    <string name="err_service_start_fmt">No se pudo iniciar el servicio del servidor: %1$s</string>
+    <string name="err_db_key_unrecoverable">Error: no se pudo descifrar la clave de la base de datos. La clave guardada está dañada o fue invalidada; borrar los datos de la aplicación es la única recuperación y elimina el buzón.</string>
+    <string name="pin_save_failed">No se pudo guardar el PIN. Inténtalo de nuevo.</string>
+    <string name="update_failed_title">La actualización falló</string>
+    <string name="update_failed_text">No se pudo instalar la actualización. Abre Typeon Server para ver los detalles.</string>
+    <string name="update_install_permission_text">No se pudo instalar la actualización porque a esta aplicación no se le permite instalar paquetes. Toca para permitirlo.</string>
+    <string name="notif_service_start_failed">El servidor se detuvo y no pudo reiniciarse en segundo plano. Abre Typeon Server para reiniciarlo.</string>
+    <string name="msg_storage_leftovers_fmt">Almacenamiento movido, pero no se pudieron eliminar %1$d archivo(s) de la ubicación anterior.</string>
 </resources>

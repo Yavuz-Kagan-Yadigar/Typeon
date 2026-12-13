@@ -59,6 +59,8 @@ class ServerService : Service() {
         /** A storage move is copying or deleting blob files. */
         val moving = AtomicBoolean(false)
 
+        /** Wake/Wi-Fi locks are taken with this timeout, never unbounded; the watchdog re-acquires only while the core reports running. */
+        private const val LOCK_TIMEOUT_MS = 10 * 60_000L
         private const val WATCHDOG_MS = 60_000L
         private const val UPDATE_FIRST_MS = 5 * 60_000L
         private const val WATCHDOG_MAX_MS = 30 * 60_000L
@@ -163,6 +165,10 @@ class ServerService : Service() {
     private var isRunning = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+
+    /** elapsedRealtime deadline of the current timed locks; 0 = none. WifiLock has no timed acquire, so the watchdog enforces this. */
+    @Volatile
+    private var lockDeadlineMs = 0L
     private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     /**
@@ -170,34 +176,45 @@ class ServerService : Service() {
      * `WIFI_MODE_FULL_LOW_LATENCY` only works in the foreground. So they are held while it runs. They are released while the core is failing to start.
      */
     @Synchronized
+    @Suppress("DEPRECATION")
     private fun setLocks(on: Boolean) {
         retryLock?.let { if (it.isHeld) it.release() }
         retryLock = null
         // `onDestroy` clears `isRunning` before it releases: a start finishing
         // on the core thread afterwards must not take the locks again.
         if (!on || !isRunning) {
+            lockDeadlineMs = 0L
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
             wifiLock?.let { if (it.isHeld) it.release() }
             wifiLock = null
             return
         }
+        // Timed acquire, never unbounded: held before the core starts, so a core that never comes up must
+        // not keep the CPU/Wi-Fi awake for good. The watchdog re-acquires only while the core reports running.
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Typeon:server").apply {
                 setReferenceCounted(false)
-                acquire()
             }
         }
+        wakeLock?.let { if (it.isHeld) it.release(); it.acquire(LOCK_TIMEOUT_MS) }
         if (wifiLock == null) {
-            @Suppress("DEPRECATION")
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            @Suppress("DEPRECATION")
-            wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Typeon:server-wifi")?.apply {
+            // HIGH_PERF is deprecated/ignored since API 29; LOW_LATENCY is the
+            // foreground-service replacement (this service is in the foreground).
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(mode, "Typeon:server-wifi")?.apply {
                 setReferenceCounted(false)
-                acquire()
             }
         }
+        // WifiLock has no timed acquire timeout; `lockDeadlineMs` + the watchdog bound it the same way.
+        wifiLock?.let { if (it.isHeld) it.release(); it.acquire() }
+        lockDeadlineMs = android.os.SystemClock.elapsedRealtime() + LOCK_TIMEOUT_MS
     }
 
     private var retryLock: PowerManager.WakeLock? = null
@@ -245,6 +262,14 @@ class ServerService : Service() {
             // crashed the process on every restart attempt.
             Log.w(TAG, "Could not move to foreground: ${e.message}")
             isRunning = false
+            if (instance === this) instance = null
+            lastError = "Error: ${e.message}"
+            // Do not silently give up: the server is down until the user reopens
+            // the app (which restarts it, the enabled switch is still on).
+            try {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .notify(NOTIFICATION_ID, buildNotification(getString(R.string.notif_service_start_failed)))
+            } catch (_: Exception) {}
             stopSelf()
             return START_NOT_STICKY
         }
@@ -284,8 +309,13 @@ class ServerService : Service() {
     /** Self-update: first look once Tor had time to bootstrap, then hourly (the core keeps it to one check a day). */
     private val updateTick = object : Runnable {
         override fun run() {
-            SelfUpdate.checkNow(this@ServerService)
-            watchdog.postDelayed(this, 3_600_000L)
+            try {
+                SelfUpdate.checkNow(this@ServerService)
+            } catch (e: Throwable) {
+                Log.w(TAG, "update check failed: ${e.message}")
+            } finally {
+                watchdog.postDelayed(this, 3_600_000L)
+            }
         }
     }
 
@@ -302,6 +332,14 @@ class ServerService : Service() {
             core.execute {
                 try {
                     val dead = !org.json.JSONObject(ServerLib.serverStatus()).optBoolean("running")
+                    // Timed locks: refresh only while the core reports running; release once the
+                    // deadline passes with the core down (the wake lock also expires on its own).
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (isRunning && !dead) {
+                        if (wakeLock?.isHeld != true || now >= lockDeadlineMs - WATCHDOG_MS) setLocks(true)
+                    } else if (isRunning && lockDeadlineMs in 1..now) {
+                        setLocks(false)
+                    }
                     if (isRunning && dead && !moving.get()) {
                         Log.w(TAG, "Server loop died, restarting")
                         startCore()
@@ -317,12 +355,21 @@ class ServerService : Service() {
         }
     }
 
-    private fun startCore() {
+    private fun startCore(blobWaitAttempt: Int = 0) {
         core.execute {
             // A stop is queued behind this one, or a move owns the blob files.
             if (!isRunning || moving.get()) return@execute
+            // Blob dir not mounted yet (SD card after reboot): retry on the
+            // watchdog instead of sleeping here — this runs on the single
+            // `core` executor and would block every queued start/stop for up
+            // to a minute. About 30 tries x 2 s, then the error path below.
+            val blobsDir = blobDir(this)
+            if (!blobDirUsable(blobsDir) && blobWaitAttempt < 30 && isRunning) {
+                watchdog.postDelayed({ if (isRunning) startCore(blobWaitAttempt + 1) }, 2000L)
+                return@execute
+            }
             val result = try {
-                val blobs = awaitBlobDir()
+                val blobs = blobsDir.takeIf { blobDirUsable(it) }
                     ?: throw java.io.IOException(getString(R.string.err_storage_unavailable))
                 // No Tor parameter: the onion service is always on (see the ServerLib.startServer note).
                 // DB encryption at rest: fail closed, never fall back to a plain DB.
@@ -379,9 +426,13 @@ class ServerService : Service() {
                 if (r.startsWith("Error:")) Log.w(TAG, "stopServer: $r")
             } catch (e: Throwable) {
                 Log.w(TAG, "Server could not be stopped: ${e.message}")
+            } finally {
+                // Released here, not in onDestroy: the native loop is still
+                // stopping, and suspending the CPU first would strand it
+                // running without its lock until the process is killed.
+                setLocks(false)
             }
         }
-        setLocks(false)
         netCallback?.let {
             try {
                 (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
@@ -435,20 +486,6 @@ class ServerService : Service() {
 
 
     /**
-     * The chosen blob dir, waiting up to a minute for it: after a reboot
-     * BOOT_COMPLETED can arrive before the SD card is mounted.
-     */
-    private fun awaitBlobDir(): java.io.File? {
-        val dir = blobDir(this)
-        repeat(30) {
-            if (blobDirUsable(dir)) return dir
-            if (!isRunning) return null
-            try { Thread.sleep(2000) } catch (e: InterruptedException) { return null }
-        }
-        return null
-    }
-
-    /**
      * The server's disk budget: the blobs it ALREADY stores, plus HALF of the currently FREE space, capped at 8 GB.
      *
      * The half is left for the phone's own use (updates, photos, installs). What the server already stores is added back. Half of the free space alone shrank on
@@ -463,7 +500,7 @@ class ServerService : Service() {
             )
             // Mail and archive count against the budget too: the DB file (and its WAL) bounds them from above.
             val db = java.io.File(dataDir(this), "typeon_server.db")
-            val used = (blobs.listFiles()?.sumOf { it.length() } ?: 0L) +
+            val used = blobs.walkTopDown().filter { it.isFile }.sumOf { it.length() } +
                 db.length() + java.io.File(db.path + "-wal").length()
             // At least 1: 0 means "no budget" to the native side.
             (used + free / 2).coerceAtMost(8L * 1024 * 1024 * 1024).coerceAtLeast(1L)

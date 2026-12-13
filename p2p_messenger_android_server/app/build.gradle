@@ -30,18 +30,10 @@ android {
         }
     }
 
-    signingConfigs {
-                // Same reason as the client: a fixed, checked-in debug keystore, so
-                // reinstalling from another machine does not wipe /data/data. If the
-                // signature changes, Android uninstalls and reinstalls the app, and the
-                // server's database and onion identity are lost.
-        debug {
-            storeFile file('debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
-        }
-    }
+    // No custom signingConfigs: debug builds use the AGP-generated ephemeral
+    // per-machine debug keystore (default). The previously tracked
+    // `debug.keystore` file is no longer referenced here; removing it from
+    // version control is deferred to the owner (it is not deleted by this change).
 
     buildFeatures {
         buildConfig true
@@ -49,7 +41,7 @@ android {
 
     buildTypes {
         debug {
-            signingConfig signingConfigs.debug
+            // Ephemeral default (AGP-generated) debug signing; no tracked keystore.
         }
         release {
             minifyEnabled false
@@ -84,6 +76,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
         // Draws the invite code's QR, same version as the client.
@@ -164,6 +157,26 @@ task cargoNdkBuild(type: Exec) {
     environment "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", (remap + page).join(" ")
     environment "CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS", (remap + page).join(" ")
     environment "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS", remap.join(" ")
+    // Up-to-date tracking: without declared inputs/outputs Gradle reran cargo-ndk
+    // (3 ABIs, release) on every build, Kotlin-only included. The input set is
+    // every Rust source that ends up in libtypeon_server.so (typeon-server, the
+    // path-dependency core crate incl. build.rs/vendor patches, typeon-crypto)
+    // plus the NDK/rustflags wiring, so a change in any of them rebuilds.
+    inputs.dir("${rootDir}/../typeon-server/src")
+    inputs.file("${rootDir}/../typeon-server/Cargo.toml")
+    inputs.file("${rootDir}/../typeon-server/Cargo.lock")
+    inputs.dir("${rootDir}/../p2p_messenger_android/app/src/main/cpp/rust/src")
+    inputs.dir("${rootDir}/../p2p_messenger_android/app/src/main/cpp/rust/vendor")
+    inputs.file("${rootDir}/../p2p_messenger_android/app/src/main/cpp/rust/Cargo.toml")
+    inputs.file("${rootDir}/../p2p_messenger_android/app/src/main/cpp/rust/Cargo.lock")
+    inputs.file("${rootDir}/../p2p_messenger_android/app/src/main/cpp/rust/build.rs")
+    inputs.dir("${rootDir}/../typeon-crypto/src")
+    inputs.file("${rootDir}/../typeon-crypto/Cargo.toml")
+    inputs.property("ndkHome", ndkHome ?: "")
+    inputs.property("rustflags", (remap + page).join(" "))
+    // Output stays in src/main/jniLibs for now (see review Low: moving it under
+    // build/ needs build-time verification that the packaged .so set is unchanged).
+    outputs.dir("${projectDir}/src/main/jniLibs")
         // `--lib` is REQUIRED: this crate also builds the headless Linux daemon
         // (`src/bin/typeon-server.rs`), and `cargo ndk build` builds ALL targets by
         // default. That binary is not linked on Android. libp2p's `if-watch` needs

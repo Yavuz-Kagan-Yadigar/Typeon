@@ -98,4 +98,22 @@
     <string name="update_ready_title">अपडेट तैयार है</string>
     <string name="update_ready_text">Typeon सर्वर %1$s इंस्टॉल करने के लिए टैप करें</string>
     <string name="lbl_language">भाषा</string>
+    <string name="lbl_blob_retention">फ़ाइल प्रतिधारण</string>
+    <string name="blob_retention_fmt">फ़ाइलें रखी जाती हैं: %1$s · डिस्क उपयोग: %2$s</string>
+    <string name="lbl_archive_idle">इस अवधि के बाद निष्क्रिय उपकरणों के संग्रह हटाएँ</string>
+    <string name="archive_idle_fmt">निष्क्रिय संग्रह रखे जाते हैं: %1$s</string>
+    <string name="action_confirm_archive">संग्रह हटाने की पुष्टि करें</string>
+    <string name="confirm_archive_body">इससे अधिक समय से निष्क्रिय उपकरणों के संग्रह अगले सफ़ाई में हटा दिए जाएँगे। इसे वापस नहीं लिया जा सकता। इस मान पर हटाना सक्षम करने के लिए पुष्टि करें।</string>
+    <string name="warn_archive_forever">चेतावनी: निष्क्रिय उपकरणों के सीलबंद संग्रह हमेशा के लिए रखे जाते हैं।</string>
+    <string name="opt_never">कभी नहीं</string>
+    <string name="opt_days_fmt">%1$d दिन</string>
+    <string name="lbl_disk_used">उपयोग</string>
+    <string name="err_service_start_fmt">सर्वर सेवा शुरू नहीं हो सकी: %1$s</string>
+    <string name="err_db_key_unrecoverable">त्रुटि: डेटाबेस कुंजी को डिक्रिप्ट नहीं किया जा सका। सहेजी गई कुंजी क्षतिग्रस्त है या अमान्य कर दी गई है; एकमात्र पुनर्प्राप्ति ऐप डेटा साफ़ करना है और इससे मेलबॉक्स हट जाएगा।</string>
+    <string name="pin_save_failed">PIN सहेजा नहीं जा सका। पुनः प्रयास करें।</string>
+    <string name="update_failed_title">अपडेट विफल</string>
+    <string name="update_failed_text">अपडेट स्थापित नहीं हो सका। विवरण के लिए Typeon Server खोलें।</string>
+    <string name="update_install_permission_text">यह ऐप पैकेज स्थापित करने की अनुमति नहीं होने के कारण अपडेट स्थापित नहीं हो सका। अनुमति देने के लिए टैप करें।</string>
+    <string name="notif_service_start_failed">सर्वर रुक गया और पृष्ठभूमि में पुनरारंभ नहीं हो सका। पुनरारंभ करने के लिए Typeon Server खोलें।</string>
+    <string name="msg_storage_leftovers_fmt">संग्रहण स्थानांतरित हो गया, लेकिन %1$d फ़ाइल(ें) पुराने स्थान से हटाई नहीं जा सकीं।</string>
 </resources>

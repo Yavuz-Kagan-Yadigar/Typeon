@@ -31,9 +31,21 @@ object DbKey {
             val key = ks.getKey(ALIAS, null) as? SecretKey
                 ?: throw java.security.KeyStoreException("Keystore key missing: $ALIAS")
             val raw = Base64.decode(wrapped, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-            return cipher.doFinal(raw, 12, raw.size - 12)
+            try {
+                if (raw.size <= 12) throw java.io.IOException("database key unrecoverable")
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+                return cipher.doFinal(raw, 12, raw.size - 12)
+            } catch (e: java.io.IOException) {
+                throw e
+            } catch (e: Exception) {
+                // Keystore key invalidated or blob corrupt: a fresh key cannot open the
+                // DB, so fail with a dedicated message the UI/notification can explain
+                // (and point at clearing app data) instead of a raw AEAD failure.
+                throw java.io.IOException("database key unrecoverable")
+            } finally {
+                raw.fill(0)
+            }
         }
         // An alias without a saved blob: a crash before the commit below. No DB
         // was ever keyed with it, so it is replaced (refusing would block the server for good).
