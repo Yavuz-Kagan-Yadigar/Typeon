@@ -761,11 +761,12 @@ impl App {
     /// Contacts are keyed by identity, but events carry a device fingerprint,
     /// so this checks the active device of each contact. A fingerprint we have
     /// no contact for falls back to its short form.
-    /// `base` with this identity's local nickname next to it, when one is
-    /// set (`"Ada · ada"`). The single place display names gain nicknames.
+    /// `base` with this identity's local callsign after it, when one is
+    /// set (`"Ada-ada"`, the `{username}-{sign}` chat-list format). The
+    /// single place display names gain callsigns.
     pub fn with_nickname(&self, identity_id: &str, base: &str) -> String {
         match self.prefs.borrow().nickname(identity_id) {
-            Some(nick) if !nick.is_empty() && nick != base => format!("{base} · {nick}"),
+            Some(nick) if !nick.is_empty() && nick != base => format!("{base}-{nick}"),
             _ => base.to_string(),
         }
     }
