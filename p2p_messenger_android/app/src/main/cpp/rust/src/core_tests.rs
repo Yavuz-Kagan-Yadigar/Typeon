@@ -2819,7 +2819,7 @@ mod sibling_roster_tests {
             SyncPayload {
                 contacts: Vec::new(), groups: vec![serde_json::to_value(g).unwrap()],
                 siblings: Vec::new(), sibling_proofs: Vec::new(), archive_root_key: None,
-                name_changed_at_ms: 0, own_revokes: Vec::new(), blocked: Vec::new(), removed_groups: Vec::new(),
+                name_changed_at_ms: 0, own_revokes: Vec::new(), blocked: Vec::new(), removed_groups: Vec::new(), intro_meta: Vec::new(),
             }
         }
         fn base(gid: &str, root_id: &str, n_id: &str, version: u32, chain: Vec<packet::FounderTransfer>) -> Group {

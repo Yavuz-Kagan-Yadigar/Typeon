@@ -578,6 +578,19 @@ pub struct SyncedContact {
 /// device inside `DeviceLinkGrant` (ratchet-encrypted). Later changes are sent to
 /// sibling devices again through `MessageContent::DeviceSync`. The merge is
 /// idempotent.
+/// One `app_meta` introduction-state entry carried in a `SyncPayload`
+/// (`intro_out:`, `intro_incoming:`, `pk:intro-`, …), so every sibling
+/// device of the identity shows the same inbox/outgoing/consent state.
+/// `value` is the stored string verbatim; a large `c_avatar` is lifted
+/// out into `avatar_hex` (the receiver puts it back) so it stays bounded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncMetaEntry {
+    pub key: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_hex: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SyncPayload {
     #[serde(deserialize_with = "bounded::seq_4096")]
@@ -614,6 +627,11 @@ pub struct SyncPayload {
     /// whose stamp is newer than its own. 0 = a version without the stamp.
     #[serde(default)]
     pub name_changed_at_ms: u64,
+    /// Introduction state (`intro_*:` / `pk:intro-` app_meta entries) from the
+    /// sending device, merged idempotently on arrival. First part only; left
+    /// out when empty or on later parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_4096")]
+    pub intro_meta: Vec<SyncMetaEntry>,
     /// Signed revocations of this identity's own devices. A device linked after a
     /// revocation learns about it here and refuses the revoked device's still-valid
     /// `DeviceAdd`. Left out when empty.
@@ -2389,6 +2407,7 @@ mod parse_limit_tests {
                 own_revokes: Vec::new(),
                 blocked: Vec::new(),
                 removed_groups: Vec::new(),
+                intro_meta: Vec::new(),
             },
         };
         assert!(MessageContent::from_cbor(&bytes(&grant)).is_ok());

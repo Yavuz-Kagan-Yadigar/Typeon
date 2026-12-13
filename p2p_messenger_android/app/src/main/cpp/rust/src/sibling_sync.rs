@@ -79,7 +79,64 @@ impl P2PCore {
                 b
             },
             removed_groups: self.removed_group_ids(),
+            intro_meta: self.collect_intro_meta(),
         }
+    }
+
+    /// All introduction state in `app_meta`, for the first sync part: outgoing,
+    /// incoming, consent, pending, declined, drop, ephemeral, trusted/revoked
+    /// markers and the first-contact mailbox secret (`pk:intro-{id}`), so every
+    /// sibling device shows the same inbox/outgoing/consent state. A `c_avatar`
+    /// array in a JSON value is lifted into `avatar_hex`; entries over 256 KiB
+    /// (final value) are skipped, at most 512 entries, sorted by key.
+    fn collect_intro_meta(&self) -> Vec<packet::SyncMetaEntry> {
+        const PREFIXES: [&str; 10] = [
+            "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
+            "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
+            "intro_revoked:", "pk:intro-",
+        ];
+        let mut out: Vec<packet::SyncMetaEntry> = Vec::new();
+        for prefix in PREFIXES {
+            for key in self.intro_meta_keys(prefix) {
+                let Some(mut value) = self.meta_str(&key) else { continue };
+                let mut avatar_hex = None;
+                if let Ok(serde_json::Value::Object(mut obj)) =
+                    serde_json::from_str::<serde_json::Value>(&value)
+                {
+                    let is_num_array = obj.get("c_avatar").map_or(false, |v| {
+                        v.as_array().map_or(false, |a| a.iter().all(|x| x.as_u64().is_some()))
+                    });
+                    if is_num_array {
+                        if let Some(serde_json::Value::Array(bytes)) = obj.remove("c_avatar") {
+                            let raw: Vec<u8> = bytes.iter()
+                                .filter_map(|b| b.as_u64().map(|n| n as u8))
+                                .collect();
+                            avatar_hex = Some(hex::encode(&raw));
+                            value = serde_json::Value::Object(obj).to_string();
+                        }
+                    }
+                }
+                // Intro records are CBOR-hex in app_meta (see intro_meta_put):
+                // a 256 KiB c_avatar is ~512 KiB of hex. Per-entry cap admits
+                // one such record; the total budget below keeps the first
+                // sync part inside the 1 MiB envelope with room for contacts.
+                if value.len() > 600 * 1024 { continue; }
+                out.push(packet::SyncMetaEntry { key, value, avatar_hex });
+            }
+        }
+        // Small records first so one photo-bearing record cannot crowd out
+        // every other intro entry; deterministic key order afterwards.
+        out.sort_by_key(|e| e.value.len());
+        let mut kept: Vec<packet::SyncMetaEntry> = Vec::new();
+        let mut total = 0usize;
+        for e in out {
+            total += e.value.len() + e.key.len();
+            if total > 512 * 1024 { break; }
+            kept.push(e);
+        }
+        kept.sort_by(|a, b| a.key.cmp(&b.key));
+        kept.truncate(512);
+        kept
     }
 
     /// Ids in `removed_groups`, newest 4096 (the receive bound), sorted.
@@ -122,7 +179,7 @@ impl P2PCore {
             }
             let tail = rest.split_off(n);
             parts.push(if first_part {
-                SyncPayload { contacts: rest, ..first.clone() }
+                SyncPayload { contacts: rest, intro_meta: Vec::new(), ..first.clone() }
             } else {
                 SyncPayload {
                     contacts: rest, groups: Vec::new(), siblings: Vec::new(), sibling_proofs: Vec::new(),
@@ -131,6 +188,7 @@ impl P2PCore {
                     own_revokes: Vec::new(),
                     blocked: Vec::new(),
                     removed_groups: Vec::new(),
+                    intro_meta: Vec::new(),
                 }
             });
             rest = tail;
@@ -149,6 +207,7 @@ impl P2PCore {
             own_revokes: Vec::new(),
             blocked: Vec::new(),
             removed_groups: Vec::new(),
+            intro_meta: Vec::new(),
         };
         let (mut chunk, mut bytes) = (Vec::new(), 0usize);
         for g in groups {
@@ -182,6 +241,7 @@ impl P2PCore {
                     device_proofs: Vec::new(),
                     added_at_ms: 0,
                 }],
+                intro_meta: Vec::new(),
                 ..groups_part(Vec::new())
             });
         }
@@ -211,6 +271,69 @@ impl P2PCore {
         let now = current_time_ms();
         let my_id = self.my_identity_id();
         let mut learned = Vec::new();
+        // Introduction state: same prefixes as `collect_intro_meta`. Revoke
+        // wins over trust, declined is presence-wins, JSON records merge on
+        // (declined_at_ms, created_at_ms); anything else: incoming wins.
+        const INTRO_PREFIXES: [&str; 10] = [
+            "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
+            "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
+            "intro_revoked:", "pk:intro-",
+        ];
+        for entry in &sync.intro_meta {
+            if !INTRO_PREFIXES.iter().any(|p| entry.key.starts_with(p)) { continue; }
+            let mut value = entry.value.clone();
+            if let Some(avatar_hex) = &entry.avatar_hex {
+                if let Ok(bytes) = hex::decode(avatar_hex) {
+                    if let Ok(serde_json::Value::Object(mut obj)) =
+                        serde_json::from_str::<serde_json::Value>(&value)
+                    {
+                        obj.insert(
+                            "c_avatar".to_string(),
+                            serde_json::Value::Array(bytes.iter().map(|b| serde_json::json!(*b)).collect()),
+                        );
+                        value = serde_json::Value::Object(obj).to_string();
+                    }
+                }
+            }
+            if let Some(fp) = entry.key.strip_prefix("intro_revoked:") {
+                self.meta_put(&entry.key, &value);
+                self.meta_del(&format!("intro_trusted:{}", fp));
+                continue;
+            }
+            if let Some(fp) = entry.key.strip_prefix("intro_trusted:") {
+                if self.meta_str(&format!("intro_revoked:{}", fp)).is_none() {
+                    self.meta_put(&entry.key, &value);
+                    self.meta_del(&format!("intro_revoked:{}", fp));
+                }
+                continue;
+            }
+            if entry.key.starts_with("intro_declined:") {
+                if self.meta_str(&entry.key).is_none() {
+                    self.meta_put(&entry.key, &value);
+                }
+                continue;
+            }
+            match self.meta_str(&entry.key) {
+                None => self.meta_put(&entry.key, &value),
+                Some(local) => {
+                    let parse_obj = |s: &str| {
+                        serde_json::from_str::<serde_json::Value>(s).ok().filter(|v| v.is_object())
+                    };
+                    let stamp = |v: &serde_json::Value| (
+                        v.get("declined_at_ms").and_then(|x| x.as_u64()).unwrap_or(0),
+                        v.get("created_at_ms").and_then(|x| x.as_u64()).unwrap_or(0),
+                    );
+                    match (parse_obj(&value), parse_obj(&local)) {
+                        (Some(inc), Some(loc)) => {
+                            if stamp(&inc) >= stamp(&loc) {
+                                self.meta_put(&entry.key, &value);
+                            }
+                        }
+                        _ => self.meta_put(&entry.key, &value),
+                    }
+                }
+            }
+        }
         for sc in &sync.contacts {
             if my_id.as_deref() == Some(sc.identity_id.as_str()) { continue; }
             if !is_fingerprint_hex(&sc.identity_id) { continue; }

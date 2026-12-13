@@ -119,7 +119,7 @@ impl P2PCore {
         ciborium::from_reader(bytes.as_slice()).ok()
     }
 
-    fn intro_meta_keys(&self, prefix: &str) -> Vec<String> {
+    pub(crate) fn intro_meta_keys(&self, prefix: &str) -> Vec<String> {
         let Some(conn) = &self.db else { return Vec::new() };
         let Ok(mut stmt) = conn.prepare("SELECT k FROM app_meta WHERE k LIKE ?1") else { return Vec::new() };
         let rows = stmt.query_map(params![format!("{}%", prefix)], |r| r.get::<_, String>(0));
@@ -350,13 +350,31 @@ impl P2PCore {
             return Err("introduction request rate limited for this contact today".to_string());
         }
         let b_name = sanitize_display_name(b_name).unwrap_or_default();
-        let input = packet::intro_request_signing_input(&intro_id, b_identity_id, &b_name, b_reach, expires_at_ms as i64);
+        // No reach list from the UI: fill it from B's known device addresses
+        // (onion first, then last) before signing, so C can dial B.
+        let b_reach_owned: Vec<String> = if b_reach.is_empty() {
+            let mut reach: Vec<String> = Vec::new();
+            for fp in self.active_devices_for_identity(b_identity_id) {
+                for addr in [self.device_onion_addr.get(&fp), self.device_last_addr.get(&fp)] {
+                    if let Some(a) = addr {
+                        if !reach.contains(a) {
+                            reach.push(a.clone());
+                        }
+                    }
+                }
+            }
+            reach.truncate(8);
+            reach
+        } else {
+            b_reach.to_vec()
+        };
+        let input = packet::intro_request_signing_input(&intro_id, b_identity_id, &b_name, &b_reach_owned, expires_at_ms as i64);
         let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
         let content = MessageContent::IntroductionRequest {
             intro_id: intro_id.clone(),
             b_identity_id: b_identity_id.to_string(),
             b_name: b_name.clone(),
-            b_reach: b_reach.to_vec(),
+            b_reach: b_reach_owned,
             expires_at_ms: expires_at_ms as i64,
             sig_ed,
             sig_pq,
