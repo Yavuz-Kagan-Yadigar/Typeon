@@ -45,9 +45,10 @@ The screen shows one join code — a QR and a copyable line:
 
     typeon-server:/dns/abc…onion/tcp/42612/p2p/12D3Koo…#a1b2c3…
 
-It appears by itself once the onion address is up. It is valid for 3 days; after
-that the server makes a new one by itself. Any number of people can scan it, paste
-it under **Settings → Servers**, or just tap it as a link on Android. Nobody has to
+It appears by itself once the onion address is up. It is valid for 3 days, and
+only its hash is stored: showing it again mints a new one and the previously
+shown code stops working. Any number of people can scan it, paste it under
+**Settings → Servers**, or just tap it as a link on Android. Nobody has to
 ask you for a code.
 
 **Rotate code** invalidates it and prints a new one — the answer if the code
@@ -55,10 +56,11 @@ leaks or ends up somewhere you did not intend. Devices that already enrolled
 are unaffected, because enrolment does not depend on the token.
 
 The remaining Sybil defence is a ceiling of 60 new enrolments per hour, plus
-that rotate button. The token itself is stored in the clear, because a code
-printed on a poster has no secret left to protect; one-off invites (still
-available through the `typeon-server` daemon's `invite new`) are the ones
-stored hashed.
+that rotate button. The token itself is stored only as a hash, like one-off
+invites (still available through the `typeon-server` daemon's `invite new`).
+The same screen carries the retention settings: how long files are kept, and
+after how many idle days an inactive device's archive is deleted (both can
+be set to "never"; blob retention at never is bounded by the disk budget).
 
 Enrolled devices appear in the list with a short id and how much space they
 use. That id comes from a keypair generated for this server alone — it tells

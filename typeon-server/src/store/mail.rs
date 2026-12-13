@@ -87,7 +87,7 @@ impl Store {
                         .query_row(
                             "SELECT deposit_verifier FROM mailbox_readers
                               WHERE mailbox_id = ?1 AND deposit_verifier IS NOT NULL
-                              ORDER BY created_at LIMIT 1",
+                              ORDER BY created_at, owner LIMIT 1",
                             params![id],
                             |r| r.get(0),
                         )
@@ -102,16 +102,6 @@ impl Store {
                 }
                 reader_key = Some(key_hash);
                 verifier = deposit_verifier.as_ref();
-                // Total readers per box across all keys (see `MAX_READERS_PER_BOX`): proof keys are free,
-                // so the per-key cap below alone lets silent readers accumulate without bound.
-                let total_readers: i64 = self
-                    .conn
-                    .query_row("SELECT COUNT(*) FROM mailbox_readers WHERE mailbox_id = ?1", params![id], |r| r.get(0))
-                    .unwrap_or(0);
-                if total_readers >= MAX_READERS_PER_BOX {
-                    refused.push(id.clone());
-                    continue;
-                }
                 let readers: i64 = self
                     .conn
                     .query_row(
@@ -149,6 +139,17 @@ impl Store {
                         .conn
                         .execute("DELETE FROM mail_acks WHERE mailbox_id = ?1 AND owner = ?2", params![id, stale]);
                     let _ = self.delete_fully_acked(id);
+                }
+                // Total readers per box across all keys (see `MAX_READERS_PER_BOX`): proof keys are free,
+                // so the per-key cap alone lets silent readers accumulate without bound. Checked after the
+                // same-key eviction above, so replacing a stale reader still works at the cap.
+                let total_readers: i64 = self
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM mailbox_readers WHERE mailbox_id = ?1", params![id], |r| r.get(0))
+                    .unwrap_or(0);
+                if total_readers >= MAX_READERS_PER_BOX {
+                    refused.push(id.clone());
+                    continue;
                 }
             }
             // One row per reader (see the `mailbox_readers` schema note). A reader keeps its key and verifier.
@@ -358,7 +359,7 @@ impl Store {
                                   OR r.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
                                                             WHERE c.mailbox_id = m.mailbox_id
                                                               AND c.deposit_verifier IS NOT NULL
-                                                            ORDER BY c.created_at LIMIT 1)
+                                                            ORDER BY c.created_at, c.owner LIMIT 1)
                                   OR (r.deposit_verifier IS NULL AND NOT EXISTS
                                        (SELECT 1 FROM mailbox_readers c
                                          WHERE c.mailbox_id = m.mailbox_id AND c.deposit_verifier IS NOT NULL))))
@@ -424,7 +425,7 @@ impl Store {
                         OR r.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
                                                   WHERE c.mailbox_id = r.mailbox_id
                                                     AND c.deposit_verifier IS NOT NULL
-                                                  ORDER BY c.created_at LIMIT 1)
+                                                  ORDER BY c.created_at, c.owner LIMIT 1)
                         OR (r.deposit_verifier IS NULL AND NOT EXISTS
                              (SELECT 1 FROM mailbox_readers c
                                WHERE c.mailbox_id = r.mailbox_id AND c.deposit_verifier IS NOT NULL)))",
@@ -488,7 +489,7 @@ impl Store {
                                                     OR r2.deposit_verifier = (SELECT c.deposit_verifier FROM mailbox_readers c
                                                                               WHERE c.mailbox_id = mail.mailbox_id
                                                                                 AND c.deposit_verifier IS NOT NULL
-                                                                              ORDER BY c.created_at LIMIT 1)
+                                                                              ORDER BY c.created_at, c.owner LIMIT 1)
                                                     OR (r2.deposit_verifier IS NULL AND NOT EXISTS
                                                          (SELECT 1 FROM mailbox_readers c
                                                           WHERE c.mailbox_id = mail.mailbox_id AND c.deposit_verifier IS NOT NULL)))))

@@ -91,7 +91,7 @@ pub fn set_disk_budget_bytes(store: &Store, bytes: u64) -> Result<(), String> {
 
 /// The current public join token hash (raw SHA-256 bytes), migrating a legacy CLEAR token in place once:
 /// the hash is stored under `PUBLIC_JOIN_TOKEN_HASH_KEY` and the clear value is dropped.
-fn public_join_token_hash(store: &Store) -> Option<Vec<u8>> {
+pub(crate) fn public_join_token_hash(store: &Store) -> Option<Vec<u8>> {
     if let Some(h) = store.meta_get(PUBLIC_JOIN_TOKEN_HASH_KEY).filter(|h| h.len() == 32) {
         return Some(h);
     }

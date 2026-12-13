@@ -68,7 +68,10 @@ impl ServerCore {
             c.challenge = Some(challenge.clone());
         }
         ServerResponse::Welcome {
-            version: SERVER_PROTOCOL_VERSION,
+            // The negotiated version (the client's own, inside the window): a client that only
+            // speaks 11 checks `Welcome.version` against 11, so answering the current 12 would
+            // refuse a client this server just accepted.
+            version,
             challenge,
             enrolled,
             enrollment_id,
@@ -795,7 +798,7 @@ impl ServerCore {
 }
 
 /// The version window: current (`SERVER_PROTOCOL_VERSION`, 12) and one back (`MIN_SERVER_PROTOCOL_VERSION`,
-/// 11) are accepted in `Hello` and `Enroll`. `Welcome.version` is always the current version.
+/// 11) are accepted in `Hello` and `Enroll`. `Welcome.version` echoes the negotiated (client's) version.
 pub(crate) fn protocol_supported(version: u16) -> bool {
     version == SERVER_PROTOCOL_VERSION || version == MIN_SERVER_PROTOCOL_VERSION
 }

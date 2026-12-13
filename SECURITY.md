@@ -542,7 +542,8 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
 ### Server operation
 
 - **Joining.** A public join code (`typeon-server:<address>#<token>`) lasts
-  3 days and is renewed by the server. It is a bearer token: anyone holding it
+  3 days; only its SHA-256 is stored, so every time it is displayed a new one
+  is minted and the previously shown code dies. It is a bearer token: anyone holding it
   can enrol until the operator rotates it. Rotating does not affect enrolled
   devices. Limits: 16 active enrolments by default, 60 public enrolments per
   hour, idle enrolments put to sleep after 30 days. Quotas are split per device.
@@ -557,13 +558,14 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
   there, protect the disk. One process per data directory (`server.lock`).
 - **Server app lock.** A PIN (at least 6 characters, PBKDF2-HMAC-SHA256,
   600,000 iterations) guards the join code, device list and settings. The
-  server app sets `FLAG_SECURE` in release builds because the join code is a
+  server app sets `FLAG_SECURE` unconditionally because the join code is a
   bearer token.
 - **Rate limits.** Per-peer request budgets, a global Enroll/Rebind verify
-  budget, per-box deposit windows, a per-owner window over all of an
-  enrollment's boxes (10 000 deposits an hour), a global anonymous-request
-  bucket charged only for a deposit that passed every other check (or a blob id
-  that checks out), and per-connection and global chunk budgets.
+  budget, per-box deposit windows (admitted last, after every quota check),
+  a per-owner window over all of an enrollment's boxes (10 000 deposits an
+  hour), a global anonymous-request bucket charged before the lookup on
+  `Deposit`/`Cancel`/`BlobGet` (misses included; 8 anonymous misses on one
+  connection disconnect it), and per-connection and global chunk budgets.
 - **Scheduled messages.** The server holds a scheduled item until its due time
   (at most 30 days ahead, 32 per box). It learns that due time, as it learns
   any deposit time. The content is sealed with a key the recipient got over the
@@ -575,10 +577,11 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
   - Node mode relays circuits for strangers: by design, and opt-in.
   - The server stores each client's libp2p `PeerId`: servers can link the
     same device across servers.
-  - The join token is stored in plaintext so the join code stays re-showable;
-    it is behind the DB encryption and the app PIN.
-  - The server app holds a wake lock and a Wi-Fi lock while running: without
-    them Doze drops the Tor circuits.
+  - The join token is stored only as a SHA-256 hash, so the code cannot be
+    re-shown from storage: displaying it mints a new one (and kills the old).
+  - The server app holds a wake lock and a Wi-Fi lock while running (timed,
+    10 minutes at a time, renewed by a watchdog only while the core reports
+    running): without them Doze drops the Tor circuits.
   - An installed binary is replaced only after `install-staged` checks the
     update signature, hash and version.
 

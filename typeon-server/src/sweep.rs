@@ -158,7 +158,8 @@ impl ServerCore {
             // Idle enrollments' archives go after `archive_idle_days` (0 = never), but only once the
             // operator confirmed deletion at this exact value; a changed-unconfirmed value skips.
             if archive_idle_days > 0 && crate::archive_idle_confirmed(&store) {
-                let purged = store.purge_idle_archive(now - archive_idle_days * DAY_MS);
+                // Saturating: an absurd operator value must not overflow into the past/future.
+                let purged = store.purge_idle_archive(now.saturating_sub(archive_idle_days.saturating_mul(DAY_MS)));
                 if purged > 0 {
                     info!("Sweep deleted {purged} archive records of idle enrollments ({archive_idle_days}d)");
                 }

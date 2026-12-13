@@ -308,8 +308,9 @@ impl Store {
         (out, false)
     }
 
-    /// Deletes whole buckets, whoever uploaded the rows. The bucket id is the capability, as it is for `archive_fetch` and
-    /// for overwriting a record. A chat deleted on one linked device is deleted for all of them.
+    /// Deletes whole buckets, whoever uploaded the rows. The caller presents a purge secret (the handler hashes it
+    /// to the bucket id), so the bucket id is the capability here; `archive_fetch` additionally requires a
+    /// recorded reader/owner. A chat deleted on one linked device is deleted for all of them.
     pub fn archive_purge(&self, buckets: &[String]) -> usize {
         let mut n = 0;
         let mut owners: Vec<Vec<u8>> = Vec::new();

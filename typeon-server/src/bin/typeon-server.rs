@@ -267,6 +267,7 @@ fn usage() {
          settings blob-days <n|never>       Blob retention in days (never = keep forever)\n\
          settings archive-idle <n|never>    Delete idle enrollments' archives after n days\n\
          settings archive-idle-confirm      Confirm archive idle deletion at the current value\n\
+         settings disk-budget <bytes|auto>  Explicit disk budget for new blobs (auto = configured total)\n\
          address                             Advertised addresses\n\
          updates beta on|off                 Also auto-install beta versions (default off)\n\
          install-staged                      Install the downloaded signed update (systemd ExecStartPre, root)\n\
@@ -494,7 +495,10 @@ fn settings(args: &[String]) {
         None => show(&store),
         Some("blob-days") => {
             let Some(v) = args.get(1) else { eprintln!("Usage: settings blob-days <days|never>"); std::process::exit(2) };
-            let ms = parse_days(v) * day_ms;
+            let Some(ms) = parse_days(v).checked_mul(day_ms) else {
+                eprintln!("days value too large: {v}");
+                std::process::exit(2);
+            };
             if let Err(e) = typeon_server::set_blob_retention_ms(&store, ms) {
                 eprintln!("{e}");
                 std::process::exit(1);
@@ -511,6 +515,27 @@ fn settings(args: &[String]) {
         }
         Some("archive-idle-confirm") => {
             if let Err(e) = typeon_server::confirm_archive_idle(&store) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            show(&store);
+        }
+        Some("disk-budget") => {
+            let Some(v) = args.get(1) else { eprintln!("Usage: settings disk-budget <bytes|auto>"); std::process::exit(2) };
+            // The explicit budget is a hard soft cap on new blob writes (the guard left at
+            // infinite blob retention); `auto` (0) falls back to the configured total budget.
+            let bytes: u64 = if v == "auto" || v == "0" {
+                0
+            } else {
+                match v.parse::<u64>() {
+                    Ok(n) if n > 0 => n,
+                    _ => {
+                        eprintln!("bytes expected (a positive number or 'auto'): {v}");
+                        std::process::exit(2);
+                    }
+                }
+            };
+            if let Err(e) = typeon_server::set_disk_budget_bytes(&store, bytes) {
                 eprintln!("{e}");
                 std::process::exit(1);
             }

@@ -517,6 +517,9 @@ impl ServerCore {
             ));
         }
         let store = Store::open(&config.data_dir.join("typeon_server.db"))?;
+        // Hash-only join token: migrate a legacy clear token at startup, so it does not sit in `meta`
+        // until someone happens to display the code again (see `config::public_join_token_hash`).
+        let _ = config::public_join_token_hash(&store);
         // Operator retention/budget settings (meta) override the constructor defaults. The sweep refreshes
         // them too, so a UI/CLI change needs no restart.
         config.blob_retention_ms = blob_retention_ms(&store, config.limits.blob_ttl_ms as i64);

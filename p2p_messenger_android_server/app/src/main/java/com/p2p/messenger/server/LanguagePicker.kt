@@ -52,7 +52,8 @@ object LanguagePicker {
             if (tag == cachedTag) cachedContext?.let { return@synchronized it }
             val config = android.content.res.Configuration(context.resources.configuration)
             config.setLocale(java.util.Locale.forLanguageTag(tag))
-            context.createConfigurationContext(config).also {
+            // From the application context: caching a context derived from an Activity would leak it.
+            context.applicationContext.createConfigurationContext(config).also {
                 cachedTag = tag
                 cachedContext = it
             }

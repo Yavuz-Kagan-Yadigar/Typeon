@@ -103,11 +103,12 @@ Direct and moves to a bridge only when Direct is blocked.
 
 ## Letting people join
 
-    typeon-server join-code                    # the current code (valid 3 days, then renewed)
+    typeon-server join-code                    # mint a code (valid 3 days; every call mints a new one, killing the previous)
     typeon-server join-code rotate             # invalidate it and print a new one
     typeon-server devices list
     typeon-server devices revoke <enrollment_id>   # revoke = block the device's key
     typeon-server devices unblock <enrollment_id>
+    typeon-server settings                   # retention: blob days / archive idle deletion (0 = never)
     typeon-server address
 
 `join-code` prints a single line like
@@ -116,8 +117,10 @@ Direct and moves to a bridge only when Direct is blocked.
 
 Paste it into **Settings → Servers** on Android or Linux, tap it
 as a link on Android, or show it as a QR from the Android server app. The same
-code works for **any number of people** until it expires: publish it and nobody has to ask
-you for anything.
+code works for **any number of people** until it expires or is shown again:
+publish it and nobody has to ask you for anything — but showing the code
+again (in the app, or another `join-code` call) mints a new one and the code
+you published stops working. `join-code rotate` does the same on purpose.
 
 The Sybil gate is not the token being single-use, then, but two other things:
 at most 60 new enrollments per hour are accepted through a public code, and
@@ -129,9 +132,9 @@ devices keep working — enrollment does not depend on the token).
 PeerId) can enroll again with any live code: rotate the join code as well when
 you want someone out. The Android server app's *Block* does that rotation.
 
-Because the code has to stay printable, the public token is stored in the
-clear. Hashing only ever protected *unused* invites against someone who stole
-the database; a code published on a poster has no such secret to protect.
+Only the SHA-256 of the public token is stored, like every other invite, so
+a stolen database yields no working code. The price is that the code cannot
+be re-shown: every `join-code` call mints a fresh one.
 
 ### One-off invites
 
