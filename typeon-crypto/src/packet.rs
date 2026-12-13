@@ -2,6 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// ML-DSA-87 signature size, FIPS 204 (the parameter set every signature in these
+/// packets uses, `MlDsaSignature<MlDsa87>`). 2420 is ML-DSA-44's size and was used
+/// here by mistake: it rejected every real signature on decode (device pairing
+/// failed with `expected 2420 bytes, got 4627`).
+const MLDSA87_SIGNATURE_LEN: usize = 4627;
+
 /// Element-count limits for collections a peer fills. Decoding stops at the limit, so one byte per element (a
 /// `null` in `groups`, an empty string in `mentions`) cannot become tens of MB inside one 1 MiB packet.
 pub(crate) mod bounded {
@@ -86,8 +92,8 @@ pub(crate) mod exact_bytes {
     pub fn de_1568<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         de_exact::<D, 1568>(d)
     }
-    pub fn de_2420<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        de_exact::<D, 2420>(d)
+    pub fn de_mldsa87_sig<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        de_exact::<D, { crate::packet::MLDSA87_SIGNATURE_LEN }>(d)
     }
 }
 
@@ -1521,8 +1527,8 @@ impl std::fmt::Debug for SiblingEchoBody {
 
 /// Introduction field caps, checked in `MessageContent::validate_decoded`:
 /// ids and names are short strings, reach is a handful of hints, and the
-/// signatures are an Ed25519 (64 B) plus an ML-DSA-87 signature (2420 B,
-/// capped with headroom at 2615 B).
+/// signatures are an Ed25519 (64 B) plus an ML-DSA-87 signature (4627 B,
+/// see `MLDSA87_SIGNATURE_LEN`).
 fn intro_check_ids(ids: &[&String]) -> Result<(), String> {
     if ids.iter().any(|id| id.len() > 128) {
         return Err("content: introduction id too long".to_string());
@@ -1563,7 +1569,7 @@ fn intro_check_expiry(expires_at_ms: i64) -> Result<(), String> {
 }
 
 fn intro_check_sigs(sig_ed: &[u8], sig_pq: &[u8]) -> Result<(), String> {
-    if sig_ed.len() > 64 || sig_pq.len() > 2615 {
+    if sig_ed.len() > 64 || sig_pq.len() > MLDSA87_SIGNATURE_LEN {
         return Err("content: introduction signature too large".to_string());
     }
     Ok(())
@@ -1931,7 +1937,7 @@ pub struct SignedPrekey {
     pub signature: Vec<u8>,
     #[serde(
         serialize_with = "crate::packet::exact_bytes::serialize",
-        deserialize_with = "crate::packet::exact_bytes::de_2420"
+        deserialize_with = "crate::packet::exact_bytes::de_mldsa87_sig"
     )]
     pub signature_pq: Vec<u8>,
 }
@@ -1943,7 +1949,7 @@ impl SignedPrekey {
         self.kem_pubkey_x25519.len() == 32
             && self.kem_pubkey_mlkem.len() == 1568
             && self.signature.len() == 64
-            && self.signature_pq.len() == 2420
+            && self.signature_pq.len() == MLDSA87_SIGNATURE_LEN
     }
 }
 
@@ -2418,7 +2424,7 @@ mod signing_input_tests {
             kem_pubkey_x25519: vec![1u8; 32],
             kem_pubkey_mlkem: vec![2u8; 1568],
             signature: vec![3u8; 64],
-            signature_pq: vec![4u8; 2420],
+            signature_pq: vec![4u8; MLDSA87_SIGNATURE_LEN],
         };
         assert!(ok.lengths_ok());
         let bytes = to_cbor(&ok).unwrap();
@@ -2470,7 +2476,7 @@ mod signing_input_tests {
             intro_id: "i1".into(), c_identity_id: "c".into(), c_name: "Cee".into(),
             c_reach: vec!["/dns/c.onion/tcp/1".into()], drop_box_id: "mb_x".into(),
             drop_deposit_secret: vec![9; 32], c_eph_x25519_pub: vec![3; 32],
-            expires_at_ms: 4_000_000_000_000, sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+            expires_at_ms: 4_000_000_000_000, sig_ed: vec![1; 64], sig_pq: vec![2; MLDSA87_SIGNATURE_LEN],
         };
         let data = to_cbor(&consent).unwrap();
         assert!(MessageContent::from_cbor(&data).is_ok());
@@ -2481,18 +2487,18 @@ mod signing_input_tests {
             intro_id: "i".repeat(129), c_identity_id: "c".into(), c_name: "Cee".into(),
             c_reach: Vec::new(), drop_box_id: "mb_x".into(), drop_deposit_secret: vec![9; 32],
             c_eph_x25519_pub: vec![3; 32], expires_at_ms: 1, c_sig_ed: vec![1; 64],
-            c_sig_pq: vec![2; 2420], introducer_identity_id: "a".into(),
+            c_sig_pq: vec![2; MLDSA87_SIGNATURE_LEN], introducer_identity_id: "a".into(),
         };
         assert!(MessageContent::from_cbor(&to_cbor(&relay).unwrap()).is_err());
         // More than five reach hints stop at decode (`bounded::seq_5`).
         let req = MessageContent::IntroductionRequest {
             intro_id: "i1".into(), b_identity_id: "b".into(), b_name: "Bee".into(),
-            b_reach: vec!["r".into(); 6], expires_at_ms: 1, sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+            b_reach: vec!["r".into(); 6], expires_at_ms: 1, sig_ed: vec![1; 64], sig_pq: vec![2; MLDSA87_SIGNATURE_LEN],
         };
         assert!(MessageContent::from_cbor(&to_cbor(&req).unwrap()).is_err());
         // Expired/zero expiry is refused.
         let decline = MessageContent::IntroductionDecline {
-            intro_id: "i1".into(), sig_ed: vec![1; 64], sig_pq: vec![2; 2420],
+            intro_id: "i1".into(), sig_ed: vec![1; 64], sig_pq: vec![2; MLDSA87_SIGNATURE_LEN],
         };
         assert!(MessageContent::from_cbor(&to_cbor(&decline).unwrap()).is_ok());
         assert_ne!(
