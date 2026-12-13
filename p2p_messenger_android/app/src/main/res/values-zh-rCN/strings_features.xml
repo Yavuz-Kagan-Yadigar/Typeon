@@ -17,8 +17,6 @@
     <string name="feature_format_code">代码</string>
     <string name="feature_format_code_block">代码块</string>
     <string name="feature_paste_as_code">以代码粘贴</string>
-    <string name="feature_raise_hand">举手</string>
-    <string name="feature_lower_hand">放下手</string>
     <string name="feature_blur_background">模糊背景</string>
     <string name="feature_share_screen">分享屏幕</string>
     <string name="feature_stop_share">停止分享</string>

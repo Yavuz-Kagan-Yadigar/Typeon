@@ -1,21 +1,7 @@
-//! JNI: call controls (raise hand, mute-all, screen share), call history,
+//! JNI: call controls (mute-all, screen share), call history,
 //! and the power / update / auto-download prefs setters.
 
 use super::*;
-
-/// Raise or lower my hand in a call (`CallAction::RaiseHand`). `false` when
-/// there is no such call or the core panicked.
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_callRaiseHand<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, call_id: JString<'local>, raised: jboolean) -> jboolean {
-    let id: String = jstr(&mut env, &call_id).unwrap_or_default();
-    let raised = raised != 0;
-    let result = catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        core.send_raise_hand(&id, raised).map_err(|e| error!("send_raise_hand failed: {}", e)).is_ok()
-    });
-    result.unwrap_or(false) as jboolean
-}
 
 /// Toggle host mute-all (`CallAction::MuteAll`). `false` when not the host,
 /// no such call, or the core panicked.

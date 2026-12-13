@@ -17,8 +17,6 @@
     <string name="feature_format_code">كود</string>
     <string name="feature_format_code_block">كتلة كود</string>
     <string name="feature_paste_as_code">لصق ككود</string>
-    <string name="feature_raise_hand">رفع اليد</string>
-    <string name="feature_lower_hand">إنزال اليد</string>
     <string name="feature_blur_background">تمويه الخلفية</string>
     <string name="feature_share_screen">مشاركة الشاشة</string>
     <string name="feature_stop_share">إيقاف المشاركة</string>

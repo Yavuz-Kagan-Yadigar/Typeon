@@ -602,8 +602,6 @@ object P2PLib {
     external fun callTakeAvcRequest(): Boolean
     /** True once after a participant asked us for a keyframe. */
     external fun callTakeKeyframeRequest(): Boolean
-    /** Raise/lower my hand in the call (`callId`); false if there is no such call. */
-    external fun callRaiseHand(callId: String, raised: Boolean): Boolean
     /** Toggle host mute-all for the call (`callId`); the caller must be the host. */
     external fun callMuteAll(callId: String): Boolean
     /** Local screen-share toggle for the current call. */

@@ -657,10 +657,6 @@ pub(crate) struct CallSession {
     /// schedule in `reinvite_interval_ms`); `reinvite_done`: bounded total reached.
     reinvite_count: u32,
     reinvite_done: bool,
-    /// Device fingerprints with a raised hand in this call. Keyed by device
-    /// (not identity): toggled by `CallAction::RaiseHand`, cleared on Hangup
-    /// of that device and on its (re)join via Accept.
-    raised_hands: HashSet<String>,
     /// Host mute-all state (`CallAction::MuteAll`, toggled by the host only).
     /// Core only tracks/reports it; muting local capture is the UI/Android side.
     muted_all: bool,
@@ -690,7 +686,7 @@ impl CallSession {
             keys: HashMap::new(), joined: HashSet::new(),
             my_key, my_sid, started_at: current_time_ms(), connected_at: 0,
             started: Instant::now(), connected: None, retired: HashSet::new(), last_invite: Instant::now(),
-            reinvite_count: 0, reinvite_done: false, raised_hands: HashSet::new(), muted_all: false,
+            reinvite_count: 0, reinvite_done: false, muted_all: false,
             host_is_me, host_fp, screen_share: false, my_screen_share: false,
         }
     }

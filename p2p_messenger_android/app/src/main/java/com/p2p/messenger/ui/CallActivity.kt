@@ -183,14 +183,11 @@ class CallActivity : AppCompatActivity() {
     private lateinit var btnCamera: Button
     private lateinit var btnPip: Button
     private lateinit var btnScreenShare: Button
-    private lateinit var btnHand: Button
     private lateinit var btnMuteAll: Button
     private lateinit var txtCaption: TextView
     /** True while this device's screen capture feeds the encoder (see ScreenShareService). */
     private var screenSharingUi = false
-    /** Raise-hand: local UI state mirrored from call_state `my_raised_hand`. */
-    private var handRaised = false
-    /** Last call_state fields kept for the caption/raise-hand/mute-all seams. */
+    /** Last call_state fields kept for the caption/mute-all seams. */
     private var currentCallId = ""
     private var currentCallName = ""
     private var mutedAllActive = false
@@ -356,11 +353,6 @@ class CallActivity : AppCompatActivity() {
         CallMedia.muted = !CallMedia.muted
         refreshAudioIcons()
         if (isInPictureInPictureMode) setPictureInPictureParams(pipParams())
-    }
-
-    private fun callRaiseHandJni(callId: String, raised: Boolean) {
-        if (callId.isEmpty()) return
-        try { P2PLib.callRaiseHand(callId, raised) } catch (e: Throwable) { }
     }
 
     private fun callMuteAllJni(callId: String) {
@@ -580,7 +572,7 @@ class CallActivity : AppCompatActivity() {
             return
         }
 
-        // Caption / raise-hand / mute-all seams from call_state (all keys optional).
+        // Caption / mute-all seams from call_state (all keys optional).
         s.optString("call_id").takeIf { it.isNotEmpty() }?.let { currentCallId = it }
         s.optString("name").takeIf { it.isNotEmpty() }?.let { currentCallName = it }
         mutedAllActive = s.has("muted_all") && s.optBoolean("muted_all", false)
@@ -588,13 +580,6 @@ class CallActivity : AppCompatActivity() {
             CallMedia.muted = true
             refreshAudioIcons()
         }
-        if (s.has("my_raised_hand")) {
-            handRaised = s.optBoolean("my_raised_hand", handRaised)
-            if (::btnHand.isInitialized) {
-                btnHand.setText(if (handRaised) R.string.feature_lower_hand else R.string.feature_raise_hand)
-            }
-        }
-
         // Over the lock screen the caller stays hidden, same as the ring notification.
         txtName.text = if (keyguardLocked()) getString(R.string.app_name) else s.optString("name")
         val participants = s.optJSONArray("participants")
@@ -623,9 +608,6 @@ class CallActivity : AppCompatActivity() {
         btnCamera.visibility = if (inCall && video) View.VISIBLE else View.GONE
         btnPip.visibility = if (inCall || newState == "outgoing") View.VISIBLE else View.GONE
         btnScreenShare.visibility = if (inCall && video) View.VISIBLE else View.GONE
-        // Raise hand in every call (1:1 included): the core tracks it per
-        // device and call_state reports `my_raised_hand`/`raised_hand`.
-        btnHand.visibility = if (inCall) View.VISIBLE else View.GONE
         // Mute-all is a host control (call_state host_is_me); the label follows muted_all.
         if (::btnMuteAll.isInitialized) {
             btnMuteAll.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty() && s.optBoolean("host_is_me", false)) View.VISIBLE else View.GONE
@@ -853,13 +835,11 @@ class CallActivity : AppCompatActivity() {
             // Over the lock screen the contact stays hidden, as in the header.
             val locked = keyguardLocked()
             val shownName = if (locked) getString(R.string.app_name) else p.optString("name")
-            // Raised hand (call_state `raised_hand`) and screen share
-            // (`screen_share`) are marked on the tile label; a screen share
+            // Screen share (`screen_share`) is marked on the tile label and
             // also takes the front tile, like a spotlight tap.
             val sharing = p.optBoolean("screen_share")
             tile.label.text = buildString {
                 if (sharing) append("🖥 ")
-                if (p.optBoolean("raised_hand")) append("✋ ")
                 append(shownName)
             }
             if (sharing && grid.indexOfChild(tile.root) > 0) {
@@ -1225,15 +1205,6 @@ class CallActivity : AppCompatActivity() {
                 screenShareLauncher.launch(mpm.createScreenCaptureIntent())
             }
         }
-        // Raise hand: local state plus the core callRaiseHand JNI (P2PLib
-        // declares it directly); call_state `my_raised_hand` re-syncs the label.
-        btnHand = button(R.string.feature_raise_hand, grey) {
-            handRaised = !handRaised
-            btnHand.setText(if (handRaised) R.string.feature_lower_hand else R.string.feature_raise_hand)
-            val callId = currentCallId
-            val raised = handRaised
-            io.execute { callRaiseHandJni(callId, raised) }
-        }
         btnMuteAll = button(R.string.feature_mute_all, grey) {
             val callId = currentCallId
             io.execute { callMuteAllJni(callId) }
@@ -1245,7 +1216,6 @@ class CallActivity : AppCompatActivity() {
         btnCamera.visibility = View.GONE
         btnPip.visibility = View.GONE
         btnScreenShare.visibility = View.GONE
-        btnHand.visibility = View.GONE
         btnMuteAll.visibility = View.GONE
         btnAccept.visibility = View.GONE
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))

@@ -17,8 +17,6 @@
     <string name="feature_format_code">कोड</string>
     <string name="feature_format_code_block">कोड ब्लॉक</string>
     <string name="feature_paste_as_code">कोड के रूप में चिपकाएँ</string>
-    <string name="feature_raise_hand">हाथ उठाएँ</string>
-    <string name="feature_lower_hand">हाथ नीचे करें</string>
     <string name="feature_blur_background">पृष्ठभूमि धुंधली करें</string>
     <string name="feature_share_screen">स्क्रीन शेयर करें</string>
     <string name="feature_stop_share">शेयर बंद करें</string>

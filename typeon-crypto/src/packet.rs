@@ -1796,12 +1796,10 @@ pub enum CallAction {
     /// To my own other devices only: this device joined the group call. They stop ringing and hide its
     /// "Attend" until this device sends them a Hangup of the call.
     Joined,
-    /// Raised-hand signal during a call.
-    RaiseHand,
     /// Host mute-all toggle during a call. Unit variant: the receiver toggles
     /// its local host-mute-all state (only the call host/initiator may send it,
     /// enforced in core signalling). No payload field on `MessageContent::Call`
-    /// carries the resulting state, so toggling mirrors `RaiseHand`.
+    /// carries the resulting state, so the receiver toggles its local copy.
     MuteAll,
 }
 
@@ -2511,13 +2509,13 @@ mod signing_input_tests {
     #[test]
     fn call_screen_share_defaults_false() {
         let call = MessageContent::Call {
-            call_id: "c".into(), action: CallAction::RaiseHand, group_id: None, video: false,
+            call_id: "c".into(), action: CallAction::MuteAll, group_id: None, video: false,
             media_key: Vec::new(), stream_id: Vec::new(), sent_at_ms: 0, participants: Vec::new(),
             screen_share: true,
         };
         match MessageContent::from_cbor(&to_cbor(&call).unwrap()).unwrap() {
             MessageContent::Call { action, screen_share, .. } => {
-                assert_eq!(action, CallAction::RaiseHand);
+                assert_eq!(action, CallAction::MuteAll);
                 assert!(screen_share);
             }
             _ => panic!("wrong variant"),

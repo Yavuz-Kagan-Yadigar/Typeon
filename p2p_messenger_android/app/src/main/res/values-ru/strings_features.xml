@@ -17,8 +17,6 @@
     <string name="feature_format_code">Код</string>
     <string name="feature_format_code_block">Блок кода</string>
     <string name="feature_paste_as_code">Вставить как код</string>
-    <string name="feature_raise_hand">Поднять руку</string>
-    <string name="feature_lower_hand">Опустить руку</string>
     <string name="feature_blur_background">Размыть фон</string>
     <string name="feature_share_screen">Поделиться экраном</string>
     <string name="feature_stop_share">Остановить показ</string>

@@ -95,7 +95,6 @@ impl P2PCore {
     }
 
     pub(crate) fn accept_call(&mut self) -> Result<(), String> {
-        let own = self.get_active_own_device_fingerprint().ok();
         let s = self.call.as_mut().ok_or("No call")?;
         if s.phase != CallPhase::Incoming {
             return Err("No call to answer".to_string());
@@ -103,9 +102,6 @@ impl P2PCore {
         s.phase = CallPhase::Active;
         s.connected_at = current_time_ms();
         s.connected = Some(Instant::now());
-        if let Some(own) = own {
-            s.raised_hands.remove(&own);
-        }
         media_start(&s.my_key, s.my_sid);
         for fp in &s.joined {
             if let Some((k, sid)) = s.keys.get(fp) {
@@ -169,28 +165,6 @@ impl P2PCore {
             self.call_signal(fp, &s, CallAction::Accept);
         }
         self.call = Some(s);
-        Ok(())
-    }
-
-    /// Raise/lower my hand (`CallAction::RaiseHand` toggles on the receiver, so
-    /// `raised` is applied to my own session state first to name the intended
-    /// end state). Cleared with the session on Hangup/end. JNI (parent batch):
-    /// `Java_com_p2p_messenger_P2PLib_callRaiseHand(callId, raised) -> boolean`.
-    pub(crate) fn send_raise_hand(&mut self, call_id: &str, raised: bool) -> Result<(), String> {
-        let own_fp = self.get_active_own_device_fingerprint().unwrap_or_default();
-        let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return Err("No such call".to_string()) };
-        if raised {
-            s.raised_hands.insert(own_fp.clone());
-        } else {
-            s.raised_hands.remove(&own_fp);
-        }
-        let (gid, video, ss, mut to) = (s.group_id.clone(), s.video, s.my_screen_share, s.joined.iter().cloned().collect::<Vec<String>>());
-        if to.is_empty() {
-            to = s.invited.clone();
-        }
-        for fp in &to {
-            self.send_call_signal(fp, call_id, gid.clone(), video, CallAction::RaiseHand, None, Vec::new(), ss);
-        }
         Ok(())
     }
 
@@ -580,9 +554,7 @@ impl P2PCore {
                 let was_active = s.phase == CallPhase::Active;
                 let new_key = s.keys.insert(peer_fp.to_string(), (Zeroizing::new(media_key.clone()), stream_id.clone())).is_none();
                 s.joined.insert(peer_fp.to_string());
-                // (Re)joining clears a raised hand; the packet's screen-share
-                // flag is this sender's current sharing state.
-                s.raised_hands.remove(peer_fp);
+                // The packet's screen-share flag is this sender's current sharing state.
                 s.screen_share = screen_share;
                 // Group: a joiner we never sent our key to (it was missing
                 // from our invited list, or its Accept reached us before the
@@ -652,32 +624,6 @@ impl P2PCore {
                     });
                 }
                 noop()
-            }
-            CallAction::RaiseHand => {
-                // Toggle semantics (unit variant): a second RaiseHand from the
-                // same device lowers the hand again. Only a device in this
-                // call (joined, the 1:1 peer, or my own sibling device) counts.
-                let from_me = self.my_identity_id().as_deref() == Some(sender_identity_id);
-                let Some(s) = self.call.as_mut().filter(|s| s.call_id == call_id) else { return noop() };
-                if !(from_me || s.peer_fp == peer_fp || s.joined.contains(peer_fp)) {
-                    return noop();
-                }
-                let raised = if s.raised_hands.contains(peer_fp) {
-                    s.raised_hands.remove(peer_fp);
-                    false
-                } else {
-                    s.raised_hands.insert(peer_fp.to_string());
-                    true
-                };
-                s.screen_share = screen_share;
-                let mut hands: Vec<String> = s.raised_hands.iter().cloned().collect();
-                hands.sort();
-                serde_json::json!({
-                    "type": "call", "action": "raise_hand", "call_id": call_id,
-                    "peer": self.canonical_peer_key(peer_fp), "fp": peer_fp,
-                    "identity_id": sender_identity_id, "raised": raised, "raised_hands": hands,
-                    "screen_share": screen_share,
-                })
             }
             CallAction::MuteAll => {
                 // Host-only toggle: the initiator (outgoing: me, so a sibling
@@ -777,7 +723,6 @@ impl P2PCore {
                     s.retired.insert(sid);
                 }
                 s.joined.remove(peer_fp);
-                s.raised_hands.remove(peer_fp);
                 media_remove_remote(peer_fp);
                 // A group member that left is not rung again (`call_sweep_inner`).
                 if action != CallAction::Hangup || s.group_id.is_some() {
@@ -865,7 +810,6 @@ impl P2PCore {
         s.keys.insert(peer_fp.to_string(), (Zeroizing::new(media_key), stream_id));
         s.joined.insert(peer_fp.to_string());
         let (cid, gid, video, ss) = (s.call_id.clone(), s.group_id.clone(), s.video, s.my_screen_share);
-        s.raised_hands.remove(peer_fp);
         let keys = (pair_key(&s.my_key, peer_fp).to_vec(), s.my_sid.to_vec());
         self.server_sweep_at = 0;
         self.send_call_signal(peer_fp, &cid, gid, video, CallAction::Accept, Some(keys), Vec::new(), ss);
@@ -903,7 +847,7 @@ impl P2PCore {
             Some(s) => {
                 let mut j: Vec<&String> = s.joined.iter().collect();
                 j.sort();
-                format!("{}|{:?}|{:?}|{}|{}|{}|{}", s.call_id, s.phase, j, s.invited.len(), s.muted_all, s.screen_share, s.raised_hands.len())
+                format!("{}|{:?}|{:?}|{}|{}|{}", s.call_id, s.phase, j, s.invited.len(), s.muted_all, s.screen_share)
             }
             None => format!("idle|{:?}", self.last_call_end),
         };
@@ -1121,7 +1065,6 @@ impl P2PCore {
                 "muted": media_flags_of(fp).0,
                 "video_off": media_flags_of(fp).1,
                 "screen_share": media_screen_sharing_of(fp),
-                "raised_hand": s.raised_hands.contains(fp.as_str()),
                 "direct": self.device_to_peer_id.get(fp).map_or(false, |p| self.swarm.as_ref().map_or(false, |sw| sw.is_connected(p))),
             }))
             .collect();
@@ -1130,9 +1073,6 @@ impl P2PCore {
             CallPhase::Incoming => "incoming",
             CallPhase::Active => "active",
         };
-        let own_fp = self.get_active_own_device_fingerprint().unwrap_or_default();
-        let mut raised_hands: Vec<String> = s.raised_hands.iter().cloned().collect();
-        raised_hands.sort();
         serde_json::json!({
             "state": phase, "call_id": s.call_id, "group_id": s.group_id, "video": s.video,
             "peer": if s.peer_fp.is_empty() { String::new() } else { self.canonical_peer_key(&s.peer_fp) },
@@ -1140,8 +1080,6 @@ impl P2PCore {
             "now": current_time_ms(), "participants": participants, "media": media_stats(),
             "screen_share": s.screen_share, "my_screen_share": s.my_screen_share,
             "muted_all": s.muted_all, "host_is_me": s.host_is_me,
-            "raised_hands": raised_hands,
-            "my_raised_hand": !own_fp.is_empty() && s.raised_hands.contains(&own_fp),
         })
         .to_string()
     }
