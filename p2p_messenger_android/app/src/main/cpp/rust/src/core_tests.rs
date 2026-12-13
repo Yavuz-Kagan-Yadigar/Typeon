@@ -147,6 +147,11 @@ mod review_oct2026_tests {
         assert_eq!(sanitize_display_name(" \u{2066}\n "), None);
         let padded = format!("   {}", "x".repeat(60));
         assert_eq!(sanitize_display_name(&padded).map(|n| n.chars().count()), Some(MAX_DISPLAY_NAME_CHARS));
+
+        // A trailing "-null" (peer-side null interpolation) never displays.
+        assert_eq!(sanitize_display_name("sdf-null").as_deref(), Some("sdf"));
+        assert_eq!(sanitize_display_name("sdf-NULL").as_deref(), Some("sdf"));
+        assert_eq!(sanitize_display_name("null").as_deref(), Some("null"));
     }
 
     #[test]
@@ -316,6 +321,7 @@ mod review_oct2026_tests {
             link_consent: Vec::new(),
             link_consent_pq: Vec::new(),
             prekey: None,
+            avatar_jpeg: None,
             timestamp: 0,
             signature: Vec::new(),
             signature_pq: Vec::new(),
@@ -356,6 +362,7 @@ mod review_oct2026_tests {
             link_consent: Vec::new(),
             link_consent_pq: Vec::new(),
             prekey: None,
+            avatar_jpeg: None,
             timestamp: 0,
             signature: Vec::new(),
             signature_pq: Vec::new(),
@@ -2877,14 +2884,21 @@ mod sibling_roster_tests {
         let (mut r, _l, mut n, root_id, _l_fp, n_id) = trio(&dir);
         let nonce = r.issue_pairing_nonce().unwrap();
         n.put_pairing_secret("pn", &root_id, &nonce);
+        // The sender's photo rides the fresh IdentityExchange so the inbox
+        // can show it before acceptance.
+        n.set_own_profile_picture(Some(vec![9u8; 64])).unwrap();
+        n.pending_envelopes.clear();
         let _ = n.send_identity_exchange_fresh(&root_id);
         let ix = n.pending_envelopes.iter().find_map(|q| match &q.envelope {
             NetworkEnvelope::IdentityExchange(ix) => Some(ix.clone()),
             _ => None,
         }).expect("queued IdentityExchange");
+        assert_eq!(ix.avatar_jpeg.as_ref().map(|a| a.len()), Some(64), "fresh exchange carries the photo");
         r.process_identity_exchange(None, &ix).unwrap();
         let reqs = r.list_message_requests();
         assert!(!reqs.is_empty() && reqs.iter().any(|q| q.contains(&n_id)), "held request listed: {reqs:?}");
+        let held = reqs.iter().find(|q| q.contains(&n_id)).unwrap();
+        assert!(held.contains(&format!("\"avatar_hex\":\"{}\"", hex::encode(vec![9u8; 64]))), "held request carries the sender photo: {held}");
         assert!(!r.identity_to_contact.contains_key(&n_id), "no contact before acceptance");
         assert!(r.contacts.is_empty(), "held, not auto-contact");
         assert!(!r.known_remote_devices.contains_key(&n_id), "no device record before acceptance");

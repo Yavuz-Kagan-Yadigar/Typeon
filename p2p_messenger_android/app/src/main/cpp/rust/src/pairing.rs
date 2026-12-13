@@ -25,6 +25,10 @@ pub(crate) struct IntroRequestRecord {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct IntroConsentRecord {
     pub(crate) intro_id: String,
+    /// C's profile photo from the consent (signed), relayed to B for the
+    /// approval list. Default: records written before this field lack it.
+    #[serde(default)]
+    pub(crate) c_avatar: Option<Vec<u8>>,
     /// The introducer (A) this consent arrived from / is delivered for.
     pub(crate) b_identity_id: String,
     pub(crate) c_identity_id: String,
@@ -42,6 +46,10 @@ pub(crate) struct IntroConsentRecord {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct IntroIncomingRecord {
     pub(crate) intro_id: String,
+    /// C's profile photo as relayed by the introducer (C-signed; verified
+    /// after pairing). Shown in the inbox approval list.
+    #[serde(default)]
+    pub(crate) c_avatar: Option<Vec<u8>>,
     pub(crate) introducer_identity_id: String,
     pub(crate) c_identity_id: String,
     pub(crate) c_name: String,
@@ -253,9 +261,10 @@ impl P2PCore {
         self.put_pairing_secret("pk", &req.intro_id, &drop_deposit_secret[..16]);
         let c_name = self.own_display_name().unwrap_or_default();
         let c_reach = self.own_reach();
+        let c_avatar = self.get_own_avatar().filter(|a| a.len() <= MAX_AVATAR_BYTES && !a.is_empty());
         let input = packet::intro_consent_signing_input(
             &req.intro_id, &my_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret,
-            &c_eph_x25519_pub, req.expires_at_ms as i64,
+            &c_eph_x25519_pub, c_avatar.as_deref(), req.expires_at_ms as i64,
         );
         let (sig_ed, sig_pq) = self.sign_intro_input(&input)?;
         let content = MessageContent::IntroductionConsent {
@@ -266,6 +275,7 @@ impl P2PCore {
             drop_box_id,
             drop_deposit_secret,
             c_eph_x25519_pub,
+            c_avatar,
             expires_at_ms: req.expires_at_ms as i64,
             sig_ed,
             sig_pq,
@@ -381,6 +391,7 @@ impl P2PCore {
             drop_box_id: consent.drop_box_id.clone(),
             drop_deposit_secret: consent.drop_deposit_secret.clone(),
             c_eph_x25519_pub: consent.c_eph_x25519_pub.clone(),
+            c_avatar: consent.c_avatar.clone(),
             expires_at_ms: consent.expires_at_ms as i64,
             c_sig_ed: consent.sig_ed.clone(),
             c_sig_pq: consent.sig_pq.clone(),
@@ -441,6 +452,7 @@ impl P2PCore {
                 "type": "introduction_incoming", "intro_id": r.intro_id,
                 "introducer_identity_id": r.introducer_identity_id,
                 "c_name": r.c_name, "c_identity_id": r.c_identity_id,
+                "avatar_hex": r.c_avatar.as_ref().map(|a| hex::encode(a)),
                 "expires_at_ms": r.expires_at_ms, "accepted": r.accepted_at_ms > 0,
                 "verified": r.verified,
             }).to_string())
@@ -531,7 +543,7 @@ impl P2PCore {
             }
             let input = packet::intro_consent_signing_input(
                 &r.intro_id, &r.c_identity_id, &r.c_name, &r.c_reach, &r.drop_box_id,
-                &r.drop_deposit_secret, &r.c_eph_x25519_pub, r.expires_at_ms as i64,
+                &r.drop_deposit_secret, &r.c_eph_x25519_pub, r.c_avatar.as_deref(), r.expires_at_ms as i64,
             );
             let mut last_err = "no device to verify with".to_string();
             let verdict = device_fps.iter().find_map(|device_fp| {
@@ -1502,6 +1514,14 @@ impl P2PCore {
             link_consent,
             link_consent_pq,
             prekey,
+            // Fresh sends carry the profile photo so the other side can show
+            // it in the inbox before accepting; periodic resends omit it
+            // (see the ProfileUpdate note in process_identity_exchange).
+            avatar_jpeg: if fresh {
+                self.get_own_avatar().filter(|a| a.len() <= MAX_AVATAR_BYTES && !a.is_empty())
+            } else {
+                None
+            },
             timestamp,
             signature: Vec::new(),
             signature_pq: Vec::new(),
@@ -1726,9 +1746,11 @@ impl P2PCore {
                             .or_else(|| self.device_last_addr.get(&fp)).cloned()
                             .or_else(|| source.map(|p| format!("/p2p/{}", p)))
                             .unwrap_or_default();
+                        let held_avatar = exchange.avatar_jpeg.as_deref()
+                            .filter(|a| a.len() <= MAX_AVATAR_BYTES && !a.is_empty());
                         self.hold_message_request(
                             &exchange.identity_id, &fp, &exchange.device_name, &reach,
-                            None, nonce.as_deref(), proved_at,
+                            None, nonce.as_deref(), proved_at, held_avatar,
                         );
                         return Ok(());
                     }

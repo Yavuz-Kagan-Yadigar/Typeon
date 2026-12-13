@@ -223,7 +223,12 @@ pub(crate) fn sanitize_display_name(name: &str) -> Option<String> {
         .collect();
     // Trim first, so leading spaces do not use up the length budget.
     let cut: String = cleaned.trim().chars().take(MAX_DISPLAY_NAME_CHARS).collect();
-    let trimmed = cut.trim_end();
+    let mut trimmed = cut.trim_end();
+    // A peer built its name as "<name>-<something>" with the something null
+    // (seen in the inbox as e.g. "sdf-null"): never display that suffix.
+    while trimmed.len() >= 5 && trimmed[trimmed.len() - 5..].eq_ignore_ascii_case("-null") {
+        trimmed = trimmed[..trimmed.len() - 5].trim_end();
+    }
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 

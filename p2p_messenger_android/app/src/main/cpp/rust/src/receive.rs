@@ -495,13 +495,13 @@ impl P2PCore {
     fn handle_introduction_consent(&mut self, peer_fp: &str, sender_identity_id: &str,
                                    intro_id: String, c_identity_id: String, c_name: String,
                                    c_reach: Vec<String>, drop_box_id: String, drop_deposit_secret: Vec<u8>,
-                                   c_eph_x25519_pub: Vec<u8>, expires_at_ms: u64,
+                                   c_eph_x25519_pub: Vec<u8>, c_avatar: Option<Vec<u8>>, expires_at_ms: u64,
                                    sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
         let noop = || serde_json::json!({"type": "noop"});
         if sender_identity_id != c_identity_id || expires_at_ms <= current_time_ms() {
             return noop();
         }
-        let input = packet::intro_consent_signing_input(&intro_id, &c_identity_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret, &c_eph_x25519_pub, expires_at_ms as i64);
+        let input = packet::intro_consent_signing_input(&intro_id, &c_identity_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret, &c_eph_x25519_pub, c_avatar.as_deref(), expires_at_ms as i64);
         if self.verify_intro_with_peer(peer_fp, &input, &sig_ed, &sig_pq).is_err() {
             warn!("IntroductionConsent signature invalid, ignored");
             return noop();
@@ -521,6 +521,7 @@ impl P2PCore {
         let b_identity_id = out.b_identity_id;
         self.intro_meta_put(&format!("intro_consent:{}", intro_id), &IntroConsentRecord {
             intro_id: intro_id.clone(),
+            c_avatar,
             b_identity_id,
             c_identity_id: c_identity_id.clone(),
             c_name: c_name.clone(),
@@ -542,7 +543,7 @@ impl P2PCore {
     fn handle_introduction(&mut self, peer_fp: &str, sender_identity_id: &str,
                            intro_id: String, c_identity_id: String, c_name: String,
                            c_reach: Vec<String>, drop_box_id: String, drop_deposit_secret: Vec<u8>,
-                           c_eph_x25519_pub: Vec<u8>, expires_at_ms: u64,
+                           c_eph_x25519_pub: Vec<u8>, c_avatar: Option<Vec<u8>>, expires_at_ms: u64,
                            c_sig_ed: Vec<u8>, c_sig_pq: Vec<u8>,
                            introducer_identity_id: String) -> serde_json::Value {
         let noop = || serde_json::json!({"type": "noop"});
@@ -570,6 +571,7 @@ impl P2PCore {
         self.prune_intro_states();
         self.intro_meta_put(&key, &IntroIncomingRecord {
             intro_id: intro_id.clone(),
+            c_avatar,
             introducer_identity_id: introducer_identity_id.clone(),
             c_identity_id: c_identity_id.clone(),
             c_name: c_name.clone(),
@@ -2300,13 +2302,13 @@ impl P2PCore {
                 self.send_ack(&peer_fp, &message_id);
                 self.handle_introduction_request(&peer_fp, &sender_identity_id, intro_id, b_identity_id, b_name, b_reach, expires_at_ms.max(0) as u64, sig_ed, sig_pq)
             }
-            MessageContent::IntroductionConsent { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms, sig_ed, sig_pq } => {
+            MessageContent::IntroductionConsent { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, c_avatar, expires_at_ms, sig_ed, sig_pq } => {
                 self.send_ack(&peer_fp, &message_id);
-                self.handle_introduction_consent(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms.max(0) as u64, sig_ed, sig_pq)
+                self.handle_introduction_consent(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, c_avatar, expires_at_ms.max(0) as u64, sig_ed, sig_pq)
             }
-            MessageContent::Introduction { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id } => {
+            MessageContent::Introduction { intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, c_avatar, expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id } => {
                 self.send_ack(&peer_fp, &message_id);
-                self.handle_introduction(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, expires_at_ms.max(0) as u64, c_sig_ed, c_sig_pq, introducer_identity_id)
+                self.handle_introduction(&peer_fp, &sender_identity_id, intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub, c_avatar, expires_at_ms.max(0) as u64, c_sig_ed, c_sig_pq, introducer_identity_id)
             }
             MessageContent::IntroductionDecline { intro_id, sig_ed, sig_pq } => {
                 self.send_ack(&peer_fp, &message_id);

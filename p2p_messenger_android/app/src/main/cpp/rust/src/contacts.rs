@@ -459,6 +459,9 @@ impl P2PCore {
 
     pub(crate) fn ensure_message_request_table(&self) {
         if let Some(conn) = &self.db {
+            // avatar_jpeg: added after the table first shipped; ALTER on a
+            // table that already has it errors and is ignored.
+            let _ = conn.execute("ALTER TABLE message_requests ADD COLUMN avatar_jpeg BLOB", []);
             let _ = conn.execute(
                 "CREATE TABLE IF NOT EXISTS message_requests (
                      identity_id TEXT PRIMARY KEY,
@@ -469,7 +472,8 @@ impl P2PCore {
                      pairing_nonce TEXT,
                      requested_at_ms INTEGER NOT NULL,
                      expires_at_ms INTEGER NOT NULL,
-                     pairing_issued_at INTEGER NOT NULL DEFAULT 0
+                     pairing_issued_at INTEGER NOT NULL DEFAULT 0,
+                     avatar_jpeg BLOB
                  )",
                 [],
             );
@@ -495,7 +499,8 @@ impl P2PCore {
                                        display_name: &str, reach: &str,
                                        first_message_preview: Option<String>,
                                        pairing_nonce: Option<&[u8]>,
-                                       pairing_issued_at: u64) -> bool {
+                                       pairing_issued_at: u64,
+                                       avatar_jpeg: Option<&[u8]>) -> bool {
         if self.is_blocked(identity_id) || !is_fingerprint_hex(identity_id) || !is_fingerprint_hex(device_fingerprint) {
             return false;
         }
@@ -514,16 +519,17 @@ impl P2PCore {
         }
         if conn.execute(
             "INSERT INTO message_requests (identity_id, device_fingerprint, display_name, reach,
-             first_message_preview, pairing_nonce, requested_at_ms, expires_at_ms, pairing_issued_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             first_message_preview, pairing_nonce, requested_at_ms, expires_at_ms, pairing_issued_at, avatar_jpeg)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(identity_id) DO UPDATE SET
                device_fingerprint = excluded.device_fingerprint,
                display_name = excluded.display_name,
                reach = excluded.reach,
                pairing_nonce = COALESCE(excluded.pairing_nonce, message_requests.pairing_nonce),
-               pairing_issued_at = excluded.pairing_issued_at",
+               pairing_issued_at = excluded.pairing_issued_at,
+               avatar_jpeg = COALESCE(excluded.avatar_jpeg, message_requests.avatar_jpeg)",
             params![identity_id, device_fingerprint, name, reach, first_message_preview, nonce_hex,
-                    now as i64, expires as i64, pairing_issued_at as i64],
+                    now as i64, expires as i64, pairing_issued_at as i64, avatar_jpeg],
         ).is_err() {
             return false;
         }
@@ -549,17 +555,18 @@ impl P2PCore {
         let Some(conn) = &self.db else { return Vec::new() };
         let Ok(mut stmt) = conn.prepare(
             "SELECT identity_id, device_fingerprint, display_name, reach, first_message_preview,
-                    requested_at_ms, expires_at_ms FROM message_requests ORDER BY requested_at_ms",
+                    requested_at_ms, expires_at_ms, avatar_jpeg FROM message_requests ORDER BY requested_at_ms",
         ) else { return Vec::new() };
         let rows = stmt.query_map([], |r| Ok((
             r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
             r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?,
-            r.get::<_, i64>(5)?, r.get::<_, i64>(6)?,
+            r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<Vec<u8>>>(7)?,
         )));
-        rows.map(|rows| rows.flatten().map(|(id, fp, name, reach, preview, req, exp)| {
+        rows.map(|rows| rows.flatten().map(|(id, fp, name, reach, preview, req, exp, avatar)| {
             serde_json::json!({
                 "type": "message_request", "identity_id": id, "device_fingerprint": fp,
                 "display_name": name, "reach": reach, "first_message_preview": preview,
+                "avatar_hex": avatar.as_ref().map(|a| hex::encode(a)),
                 "requested_at_ms": req.max(0) as u64, "expires_at_ms": exp.max(0) as u64,
             }).to_string()
         }).collect()).unwrap_or_default()

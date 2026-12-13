@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 /// failed with `expected 2420 bytes, got 4627`).
 const MLDSA87_SIGNATURE_LEN: usize = 4627;
 
+/// Cap for a profile photo carried by a first-contact packet
+/// (IdentityExchange / introduction consent): mirrors the core's
+/// MAX_AVATAR_BYTES (256 KiB). Larger is refused at decode.
+pub(crate) const MAX_PACKET_AVATAR_BYTES: usize = 256 * 1024;
+
 /// Element-count limits for collections a peer fills. Decoding stops at the limit, so one byte per element (a
 /// `null` in `groups`, an empty string in `mentions`) cannot become tens of MB inside one 1 MiB packet.
 pub(crate) mod bounded {
@@ -1390,6 +1395,10 @@ pub enum MessageContent {
         drop_deposit_secret: Vec<u8>,
         #[serde(with = "serde_bytes")]
         c_eph_x25519_pub: Vec<u8>,
+        /// C's profile photo, shown to B in the approval (inbox) list before
+        /// B accepts. Covered by C's consent signature. Absent = no photo.
+        #[serde(default, with = "serde_bytes")]
+        c_avatar: Option<Vec<u8>>,
         expires_at_ms: i64,
         #[serde(with = "serde_bytes")]
         sig_ed: Vec<u8>,
@@ -1411,6 +1420,10 @@ pub enum MessageContent {
         drop_deposit_secret: Vec<u8>,
         #[serde(with = "serde_bytes")]
         c_eph_x25519_pub: Vec<u8>,
+        /// C's profile photo, relayed verbatim from the consent (covered by
+        /// C's signature; A cannot swap it).
+        #[serde(default, with = "serde_bytes")]
+        c_avatar: Option<Vec<u8>>,
         expires_at_ms: i64,
         #[serde(with = "serde_bytes")]
         c_sig_ed: Vec<u8>,
@@ -1470,6 +1483,7 @@ pub fn intro_consent_signing_input(
     drop_box_id: &str,
     drop_deposit_secret: &[u8],
     c_eph_x25519_pub: &[u8],
+    c_avatar: Option<&[u8]>,
     expires_at_ms: i64,
 ) -> Vec<u8> {
     let mut out = b"typeon-intro-consent-v1".to_vec();
@@ -1480,6 +1494,16 @@ pub fn intro_consent_signing_input(
     intro_push(&mut out, drop_box_id.as_bytes());
     intro_push(&mut out, drop_deposit_secret);
     intro_push(&mut out, c_eph_x25519_pub);
+    // Presence-marked: None signs an empty push, Some(b) signs 0x01 || b.
+    match c_avatar {
+        None => intro_push(&mut out, &[]),
+        Some(b) => {
+            let mut v = Vec::with_capacity(b.len() + 1);
+            v.push(1u8);
+            v.extend_from_slice(b);
+            intro_push(&mut out, &v);
+        }
+    }
     out.extend_from_slice(&expires_at_ms.to_be_bytes());
     out
 }
@@ -1564,6 +1588,15 @@ fn intro_check_expiry(expires_at_ms: i64) -> Result<(), String> {
     // 2100-01-01T00:00Z in ms: positive, and not absurdly far in the future.
     if !(1..=4_102_444_800_000).contains(&expires_at_ms) {
         return Err("content: introduction expiry out of range".to_string());
+    }
+    Ok(())
+}
+
+fn intro_check_avatar(avatar: &Option<Vec<u8>>) -> Result<(), String> {
+    if let Some(a) = avatar {
+        if a.is_empty() || a.len() > MAX_PACKET_AVATAR_BYTES {
+            return Err("content: introduction avatar too large".to_string());
+        }
     }
     Ok(())
 }
@@ -1673,23 +1706,25 @@ impl MessageContent {
             }
             Self::IntroductionConsent {
                 intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub,
-                expires_at_ms, sig_ed, sig_pq,
+                c_avatar, expires_at_ms, sig_ed, sig_pq,
             } => {
                 intro_check_ids(&[intro_id, c_identity_id, drop_box_id])?;
                 intro_check_name(c_name)?;
                 intro_check_reach(c_reach)?;
                 intro_check_drop(drop_deposit_secret, c_eph_x25519_pub)?;
+                intro_check_avatar(c_avatar)?;
                 intro_check_expiry(*expires_at_ms)?;
                 intro_check_sigs(sig_ed, sig_pq)
             }
             Self::Introduction {
                 intro_id, c_identity_id, c_name, c_reach, drop_box_id, drop_deposit_secret, c_eph_x25519_pub,
-                expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id,
+                c_avatar, expires_at_ms, c_sig_ed, c_sig_pq, introducer_identity_id,
             } => {
                 intro_check_ids(&[intro_id, c_identity_id, drop_box_id, introducer_identity_id])?;
                 intro_check_name(c_name)?;
                 intro_check_reach(c_reach)?;
                 intro_check_drop(drop_deposit_secret, c_eph_x25519_pub)?;
+                intro_check_avatar(c_avatar)?;
                 intro_check_expiry(*expires_at_ms)?;
                 intro_check_sigs(c_sig_ed, c_sig_pq)
             }
@@ -1890,6 +1925,12 @@ pub struct IdentityExchange {
     /// signature; also covered by `identity_exchange_extras_digest`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prekey: Option<SignedPrekey>,
+    /// This device's profile photo, sent only on a fresh (user-started or
+    /// reply) exchange so periodic resends stay small: lets the other side
+    /// show the photo in its inbox before accepting. Covered by the packet
+    /// signature (`identity_exchange_extras_digest`). Absent = no photo.
+    #[serde(default, with = "serde_bytes")]
+    pub avatar_jpeg: Option<Vec<u8>>,
     /// Sender's clock (ms) when made. Signed with the recipient's device
     /// fingerprint: a captured packet replays to no other device and
     /// only inside the receiver's freshness window.
@@ -2000,7 +2041,7 @@ pub fn identity_exchange_extras_digest(ix: &IdentityExchange) -> [u8; 32] {
     // hash a distinct sentinel (0x00-prefixed, where a successful CBOR array
     // encoding starts 0x85) instead of silently hashing a truncated buffer,
     // so a partial encoding can never alias a valid extras digest.
-    match ciborium::into_writer(&(&ix.device_add, &ix.device_add_signer, &ix.link_consent, &ix.link_consent_pq, &ix.prekey), &mut buf) {
+    match ciborium::into_writer(&(&ix.device_add, &ix.device_add_signer, &ix.link_consent, &ix.link_consent_pq, &ix.prekey, &ix.avatar_jpeg), &mut buf) {
         Ok(()) => h.update(&buf),
         Err(_) => h.update(b"\0serialize-error"),
     }
@@ -2474,6 +2515,7 @@ mod signing_input_tests {
             intro_id: "i1".into(), c_identity_id: "c".into(), c_name: "Cee".into(),
             c_reach: vec!["/dns/c.onion/tcp/1".into()], drop_box_id: "mb_x".into(),
             drop_deposit_secret: vec![9; 32], c_eph_x25519_pub: vec![3; 32],
+            c_avatar: Some(vec![7; 128]),
             expires_at_ms: 4_000_000_000_000, sig_ed: vec![1; 64], sig_pq: vec![2; MLDSA87_SIGNATURE_LEN],
         };
         let data = to_cbor(&consent).unwrap();
@@ -2484,7 +2526,7 @@ mod signing_input_tests {
         let relay = MessageContent::Introduction {
             intro_id: "i".repeat(129), c_identity_id: "c".into(), c_name: "Cee".into(),
             c_reach: Vec::new(), drop_box_id: "mb_x".into(), drop_deposit_secret: vec![9; 32],
-            c_eph_x25519_pub: vec![3; 32], expires_at_ms: 1, c_sig_ed: vec![1; 64],
+            c_eph_x25519_pub: vec![3; 32], c_avatar: None, expires_at_ms: 1, c_sig_ed: vec![1; 64],
             c_sig_pq: vec![2; MLDSA87_SIGNATURE_LEN], introducer_identity_id: "a".into(),
         };
         assert!(MessageContent::from_cbor(&to_cbor(&relay).unwrap()).is_err());
@@ -2504,6 +2546,10 @@ mod signing_input_tests {
             intro_request_signing_input("i", "b", "n", &["r2".into()], 1)
         );
         assert_ne!(intro_decline_signing_input("i"), intro_request_signing_input("i", "", "", &[], 0));
+        // The avatar is covered by the consent signature: presence and bytes both bind.
+        let base = |av: Option<&[u8]>| intro_consent_signing_input("i", "c", "n", &[], "mb", &[1; 32], &[2; 32], av, 5);
+        assert_ne!(base(None), base(Some(&[])));
+        assert_ne!(base(Some(&[1])), base(Some(&[2])));
     }
 
     #[test]
