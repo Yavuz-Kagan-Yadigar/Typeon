@@ -357,11 +357,11 @@ impl TorHandle {
         if bridge_configured {
             let configs = (|| {
                 let bridges = (0..bridge_choices()).map(|i| client_config(state_dir, cache_dir, Hop::Bridge(i))).collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, String>((bridges, client_config(state_dir, cache_dir, Hop::Paused)?))
+                Ok::<_, String>((bridges, client_config(state_dir, cache_dir, Hop::Paused)?, client_config(state_dir, cache_dir, Hop::Direct)?))
             })();
             match configs {
-                Ok((bridges, paused)) => {
-                    tokio::spawn(watch_bridge_fallback(Arc::downgrade(&client), dormant.clone(), blocked_file, bridges, paused, on_bridge));
+                Ok((bridges, paused, direct)) => {
+                    tokio::spawn(watch_bridge_fallback(Arc::downgrade(&client), dormant.clone(), blocked_file, bridges, paused, direct, on_bridge, always));
                 }
                 Err(e) => log::error!("Tor: bridge config: {e}"),
             }
@@ -510,9 +510,13 @@ pub const SNOWFLAKE_BRIDGES: &[&str] = &[
 /// Tor's built-in obfs4 bridges (same moat `builtin` list, duplicates removed), used when the user pastes no
 /// lines of their own. Public on purpose: Tor hands these to everyone. Re-check on each release.
 pub const OBFS4_BUILTIN_BRIDGES: &[&str] = &[
-    "obfs4 51.222.13.177:80 5EDAC3B810E12B01F6FD8050D2FD3E277B289A08 cert=2uplIpLQ0q9+0qMFrK5pkaYRDOe460LL9WHBvatgkuRr/SL31wBOEupaMMJ6koRE6Ld0ew iat-mode=0",
     "obfs4 37.218.245.14:38224 D9A82D2F9C2F65A18407B1D2B764F130847F8B5D cert=bjRaMrr1BRiAW8IE9U5z27fQaYgOhX1UCmOpg2pFpoMvo6ZgQMzLsaTzzQNTlm7hNcb+Sg iat-mode=0",
+    "obfs4 209.148.46.65:443 74FAD13168806246602538555B5521A0383A1875 cert=ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw iat-mode=0",
     "obfs4 146.57.248.225:22 10A6CD36A537FCE513A322361547444B393989F0 cert=K1gDtDAIcUfeLqbstggjIw2rtgIKqdIhUlHp82XRqNSq/mtAjp1BIC9vHKJ2FAEpGssTPw iat-mode=0",
+    "obfs4 45.145.95.6:27015 C5B7CD6946FF10C5B3E89691A7D3F2C122D2117C cert=TD7PbUO0/0k6xYHMPW3vJxICfkMZNdkRrb63Zhl5j9dW3iRGiCx0A7mPhe5T2EDzQ35+Zw iat-mode=0",
+    "obfs4 51.222.13.177:80 5EDAC3B810E12B01F6FD8050D2FD3E277B289A08 cert=2uplIpLQ0q9+0qMFrK5pkaYRDOe460LL9WHBvatgkuRr/SL31wBOEupaMMJ6koRE6Ld0ew iat-mode=0",
+    "obfs4 212.83.43.95:443 BFE712113A72899AD685764B211FACD30FF52C31 cert=ayq0XzCwhpdysn5o0EyDUbmSOx3X/oTEbzDMvczHOdBJKlvIdHHLJGkZARtT4dcBFArPPg iat-mode=1",
+    "obfs4 212.83.43.74:443 39562501228A4D5E27FCA4C0C81A01EE23AE3EE4 cert=PBwr+S8JTVZo6MPdHnkTwXJPILWADLqfMGoVvhZClMq/Urndyd42BwX9YFJHZnBB3H0XCw iat-mode=1",
 ];
 
 /// The PT binary. lyrebird implements both obfs4 and snowflake (the tor-expert-bundle ships no separate
@@ -560,7 +564,10 @@ const DIRECT_BLOCKED_FILE: &str = "direct-blocked";
 /// For this long after a block, the next start goes straight to the bridge (fewer Direct attempts seen by a censor).
 const DIRECT_BLOCKED_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 /// Online, awake time Direct gets to become ready before the bridge takes over.
-const DIRECT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+/// A cold bootstrap on mobile data can exceed a minute (consensus download plus
+/// first guards); marking Direct blocked on a too-short grace poisoned a whole
+/// day here (2026-12-13: one churn-interrupted start, then bridge-only for 24 h).
+const DIRECT_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
 /// Online, awake time the bridge gets per try before its PT is parked.
 const BRIDGE_TRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// obfs4 is plain TCP: a reachable bridge is ready in seconds, so the next line comes sooner.
@@ -721,14 +728,17 @@ async fn wait_unready(client: &std::sync::Weak<TorClient<TokioRustlsRuntime>>) -
 /// Bridge mode as a fallback. Started on Direct: if Direct is not ready after `DIRECT_GRACE` online, switch the running
 /// client to the bridge for the rest of the process and note the block for 24 h. On the bridge: whenever it is not ready for
 /// `BRIDGE_TRY` online (at the start, or after it was ready and the bridge died), park the PT for a growing pause, then try
-/// again. Runs until the client is gone.
+/// again. After each full bridge round fails, Direct gets another chance before the park (unless `always`): one transient
+/// Direct failure must not strand the device on bridges alone. Runs until the client is gone.
 async fn watch_bridge_fallback(
     client: std::sync::Weak<TorClient<TokioRustlsRuntime>>,
     dormant: Arc<std::sync::atomic::AtomicBool>,
     blocked_file: std::path::PathBuf,
     bridges: Vec<arti_client::TorClientConfig>,
     paused: arti_client::TorClientConfig,
+    direct: arti_client::TorClientConfig,
     on_bridge: bool,
+    always: bool,
 ) {
     use arti_client::config::Reconfigure;
     let reconfigure = |cfg: &arti_client::TorClientConfig| {
@@ -792,6 +802,37 @@ async fn watch_bridge_fallback(
         if reconfigure(&paused).is_none() {
             return;
         }
+        // A full bridge round failed: give Direct another chance before the
+        // next round. The blocked marker is only a hint for the next start;
+        // without this, one transient Direct failure (churn, a route change,
+        // a slow cold bootstrap) stranded a device on dead bridges for the
+        // whole 24 h marker TTL, never retrying the path that worked for
+        // months. `always` (never Direct) skips this entirely.
+        if !always && reconfigure(&direct).is_some() {
+            match wait_ready(&client, &dormant, DIRECT_GRACE).await {
+                Some(true) => {
+                    let _ = std::fs::remove_file(&blocked_file);
+                    BRIDGE_IN_USE.store(false, std::sync::atomic::Ordering::SeqCst);
+                    log::warn!("Tor: Direct is back, leaving the bridge");
+                    if !wait_unready(&client).await {
+                        return;
+                    }
+                    log::warn!("Tor: Direct lost again, back to the bridge");
+                    if let Err(e) = std::fs::write(&blocked_file, b"") {
+                        log::warn!("Tor: could not note the Direct block: {e}");
+                    }
+                    BRIDGE_IN_USE.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Some(false) => {
+                    if let Err(e) = std::fs::write(&blocked_file, b"") {
+                        log::warn!("Tor: could not note the Direct block: {e}");
+                    }
+                }
+                None => return,
+            }
+        }
+        // Only now park: while Direct was just retried above there is no
+        // reason to sit idle, and a working Direct recovers immediately.
         tokio::time::sleep(pause).await;
         if reconfigure(&bridges[at]).is_none() {
             return;
@@ -1162,10 +1203,12 @@ mod bridge_tests {
         assert_eq!(parse_bridge_lines(&SNOWFLAKE_BRIDGES.join("\n"), "snowflake").unwrap().len(), SNOWFLAKE_BRIDGES.len());
         let plan = |s: &str, o: &str| -> Vec<(&'static str, usize)> { bridge_plan(s, o).unwrap().iter().map(|c| (c.protocol, c.lines.len())).collect() };
         // Both empty: built-in obfs4 first, then built-in Snowflake, one line per try.
-        assert_eq!(plan("", ""), [("obfs4", 1), ("obfs4", 1), ("obfs4", 1), ("snowflake", 1), ("snowflake", 1)]);
+        let builtin_plan: Vec<(&'static str, usize)> = OBFS4_BUILTIN_BRIDGES.iter().map(|_| ("obfs4", 1))
+            .chain(SNOWFLAKE_BRIDGES.iter().map(|_| ("snowflake", 1))).collect();
+        assert_eq!(plan("", ""), builtin_plan);
         // Own lines come first. Own obfs4 lines are one try.
         assert_eq!(plan("", &format!("{ok}\n{bare}")), [("obfs4", 2), ("snowflake", 1), ("snowflake", 1)]);
-        assert_eq!(plan(SNOWFLAKE_BRIDGES[0], ""), [("snowflake", 1), ("obfs4", 1), ("obfs4", 1), ("obfs4", 1)]);
+        assert_eq!(plan(SNOWFLAKE_BRIDGES[0], ""), [("snowflake", 1)].into_iter().chain(OBFS4_BUILTIN_BRIDGES.iter().map(|_| ("obfs4", 1))).collect::<Vec<_>>());
         for l in SNOWFLAKE_BRIDGES.iter().chain(OBFS4_BUILTIN_BRIDGES) {
             l.parse::<arti_client::config::BridgeConfigBuilder>().unwrap().build().unwrap();
         }
