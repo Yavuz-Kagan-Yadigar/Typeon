@@ -76,7 +76,7 @@ class AppLockActivity : AppCompatActivity() {
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = (12 * resources.displayMetrics.density).toInt() }
                 visibility = View.GONE
-                setOnClickListener { biometricShown = false; showBiometricPrompt() }
+                setOnClickListener { biometricShown = false; showBiometricPrompt(fromButton = true) }
             }
             parent.addView(biometricButton, parent.indexOfChild(submit) + 1)
         }
@@ -177,25 +177,33 @@ class AppLockActivity : AppCompatActivity() {
 
     private fun refreshBiometricButton() {
         val btn = biometricButton ?: return
+        // Shown whenever biometric could be tried, even with the vault closed
+        // (cold screen): a tap then explains that the password must open the
+        // vault first. The automatic prompt (maybeBiometric) still requires
+        // an open vault, so there is no cold prompt loop.
         btn.visibility = if (!createMode && !biometricHardError && !isFinishing && !AppLock.isUnlocked() &&
-            com.p2p.messenger.util.Vault.isOpen() && AppLock.biometricEnabled(this) && AppLock.biometricAvailable(this)
+            AppLock.biometricEnabled(this) && AppLock.biometricAvailable(this)
         ) View.VISIBLE else View.GONE
     }
 
     private fun maybeBiometric() {
         if (biometricHardError) return
-        showBiometricPrompt()
+        showBiometricPrompt(fromButton = false)
     }
 
     /**
      * Fingerprint or face instead of the password, when turned on in Settings and the vault is already open in this
      * process (owner decision: a cold start, with the vault closed, always needs the password). Cancel falls back to the password.
      */
-    private fun showBiometricPrompt() {
+    private fun showBiometricPrompt(fromButton: Boolean = false) {
         // Below API 30 the platform prompt cannot require BIOMETRIC_STRONG and
         // no AndroidX biometric dep is included: keep the PIN/password path only.
         if (android.os.Build.VERSION.SDK_INT < 30) return
-        if (createMode || biometricShown || isFinishing || AppLock.isUnlocked() || !com.p2p.messenger.util.Vault.isOpen() ||
+        // Auto-prompt (onResume) requires an open vault (warm lock only). An
+        // explicit button tap may prompt with a closed vault too; success then
+        // only explains that the password must open the vault (see below).
+        if (!fromButton && !com.p2p.messenger.util.Vault.isOpen()) return
+        if (createMode || biometricShown || isFinishing || AppLock.isUnlocked() ||
             !AppLock.biometricEnabled(this) || !AppLock.biometricAvailable(this)
         ) return
         biometricShown = true
@@ -208,6 +216,16 @@ class AppLockActivity : AppCompatActivity() {
         builder.build().authenticate(android.os.CancellationSignal(), mainExecutor,
             object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                    if (!com.p2p.messenger.util.Vault.isOpen()) {
+                        // Biometric verified, but it cannot open the vault: stay
+                        // on this screen and ask for the password instead.
+                        biometricShown = false
+                        findViewById<TextView>(R.id.txt_app_lock_error)?.let {
+                            showError(it, getString(R.string.ui2_biometric_vault_closed))
+                        }
+                        refreshBiometricButton()
+                        return
+                    }
                     // The same as a correct password: the vault is open already.
                     AppLock.clearFailedAttempts(this@AppLockActivity)
                     AppLock.markUnlocked()

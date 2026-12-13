@@ -155,6 +155,17 @@ object Vault {
         }
         opened.value = true
         cancelUnlockPrompt(app)
+        // A re-open after close() must put the device secrets back into the
+        // core: close() wiped them (native lock) and reset IdentityManager's
+        // loaded marker, but the one-shot whenOpen waiters were already
+        // consumed at first unlock, so nothing else re-runs loadIfPresent.
+        // Without this, unlock-after-lock leaves QR/signing/handshake dead
+        // ("No active own device") while the UI and DB keep working.
+        try {
+            IdentityManager.loadIfPresent(app)
+        } catch (e: Throwable) {
+            Log.w("Vault", "identity reload after open failed: ${e.message}")
+        }
         run.forEach { try { it() } catch (e: Exception) { Log.w("Vault", "open callback: ${e.message}") } }
     }
 

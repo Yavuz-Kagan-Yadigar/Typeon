@@ -59,26 +59,18 @@ object AppLock {
     private const val BACKGROUND_LOCK_MS = 60_000L
     @Volatile private var backgroundedAt = 0L
 
-    /** Configurable idle timeout (Settings → Privacy, key `idle_timeout_minutes`).
-     *  Default 1 minute preserves the previous fixed 60 s background lock. 0 = never lock on idle
-     *  (a cold start still always asks for the password; see `guard`/`Vault`). */
+    /** Idle lock is always 1 minute; there is no setting for it any more. The
+     *  key/constants and the two accessors below are kept (fixed at 1) so any
+     *  other call site keeps compiling; the stored pref, if any, is ignored. */
     const val KEY_IDLE_TIMEOUT_MINUTES = "idle_timeout_minutes"
     const val IDLE_TIMEOUT_DEFAULT_MINUTES = 1
 
-    fun idleTimeoutMinutes(context: Context): Int =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getInt(KEY_IDLE_TIMEOUT_MINUTES, IDLE_TIMEOUT_DEFAULT_MINUTES).coerceAtLeast(0)
+    fun idleTimeoutMinutes(context: Context): Int = IDLE_TIMEOUT_DEFAULT_MINUTES
 
-    fun setIdleTimeoutMinutes(context: Context, minutes: Int) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_IDLE_TIMEOUT_MINUTES, minutes.coerceAtLeast(0)).apply()
-    }
+    fun setIdleTimeoutMinutes(context: Context, minutes: Int) { /* fixed at 1 minute: no-op */ }
 
-    /** Background-lock threshold in ms; [Long.MAX_VALUE] when idle lock is off (0). */
-    fun backgroundLockMs(context: Context): Long {
-        val minutes = idleTimeoutMinutes(context)
-        return if (minutes <= 0) Long.MAX_VALUE else minutes * 60_000L
-    }
+    /** Background-lock threshold in ms: always the fixed 60 s. */
+    fun backgroundLockMs(context: Context): Long = BACKGROUND_LOCK_MS
 
     fun hasPassword(context: Context): Boolean = Vault.exists(context)
 
@@ -276,8 +268,12 @@ object AppLock {
         if (!unlocked) return
         unlocked = false
         // Close the vault too, not just the screen: without this the vault key
-        // stayed usable for KeystoreCrypto seals/opens while "locked".
-        Vault.close()
+        // stayed usable for KeystoreCrypto seals/opens while "locked". EXCEPT
+        // when biometric unlock is enabled: the biometric prompt requires the
+        // vault to stay open (it only unlocks the screen gate), so closing it
+        // here would make biometric unlock impossible after a lock. The
+        // password path then still opens/reopens the vault as before.
+        if (context == null || !biometricEnabled(context)) Vault.close()
         if (context == null) return
         val leftAt = excursionLeftAt
         if (leftAt == 0L) {
@@ -339,19 +335,19 @@ object AppLock {
         val leftAt = excursionLeftAt
         if (leftAt != 0L) {
             excursionLeftAt = 0L
-            val idleMs = backgroundLockMs(activity)
-            val excursionEffective = if (idleMs == Long.MAX_VALUE) Long.MAX_VALUE else maxOf(excursionLimitMs, idleMs)
+            val excursionEffective = maxOf(excursionLimitMs, backgroundLockMs(activity))
             if (SystemClock.elapsedRealtime() - leftAt > excursionEffective) unlocked = false
         }
         val bgAt = backgroundedAt
         backgroundedAt = 0L
-        // Idle timeout is configurable (Settings → Privacy); default 1 min = the old BACKGROUND_LOCK_MS.
-        // Cold start / reboot never reaches here unlocked: `unlocked` starts false in a new process.
+        // Idle lock is always 1 minute (BACKGROUND_LOCK_MS). Cold start / reboot
+        // never reaches here unlocked: `unlocked` starts false in a new process.
         if (bgAt != 0L && SystemClock.elapsedRealtime() - bgAt > backgroundLockMs(activity)) unlocked = false
         if ((wasUnlocked && !unlocked) || purgePending) {
             // The timeout locked the screen here, not `lockNow`: close the vault too (idempotent), or the
             // vault key and the core's device secrets would stay usable behind the password screen.
-            if (wasUnlocked && !unlocked) Vault.close()
+            // Except with biometric enabled (see lockNow): the vault must stay open for the prompt.
+            if (wasUnlocked && !unlocked && !biometricEnabled(activity)) Vault.close()
             purgePending = false
             activity.getSystemService(android.app.AlarmManager::class.java).cancel(purgeLater)
             purgePlainCache(activity)
