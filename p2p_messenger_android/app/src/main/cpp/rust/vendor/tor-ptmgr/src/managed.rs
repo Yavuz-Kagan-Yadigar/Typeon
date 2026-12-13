@@ -197,22 +197,45 @@ impl<R: Runtime> PtReactor<R> {
                         // transport. Upstream kept it running ("On reconfigure, we should shut down any
                         // no-longer-used transports"), and lyrebird kept dialing the Snowflake broker for
                         // sessions arti had already given up on.
-                        let stale: Vec<usize> = {
+                        // (index, warn?): warn when the PT is being stopped even
+                        // though some of its transports are still configured
+                        // (mixed stale + current: restart it rather than keep
+                        // it silently), or when it reports no transports at
+                        // all (an empty method set must not count as current:
+                        // `.all()` over no keys is vacuously true).
+                        let stale: Vec<(usize, bool)> = {
                             let state = self.state.read().expect("ptmgr state poisoned");
                             self.running
                                 .iter()
                                 .enumerate()
-                                .filter(|(_, pt)| {
-                                    !pt.transport_methods()
-                                        .keys()
-                                        .all(|t| matches!(state.configured.get(t), Some(TransportOptions::Managed(_))))
+                                .filter_map(|(i, pt)| {
+                                    let methods: Vec<_> = pt.transport_methods().keys().collect();
+                                    let current = |t| {
+                                        matches!(
+                                            state.configured.get(t),
+                                            Some(TransportOptions::Managed(_))
+                                        )
+                                    };
+                                    if methods.is_empty() {
+                                        Some((i, true))
+                                    } else if methods.iter().all(|t| current(t)) {
+                                        None
+                                    } else {
+                                        Some((i, methods.iter().any(|t| current(t))))
+                                    }
                                 })
-                                .map(|(i, _)| i)
                                 .collect()
                         };
-                        for i in stale.into_iter().rev() {
+                        for (i, warn) in stale.into_iter().rev() {
                             let pt = self.running.remove(i);
-                            debug!("Stopping PT {}: no longer configured", pt.identifier());
+                            if warn {
+                                warn!(
+                                    "Stopping PT {}: some transports no longer configured (restarting)",
+                                    pt.identifier()
+                                );
+                            } else {
+                                debug!("Stopping PT {}: no longer configured", pt.identifier());
+                            }
                             self.remove_pt(pt);
                         }
                     },

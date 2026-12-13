@@ -397,10 +397,17 @@ impl ChanMgrEventSender {
     }
 
     /// Typeon patch: a request was served by an open channel, so a channel still works. Counts like a
-    /// fresh handshake for the staleness rule in `conn_status_at`.
-    pub(crate) fn record_channel_used(&mut self) {
+    /// fresh handshake for the staleness rule in `conn_status_at`, but only while the channel is
+    /// young (`channel_age` below the same bound the staleness rule uses): an old channel must not
+    /// reset the failure count forever and mask that new channel builds are failing.
+    pub(crate) fn record_channel_used(&mut self, channel_age: Duration) {
+        /// Mirrors `MIN_DURATION` in `ChanMgrStatus::conn_status_at`.
+        const MAX_CHANNEL_AGE: Duration = Duration::from_secs(60);
+
         let now = Instant::get();
-        self.mgr_status.record_handshake_done(now);
+        if channel_age < MAX_CHANNEL_AGE {
+            self.mgr_status.record_handshake_done(now);
+        }
         self.push_at(now);
     }
 }
@@ -455,6 +462,16 @@ mod test {
         assert!(ms.conn_status_at(t0 + Duration::from_secs(30)).usable(), "within 60 s of the success: usable");
         ms.record_handshake_done(later);
         assert!(ms.conn_status_at(later).usable(), "a new success (or channel use) resets it");
+
+        // `record_channel_used` resets only for a young channel.
+        let (mut sender, _receiver) = channel();
+        sender.mgr_status.failures_since_chan_success = 6;
+        let old_success = sender.mgr_status.last_chan_success;
+        sender.record_channel_used(Duration::from_secs(120));
+        assert_eq!(sender.mgr_status.failures_since_chan_success, 6, "old channel: no reset");
+        assert_eq!(sender.mgr_status.last_chan_success, old_success, "old channel: success not refreshed");
+        sender.record_channel_used(Duration::from_secs(10));
+        assert_eq!(sender.mgr_status.failures_since_chan_success, 0, "young channel: reset");
     }
 
     #[test]

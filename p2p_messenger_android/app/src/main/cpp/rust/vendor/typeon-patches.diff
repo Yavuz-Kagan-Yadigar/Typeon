@@ -1,6 +1,6 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/builder.rs vendor/tor-chanmgr/src/builder.rs
---- upstream/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.688301404 +0300
-+++ vendor/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.719657946 +0300
+--- upstream/tor-chanmgr/src/builder.rs	2026-12-13 01:17:51.696502690 +0300
++++ vendor/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.595089521 +0300
 @@ -243,7 +243,10 @@
          let delay = if target.chan_method().is_direct() {
              std::time::Duration::new(5, 0)
@@ -14,8 +14,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
          self.runtime
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/event.rs vendor/tor-chanmgr/src/event.rs
---- upstream/tor-chanmgr/src/event.rs	2026-12-10 16:59:59.688301404 +0300
-+++ vendor/tor-chanmgr/src/event.rs	2026-12-10 16:59:59.719657946 +0300
+--- upstream/tor-chanmgr/src/event.rs	2026-12-13 01:17:51.696502690 +0300
++++ vendor/tor-chanmgr/src/event.rs	2026-12-13 01:17:24.847994997 +0300
 @@ -217,6 +217,9 @@
      /// If we get to this point, we can successfully talk to something that
      /// holds the private key that it's supposed to.
@@ -56,7 +56,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
  
-@@ -378,6 +388,21 @@
+@@ -378,6 +388,28 @@
          self.mgr_status.record_handshake_done(now);
          self.push_at(now);
      }
@@ -69,16 +69,23 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
 +    }
 +
 +    /// Typeon patch: a request was served by an open channel, so a channel still works. Counts like a
-+    /// fresh handshake for the staleness rule in `conn_status_at`.
-+    pub(crate) fn record_channel_used(&mut self) {
++    /// fresh handshake for the staleness rule in `conn_status_at`, but only while the channel is
++    /// young (`channel_age` below the same bound the staleness rule uses): an old channel must not
++    /// reset the failure count forever and mask that new channel builds are failing.
++    pub(crate) fn record_channel_used(&mut self, channel_age: Duration) {
++        /// Mirrors `MIN_DURATION` in `ChanMgrStatus::conn_status_at`.
++        const MAX_CHANNEL_AGE: Duration = Duration::from_secs(60);
++
 +        let now = Instant::get();
-+        self.mgr_status.record_handshake_done(now);
++        if channel_age < MAX_CHANNEL_AGE {
++            self.mgr_status.record_handshake_done(now);
++        }
 +        self.push_at(now);
 +    }
  }
  
  /// Create a new channel for sending connectivity status events to other crates.
-@@ -415,6 +440,24 @@
+@@ -415,6 +447,34 @@
      const TOL: f32 = 0.00001;
  
      #[test]
@@ -97,6 +104,16 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
 +        assert!(ms.conn_status_at(t0 + Duration::from_secs(30)).usable(), "within 60 s of the success: usable");
 +        ms.record_handshake_done(later);
 +        assert!(ms.conn_status_at(later).usable(), "a new success (or channel use) resets it");
++
++        // `record_channel_used` resets only for a young channel.
++        let (mut sender, _receiver) = channel();
++        sender.mgr_status.failures_since_chan_success = 6;
++        let old_success = sender.mgr_status.last_chan_success;
++        sender.record_channel_used(Duration::from_secs(120));
++        assert_eq!(sender.mgr_status.failures_since_chan_success, 6, "old channel: no reset");
++        assert_eq!(sender.mgr_status.last_chan_success, old_success, "old channel: success not refreshed");
++        sender.record_channel_used(Duration::from_secs(10));
++        assert_eq!(sender.mgr_status.failures_since_chan_success, 0, "young channel: reset");
 +    }
 +
 +    #[test]
@@ -104,31 +121,39 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          let s1 = ConnStatus::default();
          assert_eq!(s1.to_string(), "connecting to the internet");
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/mgr.rs vendor/tor-chanmgr/src/mgr.rs
---- upstream/tor-chanmgr/src/mgr.rs	2026-12-10 16:59:59.688620672 +0300
-+++ vendor/tor-chanmgr/src/mgr.rs	2026-12-10 16:59:59.719657946 +0300
-@@ -636,6 +636,10 @@
+--- upstream/tor-chanmgr/src/mgr.rs	2026-12-13 01:17:51.697834685 +0300
++++ vendor/tor-chanmgr/src/mgr.rs	2026-12-13 01:17:30.411957390 +0300
+@@ -636,6 +636,14 @@
                  // Easy case: we have an error or a channel to return.
                  Some(Action::Return(v)) => {
                      trace!("Returning existing channel");
-+                    if v.is_ok() {
++                    if let Ok(chan) = &v {
 +                        // Typeon patch: see `ChanMgrEventSender::record_channel_used`.
-+                        self.reporter.0.lock().expect("Lock poisoned").record_channel_used();
++                        self.reporter
++                            .0
++                            .lock()
++                            .unwrap_or_else(|e| e.into_inner())
++                            .record_channel_used(chan.age());
 +                    }
                      return v.map(|chan| (chan, provenance));
                  }
                  // There's an in-progress channel.  Wait for it.
-@@ -691,6 +695,8 @@
+@@ -691,6 +699,12 @@
                              }
                          }
                          Err(_) => {
 +                            // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
-+                            self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
++                            self.reporter
++                                .0
++                                .lock()
++                                .unwrap_or_else(|e| e.into_inner())
++                                .record_channel_failed();
                              launch.note_result(outcome.clone().map(|_| ()));
                          }
                      }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-circmgr/src/timeouts/pareto.rs vendor/tor-circmgr/src/timeouts/pareto.rs
---- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.691968021 +0300
-+++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.720840065 +0300
+--- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-13 01:17:51.704269532 +0300
++++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.615163561 +0300
 @@ -561,6 +561,12 @@
          self.p = parameters;
          let new_success_len = self.p.success_history_len;
@@ -143,8 +168,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
      fn note_hop_completed(&mut self, hop: u8, delay: Duration, is_last: bool) {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/anon_level.rs vendor/tor-hsservice/src/anon_level.rs
---- upstream/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.694786179 +0300
-+++ vendor/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.722028489 +0300
+--- upstream/tor-hsservice/src/anon_level.rs	2026-12-13 01:17:51.708404374 +0300
++++ vendor/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -16,7 +16,7 @@
      ///
      /// (This is implemented using our "single onion service" design.)
@@ -155,32 +180,105 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      DangerouslyNonAnonymous,
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_mgr.rs vendor/tor-hsservice/src/ipt_mgr.rs
---- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-10 16:59:59.695478109 +0300
-+++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-10 16:59:59.722028489 +0300
-@@ -1685,6 +1685,20 @@
+--- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-13 01:17:51.709713155 +0300
++++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-13 01:17:13.077074558 +0300
+@@ -28,6 +28,17 @@
+ /// Expiry time to put on a final descriptor (IPT publication set Certain
+ const IPT_PUBLISH_CERTAIN: Duration = IPT_PUBLISH_UNCERTAIN;
+ 
++/// Typeon patch: how long a Good IPT may stay latched Good (see
++/// `handle_ipt_status_update`) while it re-establishes its circuit.
++/// Mirrors `FAULTY_IPT_THRESHOLD` in `ipt_establish.rs`: upstream already
++/// declares an IPT Faulty after this long without a success, and the latch
++/// must not outlive that (a never-finishing re-establish would otherwise
++/// stay published forever).
++const GOOD_REESTABLISH_DEADLINE: Duration = Duration::from_secs(15 * 60);
++/// Typeon patch: backstop on the re-establishment attempts a latched-Good
++/// IPT may make before it stops being latched (see above).
++const MAX_GOOD_REESTABLISH_ATTEMPTS: usize = 100;
++
+ //========== data structures ==========
+ 
+ /// IPT Manager (for one hidden service)
+@@ -181,6 +192,14 @@
+     /// Last information about how it's doing including timing info
+     status_last: TrackedStatus,
+ 
++    /// Typeon patch: when a Good IPT first started re-establishing its
++    /// circuit while latched Good (`None` when not re-establishing).
++    /// See `handle_ipt_status_update`.
++    good_reestablish_since: Option<Instant>,
++
++    /// Typeon patch: re-establishment attempts since `good_reestablish_since`.
++    good_reestablish_attempts: usize,
++
+     /// Until when ought we to try to maintain it
+     ///
+     /// For introduction points we are publishing,
+@@ -508,6 +527,8 @@
+             k_hss_ntor,
+             k_sid,
+             status_last,
++            good_reestablish_since: None,
++            good_reestablish_attempts: 0,
+             is_current,
+             last_descriptor_expiry_including_slop: None,
+         };
+@@ -1679,12 +1700,50 @@
+ 
+         let now = || imm.runtime.now();
+ 
+-        let started = match &ipt.status_last {
++        let mut started = match &ipt.status_last {
+             TS::Establishing { started, .. } => Ok(*started),
+             TS::Faulty { started, .. } => *started,
              TS::Good { .. } => Err(()),
          };
  
 +        // TypeOn patch: an IPT that was Good and is re-establishing its circuit
 +        // (same relay, same keys) stays Good, so it stays in the published set.
-+        // It leaves only when it turns Faulty. Otherwise every lost intro circuit
-+        // changed the set twice and re-uploaded the descriptor to all HsDirs.
-+        // The Good that follows keeps the original time_to_establish (only the
-+        // details are refreshed), so the publish holdoff keeps working.
++        // Otherwise every lost intro circuit changed the set twice and
++        // re-uploaded the descriptor to all HsDirs. The Good that follows
++        // keeps the original time_to_establish (only the details are
++        // refreshed), so the publish holdoff keeps working.
++        // The latch is bounded: it holds only for GOOD_REESTABLISH_DEADLINE /
++        // MAX_GOOD_REESTABLISH_ATTEMPTS attempts since the re-establish
++        // started, and each attempt updates that bookkeeping instead of
++        // freezing it. Past the deadline it falls through to the upstream
++        // Establishing handling below (which then sees the true start time),
++        // and it leaves at once when the IPT turns Faulty.
 +        match (&update, &mut ipt.status_last) {
-+            (ISS::Establishing, TS::Good { .. }) => return,
++            (ISS::Establishing, TS::Good { .. }) => {
++                let now = now();
++                let since = *ipt.good_reestablish_since.get_or_insert(now);
++                ipt.good_reestablish_attempts += 1;
++                if ipt.good_reestablish_attempts <= MAX_GOOD_REESTABLISH_ATTEMPTS
++                    && now.checked_duration_since(since).unwrap_or_default()
++                        < GOOD_REESTABLISH_DEADLINE
++                {
++                    return;
++                }
++                ipt.good_reestablish_since = None;
++                ipt.good_reestablish_attempts = 0;
++                started = Ok(since);
++            }
 +            (ISS::Good(new), TS::Good { details, .. }) => {
 +                *details = new.clone();
++                ipt.good_reestablish_since = None;
++                ipt.good_reestablish_attempts = 0;
 +                return;
 +            }
-+            _ => {}
++            _ => {
++                ipt.good_reestablish_since = None;
++                ipt.good_reestablish_attempts = 0;
++            }
 +        }
          ipt.status_last = match update {
              ISS::Establishing => TS::Establishing {
                  started: started.unwrap_or_else(|()| now()),
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_set.rs vendor/tor-hsservice/src/ipt_set.rs
---- upstream/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.695478109 +0300
-+++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.722028489 +0300
+--- upstream/tor-hsservice/src/ipt_set.rs	2026-12-13 01:17:51.709713155 +0300
++++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -235,7 +235,7 @@
  /// Lock the shared state and obtain a lock guard
  ///
@@ -191,8 +289,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      // the other one cannot survive.
      shared.lock().expect("IPT set shared state poisoned")
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/keys.rs vendor/tor-hsservice/src/keys.rs
---- upstream/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.695478109 +0300
-+++ vendor/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.722028489 +0300
+--- upstream/tor-hsservice/src/keys.rs	2026-12-13 01:17:51.709713155 +0300
++++ vendor/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -129,7 +129,7 @@
  pub(crate) enum IptKeyRole {
      /// `k_hss_ntor`
@@ -203,8 +301,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  }
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/publish/reactor.rs vendor/tor-hsservice/src/publish/reactor.rs
---- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.696050761 +0300
-+++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.721814233 +0300
+--- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-13 01:17:51.711053458 +0300
++++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.635627575 +0300
 @@ -145,6 +145,9 @@
      inner: Arc<Mutex<Inner>>,
      /// A channel for receiving IPT change notifications.
@@ -270,8 +368,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                  debug!(nickname=%self.imm.nickname, "the introduction points have changed");
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/timeout_track.rs vendor/tor-hsservice/src/timeout_track.rs
---- upstream/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.696510261 +0300
-+++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.722028489 +0300
+--- upstream/tor-hsservice/src/timeout_track.rs	2026-12-13 01:17:51.712271416 +0300
++++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -582,7 +582,7 @@
      /// also,
      /// when working with checked time arithmetic,
@@ -291,8 +389,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-netdir/src/params.rs vendor/tor-netdir/src/params.rs
---- upstream/tor-netdir/src/params.rs	2026-12-10 16:59:59.699466937 +0300
-+++ vendor/tor-netdir/src/params.rs	2026-12-10 16:59:59.722710976 +0300
+--- upstream/tor-netdir/src/params.rs	2026-12-13 01:17:51.717702771 +0300
++++ vendor/tor-netdir/src/params.rs	2026-12-10 16:59:59.654386531 +0300
 @@ -33,7 +33,8 @@
  ///   <https://gitlab.torproject.org/tpo/core/arti/-/merge_requests/586#note_2813638>
  /// pending an update to the specifications
@@ -304,9 +402,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  /// An object that can be constructed from an i32, with saturating semantics.
  pub trait FromInt32Saturating {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/managed.rs vendor/tor-ptmgr/src/managed.rs
---- upstream/tor-ptmgr/src/managed.rs	2026-12-10 16:59:59.702335167 +0300
-+++ vendor/tor-ptmgr/src/managed.rs	2026-12-10 16:59:59.723230312 +0300
-@@ -192,7 +192,30 @@
+--- upstream/tor-ptmgr/src/managed.rs	2026-12-13 01:17:51.724663505 +0300
++++ vendor/tor-ptmgr/src/managed.rs	2026-12-13 01:17:16.393052145 +0300
+@@ -192,7 +192,53 @@
                  drop(all_next_messages);
  
                  match internal {
@@ -316,22 +414,45 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
 +                        // transport. Upstream kept it running ("On reconfigure, we should shut down any
 +                        // no-longer-used transports"), and lyrebird kept dialing the Snowflake broker for
 +                        // sessions arti had already given up on.
-+                        let stale: Vec<usize> = {
++                        // (index, warn?): warn when the PT is being stopped even
++                        // though some of its transports are still configured
++                        // (mixed stale + current: restart it rather than keep
++                        // it silently), or when it reports no transports at
++                        // all (an empty method set must not count as current:
++                        // `.all()` over no keys is vacuously true).
++                        let stale: Vec<(usize, bool)> = {
 +                            let state = self.state.read().expect("ptmgr state poisoned");
 +                            self.running
 +                                .iter()
 +                                .enumerate()
-+                                .filter(|(_, pt)| {
-+                                    !pt.transport_methods()
-+                                        .keys()
-+                                        .all(|t| matches!(state.configured.get(t), Some(TransportOptions::Managed(_))))
++                                .filter_map(|(i, pt)| {
++                                    let methods: Vec<_> = pt.transport_methods().keys().collect();
++                                    let current = |t| {
++                                        matches!(
++                                            state.configured.get(t),
++                                            Some(TransportOptions::Managed(_))
++                                        )
++                                    };
++                                    if methods.is_empty() {
++                                        Some((i, true))
++                                    } else if methods.iter().all(|t| current(t)) {
++                                        None
++                                    } else {
++                                        Some((i, methods.iter().any(|t| current(t))))
++                                    }
 +                                })
-+                                .map(|(i, _)| i)
 +                                .collect()
 +                        };
-+                        for i in stale.into_iter().rev() {
++                        for (i, warn) in stale.into_iter().rev() {
 +                            let pt = self.running.remove(i);
-+                            debug!("Stopping PT {}: no longer configured", pt.identifier());
++                            if warn {
++                                warn!(
++                                    "Stopping PT {}: some transports no longer configured (restarting)",
++                                    pt.identifier()
++                                );
++                            } else {
++                                debug!("Stopping PT {}: no longer configured", pt.identifier());
++                            }
 +                            self.remove_pt(pt);
 +                        }
 +                    },

@@ -636,9 +636,13 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                 // Easy case: we have an error or a channel to return.
                 Some(Action::Return(v)) => {
                     trace!("Returning existing channel");
-                    if v.is_ok() {
+                    if let Ok(chan) = &v {
                         // Typeon patch: see `ChanMgrEventSender::record_channel_used`.
-                        self.reporter.0.lock().expect("Lock poisoned").record_channel_used();
+                        self.reporter
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_channel_used(chan.age());
                     }
                     return v.map(|chan| (chan, provenance));
                 }
@@ -696,7 +700,11 @@ impl<CF: AbstractChannelFactory + Clone> AbstractChanMgr<CF> {
                         }
                         Err(_) => {
                             // Typeon patch: see `ChanMgrEventSender::record_channel_failed`.
-                            self.reporter.0.lock().expect("Lock poisoned").record_channel_failed();
+                            self.reporter
+                                .0
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_channel_failed();
                             launch.note_result(outcome.clone().map(|_| ()));
                         }
                     }

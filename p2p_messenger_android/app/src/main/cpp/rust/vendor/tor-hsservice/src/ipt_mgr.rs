@@ -28,6 +28,17 @@ const IPT_PUBLISH_UNCERTAIN: Duration = Duration::from_secs(3 * 60 * 60); // 3 h
 /// Expiry time to put on a final descriptor (IPT publication set Certain
 const IPT_PUBLISH_CERTAIN: Duration = IPT_PUBLISH_UNCERTAIN;
 
+/// Typeon patch: how long a Good IPT may stay latched Good (see
+/// `handle_ipt_status_update`) while it re-establishes its circuit.
+/// Mirrors `FAULTY_IPT_THRESHOLD` in `ipt_establish.rs`: upstream already
+/// declares an IPT Faulty after this long without a success, and the latch
+/// must not outlive that (a never-finishing re-establish would otherwise
+/// stay published forever).
+const GOOD_REESTABLISH_DEADLINE: Duration = Duration::from_secs(15 * 60);
+/// Typeon patch: backstop on the re-establishment attempts a latched-Good
+/// IPT may make before it stops being latched (see above).
+const MAX_GOOD_REESTABLISH_ATTEMPTS: usize = 100;
+
 //========== data structures ==========
 
 /// IPT Manager (for one hidden service)
@@ -180,6 +191,14 @@ struct Ipt {
 
     /// Last information about how it's doing including timing info
     status_last: TrackedStatus,
+
+    /// Typeon patch: when a Good IPT first started re-establishing its
+    /// circuit while latched Good (`None` when not re-establishing).
+    /// See `handle_ipt_status_update`.
+    good_reestablish_since: Option<Instant>,
+
+    /// Typeon patch: re-establishment attempts since `good_reestablish_since`.
+    good_reestablish_attempts: usize,
 
     /// Until when ought we to try to maintain it
     ///
@@ -508,6 +527,8 @@ impl Ipt {
             k_hss_ntor,
             k_sid,
             status_last,
+            good_reestablish_since: None,
+            good_reestablish_attempts: 0,
             is_current,
             last_descriptor_expiry_including_slop: None,
         };
@@ -1679,7 +1700,7 @@ impl<R: Runtime, M: Mockable<R>> State<R, M> {
 
         let now = || imm.runtime.now();
 
-        let started = match &ipt.status_last {
+        let mut started = match &ipt.status_last {
             TS::Establishing { started, .. } => Ok(*started),
             TS::Faulty { started, .. } => *started,
             TS::Good { .. } => Err(()),
@@ -1687,17 +1708,41 @@ impl<R: Runtime, M: Mockable<R>> State<R, M> {
 
         // TypeOn patch: an IPT that was Good and is re-establishing its circuit
         // (same relay, same keys) stays Good, so it stays in the published set.
-        // It leaves only when it turns Faulty. Otherwise every lost intro circuit
-        // changed the set twice and re-uploaded the descriptor to all HsDirs.
-        // The Good that follows keeps the original time_to_establish (only the
-        // details are refreshed), so the publish holdoff keeps working.
+        // Otherwise every lost intro circuit changed the set twice and
+        // re-uploaded the descriptor to all HsDirs. The Good that follows
+        // keeps the original time_to_establish (only the details are
+        // refreshed), so the publish holdoff keeps working.
+        // The latch is bounded: it holds only for GOOD_REESTABLISH_DEADLINE /
+        // MAX_GOOD_REESTABLISH_ATTEMPTS attempts since the re-establish
+        // started, and each attempt updates that bookkeeping instead of
+        // freezing it. Past the deadline it falls through to the upstream
+        // Establishing handling below (which then sees the true start time),
+        // and it leaves at once when the IPT turns Faulty.
         match (&update, &mut ipt.status_last) {
-            (ISS::Establishing, TS::Good { .. }) => return,
+            (ISS::Establishing, TS::Good { .. }) => {
+                let now = now();
+                let since = *ipt.good_reestablish_since.get_or_insert(now);
+                ipt.good_reestablish_attempts += 1;
+                if ipt.good_reestablish_attempts <= MAX_GOOD_REESTABLISH_ATTEMPTS
+                    && now.checked_duration_since(since).unwrap_or_default()
+                        < GOOD_REESTABLISH_DEADLINE
+                {
+                    return;
+                }
+                ipt.good_reestablish_since = None;
+                ipt.good_reestablish_attempts = 0;
+                started = Ok(since);
+            }
             (ISS::Good(new), TS::Good { details, .. }) => {
                 *details = new.clone();
+                ipt.good_reestablish_since = None;
+                ipt.good_reestablish_attempts = 0;
                 return;
             }
-            _ => {}
+            _ => {
+                ipt.good_reestablish_since = None;
+                ipt.good_reestablish_attempts = 0;
+            }
         }
         ipt.status_last = match update {
             ISS::Establishing => TS::Establishing {
