@@ -347,7 +347,33 @@ internal fun GroupChatActivity.scrollToMessage(targetMessageId: String) {
 /**
  * Same pattern as ChatActivity.showEditMessageDialog. `editGroupMessage` returns "OK" or "Error: ..." (not JSON; see the P2PLib.kt note).
  */
+/** Editing happens in place, inside the message's own bubble. A scheduled
+ *  (not yet due, hidden) bubble cannot be edited in place, so it keeps the dialog. */
 internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapter.Item) {
+    if (adapter.scheduledAt(item) != null) {
+        showEditGroupMessageDialogLegacy(item)
+        return
+    }
+    adapter.onEditCommit = { edited, rawText ->
+        val newText = rawText.let { if (com.p2p.messenger.util.Forward.isForwarded(edited.text)) com.p2p.messenger.util.Forward.mark(it) else it }
+        val gid = groupId
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try { P2PLib.editGroupMessage(gid, edited.messageId, newText) } catch (e: Throwable) { "Error: ${e.message}" }
+            }
+            if (groupId != gid) return@launch
+            if (result.startsWith("Error:")) {
+                Toast.makeText(this@showEditGroupMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
+                adapter.cancelEditInline()
+            } else {
+                adapter.applyEdit(edited.messageId, newText)
+            }
+        }
+    }
+    adapter.startEditInline(item)
+}
+
+internal fun GroupChatActivity.showEditGroupMessageDialogLegacy(item: SimpleChatAdapter.Item) {
     val input = EditText(this)
     com.p2p.messenger.util.Quote.attach(input)
     input.setText(com.p2p.messenger.util.Forward.strip(item.text))
@@ -367,7 +393,7 @@ internal fun GroupChatActivity.showEditGroupMessageDialog(item: SimpleChatAdapte
                 // Rebound to another group meanwhile: do not apply to this adapter.
                 if (groupId != gid) return@launch
                 if (result.startsWith("Error:")) {
-                    Toast.makeText(this@showEditGroupMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@showEditGroupMessageDialogLegacy, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
                 } else {
                     adapter.applyEdit(item.messageId, newText)
                 }

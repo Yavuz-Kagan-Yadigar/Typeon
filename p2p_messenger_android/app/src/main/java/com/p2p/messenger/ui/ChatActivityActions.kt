@@ -449,7 +449,34 @@ internal fun ChatActivity.retryFailedMessage(item: SimpleChatAdapter.Item) {
     }
 }
 
+/** Editing happens in place, inside the message's own bubble. A scheduled
+ *  (not yet due, hidden) bubble cannot be edited in place, so it keeps the dialog. */
 internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
+    if (adapter.scheduledAt(item) != null) {
+        showEditMessageDialogLegacy(item)
+        return
+    }
+    adapter.onEditCommit = { edited, rawText ->
+        // An edit keeps the "Forwarded" label.
+        val newText = rawText.let { if (com.p2p.messenger.util.Forward.isForwarded(edited.text)) com.p2p.messenger.util.Forward.mark(it) else it }
+        val peer = peerDeviceFingerprint
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try { P2PLib.editMessage(peer, edited.messageId, newText) } catch (e: Throwable) { "Error: ${e.message}" }
+            }
+            if (peerDeviceFingerprint != peer) return@launch
+            if (result.startsWith("Error:")) {
+                Toast.makeText(this@showEditMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
+                adapter.cancelEditInline()
+            } else {
+                adapter.applyEdit(edited.messageId, newText)
+            }
+        }
+    }
+    adapter.startEditInline(item)
+}
+
+internal fun ChatActivity.showEditMessageDialogLegacy(item: SimpleChatAdapter.Item) {
     val input = EditText(this)
     com.p2p.messenger.util.Quote.attach(input)
     input.setText(com.p2p.messenger.util.Forward.strip(item.text))
@@ -469,7 +496,7 @@ internal fun ChatActivity.showEditMessageDialog(item: SimpleChatAdapter.Item) {
                 // Rebound to another peer meanwhile: this adapter holds that chat now.
                 if (peerDeviceFingerprint != peer) return@launch
                 if (result.startsWith("Error:")) {
-                    Toast.makeText(this@showEditMessageDialog, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@showEditMessageDialogLegacy, R.string.error_edit_failed, Toast.LENGTH_SHORT).show()
                 } else {
                     adapter.applyEdit(item.messageId, newText)
                 }

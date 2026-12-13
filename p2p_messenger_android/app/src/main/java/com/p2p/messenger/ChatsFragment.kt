@@ -286,7 +286,12 @@ class ChatsFragment : Fragment() {
             val requestRows = (0 until requestArr.length()).mapNotNull { requestArr.optJSONObject(it) }
                 .filter { it.optString("identity_id").isNotEmpty() }
             if (shareRows.isEmpty() && requestRows.isEmpty()) {
-                Toast.makeText(requireContext(), R.string.feature_message_requests_none, Toast.LENGTH_SHORT).show()
+                // The inbox always opens, even when there is nothing in it.
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.feature_inbox)
+                    .setMessage(R.string.feature_message_requests_none)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
                 return@offMain
             }
             val shareLabels = shareRows.map { obj ->

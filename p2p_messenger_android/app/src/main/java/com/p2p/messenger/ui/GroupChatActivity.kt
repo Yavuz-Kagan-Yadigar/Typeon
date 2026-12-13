@@ -605,6 +605,7 @@ class GroupChatActivity : AppCompatActivity() {
 
         val input = findViewById<EditText>(R.id.edtMessage)
         com.p2p.messenger.util.Quote.attach(input)
+        TextFormatting.attachLiveFormatting(input)
         typhoonEffect = findViewById(R.id.typhoonEffect)
         // When the keyboard opens, the chat compensates for its height so the last message stays visible.
         // See util.KeyboardInsets (why `adjustResize` alone is not enough is documented there, with measurements).

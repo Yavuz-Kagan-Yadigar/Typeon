@@ -125,6 +125,61 @@ internal object TextFormatting {
         return true
     }
 
+    /**
+     * Live preview in the composer: applies the same spans as [format] to the
+     * text inside each marker pair, as the user types. The markers themselves
+     * stay in the text (they are what gets sent and what the bubble renderer
+     * consumes); only the inner text is styled, so typing inside a pair keeps
+     * the style. Quote boxes are another watcher's spans and are left alone.
+     */
+    fun attachLiveFormatting(edit: android.widget.EditText) {
+        var applying = false
+        edit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (applying || s == null) return
+                applying = true
+                try {
+                    for (span in s.getSpans(0, s.length, android.text.style.StyleSpan::class.java)) s.removeSpan(span)
+                    for (span in s.getSpans(0, s.length, android.text.style.UnderlineSpan::class.java)) s.removeSpan(span)
+                    for (span in s.getSpans(0, s.length, android.text.style.StrikethroughSpan::class.java)) s.removeSpan(span)
+                    for (span in s.getSpans(0, s.length, android.text.style.TypefaceSpan::class.java)) s.removeSpan(span)
+                    val text = s.toString()
+                    if (text.none { it == '*' || it == '`' || it == '/' || it == '_' || it == '-' || it == '~' }) return
+                    for (m in TOKEN.findAll(text)) {
+                        val raw = m.value
+                        var bodyStart = m.range.first
+                        var bodyEnd = m.range.last + 1
+                        when {
+                            raw.startsWith("```") -> {
+                                bodyStart += 3; bodyEnd -= 3
+                                while (bodyStart < bodyEnd && text[bodyStart] == '\n') bodyStart++
+                                while (bodyEnd > bodyStart && text[bodyEnd - 1] == '\n') bodyEnd--
+                            }
+                            raw.startsWith("**") -> { bodyStart += 2; bodyEnd -= 2 }
+                            else -> { bodyStart += 1; bodyEnd -= 1 }
+                        }
+                        if (bodyStart >= bodyEnd) continue
+                        val span: Any = when {
+                            raw.startsWith("```") || raw.startsWith("`") ->
+                                android.text.style.TypefaceSpan("monospace")
+                            raw.startsWith("**") || raw.startsWith("*") ->
+                                android.text.style.StyleSpan(Typeface.BOLD)
+                            raw.startsWith("/") || raw.startsWith("_") ->
+                                android.text.style.StyleSpan(Typeface.ITALIC)
+                            raw.startsWith("-") -> android.text.style.UnderlineSpan()
+                            else -> android.text.style.StrikethroughSpan()
+                        }
+                        s.setSpan(span, bodyStart, bodyEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                } finally {
+                    applying = false
+                }
+            }
+        })
+    }
+
     /** Formatting choices dialog, shown from a long press on the compose "+" button.
      *  Wrap markers: Bold `*..*`, Italic `/../`, Underline `-..-`, Code `` `..` ``,
      *  Code block ``` ```..``` ```, plus Paste-as-code (whole text fenced). */
@@ -356,6 +411,39 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** Called when the small quote box inside a bubble is tapped. The target `replyToMessageId`
      *  is passed; the caller (ChatActivity / GroupChatActivity) scrolls to that message. */
     var onReplyPreviewClick: ((String) -> Unit)? = null
+
+    /** In-place editing (see [startEditInline]): the message being edited and its
+     *  unsaved draft, kept here so a scroll-off rebind does not lose typed text. */
+    private var editingMessageId: String? = null
+    private var editingDraft: String? = null
+    /** Set by the chat screen before [startEditInline]: runs the edit JNI for the
+     *  bubble's edited text. A successful result comes back through [applyEdit]. */
+    var onEditCommit: ((Item, String) -> Unit)? = null
+    /** Focus+keyboard for the editor is still owed (set by [startEditInline],
+     *  consumed by the bind-time post once the editor is laid out). */
+    private var editFocusPending = false
+
+    /** Starts editing [item] inside its own bubble (no dialog). The caller sets
+     *  [onEditCommit] first. Scheduled (not-yet-due, hidden) items keep the dialog. */
+    fun startEditInline(item: Item) {
+        val idx = indexOfMessageId(item.messageId)
+        if (idx < 0) return
+        editingMessageId = item.messageId
+        editingDraft = null
+        editFocusPending = true
+        notifyItemChanged(idx)
+        recyclerView?.scrollToPosition(idx)
+    }
+
+    /** Abandons the in-place edit, restoring the bubble's text. */
+    fun cancelEditInline() {
+        val id = editingMessageId ?: return
+        editingMessageId = null
+        editingDraft = null
+        editFocusPending = false
+        val idx = indexOfMessageId(id)
+        if (idx >= 0) notifyItemChanged(idx)
+    }
 
     /** Multi-select (see [MessageSelection]): selected message ids. One [Kind] at a time,
      *  set by the first pick, because the actions differ per kind. While anything is selected,
@@ -598,6 +686,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val pillReactions: TextView = itemView.findViewById(R.id.pillReactions)
         val txtAttachmentCaption: TextView = itemView.findViewById(R.id.txtAttachmentCaption)
         val textView: TextView = itemView.findViewById(R.id.txtBubbleText)
+        val edtBubbleEdit: android.widget.EditText = itemView.findViewById(R.id.edtBubbleEdit)
+        val rowBubbleEditActions: View = itemView.findViewById(R.id.rowBubbleEditActions)
+        val btnBubbleEditCancel: TextView = itemView.findViewById(R.id.btnBubbleEditCancel)
+        val btnBubbleEditSave: TextView = itemView.findViewById(R.id.btnBubbleEditSave)
+        /** The message this holder is currently bound to (edit-draft tracking). */
+        var boundMessageId: String? = null
         val txtForwarded: TextView = itemView.findViewById(R.id.txtForwarded)
         val layoutReplyQuote: View = itemView.findViewById(R.id.layoutReplyQuote)
         val viewReplyQuoteBar: View = itemView.findViewById(R.id.viewReplyQuoteBar)
@@ -1022,6 +1116,11 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun applyEdit(targetMessageId: String, newText: String) {
         val idx = indexOfMessageId(targetMessageId)
         if (idx < 0) return
+        if (editingMessageId == targetMessageId) {
+            editingMessageId = null
+            editingDraft = null
+            editFocusPending = false
+        }
         items[idx].text = newText
         items[idx].isEdited = true
         notifyItemChanged(idx)
@@ -1148,6 +1247,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             }
         }
         holder.imgSticker.clipToOutline = true
+        // In-place editor: quote boxes and live formatting like the composer,
+        // and the draft is kept in the adapter so recycling cannot lose it.
+        com.p2p.messenger.util.Quote.attach(holder.edtBubbleEdit)
+        TextFormatting.attachLiveFormatting(holder.edtBubbleEdit)
+        holder.edtBubbleEdit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (holder.boundMessageId != null && holder.boundMessageId == editingMessageId) {
+                    editingDraft = s?.toString()
+                }
+            }
+        })
         return holder
     }
 
@@ -1156,6 +1268,11 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // here; bindVoiceMessage re-registers when the new row is a voice row.
         unbindVoice(holder)
         val item = items[position]
+        holder.boundMessageId = item.messageId
+        // The in-place editor is hidden unless this bind is the editing row
+        // (the text branch below shows it); a recycled holder must not leak it.
+        holder.edtBubbleEdit.visibility = View.GONE
+        holder.rowBubbleEditActions.visibility = View.GONE
         val due = scheduledAt(item)
         holder.itemView.visibility = if (due != null) View.GONE else View.VISIBLE
         holder.itemView.layoutParams = holder.itemView.layoutParams.apply { height = if (due != null) 0 else ViewGroup.LayoutParams.WRAP_CONTENT }
@@ -1228,6 +1345,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         val onColor = MaterialColors.getColor(holder.textView, onColorAttr)
         holder.textView.setTextColor(onColor)
+        holder.edtBubbleEdit.setTextColor(onColor)
+        holder.btnBubbleEditSave.setTextColor(onColor)
+        holder.btnBubbleEditCancel.setTextColor(onColor)
         holder.txtAttachmentName.setTextColor(onColor)
         holder.txtAttachmentCaption.setTextColor(onColor)
         holder.txtForwarded.setTextColor(onColor)
@@ -1338,6 +1458,49 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         } else {
             holder.layoutAttachment.visibility = View.GONE
             holder.textView.visibility = View.VISIBLE
+            // In-place edit: this bubble's editor replaces its text view.
+            if (!item.isDeleted && item.messageId == editingMessageId) {
+                holder.textView.visibility = View.GONE
+                holder.edtBubbleEdit.visibility = View.VISIBLE
+                holder.rowBubbleEditActions.visibility = View.VISIBLE
+                val want = editingDraft ?: com.p2p.messenger.util.Forward.strip(item.text)
+                if (holder.edtBubbleEdit.text.toString() != want) {
+                    holder.edtBubbleEdit.setText(want)
+                    holder.edtBubbleEdit.setSelection(want.length)
+                }
+                holder.btnBubbleEditSave.setOnClickListener {
+                    val t = holder.edtBubbleEdit.text.toString()
+                    if (t.isNotBlank()) onEditCommit?.invoke(item, t)
+                }
+                holder.btnBubbleEditCancel.setOnClickListener { cancelEditInline() }
+                // Focus from here: bind runs before layout, so post until the
+                // editor is laid out visible, then take focus + keyboard once.
+                // Retried briefly: right after the long-press menu dismisses the
+                // window may not hold focus yet, and a single requestFocus then
+                // silently fails to raise the keyboard.
+                if (editFocusPending) {
+                    val tryFocus = object : Runnable {
+                        var tries = 0
+                        override fun run() {
+                            if (!editFocusPending) return
+                            if (holder.boundMessageId != item.messageId) return
+                            if (holder.edtBubbleEdit.visibility != View.VISIBLE) {
+                                if (tries++ < 15) holder.edtBubbleEdit.postDelayed(this, 120)
+                                return
+                            }
+                            if (holder.edtBubbleEdit.requestFocus() && holder.edtBubbleEdit.hasWindowFocus()) {
+                                editFocusPending = false
+                                holder.edtBubbleEdit.setSelection(holder.edtBubbleEdit.length())
+                                val imm = holder.itemView.context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                                imm?.showSoftInput(holder.edtBubbleEdit, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                            } else if (tries++ < 15) {
+                                holder.edtBubbleEdit.postDelayed(this, 120)
+                            }
+                        }
+                    }
+                    holder.edtBubbleEdit.post(tryFocus)
+                }
+            }
             if (item.isDeleted) {
                 holder.textView.text = holder.itemView.context.getString(R.string.msg_deleted)
                 holder.textView.setTypeface(holder.textView.typeface, Typeface.ITALIC)
