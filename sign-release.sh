@@ -42,7 +42,7 @@ printf '%s\n' "$CERTS"
 # digest per signer (debug lineage signer + release signer); extract the
 # digest FIELD of each, and require the pinned (release) digest among them
 # exactly — no substring grep. If only one digest is printed it must equal.
-DIGESTS=$(printf '%s' "$CERTS" | tr 'A-F' 'a-f' | tr -d ':' \
+DIGESTS=$(printf '%s' "$CERTS" | tr 'A-Z' 'a-z' | tr -d ':' \
     | sed -n 's/.*sha-256 digest[^0-9a-f]*\([0-9a-f]\{64\}\).*/\1/p')
 [ -n "$DIGESTS" ] || die "no SHA-256 signer digest in apksigner output"
 found=0; count=0

@@ -613,7 +613,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, (6 * itemView.resources.displayMetrics.density).toInt(), 0, (6 * itemView.resources.displayMetrics.density).toInt())
-            setBackgroundResource(android.R.attr.selectableItemBackground)
+            val tv = android.util.TypedValue()
+            if (itemView.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+                setBackgroundResource(tv.resourceId)
+            }
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
