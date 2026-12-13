@@ -18,6 +18,10 @@
     <!-- Calls: without the microphone type the recorder gets silence as
          soon as the call screen is not visible (see P2PService.onStartCommand). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Screen share in calls: Android 14+ (targetSdk 35) requires a
+         mediaProjection foreground service for MediaProjection capture
+         (see util/ScreenShareService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -236,6 +240,13 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync|remoteMessaging|microphone" />
+
+        <!-- In-call screen share only (util/ScreenShareService). -->
+        <service
+            android:name=".util.ScreenShareService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
                 <!-- Decrypted (plaintext) attachment copies for files, photos, videos and audio. They
              are served to system viewers as content:// URIs, without leaving the app's private

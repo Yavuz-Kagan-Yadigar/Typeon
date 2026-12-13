@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap
 object CallMedia {
     const val KIND_AUDIO = 1
     const val KIND_VIDEO = 2
-    /** `[flags]` bit 0 muted, bit 1 camera off — Rust `KIND_STATE`. */
+    /** `[flags]` bit 0 muted, bit 1 camera off, bit 2 screen share — Rust `KIND_STATE`. */
     private const val KIND_STATE = 4
     private const val STATE_EVERY_MS = 1000L
     private const val TAG = "CallMedia"
@@ -79,6 +79,10 @@ object CallMedia {
     private val noLowLatency = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     /** Set while a video call runs; fed by the camera analyzer. */
     @Volatile var videoEncoder: VideoEncoder? = null
+    /** True while the local video source is a screen capture instead of the
+     *  camera; announced to the peers as `KIND_STATE` flag bit 2 (see the
+     *  flags computation in [captureSession]). */
+    @Volatile var screenSharing = false
 
     /** Each call's threads carry their own number: `running` alone let a
      *  thread that outlived `stop()` come back to life with the next call. */
@@ -103,6 +107,7 @@ object CallMedia {
         captureFailing = false
         muted = false
         speakerMuted = false
+        screenSharing = false
         if (video) videoEncoder = VideoEncoder()
         audioThread = Thread({ captureLoop(gen) }, "call-audio-tx").apply { start() }
         recvThread = Thread({ receiveLoop(gen) }, "call-rx").apply { start() }
@@ -127,12 +132,94 @@ object CallMedia {
         val encoder = videoEncoder
         videoEncoder = null
         encoder?.enabled = false
+        screenSharing = false
         Thread({
             threads.forEach { it.join(1500) }
             oldLanes.forEach { it.stop() }
             oldAudio.forEach { it.release() }
             encoder?.release()
         }, "call-stop").start()
+    }
+
+    // --- Screen capture (util/ScreenShareService feeds RGBA frames here) ---
+    // Scratch planes for [feedScreenFrame]; only its single listener thread
+    // touches them, reallocated when the capture size changes.
+    private var scrRgba: ByteArray? = null
+    private var scrY: ByteArray? = null
+    private var scrU: ByteArray? = null
+    private var scrV: ByteArray? = null
+    private var scrW = 0
+    private var scrH = 0
+
+    /**
+     * One RGBA_8888 screen frame -> packed I420 -> the video encoder.
+     * Stride-aware (the plane's row stride may exceed width*4); BT.601
+     * limited range, matching the encoder format in
+     * [VideoEncoder.configureAndStart]. Odd sizes and non-RGBA frames are
+     * dropped. The caller closes [image].
+     */
+    @Synchronized
+    fun feedScreenFrame(image: Image) {
+        val enc = videoEncoder ?: return
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0 || (w and 1) != 0 || (h and 1) != 0) return
+        val plane = image.planes.firstOrNull() ?: return
+        val buf = plane.buffer
+        val rowStride = plane.rowStride
+        if (plane.pixelStride != 4 || rowStride < w * 4 || buf.remaining() < rowStride * (h - 1) + w * 4) return
+        if (scrW != w || scrH != h) {
+            scrW = w; scrH = h
+            scrRgba = ByteArray(rowStride * h)
+            scrY = ByteArray(w * h)
+            scrU = ByteArray(w * h / 4)
+            scrV = ByteArray(w * h / 4)
+        }
+        val rgba = scrRgba!!.takeIf { it.size == rowStride * h } ?: ByteArray(rowStride * h).also { scrRgba = it }
+        val yPlane = scrY!!
+        val uPlane = scrU!!
+        val vPlane = scrV!!
+        // Row by row: the last row may carry no padding, so one bulk read of
+        // rowStride*h bytes could underflow the plane buffer.
+        val dup = buf.duplicate()
+        for (row in 0 until h) {
+            dup.position(row * rowStride)
+            dup.get(rgba, row * rowStride, w * 4)
+        }
+        // Luma per pixel; chroma per 2x2 block (averaged RGB first).
+        for (row in 0 until h) {
+            val ro = row * rowStride
+            val yo = row * w
+            for (x in 0 until w) {
+                val o = ro + x * 4
+                val r = rgba[o].toInt() and 0xff
+                val g = rgba[o + 1].toInt() and 0xff
+                val b = rgba[o + 2].toInt() and 0xff
+                yPlane[yo + x] = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255).toByte()
+            }
+        }
+        val cw = w / 2
+        for (cy in 0 until h / 2) {
+            val co = cy * cw
+            for (cx in 0 until cw) {
+                var rSum = 0; var gSum = 0; var bSum = 0
+                for (dy in 0..1) {
+                    val ro = (cy * 2 + dy) * rowStride + cx * 8
+                    for (dx in 0..1) {
+                        val o = ro + dx * 4
+                        rSum += rgba[o].toInt() and 0xff
+                        gSum += rgba[o + 1].toInt() and 0xff
+                        bSum += rgba[o + 2].toInt() and 0xff
+                    }
+                }
+                val r = (rSum + 2) shr 2
+                val g = (gSum + 2) shr 2
+                val b = (bSum + 2) shr 2
+                uPlane[co + cx] = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                vPlane[co + cx] = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+            }
+        }
+        enc.encodeYuv(yPlane, uPlane, vPlane, w, h)
     }
 
     /** Renders [slot]'s video into [surface]; [onSize] gets the displayed (rotated) size. */
@@ -232,7 +319,8 @@ object CallMedia {
                         Log.i(TAG, "audio ${perFrame * 20} ms per packet (backlog $backlog)")
                     }
                 }
-                val flags = (if (muted) 1 else 0) or (if (videoEncoder?.enabled == false) 2 else 0)
+                val flags = (if (muted) 1 else 0) or (if (videoEncoder?.enabled == false) 2 else 0) or
+                    (if (screenSharing) 4 else 0)
                 if (flags != lastFlags || nowMs - stateAt >= STATE_EVERY_MS) {
                     P2PLib.callSend(KIND_STATE, byteArrayOf(flags.toByte()))
                     lastFlags = flags
@@ -804,9 +892,37 @@ object CallMedia {
         /** A receiver could not decode our HEVC. */
         private var forceAvc = false
 
+        /** Current encoder input size (0 before the first frame created it). */
+        val frameWidth: Int get() = width
+        val frameHeight: Int get() = height
+
         /** Called on the analyzer thread; the caller closes [image]. */
         @Synchronized
         fun encode(image: ImageProxy) {
+            encodeCore(image.width, image.height, image.imageInfo.rotationDegrees,
+                paintTestCam = TestCam.on(), lumaOf = { sampleLuma(image) }) { dst ->
+                copyYuv(image, dst)
+            }
+        }
+
+        /**
+         * Packed I420 planes (Y row stride [w], U/V row stride w/2), e.g.
+         * converted from a screen-capture RGBA frame (see [feedScreenFrame]).
+         * Shares the camera path's scheduling, VRR, congestion and keyframe
+         * logic ([encodeCore]); rotation is 0 (the capture is already upright).
+         */
+        @Synchronized
+        fun encodeYuv(y: ByteArray, u: ByteArray, v: ByteArray, w: Int, h: Int) {
+            if (w <= 0 || h <= 0 || (w and 1) != 0 || (h and 1) != 0) return
+            encodeCore(w, h, 0, paintTestCam = false, lumaOf = { sampleLumaPacked(y, w, h) }) { dst ->
+                copyPackedYuv(y, u, v, w, h, dst)
+            }
+        }
+
+        private fun encodeCore(
+            w: Int, h: Int, rotation: Int, paintTestCam: Boolean,
+            lumaOf: () -> ByteArray, copyInto: (Image) -> Unit,
+        ) {
             if (!enabled || failed) return
             adapt()
             if (paused) return
@@ -815,8 +931,8 @@ object CallMedia {
             // camera and a 24 fps cap the frame 33 ms after a sent one was too
             // early, the next one passed, and the call ran at 15 fps.
             if (now < nextDueNs) return
-            val c = codec ?: create(image.width, image.height)
-            if (image.width != width || image.height != height) { release(); return }
+            val c = codec ?: create(w, h)
+            if (w != width || h != height) { release(); return }
             // At most one on-demand keyframe per KEYFRAME_MIN_GAP_MS: a
             // receiver stuck in a decode loop must not turn the stream into
             // all-keyframes (seen: ~2 Mbps).
@@ -835,11 +951,10 @@ object CallMedia {
                 c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
             }
             // VRR: skip frames that did not change enough.
-            val luma = sampleLuma(image)
+            val luma = lumaOf()
             val stillFor = (now - lastFrameNs) / 1_000_000
             val prev = prevLuma
-            val testCam = TestCam.on()
-            if (!testCam && !keyAsked && prev != null && stillFor < VideoTuning.MAX_STILL_MS &&
+            if (!paintTestCam && !keyAsked && prev != null && stillFor < VideoTuning.MAX_STILL_MS &&
                 !moved(prev, luma)) {
                 stillSkips++
                 return
@@ -849,13 +964,12 @@ object CallMedia {
             val interval = 1_000_000_000L / fps
             nextDueNs = maxOf(nextDueNs + interval, now - interval / 2)
             sentFrames++
-            val rotation = image.imageInfo.rotationDegrees
             val idx = c.dequeueInputBuffer(0)
             if (idx >= 0) {
                 val dst = c.getInputImage(idx)
                 if (dst != null) {
-                    copyYuv(image, dst)
-                    if (testCam) TestCam.paint(dst, width, height)
+                    copyInto(dst)
+                    if (paintTestCam) TestCam.paint(dst, width, height)
                     c.queueInputBuffer(idx, 0, width * height * 3 / 2, now / 1000, 0)
                 } else {
                     c.queueInputBuffer(idx, 0, 0, now / 1000, 0)
@@ -1052,6 +1166,50 @@ object CallMedia {
                     if (kotlin.math.abs((a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)) > VideoTuning.CHANGE_LEVEL && ++n >= need) return true
                 }
                 return false
+            }
+
+            /** Same [VideoTuning.SAMPLE_STEP] grid on a packed luma plane. */
+            private fun sampleLumaPacked(y: ByteArray, w: Int, h: Int): ByteArray {
+                val step = VideoTuning.SAMPLE_STEP
+                val cols = w / step
+                val rows = h / step
+                val out = ByteArray(cols * rows)
+                var i = 0
+                for (row in 0 until rows) {
+                    val ro = row * step * w
+                    for (x in 0 until cols) out[i++] = y[ro + x * step]
+                }
+                return out
+            }
+
+            /** Packed I420 -> the codec's flexible YUV input image, any dst strides. */
+            fun copyPackedYuv(y: ByteArray, u: ByteArray, v: ByteArray, w: Int, h: Int, dst: Image) {
+                val srcs = arrayOf(y, u, v)
+                for (p in 0 until 3) {
+                    val dp = dst.planes[p]
+                    val pw = if (p == 0) w else w / 2
+                    val ph = if (p == 0) h else h / 2
+                    val sb = srcs[p]
+                    val db = dp.buffer
+                    val dps = dp.pixelStride
+                    val drs = dp.rowStride
+                    if (dps == 1) {
+                        val row = ByteArray(pw)
+                        for (rowY in 0 until ph) {
+                            System.arraycopy(sb, rowY * pw, row, 0, pw)
+                            db.position(rowY * drs); db.put(row, 0, pw)
+                        }
+                    } else {
+                        val dLen = (pw - 1) * dps + 1
+                        val dRow = ByteArray(dLen)
+                        for (rowY in 0 until ph) {
+                            var di = 0
+                            val so = rowY * pw
+                            for (x in 0 until pw) { dRow[di] = sb[so + x]; di += dps }
+                            db.position(rowY * drs); db.put(dRow, 0, dLen)
+                        }
+                    }
+                }
             }
 
             /** YUV_420_888 -> the codec's flexible YUV input image, any strides. */

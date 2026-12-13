@@ -1,6 +1,8 @@
 package com.p2p.messenger.ui
 
 import android.Manifest
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -39,6 +41,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -56,6 +59,7 @@ import com.p2p.messenger.R
 import com.p2p.messenger.service.P2PService
 import com.p2p.messenger.util.CallCaptions
 import com.p2p.messenger.util.CallMedia
+import com.p2p.messenger.util.ScreenShareService
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -178,13 +182,13 @@ class CallActivity : AppCompatActivity() {
     private lateinit var spkState: TextView
     private lateinit var btnCamera: Button
     private lateinit var btnPip: Button
-    private lateinit var btnBlur: Button
+    private lateinit var btnScreenShare: Button
     private lateinit var btnHand: Button
     private lateinit var btnMuteAll: Button
     private lateinit var txtCaption: TextView
-    /** Background blur (remote tiles, API 31+ RenderEffect); local UI state only. */
-    private var blurOn = false
-    /** Raise-hand: local UI state plus the core callRaiseHand JNI when present. */
+    /** True while this device's screen capture feeds the encoder (see ScreenShareService). */
+    private var screenSharingUi = false
+    /** Raise-hand: local UI state mirrored from call_state `my_raised_hand`. */
     private var handRaised = false
     /** Last call_state fields kept for the caption/raise-hand/mute-all seams. */
     private var currentCallId = ""
@@ -289,6 +293,7 @@ class CallActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         Companion.inPip = false
+        ScreenShareService.onStopped = null
         P2PService.removeMessageListener(keepPollFast)
         unregisterReceiver(pipMuteReceiver)
         ui.removeCallbacksAndMessages(null)
@@ -361,6 +366,81 @@ class CallActivity : AppCompatActivity() {
     private fun callMuteAllJni(callId: String) {
         if (callId.isEmpty()) return
         try { P2PLib.callMuteAll(callId) } catch (e: Throwable) { }
+    }
+
+    /** The system screen-capture permission dialog (`createScreenCaptureIntent`). */
+    private val screenShareLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            startScreenShare(result.resultCode, data)
+        } else {
+            Toast.makeText(this, R.string.feature_screen_share_denied, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Capture size: the encoder's current input when it exists (switching
+     *  source then needs no codec restart), else the display scaled to a
+     *  640 px long edge. Always even (the encoder and the I420 conversion
+     *  need it); a later rotation keeps this fixed size. */
+    private fun screenCaptureSize(enc: CallMedia.VideoEncoder?): Pair<Int, Int> {
+        val ew = enc?.frameWidth ?: 0
+        val eh = enc?.frameHeight ?: 0
+        if (ew >= 16 && eh >= 16) return (ew - ew % 2) to (eh - eh % 2)
+        val dm = resources.displayMetrics
+        var w = dm.widthPixels
+        var h = dm.heightPixels
+        val scale = 640f / maxOf(w, h)
+        if (scale < 1f) { w = (w * scale).toInt(); h = (h * scale).toInt() }
+        return maxOf(16, w - w % 2) to maxOf(16, h - h % 2)
+    }
+
+    private fun startScreenShare(resultCode: Int, data: Intent) {
+        if (!mediaRunning || !video || screenSharingUi) return
+        val enc = CallMedia.videoEncoder
+        val (w, h) = screenCaptureSize(enc)
+        // The camera stops while sharing; the encoder stays enabled and is
+        // fed by ScreenShareService instead (same encode path as the camera).
+        cameraProvider?.unbindAll()
+        selfView.visibility = View.GONE
+        if (enc != null && !enc.enabled) {
+            enc.enabled = true
+            if (::btnCamera.isInitialized) btnCamera.setText(R.string.call_camera_off)
+        }
+        screenSharingUi = true
+        CallMedia.screenSharing = true
+        ScreenShareService.onStopped = {
+            ui.post { if (screenSharingUi && !isDestroyed && !isFinishing) stopScreenShare() }
+        }
+        val intent = Intent(this, ScreenShareService::class.java).apply {
+            putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(ScreenShareService.EXTRA_DATA, data)
+            putExtra(ScreenShareService.EXTRA_WIDTH, w)
+            putExtra(ScreenShareService.EXTRA_HEIGHT, h)
+            putExtra(ScreenShareService.EXTRA_DENSITY_DPI, resources.displayMetrics.densityDpi)
+        }
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen share service start failed", e)
+            stopScreenShare(restoreCamera = false)
+            Toast.makeText(this, R.string.feature_screen_share_denied, Toast.LENGTH_LONG).show()
+            return
+        }
+        io.execute { try { P2PLib.callSetScreenShare(true) } catch (e: Throwable) { } }
+        if (::btnScreenShare.isInitialized) btnScreenShare.setText(R.string.feature_stop_share)
+    }
+
+    /** Stops the capture (if any), clears the core flag with `callSetScreenShare(false)`
+     *  and restores the camera unless [restoreCamera] is false (the camera-off
+     *  toggle and call teardown pass false: they handle the camera themselves). */
+    private fun stopScreenShare(restoreCamera: Boolean = true) {
+        if (!screenSharingUi && !CallMedia.screenSharing) return
+        screenSharingUi = false
+        CallMedia.screenSharing = false
+        try { stopService(Intent(this, ScreenShareService::class.java)) } catch (e: Exception) { }
+        io.execute { try { P2PLib.callSetScreenShare(false) } catch (e: Throwable) { } }
+        if (::btnScreenShare.isInitialized) btnScreenShare.setText(R.string.feature_share_screen)
+        if (restoreCamera && mediaRunning && video && hasPermissions(true)) startCamera()
     }
 
     /** Live captions (SpeechText opt-in): remote speech is picked up via the loudspeaker
@@ -542,9 +622,10 @@ class CallActivity : AppCompatActivity() {
         (spkIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         btnCamera.visibility = if (inCall && video) View.VISIBLE else View.GONE
         btnPip.visibility = if (inCall || newState == "outgoing") View.VISIBLE else View.GONE
-        btnBlur.visibility = if (inCall && video && android.os.Build.VERSION.SDK_INT >= 31) View.VISIBLE else View.GONE
-        // Raise hand only makes sense in a group call (participants beyond a 1:1).
-        btnHand.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty()) View.VISIBLE else View.GONE
+        btnScreenShare.visibility = if (inCall && video) View.VISIBLE else View.GONE
+        // Raise hand in every call (1:1 included): the core tracks it per
+        // device and call_state reports `my_raised_hand`/`raised_hand`.
+        btnHand.visibility = if (inCall) View.VISIBLE else View.GONE
         // Mute-all is a host control (call_state host_is_me); the label follows muted_all.
         if (::btnMuteAll.isInitialized) {
             btnMuteAll.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty() && s.optBoolean("host_is_me", false)) View.VISIBLE else View.GONE
@@ -696,6 +777,7 @@ class CallActivity : AppCompatActivity() {
 
     private fun stopMedia() {
         if (!mediaRunning) return
+        stopScreenShare(restoreCamera = false)
         mediaRunning = false
         P2PService.setCallActive(this, false)
         cameraProvider?.unbindAll()
@@ -767,11 +849,23 @@ class CallActivity : AppCompatActivity() {
             }
         }
         for ((slot, p) in live) {
-            val tile = tiles[slot] ?: newTile(slot).also { tiles[slot] = it; grid.addView(it.root); if (blurOn) applyBlur() }
+            val tile = tiles[slot] ?: newTile(slot).also { tiles[slot] = it; grid.addView(it.root) }
             // Over the lock screen the contact stays hidden, as in the header.
             val locked = keyguardLocked()
             val shownName = if (locked) getString(R.string.app_name) else p.optString("name")
-            tile.label.text = shownName
+            // Raised hand (call_state `raised_hand`) and screen share
+            // (`screen_share`) are marked on the tile label; a screen share
+            // also takes the front tile, like a spotlight tap.
+            val sharing = p.optBoolean("screen_share")
+            tile.label.text = buildString {
+                if (sharing) append("🖥 ")
+                if (p.optBoolean("raised_hand")) append("✋ ")
+                append(shownName)
+            }
+            if (sharing && grid.indexOfChild(tile.root) > 0) {
+                grid.removeView(tile.root)
+                grid.addView(tile.root, 0)
+            }
             // Camera off on their side: hide the last frame instead of freezing on it.
             val camOff = p.optBoolean("video_off")
             tile.texture?.visibility = if (camOff) View.INVISIBLE else View.VISIBLE
@@ -845,13 +939,6 @@ class CallActivity : AppCompatActivity() {
             if (r - l != oldR - oldL || b - t != oldB - oldT) texture?.let { tv -> root.post { fitVideo(tv, root, tile.videoW, tile.videoH) } }
         }
         return tile
-    }
-
-    /** Toggles a RenderEffect blur on the remote TextureViews (API 31+). */
-    private fun applyBlur() {
-        if (android.os.Build.VERSION.SDK_INT < 31) return
-        val effect = if (blurOn) android.graphics.RenderEffect.createBlurEffect(18f, 18f, android.graphics.Shader.TileMode.CLAMP) else null
-        tiles.values.forEach { it.texture?.setRenderEffect(effect) }
     }
 
     /** Fingerprint -> avatar jpeg; an EMPTY array means "no avatar" (the full
@@ -1092,6 +1179,9 @@ class CallActivity : AppCompatActivity() {
         // user recovers after unblocking the system camera privacy switch
         // (CameraX gives up on a disabled camera and never retries).
         btnCamera = button(R.string.call_camera_off, grey) {
+            // While sharing, the camera button first ends the share (without
+            // restarting the camera); the toggle below then applies as usual.
+            if (screenSharingUi) stopScreenShare(restoreCamera = false)
             val enc = CallMedia.videoEncoder ?: return@button
             enc.enabled = !enc.enabled
             if (enc.enabled) startCamera() else {
@@ -1101,13 +1191,18 @@ class CallActivity : AppCompatActivity() {
             btnCamera.setText(if (enc.enabled) R.string.call_camera_off else R.string.call_camera_on)
         }
         btnPip = button(R.string.call_pip, grey) { enterPip() }
-        btnBlur = button(R.string.feature_blur_background, grey) {
-            blurOn = !blurOn
-            applyBlur()
-            btnBlur.setText(if (blurOn) R.string.feature_blur_background else R.string.feature_blur_background)
+        // Screen share: permission dialog first; the capture itself runs in
+        // ScreenShareService (mediaProjection foreground service).
+        btnScreenShare = button(R.string.feature_share_screen, grey) {
+            if (screenSharingUi) {
+                stopScreenShare()
+            } else {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+            }
         }
-        // Raise hand: local state plus the core callRaiseHand JNI (reflective until the
-        // Kotlin declaration lands in P2PLib; silently local-only while it is absent).
+        // Raise hand: local state plus the core callRaiseHand JNI (P2PLib
+        // declares it directly); call_state `my_raised_hand` re-syncs the label.
         btnHand = button(R.string.feature_raise_hand, grey) {
             handRaised = !handRaised
             btnHand.setText(if (handRaised) R.string.feature_lower_hand else R.string.feature_raise_hand)
@@ -1125,7 +1220,7 @@ class CallActivity : AppCompatActivity() {
         (spkIcon.parent as View).visibility = View.GONE
         btnCamera.visibility = View.GONE
         btnPip.visibility = View.GONE
-        btnBlur.visibility = View.GONE
+        btnScreenShare.visibility = View.GONE
         btnHand.visibility = View.GONE
         btnMuteAll.visibility = View.GONE
         btnAccept.visibility = View.GONE
