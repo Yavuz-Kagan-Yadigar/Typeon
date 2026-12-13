@@ -66,6 +66,11 @@
     <string name="feature_muted">Чат без звуку</string>
     <string name="feature_message_requests">Запити повідомлень</string>
     <string name="feature_message_requests_none">Немає запитів повідомлень</string>
+    <string name="feature_inbox_confirm_accept">Прийняти %1$s у контакти?</string>
+    <string name="feature_inbox_confirm_ignore">Ігнорувати запит повідомлення від %1$s?</string>
+    <string name="feature_inbox_confirm_block">Заблокувати %1$s? Ця людина більше не зможе вам написати.</string>
+    <string name="feature_inbox_confirm_decline">Відхилити знайомство з %1$s?</string>
+    <string name="feature_inbox_introduced_by">Представив: %1$s</string>
     <string name="feature_request_accept">Прийняти</string>
     <string name="feature_request_ignore">Ігнорувати</string>
     <string name="feature_safety_verified">Перевірено</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">Позначити як неперевірене</string>
     <string name="feature_copy_safety_number">Скопіювати код безпеки</string>
     <string name="feature_show_identity_qr">Показати QR ідентичності</string>
-    <string name="feature_nickname">Прізвисько</string>
-    <string name="feature_nickname_hint">Імʼя, видиме лише вам для цього контакту</string>
-    <string name="feature_nickname_saved">Прізвисько збережено</string>
+    <string name="feature_callsign">Позивний</string>
+    <string name="feature_callsign_hint">Коротка мітка поруч з іменем, лише на цьому пристрої</string>
+    <string name="feature_callsign_saved">Позивний збережено</string>
     <string name="feature_introductions">Знайомства</string>
     <string name="feature_introductions_none">Немає вхідних знайомств</string>
     <string name="feature_introduction_decline">Відхилити</string>

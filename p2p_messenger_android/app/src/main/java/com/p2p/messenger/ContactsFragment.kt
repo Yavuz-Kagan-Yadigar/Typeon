@@ -319,7 +319,7 @@ class ContactsFragment : Fragment() {
         items += getString(R.string.action_delete_contact) to { confirmDeleteContactStep1(message) }
         items += getString(R.string.feature_ringtone) to { pickRingtone(message) }
         items += getString(R.string.lbl_safety_number) to { showSafetyCode(message) }
-        items += getString(R.string.feature_nickname) to { showNicknameDialog(message) }
+        items += getString(R.string.feature_callsign) to { showNicknameDialog(message) }
         items += getString(R.string.feature_introduce_contact) to { showIntroducePicker(message) }
         if (message.addedViaGroup) {
             items += getString(R.string.action_trust_contact) to { confirmTrustContact(message) }
@@ -446,24 +446,24 @@ class ContactsFragment : Fragment() {
         }
     }
 
-    /** Local nickname prompt (ChatListPrefs, this device only), the manual-add prompt pattern. */
+    /** Local callsign prompt (`{username}-{sign}`, ChatListPrefs, this device only), the manual-add prompt pattern. */
     private fun showNicknameDialog(message: ChatAdapter.ChatMessage) {
         val identityId = message.identityId
         if (identityId.isEmpty()) return
         val ctx = requireContext()
         val input = EditText(ctx).apply {
-            hint = getString(R.string.feature_nickname_hint)
+            hint = getString(R.string.feature_callsign_hint)
             setText(com.p2p.messenger.util.ChatListPrefs.nickname(ctx, identityId) ?: "")
             setSingleLine(true)
             setSelection(text.length)
         }
         MaterialAlertDialogBuilder(ctx)
-            .setTitle(R.string.feature_nickname)
+            .setTitle(R.string.feature_callsign)
             .setMessage(message.displayName)
             .setView(input)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 com.p2p.messenger.util.ChatListPrefs.setNickname(ctx, identityId, input.text.toString())
-                Toast.makeText(ctx, R.string.feature_nickname_saved, Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, R.string.feature_callsign_saved, Toast.LENGTH_SHORT).show()
                 refreshList()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -784,11 +784,15 @@ class ContactsFragment : Fragment() {
             val addedViaGroup = obj.optBoolean("added_via_group", false)
             ChatAdapter.ChatMessage(
                 contactId = fingerprint,
-                // Local nickname (ChatListPrefs) wins over the contact's own name, as in notifications.
-                displayName = try {
-                    context?.let { com.p2p.messenger.util.ChatListPrefs.nickname(it, obj.optString("identity_id")) }
-                } catch (e: Throwable) { null } ?: com.p2p.messenger.util.ContactNames.label(
-                    obj.optString("display_name", unknownLabel), obj.optString("identity_id"), duplicateNames
+                // Local callsign (ChatListPrefs) shown after the contact's own name
+                // as `{username}-{sign}`, as in the chat list and notifications.
+                displayName = com.p2p.messenger.util.ContactNames.withCallsign(
+                    com.p2p.messenger.util.ContactNames.label(
+                        obj.optString("display_name", unknownLabel), obj.optString("identity_id"), duplicateNames
+                    ),
+                    try {
+                        context?.let { com.p2p.messenger.util.ChatListPrefs.callsign(it, obj.optString("identity_id")) }
+                    } catch (e: Throwable) { null }
                 ),
                 lastMessage = if (addedViaGroup) viaGroupLabel else "",
                 timestamp = 0L,

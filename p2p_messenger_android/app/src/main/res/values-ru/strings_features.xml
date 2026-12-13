@@ -66,6 +66,11 @@
     <string name="feature_muted">Чат без звука</string>
     <string name="feature_message_requests">Запросы сообщений</string>
     <string name="feature_message_requests_none">Нет запросов сообщений</string>
+    <string name="feature_inbox_confirm_accept">Принять %1$s в контакты?</string>
+    <string name="feature_inbox_confirm_ignore">Игнорировать запрос сообщения от %1$s?</string>
+    <string name="feature_inbox_confirm_block">Заблокировать %1$s? Этот человек больше не сможет вам написать.</string>
+    <string name="feature_inbox_confirm_decline">Отклонить знакомство с %1$s?</string>
+    <string name="feature_inbox_introduced_by">Представил: %1$s</string>
     <string name="feature_request_accept">Принять</string>
     <string name="feature_request_ignore">Игнорировать</string>
     <string name="feature_safety_verified">Проверено</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">Отметить как непроверенное</string>
     <string name="feature_copy_safety_number">Скопировать код безопасности</string>
     <string name="feature_show_identity_qr">Показать QR идентичности</string>
-    <string name="feature_nickname">Прозвище</string>
-    <string name="feature_nickname_hint">Имя, видимое только вам для этого контакта</string>
-    <string name="feature_nickname_saved">Прозвище сохранено</string>
+    <string name="feature_callsign">Позывной</string>
+    <string name="feature_callsign_hint">Короткая метка рядом с именем, только на этом устройстве</string>
+    <string name="feature_callsign_saved">Позывной сохранён</string>
     <string name="feature_introductions">Знакомства</string>
     <string name="feature_introductions_none">Нет входящих знакомств</string>
     <string name="feature_introduction_decline">Отклонить</string>

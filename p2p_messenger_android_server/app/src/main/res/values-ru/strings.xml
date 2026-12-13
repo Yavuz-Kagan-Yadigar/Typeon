@@ -114,4 +114,12 @@
     <string name="search_result_to_you">%1$s → вам</string>
     <string name="search_result_sender_in">%1$s в %2$s</string>
     <string name="notif_message_request">Новый запрос сообщения</string>
+    <string name="feature_callsign">Позывной</string>
+    <string name="feature_callsign_hint">Короткая метка рядом с именем, только на этом устройстве</string>
+    <string name="feature_callsign_saved">Позывной сохранён</string>
+    <string name="feature_inbox_confirm_accept">Принять %1$s в контакты?</string>
+    <string name="feature_inbox_confirm_ignore">Игнорировать запрос сообщения от %1$s?</string>
+    <string name="feature_inbox_confirm_block">Заблокировать %1$s? Этот человек больше не сможет вам написать.</string>
+    <string name="feature_inbox_confirm_decline">Отклонить знакомство с %1$s?</string>
+    <string name="feature_inbox_introduced_by">Представил: %1$s</string>
 </resources>

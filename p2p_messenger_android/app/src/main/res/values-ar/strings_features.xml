@@ -66,6 +66,11 @@
     <string name="feature_muted">تم كتم المحادثة</string>
     <string name="feature_message_requests">طلبات الرسائل</string>
     <string name="feature_message_requests_none">لا توجد طلبات رسائل</string>
+    <string name="feature_inbox_confirm_accept">قبول %1$s كجهة اتصال؟</string>
+    <string name="feature_inbox_confirm_ignore">تجاهل طلب الرسالة من %1$s؟</string>
+    <string name="feature_inbox_confirm_block">حجب %1$s؟ لن يتمكن من التواصل معك مجددًا.</string>
+    <string name="feature_inbox_confirm_decline">رفض التعريف بـ %1$s؟</string>
+    <string name="feature_inbox_introduced_by">قدّمه: %1$s</string>
     <string name="feature_request_accept">قبول</string>
     <string name="feature_request_ignore">تجاهل</string>
     <string name="feature_safety_verified">تم التحقق</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">وضع علامة غير موثّق</string>
     <string name="feature_copy_safety_number">نسخ رقم الأمان</string>
     <string name="feature_show_identity_qr">إظهار رمز QR للهوية</string>
-    <string name="feature_nickname">الاسم المستعار</string>
-    <string name="feature_nickname_hint">الاسم الذي تراه أنت فقط لجهة الاتصال هذه</string>
-    <string name="feature_nickname_saved">تم حفظ الاسم المستعار</string>
+    <string name="feature_callsign">اسم النداء</string>
+    <string name="feature_callsign_hint">ملصق قصير بجانب الاسم، على هذا الجهاز فقط</string>
+    <string name="feature_callsign_saved">تم حفظ اسم النداء</string>
     <string name="feature_introductions">التعريفات</string>
     <string name="feature_introductions_none">لا توجد تعريفات واردة</string>
     <string name="feature_introduction_decline">رفض</string>

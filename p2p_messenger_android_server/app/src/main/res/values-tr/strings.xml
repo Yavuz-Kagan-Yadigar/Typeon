@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s → sana</string>
     <string name="search_result_sender_in">%1$s, %2$s grubunda</string>
     <string name="notif_message_request">Yeni mesaj isteği</string>
+    <string name="feature_callsign">Çağrı adı</string>
+    <string name="feature_callsign_hint">İsmin yanında yalnızca bu cihazda görünen kısa etiket</string>
+    <string name="feature_callsign_saved">Çağrı adı kaydedildi</string>
+    <string name="feature_inbox_confirm_accept">%1$s kişi olarak kabul edilsin mi?</string>
+    <string name="feature_inbox_confirm_ignore">%1$s\'den gelen mesaj isteği yok sayılsın mı?</string>
+    <string name="feature_inbox_confirm_block">%1$s engellensin mi? Bir daha sana ulaşamayacak.</string>
+    <string name="feature_inbox_confirm_decline">%1$s ile tanışma reddedilsin mi?</string>
+    <string name="feature_inbox_introduced_by">Tanıştıran: %1$s</string>
 </resources>

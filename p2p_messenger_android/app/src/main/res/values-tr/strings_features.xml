@@ -66,6 +66,11 @@
     <string name="feature_muted">Sohbet susturuldu</string>
     <string name="feature_message_requests">Mesaj istekleri</string>
     <string name="feature_message_requests_none">Mesaj isteği yok</string>
+    <string name="feature_inbox_confirm_accept">%1$s kişi olarak kabul edilsin mi?</string>
+    <string name="feature_inbox_confirm_ignore">%1$s\'den gelen mesaj isteği yok sayılsın mı?</string>
+    <string name="feature_inbox_confirm_block">%1$s engellensin mi? Bir daha sana ulaşamayacak.</string>
+    <string name="feature_inbox_confirm_decline">%1$s ile tanışma reddedilsin mi?</string>
+    <string name="feature_inbox_introduced_by">Tanıştıran: %1$s</string>
     <string name="feature_request_accept">Kabul et</string>
     <string name="feature_request_ignore">Yoksay</string>
     <string name="feature_safety_verified">Doğrulandı</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">Doğrulanmadı olarak işaretle</string>
     <string name="feature_copy_safety_number">Güvenlik numarasını kopyala</string>
     <string name="feature_show_identity_qr">"Kimlik QR\'ını göster"</string>
-    <string name="feature_nickname">Takma ad</string>
-    <string name="feature_nickname_hint">Bu kişi için yalnızca senin gördüğün ad</string>
-    <string name="feature_nickname_saved">Takma ad kaydedildi</string>
+    <string name="feature_callsign">Çağrı adı</string>
+    <string name="feature_callsign_hint">İsmin yanında yalnızca bu cihazda görünen kısa etiket</string>
+    <string name="feature_callsign_saved">Çağrı adı kaydedildi</string>
     <string name="feature_introductions">Tanıştırmalar</string>
     <string name="feature_introductions_none">Gelen tanıştırma yok</string>
     <string name="feature_introduction_decline">Reddet</string>

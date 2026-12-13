@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s إليك</string>
     <string name="search_result_sender_in">%1$s في %2$s</string>
     <string name="notif_message_request">طلب رسالة جديد</string>
+    <string name="feature_callsign">اسم النداء</string>
+    <string name="feature_callsign_hint">ملصق قصير بجانب الاسم، على هذا الجهاز فقط</string>
+    <string name="feature_callsign_saved">تم حفظ اسم النداء</string>
+    <string name="feature_inbox_confirm_accept">قبول %1$s كجهة اتصال؟</string>
+    <string name="feature_inbox_confirm_ignore">تجاهل طلب الرسالة من %1$s؟</string>
+    <string name="feature_inbox_confirm_block">حجب %1$s؟ لن يتمكن من التواصل معك مجددًا.</string>
+    <string name="feature_inbox_confirm_decline">رفض التعريف بـ %1$s؟</string>
+    <string name="feature_inbox_introduced_by">قدّمه: %1$s</string>
 </resources>

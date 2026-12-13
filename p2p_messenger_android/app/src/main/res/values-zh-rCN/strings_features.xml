@@ -66,6 +66,11 @@
     <string name="feature_muted">聊天已静音</string>
     <string name="feature_message_requests">消息请求</string>
     <string name="feature_message_requests_none">暂无消息请求</string>
+    <string name="feature_inbox_confirm_accept">接受 %1$s 为联系人？</string>
+    <string name="feature_inbox_confirm_ignore">忽略 %1$s 的消息请求？</string>
+    <string name="feature_inbox_confirm_block">拉黑 %1$s？对方将无法再次联系你。</string>
+    <string name="feature_inbox_confirm_decline">拒绝与 %1$s 结识？</string>
+    <string name="feature_inbox_introduced_by">介绍人：%1$s</string>
     <string name="feature_request_accept">接受</string>
     <string name="feature_request_ignore">忽略</string>
     <string name="feature_safety_verified">已验证</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">标记为未验证</string>
     <string name="feature_copy_safety_number">复制安全号码</string>
     <string name="feature_show_identity_qr">显示身份二维码</string>
-    <string name="feature_nickname">昵称</string>
-    <string name="feature_nickname_hint">仅你能看到的此联系人名称</string>
-    <string name="feature_nickname_saved">昵称已保存</string>
+    <string name="feature_callsign">呼号</string>
+    <string name="feature_callsign_hint">仅在本设备上显示在名称旁的短标签</string>
+    <string name="feature_callsign_saved">呼号已保存</string>
     <string name="feature_introductions">介绍</string>
     <string name="feature_introductions_none">暂无收到的介绍</string>
     <string name="feature_introduction_decline">拒绝</string>

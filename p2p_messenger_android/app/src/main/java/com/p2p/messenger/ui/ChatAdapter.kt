@@ -229,8 +229,9 @@ class ChatAdapter(
 }
 
 /** Full-screen raw avatar JPEG in a plain Dialog — no temp file on disk
- *  (unlike AvatarUtil.openFullscreen, which needs a URI for MediaViewer). */
-private fun showAvatarFullscreen(context: Context, bytes: ByteArray) {
+ *  (unlike AvatarUtil.openFullscreen, which needs a URI for MediaViewer).
+ *  Shared with the inbox list (ChatsFragment), whose rows expand the same way. */
+internal fun showAvatarFullscreen(context: Context, bytes: ByteArray) {
     // Decode off the main thread; show the dialog on Main once ready.
     val scope = (context as? androidx.lifecycle.LifecycleOwner)?.lifecycleScope
         ?: kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)

@@ -66,6 +66,11 @@
     <string name="feature_muted">Chat silenciado</string>
     <string name="feature_message_requests">Solicitudes de mensajes</string>
     <string name="feature_message_requests_none">Sin solicitudes de mensajes</string>
+    <string name="feature_inbox_confirm_accept">¿Aceptar a %1$s como contacto?</string>
+    <string name="feature_inbox_confirm_ignore">¿Ignorar la solicitud de mensaje de %1$s?</string>
+    <string name="feature_inbox_confirm_block">¿Bloquear a %1$s? No podrá contactarte de nuevo.</string>
+    <string name="feature_inbox_confirm_decline">¿Rechazar la presentación con %1$s?</string>
+    <string name="feature_inbox_introduced_by">Presentado por %1$s</string>
     <string name="feature_request_accept">Aceptar</string>
     <string name="feature_request_ignore">Ignorar</string>
     <string name="feature_safety_verified">Verificado</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">Marcar como no verificado</string>
     <string name="feature_copy_safety_number">Copiar número de seguridad</string>
     <string name="feature_show_identity_qr">Mostrar QR de identidad</string>
-    <string name="feature_nickname">Apodo</string>
-    <string name="feature_nickname_hint">Nombre que solo tú ves para este contacto</string>
-    <string name="feature_nickname_saved">Apodo guardado</string>
+    <string name="feature_callsign">Distintivo</string>
+    <string name="feature_callsign_hint">Etiqueta corta junto al nombre, solo en este dispositivo</string>
+    <string name="feature_callsign_saved">Distintivo guardado</string>
     <string name="feature_introductions">Presentaciones</string>
     <string name="feature_introductions_none">Sin presentaciones entrantes</string>
     <string name="feature_introduction_decline">Rechazar</string>

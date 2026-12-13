@@ -66,6 +66,11 @@
     <string name="feature_muted">चैट म्यूट हो गई</string>
     <string name="feature_message_requests">संदेश अनुरोध</string>
     <string name="feature_message_requests_none">कोई संदेश अनुरोध नहीं</string>
+    <string name="feature_inbox_confirm_accept">%1$s को संपर्क के रूप में स्वीकार करें?</string>
+    <string name="feature_inbox_confirm_ignore">%1$s का संदेश अनुरोध अनदेखा करें?</string>
+    <string name="feature_inbox_confirm_block">%1$s को ब्लॉक करें? वे फिर आपसे संपर्क नहीं कर पाएँगे।</string>
+    <string name="feature_inbox_confirm_decline">%1$s के साथ परिचय अस्वीकार करें?</string>
+    <string name="feature_inbox_introduced_by">परिचय देने वाले: %1$s</string>
     <string name="feature_request_accept">स्वीकार करें</string>
     <string name="feature_request_ignore">अनदेखा करें</string>
     <string name="feature_safety_verified">सत्यापित</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">सत्यापित नहीं के रूप में चिह्नित करें</string>
     <string name="feature_copy_safety_number">सुरक्षा संख्या कॉपी करें</string>
     <string name="feature_show_identity_qr">पहचान QR दिखाएँ</string>
-    <string name="feature_nickname">उपनाम</string>
-    <string name="feature_nickname_hint">इस संपर्क के लिए केवल आप जो नाम देखते हैं</string>
-    <string name="feature_nickname_saved">उपनाम सहेजा गया</string>
+    <string name="feature_callsign">कॉलसाइन</string>
+    <string name="feature_callsign_hint">नाम के साथ दिखाई जाने वाली छोटी पहचान, केवल इस डिवाइस पर</string>
+    <string name="feature_callsign_saved">कॉलसाइन सहेजा गया</string>
     <string name="feature_introductions">परिचय</string>
     <string name="feature_introductions_none">कोई आने वाला परिचय नहीं</string>
     <string name="feature_introduction_decline">अस्वीकार करें</string>

@@ -287,104 +287,221 @@ class ChatsFragment : Fragment() {
         pillArchivedLabel?.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
     }
 
-    // --- Inbox dialog: share approvals on top, then message requests ---
+    // --- Inbox list: share approvals on top, then message requests. Each row
+    //     carries its action buttons directly (no tap-to-detail popup); a
+    //     button tap asks for confirmation first. The row avatar expands to
+    //     fullscreen on tap, like a chat-list avatar. ---
 
-    private fun showInboxDialog() {
-        offMain({
-            val shareJson = try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" }
-            val requestJson = try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" }
-            shareJson to requestJson
-        }) { (shareJson, requestJson) ->
-            if (!isAdded || view == null) return@offMain
-            val shareArr = try { JSONArray(shareJson) } catch (e: Exception) { JSONArray() }
-            val shareRows = (0 until shareArr.length()).mapNotNull { shareArr.optJSONObject(it) }
-                .filter { it.optString("intro_id").isNotEmpty() }
-            val requestArr = try { JSONArray(requestJson) } catch (e: Exception) { JSONArray() }
-            val requestRows = (0 until requestArr.length()).mapNotNull { requestArr.optJSONObject(it) }
-                .filter { it.optString("identity_id").isNotEmpty() }
-            if (shareRows.isEmpty() && requestRows.isEmpty()) {
-                // The inbox always opens, even when there is nothing in it.
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(R.string.feature_inbox)
-                    .setMessage(R.string.feature_message_requests_none)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
-                return@offMain
+    /** One inbox row: avatar (tap expands), name, optional subline, action buttons. */
+    private fun inboxRow(
+        ctx: android.content.Context,
+        avatarHex: String?,
+        name: String,
+        subline: String?,
+        buttons: List<Pair<Int, () -> Unit>>
+    ): View {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val avatarBytes = avatarHex?.takeIf { it.isNotEmpty() }?.let { try { hexToBytes(it) } catch (e: Throwable) { null } }
+        val avatar = ImageView(ctx).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginEnd = dp(12)
             }
-            val shareLabels = shareRows.map { obj ->
-                obj.optString("c_name").ifEmpty { obj.optString("introducer_name") }
-                    .ifEmpty { obj.optString("c_identity_id").ifEmpty { obj.optString("intro_id") } }
+            contentDescription = name
+            com.p2p.messenger.util.AvatarUtil.renderInto(this, avatarBytes, name)
+            // Photo tap expands fullscreen (chat-list behaviour); a letter
+            // badge has no photo to expand.
+            setOnClickListener {
+                if (avatarBytes != null && avatarBytes.isNotEmpty()) {
+                    com.p2p.messenger.ui.showAvatarFullscreen(ctx, avatarBytes)
+                }
             }
-            val requestLabels = requestRows.map { obj ->
-                val name = obj.optString("display_name").ifEmpty { obj.optString("name") }
-                    .ifEmpty { obj.optString("identity_id") }
-                val preview = obj.optString("first_message_preview")
-                if (preview.isNotEmpty()) "$name — $preview" else name
-            }
-            // Share approvals sit on top of the merged list, prefixed so the
-            // two kinds stay tellable apart without a second pill.
-            val sharePrefix = getString(R.string.feature_share_approvals)
-            val labels = (shareLabels.map { "$sharePrefix: $it" } + requestLabels).toTypedArray()
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.feature_inbox)
-                .setItems(labels) { _, which ->
-                    if (which < shareRows.size) {
-                        showIntroductionDetail(shareLabels[which], shareRows[which].optString("intro_id"))
+        }
+        val texts = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(ctx).apply {
+            text = name
+            textSize = 16f
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+        })
+        if (!subline.isNullOrEmpty()) {
+            texts.addView(TextView(ctx).apply {
+                text = subline
+                textSize = 13f
+                alpha = 0.7f
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        val top = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        top.addView(avatar)
+        top.addView(texts)
+        val buttonRow = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        for ((labelRes, action) in buttons) {
+            buttonRow.addView(
+                com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = getString(labelRes)
+                    textSize = 13f
+                    isAllCaps = false
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener { action() }
+                }
+            )
+        }
+        return android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            addView(top)
+            addView(buttonRow)
+        }
+    }
+
+    private fun inboxSectionHeader(ctx: android.content.Context, labelRes: Int): TextView {
+        val density = resources.displayMetrics.density
+        return TextView(ctx).apply {
+            text = getString(labelRes)
+            textSize = 13f
+            alpha = 0.7f
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+            setPadding((16 * density).toInt(), (14 * density).toInt(), (16 * density).toInt(), (2 * density).toInt())
+        }
+    }
+
+    /** Confirmation popup for one inbox action, then the action off the main
+     *  thread; [after] rebuilds the inbox list in place. */
+    private fun confirmInboxAction(message: String, positiveRes: Int, action: () -> Boolean, after: () -> Unit) {
+        MaterialAlertDialogBuilder(requireContext())
+            .setMessage(message)
+            .setPositiveButton(positiveRes) { _, _ ->
+                offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
+                    if (!ok) {
+                        Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
                     } else {
-                        val idx = which - shareRows.size
-                        showMessageRequestDetail(requestLabels[idx], requestRows[idx].optString("identity_id"))
+                        refreshList()
+                        refreshPillCounts()
+                        after()
                     }
                 }
-                .show()
-        }
-    }
-
-    private fun showMessageRequestDetail(label: String, identityId: String) {
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(label)
-            .setPositiveButton(R.string.feature_request_accept) { _, _ -> messageRequestAction(identityId) { try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false } } }
-            .setNeutralButton(R.string.action_block) { _, _ -> messageRequestAction(identityId) { try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false } } }
-            .setNegativeButton(R.string.feature_request_ignore) { _, _ -> messageRequestAction(identityId) { try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false } } }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun messageRequestAction(identityId: String, action: () -> Boolean) {
-        offMain({ try { action() } catch (e: Throwable) { false } }) { ok ->
-            if (!ok) {
-                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
-            } else {
-                refreshList()
-                refreshPillCounts()
-                showInboxDialog()
+    private fun inboxAvatarHex(obj: JSONObject): String? =
+        if (obj.isNull("avatar_hex")) null else obj.optString("avatar_hex").ifEmpty { null }
+
+    private fun showInboxDialog() {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val container = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        val scroll = android.widget.ScrollView(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addView(container)
+        }
+        val dialog = MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.feature_inbox)
+            .setView(scroll)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        fun rebuild() {
+            offMain({
+                val shareJson = try { P2PLib.listIntroductionIncoming() } catch (e: Throwable) { "" }
+                val requestJson = try { P2PLib.listMessageRequests() } catch (e: Throwable) { "" }
+                val contactsJson = try { P2PLib.listContacts() } catch (e: Throwable) { "" }
+                Triple(shareJson, requestJson, contactsJson)
+            }) { (shareJson, requestJson, contactsJson) ->
+                if (!isAdded || view == null) return@offMain
+                container.removeAllViews()
+                val shareArr = try { JSONArray(shareJson) } catch (e: Exception) { JSONArray() }
+                val shareRows = (0 until shareArr.length()).mapNotNull { shareArr.optJSONObject(it) }
+                    .filter { it.optString("intro_id").isNotEmpty() }
+                val requestArr = try { JSONArray(requestJson) } catch (e: Exception) { JSONArray() }
+                val requestRows = (0 until requestArr.length()).mapNotNull { requestArr.optJSONObject(it) }
+                    .filter { it.optString("identity_id").isNotEmpty() }
+                if (shareRows.isEmpty() && requestRows.isEmpty()) {
+                    // The inbox always opens, even when there is nothing in it.
+                    container.addView(TextView(ctx).apply {
+                        text = getString(R.string.feature_message_requests_none)
+                        setPadding((16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt(), (16 * density).toInt())
+                    })
+                    return@offMain
+                }
+                // Introducer names for the share subline (identity -> display name).
+                val contactsArr = try { JSONArray(contactsJson) } catch (e: Exception) { JSONArray() }
+                val introducerNames = (0 until contactsArr.length()).mapNotNull { contactsArr.optJSONObject(it) }
+                    .associate { it.optString("identity_id") to it.optString("display_name") }
+                // Share approvals sit on top of the merged list (see pill counts).
+                if (shareRows.isNotEmpty()) {
+                    container.addView(inboxSectionHeader(ctx, R.string.feature_share_approvals))
+                    for (obj in shareRows) {
+                        val introId = obj.optString("intro_id")
+                        val name = com.p2p.messenger.util.ContactNames.cleanPeerName(obj.optString("c_name"))
+                            .ifEmpty { obj.optString("c_identity_id").take(8) }
+                        val introducerId = obj.optString("introducer_identity_id")
+                        val introducerName = introducerNames[introducerId]
+                            ?.let { com.p2p.messenger.util.ContactNames.cleanPeerName(it) }
+                            ?.ifEmpty { null }
+                            ?: introducerId.take(8)
+                        val subline = getString(R.string.feature_inbox_introduced_by, introducerName)
+                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
+                            R.string.feature_request_accept to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
+                                    try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            },
+                            R.string.feature_introduction_decline to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_decline, name), R.string.feature_introduction_decline, {
+                                    try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            }
+                        )))
+                    }
+                }
+                if (requestRows.isNotEmpty()) {
+                    container.addView(inboxSectionHeader(ctx, R.string.feature_message_requests))
+                    for (obj in requestRows) {
+                        val identityId = obj.optString("identity_id")
+                        val name = com.p2p.messenger.util.ContactNames.cleanPeerName(obj.optString("display_name"))
+                            .ifEmpty { com.p2p.messenger.util.ContactNames.cleanPeerName(obj.optString("name")) }
+                            .ifEmpty { identityId.take(8) }
+                        val preview = obj.optString("first_message_preview").takeIf {
+                            it.isNotEmpty() && !it.equals("null", ignoreCase = true)
+                        }
+                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, preview, listOf(
+                            R.string.feature_request_accept to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
+                                    try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            },
+                            R.string.feature_request_ignore to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_ignore, name), R.string.feature_request_ignore, {
+                                    try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            },
+                            R.string.action_block to {
+                                confirmInboxAction(getString(R.string.feature_inbox_confirm_block, name), R.string.action_block, {
+                                    try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false }
+                                }) { rebuild() }
+                            }
+                        )))
+                    }
+                }
             }
         }
-    }
-
-    private fun showIntroductionDetail(label: String, introId: String) {
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(label)
-            .setPositiveButton(R.string.feature_request_accept) { _, _ ->
-                introductionAction(introId, accept = true)
-            }
-            .setNegativeButton(R.string.feature_introduction_decline) { _, _ ->
-                introductionAction(introId, accept = false)
-            }
-            .show()
-    }
-
-    private fun introductionAction(introId: String, accept: Boolean) {
-        offMain({
-            if (accept) try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
-            else try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
-        }) { ok ->
-            if (!ok) {
-                Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
-            } else {
-                refreshList()
-                refreshPillCounts()
-                showInboxDialog()
-            }
-        }
+        rebuild()
+        dialog.show()
     }
 
     // --- Mute slider + list-row muted icon ---
@@ -509,6 +626,32 @@ class ChatsFragment : Fragment() {
         refreshList()
     }
 
+    /** Local callsign prompt (`{username}-{sign}`, ChatListPrefs, this device only),
+     *  the Contacts-tab nickname dialog pattern. Empty clears the callsign. */
+    private fun showCallsignDialog(message: ChatAdapter.ChatMessage) {
+        val identityId = message.identityId
+        if (identityId.isEmpty()) return
+        val ctx = requireContext()
+        val current = com.p2p.messenger.util.ChatListPrefs.callsign(ctx, identityId) ?: ""
+        val input = EditText(ctx).apply {
+            hint = getString(R.string.feature_callsign_hint)
+            setText(current)
+            setSingleLine(true)
+            setSelection(text.length)
+        }
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.feature_callsign)
+            .setMessage(message.displayName)
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                com.p2p.messenger.util.ChatListPrefs.setCallsign(ctx, identityId, input.text.toString())
+                Toast.makeText(ctx, R.string.feature_callsign_saved, Toast.LENGTH_SHORT).show()
+                refreshList()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     /**
      * Two separate options, agreed with the user: "clear chat history" (soft, one confirmation, the contact stays
      * paired) and "delete contact" (hard, TWO confirmations, everything including the pairing is deleted). ONLY for
@@ -528,6 +671,10 @@ class ChatsFragment : Fragment() {
         val entries = mutableListOf<com.p2p.messenger.util.MessageMenu.Entry>()
         fun add(icon: Int, label: Int, action: () -> Unit) = entries.add(com.p2p.messenger.util.MessageMenu.Entry(icon, getString(label), action))
         add(R.drawable.ic_menu_pin, if (message.isPinned) R.string.action_unpin_chat else R.string.action_pin_chat) { togglePin(message) }
+        // Local callsign (`{username}-{sign}`), contacts only: groups have no identity to label.
+        if (!message.isGroup && message.identityId.isNotEmpty()) {
+            add(R.drawable.ic_menu_edit, R.string.feature_callsign) { showCallsignDialog(message) }
+        }
         // Local only (not synced), like pinning: see ChatListPrefs.
         val key = chatKeyFor(message)
         add(R.drawable.ic_menu_unread,
@@ -880,7 +1027,12 @@ class ChatsFragment : Fragment() {
             val lastMessage = if (fingerprint.isNotEmpty()) previewOf(previews?.optJSONObject("contacts")?.optJSONObject(contact.identityId)) else null
             ChatAdapter.ChatMessage(
                 contactId = fingerprint,
-                displayName = com.p2p.messenger.util.ContactNames.label(contact.displayName, contact.identityId, duplicateNames),
+                // Local callsign (`{username}-{sign}`), this device only (ChatListPrefs).
+                displayName = com.p2p.messenger.util.ContactNames.withCallsign(
+                    com.p2p.messenger.util.ContactNames.label(contact.displayName, contact.identityId, duplicateNames),
+                    com.p2p.messenger.util.ChatListPrefs.callsign(ctx, contact.identityId)
+                ),
+                identityId = contact.identityId,
                 lastMessage = lastMessage?.text ?: "",
                 timestamp = lastMessage?.timestamp ?: 0L,
                 hasUnread = (lastMessage != null &&

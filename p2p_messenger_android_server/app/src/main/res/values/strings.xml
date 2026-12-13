@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s to you</string>
     <string name="search_result_sender_in">%1$s in %2$s</string>
     <string name="notif_message_request">New message request</string>
+    <string name="feature_callsign">Callsign</string>
+    <string name="feature_callsign_hint">Short label shown after the name, only on this device</string>
+    <string name="feature_callsign_saved">Callsign saved</string>
+    <string name="feature_inbox_confirm_accept">Accept %1$s as a contact?</string>
+    <string name="feature_inbox_confirm_ignore">Ignore the message request from %1$s?</string>
+    <string name="feature_inbox_confirm_block">Block %1$s? They will not be able to contact you again.</string>
+    <string name="feature_inbox_confirm_decline">Decline the introduction with %1$s?</string>
+    <string name="feature_inbox_introduced_by">Introduced by %1$s</string>
 </resources>

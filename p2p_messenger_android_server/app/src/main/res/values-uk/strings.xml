@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s → вам</string>
     <string name="search_result_sender_in">%1$s у %2$s</string>
     <string name="notif_message_request">Новий запит повідомлення</string>
+    <string name="feature_callsign">Позивний</string>
+    <string name="feature_callsign_hint">Коротка мітка поруч з іменем, лише на цьому пристрої</string>
+    <string name="feature_callsign_saved">Позивний збережено</string>
+    <string name="feature_inbox_confirm_accept">Прийняти %1$s у контакти?</string>
+    <string name="feature_inbox_confirm_ignore">Ігнорувати запит повідомлення від %1$s?</string>
+    <string name="feature_inbox_confirm_block">Заблокувати %1$s? Ця людина більше не зможе вам написати.</string>
+    <string name="feature_inbox_confirm_decline">Відхилити знайомство з %1$s?</string>
+    <string name="feature_inbox_introduced_by">Представив: %1$s</string>
 </resources>

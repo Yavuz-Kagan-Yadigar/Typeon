@@ -66,6 +66,11 @@
     <string name="feature_muted">Chat muted</string>
     <string name="feature_message_requests">Message requests</string>
     <string name="feature_message_requests_none">No message requests</string>
+    <string name="feature_inbox_confirm_accept">Accept %1$s as a contact?</string>
+    <string name="feature_inbox_confirm_ignore">Ignore the message request from %1$s?</string>
+    <string name="feature_inbox_confirm_block">Block %1$s? They will not be able to contact you again.</string>
+    <string name="feature_inbox_confirm_decline">Decline the introduction with %1$s?</string>
+    <string name="feature_inbox_introduced_by">Introduced by %1$s</string>
     <string name="feature_request_accept">Accept</string>
     <string name="feature_request_ignore">Ignore</string>
     <string name="feature_safety_verified">Verified</string>
@@ -74,9 +79,9 @@
     <string name="feature_mark_not_verified">Mark not verified</string>
     <string name="feature_copy_safety_number">Copy safety number</string>
     <string name="feature_show_identity_qr">Show identity QR</string>
-    <string name="feature_nickname">Nickname</string>
-    <string name="feature_nickname_hint">Name only you see for this contact</string>
-    <string name="feature_nickname_saved">Nickname saved</string>
+    <string name="feature_callsign">Callsign</string>
+    <string name="feature_callsign_hint">Short label shown after the name, only on this device</string>
+    <string name="feature_callsign_saved">Callsign saved</string>
     <string name="feature_introductions">Introductions</string>
     <string name="feature_introductions_none">No incoming introductions</string>
     <string name="feature_introduction_decline">Decline</string>

@@ -172,9 +172,9 @@ object NotificationHelper {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         if (ChatListPrefs.isMuted(context, peerDeviceFingerprint)) return
         val resolved = resolveContactNameByFingerprint(peerDeviceFingerprint) ?: peerDeviceFingerprint.take(8)
-        // Local nickname (ChatListPrefs, set from the contact info dialog) wins over the contact's own name here.
-        val nickname = identityIdForFingerprint(peerDeviceFingerprint)?.let { ChatListPrefs.nickname(context, it) }
-        val displayName = nickname ?: resolved
+        // Local callsign (ChatListPrefs): shown as `{username}-{sign}` here.
+        val callsign = identityIdForFingerprint(peerDeviceFingerprint)?.let { ChatListPrefs.callsign(context, it) }
+        val displayName = com.p2p.messenger.util.ContactNames.withCallsign(resolved, callsign)
         val intent = Intent(context, ChatActivity::class.java).apply {
             putExtra(ChatActivity.EXTRA_PEER_DEVICE_FINGERPRINT, peerDeviceFingerprint)
             putExtra(ChatActivity.EXTRA_PEER_DISPLAY_NAME, displayName)
@@ -270,9 +270,11 @@ object NotificationHelper {
         val conversationKey = "group:$groupId"
         if (ChatListPrefs.isMuted(context, conversationKey)) return
         val groupName = resolveGroupName(groupId) ?: groupId.take(8)
-        // Local nickname (ChatListPrefs) wins over the contact's own name here.
-        val senderName = ChatListPrefs.nickname(context, senderIdentityId)
-            ?: resolveContactNameByIdentity(senderIdentityId) ?: senderIdentityId.take(8)
+        // Local callsign (ChatListPrefs): shown as `{username}-{sign}` here.
+        val senderName = com.p2p.messenger.util.ContactNames.withCallsign(
+            resolveContactNameByIdentity(senderIdentityId) ?: senderIdentityId.take(8),
+            ChatListPrefs.callsign(context, senderIdentityId)
+        )
         val intent = Intent(context, GroupChatActivity::class.java).apply {
             putExtra(GroupChatActivity.EXTRA_GROUP_ID, groupId)
             putExtra(GroupChatActivity.EXTRA_GROUP_NAME, groupName)

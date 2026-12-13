@@ -108,7 +108,16 @@ object ChatListPrefs {
 
     fun clearMute(context: Context, conversationId: String) = setMuteUntil(context, conversationId, 0L)
 
-    // --- Nicknames (local display name per contact identity) ---
+    // --- Callsigns (local label per contact identity, shown as
+    //     `{username}-{sign}` in the chat/contact lists). Stored under the
+    //     older `nickname_` keys so existing values keep working. Local
+    //     only: never synced, never sent to the server or the contact.
+
+    fun callsign(context: Context, identityId: String): String? = nickname(context, identityId)
+
+    fun setCallsign(context: Context, identityId: String, sign: String?) = setNickname(context, identityId, sign)
+
+    // --- Nicknames (the storage behind callsigns) ---
 
     fun nickname(context: Context, identityId: String): String? {
         if (identityId.isEmpty()) return null

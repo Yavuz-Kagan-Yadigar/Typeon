@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s ने आपको</string>
     <string name="search_result_sender_in">%1$s, %2$s में</string>
     <string name="notif_message_request">नया संदेश अनुरोध</string>
+    <string name="feature_callsign">कॉलसाइन</string>
+    <string name="feature_callsign_hint">नाम के साथ दिखाई जाने वाली छोटी पहचान, केवल इस डिवाइस पर</string>
+    <string name="feature_callsign_saved">कॉलसाइन सहेजा गया</string>
+    <string name="feature_inbox_confirm_accept">%1$s को संपर्क के रूप में स्वीकार करें?</string>
+    <string name="feature_inbox_confirm_ignore">%1$s का संदेश अनुरोध अनदेखा करें?</string>
+    <string name="feature_inbox_confirm_block">%1$s को ब्लॉक करें? वे फिर आपसे संपर्क नहीं कर पाएँगे।</string>
+    <string name="feature_inbox_confirm_decline">%1$s के साथ परिचय अस्वीकार करें?</string>
+    <string name="feature_inbox_introduced_by">परिचय देने वाले: %1$s</string>
 </resources>

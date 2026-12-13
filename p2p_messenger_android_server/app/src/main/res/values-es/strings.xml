@@ -121,4 +121,12 @@
     <string name="search_result_to_you">%1$s para ti</string>
     <string name="search_result_sender_in">%1$s en %2$s</string>
     <string name="notif_message_request">Nueva solicitud de mensaje</string>
+    <string name="feature_callsign">Distintivo</string>
+    <string name="feature_callsign_hint">Etiqueta corta junto al nombre, solo en este dispositivo</string>
+    <string name="feature_callsign_saved">Distintivo guardado</string>
+    <string name="feature_inbox_confirm_accept">¿Aceptar a %1$s como contacto?</string>
+    <string name="feature_inbox_confirm_ignore">¿Ignorar la solicitud de mensaje de %1$s?</string>
+    <string name="feature_inbox_confirm_block">¿Bloquear a %1$s? No podrá contactarte de nuevo.</string>
+    <string name="feature_inbox_confirm_decline">¿Rechazar la presentación con %1$s?</string>
+    <string name="feature_inbox_introduced_by">Presentado por %1$s</string>
 </resources>
