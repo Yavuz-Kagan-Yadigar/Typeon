@@ -534,6 +534,12 @@ impl P2PCore {
             sig_ed,
             sig_pq,
         });
+        // Forward to B at once: no frontend consumes the poll event below
+        // to trigger delivery, so it must happen here. A failure leaves
+        // the stored record for `deliver_pending_introduction_consents`.
+        if let Err(e) = self.deliver_introduction_to_b(&intro_id) {
+            warn!("Introduction consent stored but not yet delivered to B: {}", e);
+        }
         serde_json::json!({
             "type": "introduction_consent", "intro_id": intro_id,
             "c_name": c_name, "c_identity_id": c_identity_id,

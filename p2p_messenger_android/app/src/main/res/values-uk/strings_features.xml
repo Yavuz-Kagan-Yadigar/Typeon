@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">Запит знайомства надіслано</string>
     <string name="feature_share_contact">Поділитися контактом</string>
     <string name="feature_introductions_sent">Надіслані знайомства</string>
+    <string name="feature_intro_card_pending">Контакт надіслано · очікування підтвердження</string>
+    <string name="feature_intro_card_expired">Контакт надіслано · термін минув</string>
+    <string name="feature_intro_card_shared">Контакт надіслано</string>
     <string name="feature_introduction_declined">Відхилено</string>
     <string name="feature_introduction_requests">Запити знайомства</string>
     <string name="feature_revoke_introducer">Відкликати довіреного представника</string>

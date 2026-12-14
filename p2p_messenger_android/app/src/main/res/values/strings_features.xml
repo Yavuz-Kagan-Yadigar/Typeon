@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">Introduction request sent</string>
     <string name="feature_share_contact">Share contact</string>
     <string name="feature_introductions_sent">Sent introductions</string>
+    <string name="feature_intro_card_pending">Shared contact · waiting for approval</string>
+    <string name="feature_intro_card_expired">Shared contact · expired</string>
+    <string name="feature_intro_card_shared">Contact shared</string>
     <string name="feature_introduction_declined">Declined</string>
     <string name="feature_introduction_requests">Introduction requests</string>
     <string name="feature_revoke_introducer">Revoke trusted introducer</string>

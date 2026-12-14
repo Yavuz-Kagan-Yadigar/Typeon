@@ -2300,6 +2300,99 @@ mod review5_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stored introduction consent is forwarded to B by the sweep (and
+    /// its outgoing record consumed); a consent for a B with no active
+    /// device stays stored for a later retry.
+    #[test]
+    fn stored_introduction_consent_is_delivered_to_b() {
+        use crate::pairing::{IntroConsentRecord, IntroOutRecord, INTRO_TTL_MS};
+        let (mut a, dir) = core_on_disk("introdeliver");
+        a.generate_identity("a".into()).unwrap();
+        a.ratchets_loaded = true;
+        let (mut b, bdir) = core_on_disk("introdeliver-b");
+        let b_id = b.generate_identity("b".into()).unwrap().0;
+        let b_rec = b.own_devices[&b_id].clone();
+        a.known_remote_devices.insert(b_rec.device_fingerprint.clone(), b_rec);
+        a.register_contact_from_pairing(b_id.clone(), b_id.clone(), "b".into()).unwrap();
+        let now = current_time_ms();
+        let exp = now + INTRO_TTL_MS;
+        let mk = |id: &str, b_id: &str| IntroConsentRecord {
+            intro_id: id.into(), c_avatar: None, b_identity_id: b_id.into(),
+            c_identity_id: "cd".repeat(32), c_name: "c".into(), c_reach: vec![],
+            drop_box_id: "mb_x".into(), drop_deposit_secret: vec![7u8; 32],
+            c_eph_x25519_pub: vec![9u8; 32], expires_at_ms: exp, created_at_ms: now,
+            sig_ed: vec![], sig_pq: vec![],
+        };
+        a.intro_meta_put("intro_consent:intro-ok", &mk("intro-ok", &b_id));
+        a.intro_meta_put("intro_out:intro-ok", &IntroOutRecord {
+            intro_id: "intro-ok".into(), b_name: "b".into(), b_identity_id: b_id.clone(),
+            c_identity_id: "cd".repeat(32), expires_at_ms: exp, created_at_ms: now, declined_at_ms: 0,
+        });
+        a.intro_meta_put("intro_consent:intro-lost", &mk("intro-lost", &"ef".repeat(32)));
+
+        a.deliver_pending_introduction_consents();
+
+        assert!(a.intro_meta_get::<IntroConsentRecord>("intro_consent:intro-ok").is_none(), "delivered consent consumed");
+        assert!(a.intro_meta_get::<IntroOutRecord>("intro_out:intro-ok").is_none(), "outgoing record consumed");
+        assert!(a.intro_meta_get::<IntroConsentRecord>("intro_consent:intro-lost").is_some(), "undeliverable consent stays stored");
+        drop(a);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bdir);
+    }
+
+    /// Sending an introduction request archives the local share-contact
+    /// card (marker row) in the introducer's chat with C.
+    #[test]
+    fn send_introduction_request_archives_share_card() {
+        let (mut a, dir) = core_on_disk("introcard");
+        a.generate_identity("a".into()).unwrap();
+        a.ratchets_loaded = true;
+        let (mut c, cdir) = core_on_disk("introcard-c");
+        let c_id = c.generate_identity("c".into()).unwrap().0;
+        let c_rec = c.own_devices[&c_id].clone();
+        a.known_remote_devices.insert(c_rec.device_fingerprint.clone(), c_rec);
+        a.register_contact_from_pairing(c_id.clone(), c_id.clone(), "c".into()).unwrap();
+        let b_id = "ab".repeat(32);
+        let intro_id = a.send_introduction_request(&c_id, &b_id, "Bee", &[]).unwrap();
+        let rows = a.load_message_history_opt(&c_id, 10, None, false);
+        assert!(
+            rows.iter().any(|r| r.text.starts_with("\u{0001}typeon-intro-card:") && r.text.contains(&intro_id)),
+            "share card archived in the A-C chat: {:?}",
+            rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>()
+        );
+        drop(a);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cdir);
+    }
+
+    /// An accepted incoming introduction leaves the inbox listing and the
+    /// pill count at once (its record remains only for verification).
+    #[test]
+    fn accepted_introduction_incoming_is_not_listed_or_counted() {
+        use crate::pairing::{IntroIncomingRecord, INTRO_TTL_MS};
+        let (mut a, dir) = core_on_disk("introaccepted");
+        a.generate_identity("a".into()).unwrap();
+        let now = current_time_ms();
+        let rec = |id: &str, accepted_at_ms: u64| IntroIncomingRecord {
+            intro_id: id.into(), c_avatar: None,
+            introducer_identity_id: "cd".repeat(32), c_identity_id: "ef".repeat(32),
+            c_name: "cee".into(), c_reach: vec![], drop_box_id: "mb_y".into(),
+            drop_deposit_secret: vec![3u8; 32], c_eph_x25519_pub: vec![4u8; 32],
+            expires_at_ms: now + INTRO_TTL_MS, created_at_ms: now,
+            c_sig_ed: vec![], c_sig_pq: vec![], accepted_at_ms, verified: false,
+        };
+        a.intro_meta_put("intro_incoming:intro-pending", &rec("intro-pending", 0));
+        a.intro_meta_put("intro_incoming:intro-done", &rec("intro-done", now));
+        let listed = a.list_introduction_incoming();
+        assert_eq!(listed.len(), 1, "only the unaccepted row is listed: {:?}", listed);
+        assert!(listed[0].contains("intro-pending"), "pending row listed: {}", listed[0]);
+        assert_eq!(a.count_introduction_incoming(), 1, "pill count matches the listing");
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A group file id (the server blob id) carries its author's tag, so
     /// members can check who may offer it.
     #[test]

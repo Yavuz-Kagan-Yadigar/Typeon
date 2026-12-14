@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">تم إرسال طلب التعريف</string>
     <string name="feature_share_contact">مشاركة جهة الاتصال</string>
     <string name="feature_introductions_sent">التعريفات المرسلة</string>
+    <string name="feature_intro_card_pending">تمت مشاركة جهة الاتصال · في انتظار الموافقة</string>
+    <string name="feature_intro_card_expired">تمت مشاركة جهة الاتصال · انتهت الصلاحية</string>
+    <string name="feature_intro_card_shared">تمت مشاركة جهة الاتصال</string>
     <string name="feature_introduction_declined">رُفض</string>
     <string name="feature_introduction_requests">طلبات التعريف</string>
     <string name="feature_revoke_introducer">إلغاء الثقة بالمُعرِّف الموثوق</string>

@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">介绍请求已发送</string>
     <string name="feature_share_contact">分享联系人</string>
     <string name="feature_introductions_sent">已发送的介绍</string>
+    <string name="feature_intro_card_pending">已共享联系人 · 等待批准</string>
+    <string name="feature_intro_card_expired">已共享联系人 · 已过期</string>
+    <string name="feature_intro_card_shared">已共享联系人</string>
     <string name="feature_introduction_declined">已拒绝</string>
     <string name="feature_introduction_requests">介绍请求</string>
     <string name="feature_revoke_introducer">撤销受信任的介绍人</string>

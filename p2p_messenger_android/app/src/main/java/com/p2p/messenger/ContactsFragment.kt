@@ -496,9 +496,9 @@ class ContactsFragment : Fragment() {
                     val bId = b.optString("identity_id")
                     val bName = b.optString("display_name")
                     offMain({
-                        try { P2PLib.sendIntroductionRequest(cFp, bId, bName, "[]") } catch (e: Throwable) { false }
+                        try { P2PLib.sendIntroductionRequest(cFp, bId, bName, "[]") } catch (e: Throwable) { "" }
                     }) { result ->
-                        if (!result) {
+                        if (result.isEmpty()) {
                             Toast.makeText(requireContext(), R.string.feature_action_failed, Toast.LENGTH_LONG).show()
                         } else {
                             Toast.makeText(requireContext(), R.string.feature_introduction_sent, Toast.LENGTH_SHORT).show()

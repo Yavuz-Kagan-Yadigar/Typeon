@@ -1099,13 +1099,15 @@ impl P2PCore {
         }
         self.tor_was_ready = tor_ready_now;
 
-        // Once a minute: contacts from a scanned code that never proved their device (`sweep_unproved_contacts`).
+        // Once a minute: contacts from a scanned code that never proved their device (`sweep_unproved_contacts`),
+        // and introduction consents awaiting delivery to B (`deliver_pending_introduction_consents`).
         {
             static LAST_SWEEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let now = mono_ms();
             if now.saturating_sub(LAST_SWEEP.load(std::sync::atomic::Ordering::Relaxed)) >= 60_000 {
                 LAST_SWEEP.store(now, std::sync::atomic::Ordering::Relaxed);
                 self.sweep_unproved_contacts();
+                self.deliver_pending_introduction_consents();
             }
         }
 

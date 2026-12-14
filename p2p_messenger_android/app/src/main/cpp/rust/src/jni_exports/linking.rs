@@ -249,10 +249,10 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_decodeLinkText<'local>(mut 
 // --- Introductions (pairing.rs) ---
 
 /// A side originator: ask device `c_fp` (C) to consent to meet B. `b_reach_json`
-/// is a JSON array of B's reach addresses. `true` when the request was sent
-/// (its intro_id shows up in `listIntroductionRequests`).
+/// is a JSON array of B's reach addresses. Returns the new intro_id, or ""
+/// on failure (the share card in the A-C chat keys off the intro_id).
 #[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_sendIntroductionRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, c_fp: JString<'local>, b_identity_id: JString<'local>, b_name: JString<'local>, b_reach_json: JString<'local>) -> jboolean {
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_sendIntroductionRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, c_fp: JString<'local>, b_identity_id: JString<'local>, b_name: JString<'local>, b_reach_json: JString<'local>) -> jstring {
     let c: String = jstr(&mut env, &c_fp).unwrap_or_default();
     let b: String = jstr(&mut env, &b_identity_id).unwrap_or_default();
     let name: String = jstr(&mut env, &b_name).unwrap_or_default();
@@ -261,9 +261,11 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_sendIntroductionRequest<'lo
     let result = catch_panic(move || {
         let _guard = RUNTIME.enter();
         let mut core = core_lock();
-        core.send_introduction_request(&c, &b, &name, &reach).map_err(|e| error!("send_introduction_request failed: {}", e)).is_ok()
+        core.send_introduction_request(&c, &b, &name, &reach).map_err(|e| error!("send_introduction_request failed: {}", e))
     });
-    result.unwrap_or(false) as jboolean
+    let out = result.unwrap_or_else(|e| { error!("sendIntroductionRequest panicked: {}", e); Err(()) })
+        .unwrap_or_default();
+    safe_new_jstring(&mut env, out)
 }
 
 #[no_mangle]

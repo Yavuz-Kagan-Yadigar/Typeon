@@ -935,13 +935,29 @@ class ChatActivity : AppCompatActivity() {
                 .setItems(names) { _, which ->
                     val b = targets[which]
                     lifecycleScope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            try { P2PLib.sendIntroductionRequest(peerFp, b.optString("identity_id"), b.optString("display_name"), "[]") } catch (e: Throwable) { false }
+                        val introId = withContext(Dispatchers.IO) {
+                            try { P2PLib.sendIntroductionRequest(peerFp, b.optString("identity_id"), b.optString("display_name"), "[]") } catch (e: Throwable) { "" }
                         }
                         if (isFinishing || isDestroyed) return@launch
+                        if (introId.isNotEmpty()) {
+                            // The core archived the matching local card row; show it now
+                            // (pending placeholders until C's consent resolves it).
+                            adapter.addMessage(
+                                SimpleChatAdapter.Item(
+                                    messageId = "introcard:$introId", text = "", isMine = true,
+                                    timestamp = System.currentTimeMillis(),
+                                    introCardIntroId = introId,
+                                    introCardBIdentityId = b.optString("identity_id"),
+                                    introCardExpiresAtMs = System.currentTimeMillis() + 24L * 60 * 60 * 1000,
+                                    introCardState = SimpleChatAdapter.INTRO_CARD_PENDING
+                                )
+                            )
+                            refreshIntroCards()
+                            scrollToBottomNow()
+                        }
                         Toast.makeText(
                             this@ChatActivity,
-                            if (ok) R.string.feature_introduction_sent else R.string.feature_action_failed,
+                            if (introId.isNotEmpty()) R.string.feature_introduction_sent else R.string.feature_action_failed,
                             Toast.LENGTH_LONG
                         ).show()
                     }

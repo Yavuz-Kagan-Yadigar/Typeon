@@ -168,6 +168,7 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
     // The listener filtered by peer on its thread; the chat may have been rebound since.
     if (!obj.isNull("peer") && obj.optString("peer").let { it.isNotEmpty() && it != peerDeviceFingerprint }) return
     when (obj.optString("type")) {
+        "introduction_consent", "introduction_declined" -> refreshIntroCards()
         "stickers_changed" -> stickerPicker.reload()
         "message" -> {
             val messageId = obj.optString("message_id")

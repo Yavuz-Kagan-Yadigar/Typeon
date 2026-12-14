@@ -426,6 +426,22 @@ impl P2PCore {
             declined_at_ms: 0,
         });
         self.meta_put(&rate_key, &(rate_count + 1).to_string());
+        // Local share-contact card in the A<->C conversation (archived only,
+        // never sent to C): the UI renders a placeholder until C's consent
+        // arrives here, then B's name/photo (see the intro-card marker in
+        // ChatActivityHistory). A failure only loses the card, not the share.
+        let chat_key = self.canonical_peer_key(c_fp);
+        let card = format!("\u{0001}typeon-intro-card:{}", serde_json::json!({
+            "intro_id": intro_id, "b_identity_id": b_identity_id, "expires_at_ms": expires_at_ms,
+        }));
+        if let Err(e) = self.archive_message_exp(
+            &chat_key, "sent", card.as_bytes(),
+            Some(&format!("introcard:{}", intro_id)), None, None, None, now, None,
+        ) {
+            warn!("Introduction card could not be archived: {}", e);
+        } else {
+            self.note_sibling_push(now as i64);
+        }
         Ok(intro_id)
     }
 
@@ -480,6 +496,23 @@ impl P2PCore {
         Ok(())
     }
 
+    /// Delivers every stored consent still awaiting forwarding to B (see
+    /// `deliver_introduction_to_b`). The consent handler attempts delivery
+    /// at receipt; this sweep (once a minute from the poll loop) retries
+    /// failures — B had no active device yet, a transient send error — and
+    /// forwards consents stored by builds that never delivered them.
+    /// Failures keep the record (bounded by the consent's expiry prune).
+    pub(crate) fn deliver_pending_introduction_consents(&mut self) {
+        let ids: Vec<String> = self.intro_meta_keys("intro_consent:").iter()
+            .filter_map(|k| k.strip_prefix("intro_consent:").map(|s| s.to_string()))
+            .collect();
+        for id in ids {
+            if let Err(e) = self.deliver_introduction_to_b(&id) {
+                warn!("Stored introduction consent {} not yet delivered to B: {}", crate::log_id(&id), e);
+            }
+        }
+    }
+
     /// B side accept: pair with C using the drop secret as the pairing
     /// nonce (`pair_with_code` addresses C's primary device, whose
     /// fingerprint is `c_identity_id`, at the first reach address). C
@@ -511,11 +544,18 @@ impl P2PCore {
         existed
     }
 
-    /// Pending incoming introductions for UI listing (JSON strings).
+    /// Pending incoming introductions for UI listing (JSON strings). Accepted
+    /// records are excluded: the user already handled them, and the record
+    /// only remains for consent verification (`verify_pending_introductions_for`,
+    /// which deletes it on either verdict) — listing it again would resurrect
+    /// the row the inbox fade just removed.
     pub(crate) fn list_introduction_incoming(&self) -> Vec<String> {
         self.prune_intro_states();
         self.intro_meta_keys("intro_incoming:").iter().filter_map(|k| {
             let r = self.intro_meta_get::<IntroIncomingRecord>(k)?;
+            if r.accepted_at_ms > 0 {
+                return None;
+            }
             Some(serde_json::json!({
                 "type": "introduction_incoming", "intro_id": r.intro_id,
                 "introducer_identity_id": r.introducer_identity_id,
@@ -543,12 +583,13 @@ impl P2PCore {
     }
 
     /// Number of pending incoming introductions: same source as
-    /// `list_introduction_incoming` (prune + `intro_incoming:` keys that
-    /// deserialize), without serializing any avatar.
+    /// `list_introduction_incoming` (prune + unaccepted `intro_incoming:` keys
+    /// that deserialize), without serializing any avatar.
     pub(crate) fn count_introduction_incoming(&self) -> usize {
         self.prune_intro_states();
         self.intro_meta_keys("intro_incoming:").iter()
-            .filter(|k| self.intro_meta_get::<IntroIncomingRecord>(k.as_str()).is_some())
+            .filter(|k| self.intro_meta_get::<IntroIncomingRecord>(k.as_str())
+                .map_or(false, |r| r.accepted_at_ms == 0))
             .count()
     }
 

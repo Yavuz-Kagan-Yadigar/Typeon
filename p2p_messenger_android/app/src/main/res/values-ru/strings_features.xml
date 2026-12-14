@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">Запрос знакомства отправлен</string>
     <string name="feature_share_contact">Поделиться контактом</string>
     <string name="feature_introductions_sent">Отправленные знакомства</string>
+    <string name="feature_intro_card_pending">Контакт отправлен · ожидание подтверждения</string>
+    <string name="feature_intro_card_expired">Контакт отправлен · срок истёк</string>
+    <string name="feature_intro_card_shared">Контакт отправлен</string>
     <string name="feature_introduction_declined">Отклонено</string>
     <string name="feature_introduction_requests">Запросы знакомства</string>
     <string name="feature_revoke_introducer">Отозвать доверенного представителя</string>

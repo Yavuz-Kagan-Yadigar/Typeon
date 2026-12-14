@@ -90,6 +90,9 @@
     <string name="feature_introduction_sent">परिचय अनुरोध भेजा गया</string>
     <string name="feature_share_contact">संपर्क साझा करें</string>
     <string name="feature_introductions_sent">भेजे गए परिचय</string>
+    <string name="feature_intro_card_pending">साझा किया गया संपर्क · स्वीकृति की प्रतीक्षा में</string>
+    <string name="feature_intro_card_expired">साझा किया गया संपर्क · समाप्त हो गया</string>
+    <string name="feature_intro_card_shared">संपर्क साझा किया गया</string>
     <string name="feature_introduction_declined">अस्वीकृत</string>
     <string name="feature_introduction_requests">परिचय अनुरोध</string>
     <string name="feature_revoke_introducer">विश्वसनीय परिचय देने वाले का विश्वास रद्द करें</string>

@@ -653,7 +653,8 @@ object P2PLib {
     /** "Re-verify and accept" for an unsigned new device of [identityId] ([fingerprint]). */
     external fun acceptAlertDevice(identityId: String, fingerprint: String): Boolean
     /** Ask device [cFp] (C) to consent to meet B ([bIdentity]/[bName]); [bReachJson] is a JSON array of B's reach addresses. */
-    external fun sendIntroductionRequest(cFp: String, bIdentity: String, bName: String, bReachJson: String): Boolean
+    /** Returns the new intro_id, or "" on failure. */
+    external fun sendIntroductionRequest(cFp: String, bIdentity: String, bName: String, bReachJson: String): String
     /** B side: accept an incoming introduction ([introId] from [listIntroductionIncoming]). */
     external fun acceptIntroductionIncoming(introId: String): Boolean
     external fun declineIntroductionIncoming(introId: String): Boolean

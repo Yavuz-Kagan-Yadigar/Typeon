@@ -229,6 +229,11 @@ internal object TextFormatting {
 class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Adapter<SimpleChatAdapter.BubbleViewHolder>() {
 
     companion object {
+        /** Share-contact card states (Item.introCardState), resolved by ChatActivity. */
+        const val INTRO_CARD_PENDING = 1
+        const val INTRO_CARD_APPROVED = 2
+        const val INTRO_CARD_DECLINED = 3
+        const val INTRO_CARD_EXPIRED = 4
         private const val GROUP_WINDOW_MS = 2 * 60 * 1000L
         private const val ORDER_MAX_AGE_MS = 31L * 24 * 60 * 60 * 1000
         /** Attachment preview decodes run on one shared background thread, not per adapter. */
@@ -383,7 +388,16 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
          *  protected viewer and is gone when it closes, my own never opens. Always disappearing too (`expireSecs`). */
         var viewOnce: Boolean = false,
         /** A view-once file this device opened: only its "opened" row is left (Rust `AttachmentSummary.view_once_opened`). */
-        var viewOnceOpened: Boolean = false
+        var viewOnceOpened: Boolean = false,
+        /** Share-contact card (local-only marker row archived by the core at share time, never sent):
+         *  placeholders until C's consent, then the shared contact's name/photo. State is one of the
+         *  INTRO_CARD_* constants, resolved by ChatActivity.refreshIntroCards. */
+        val introCardIntroId: String? = null,
+        val introCardBIdentityId: String? = null,
+        val introCardExpiresAtMs: Long = 0L,
+        var introCardState: Int = 0,
+        var introCardName: String? = null,
+        var introCardAvatarJpeg: ByteArray? = null
     ) {
         /** Sort key of the row: the sender's send time (`sentAtMs`), or this device's receive or
          *  create time (`timestamp`) when unknown. A late-delivered message goes to its SEND
@@ -547,7 +561,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 val child = rv.findChildViewUnder(e.x, e.y) ?: return false
                 val holder = rv.getChildViewHolder(child) as? BubbleViewHolder ?: return false
                 val item = items.getOrNull(holder.bindingAdapterPosition) ?: return false
-                if (item.isDeleted || item.attachment != null) return false
+                if (item.isDeleted || item.attachment != null || item.introCardIntroId != null) return false
                 onItemDoubleTap?.invoke(item, holder.bubble)
                 return true
             }
@@ -759,6 +773,36 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             setPadding(0, (6 * itemView.resources.displayMetrics.density).toInt(), 0, 0)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        // Share-contact card row (avatar + name/subline), built in code like the transcript
+        // views; inserted before the bubble text and shown only for intro-card items.
+        val introCardRow: LinearLayout = LinearLayout(itemView.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            val padV = (4 * resources.displayMetrics.density).toInt()
+            setPadding(0, padV, 0, padV)
+            layoutParams = LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val imgIntroCardAvatar: ImageView = ImageView(itemView.context).apply {
+            val sz = (40 * resources.displayMetrics.density).toInt()
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = (10 * resources.displayMetrics.density).toInt()
+            }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        val txtIntroCardName: TextView = TextView(itemView.context).apply {
+            textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val txtIntroCardSub: TextView = TextView(itemView.context).apply {
+            textSize = 12f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         val btnTranscribe: TextView = TextView(itemView.context).apply {
             visibility = View.GONE
             textSize = 13f
@@ -774,6 +818,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
 
         init {
+            val cardTexts = LinearLayout(itemView.context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(txtIntroCardName)
+                addView(txtIntroCardSub)
+            }
+            introCardRow.addView(imgIntroCardAvatar)
+            introCardRow.addView(cardTexts)
+            bubble.addView(introCardRow, bubble.indexOfChild(textView))
             val idx = layoutAttachment.indexOfChild(layoutVoiceMessage)
             val at = if (idx >= 0) idx + 1 else layoutAttachment.childCount
             layoutAttachment.addView(txtTranscript, at)
@@ -1493,6 +1545,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (attachment != null && item.isDeleted) {
             // An attachment that is deleted shows the same "This message was deleted" placeholder as a
             // deleted text message.
+            holder.introCardRow.visibility = View.GONE
             holder.layoutAttachment.visibility = View.GONE
             holder.textView.visibility = View.VISIBLE
             holder.editedLabel.visibility = View.GONE
@@ -1500,10 +1553,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.textView.setTypeface(holder.textView.typeface, Typeface.ITALIC)
             holder.textView.alpha = 0.6f
         } else if (attachment != null) {
+            holder.introCardRow.visibility = View.GONE
             holder.textView.visibility = View.GONE
             holder.editedLabel.visibility = View.GONE
             bindAttachment(holder, item, attachment)
+        } else if (item.introCardIntroId != null) {
+            // Share-contact card: placeholder until C's consent, then the shared
+            // contact's name/photo (resolved into the Item by ChatActivity).
+            holder.layoutAttachment.visibility = View.GONE
+            holder.textView.visibility = View.GONE
+            holder.editedLabel.visibility = View.GONE
+            bindIntroCard(holder, item)
         } else {
+            holder.introCardRow.visibility = View.GONE
             holder.layoutAttachment.visibility = View.GONE
             holder.textView.visibility = View.VISIBLE
             // In-place edit: this bubble's editor replaces its text view.
@@ -1735,6 +1797,37 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
      *  A sender's preview image, when present, is shown above the name and size row. Tapping a
      *  completed image opens the system viewer (see ChatActivity openAttachmentFile).
      */
+    /** Share-contact card: placeholders only until approval; the approved state shows the
+     *  shared contact's photo (initial badge when it has none) and name. */
+    private fun bindIntroCard(holder: BubbleViewHolder, item: Item) {
+        val ctx = holder.itemView.context
+        holder.introCardRow.visibility = View.VISIBLE
+        val approved = item.introCardState == INTRO_CARD_APPROVED
+        val name = if (approved) item.introCardName else null
+        AvatarUtil.renderInto(
+            holder.imgIntroCardAvatar,
+            if (approved) item.introCardAvatarJpeg else null,
+            name ?: ""
+        )
+        holder.txtIntroCardName.text = name ?: ctx.getString(R.string.feature_share_contact)
+        holder.txtIntroCardSub.setText(when (item.introCardState) {
+            INTRO_CARD_APPROVED -> R.string.feature_intro_card_shared
+            INTRO_CARD_DECLINED -> R.string.feature_introduction_declined
+            INTRO_CARD_EXPIRED -> R.string.feature_intro_card_expired
+            else -> R.string.feature_intro_card_pending
+        })
+        val onColorAttr = if (item.isMine) {
+            com.google.android.material.R.attr.colorOnPrimaryContainer
+        } else {
+            com.google.android.material.R.attr.colorOnSurfaceVariant
+        }
+        val onColor = com.google.android.material.color.MaterialColors.getColor(holder.txtIntroCardName, onColorAttr)
+        holder.txtIntroCardName.setTextColor(onColor)
+        holder.txtIntroCardSub.setTextColor(
+            androidx.core.graphics.ColorUtils.setAlphaComponent(onColor, 0xB3)
+        )
+    }
+
     private fun bindAttachment(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
         holder.layoutAttachment.visibility = View.VISIBLE
         if (isSticker(item)) {

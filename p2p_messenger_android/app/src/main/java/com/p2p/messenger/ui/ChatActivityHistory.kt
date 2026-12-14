@@ -114,6 +114,7 @@ internal fun ChatActivity.loadHistoryIfAvailable(targetPeer: String) {
             adapter.dedupeByMessageId()
             recycler.scrollToPosition(localMessages.size - 1)
         }
+        refreshIntroCards()
         // The 'seen' state is read from the archive too, not only from live events, so a message seen while the chat was closed still shows as seen after a reopen
         // (the Rust `message_seen` table holds it). A replay for a row not added yet is held by `applySeen` and applied when the row arrives.
         if (seenMessageIds.isNotEmpty()) {
@@ -145,10 +146,11 @@ internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapte
     val replyToPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
     val isDeleted = obj.optBoolean("is_deleted", false)
     val isEdited = obj.optBoolean("is_edited", false)
+    val introCard = parseIntroCard(text)
     return SimpleChatAdapter.Item(
         // A row without an id gets one from its content: the same on every load, so the id-based dedupe holds.
         messageId = messageId ?: "row:$direction:$rawTimestamp:${text.hashCode()}",
-        text = text,
+        text = if (introCard != null) "" else text,
         isMine = direction == "sent",
         timestamp = timestamp,
         sentAtMs = sentAtMs,
@@ -163,8 +165,90 @@ internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapte
         // in the JSON (see Rust `reactions_summary`).
         reactions = obj.optString("reactions", ""),
         expireSecs = Disappear.fromEvent(obj).first, viewOnce = obj.optBoolean("view_once"), viewOnceOpened = obj.optBoolean("view_once_opened"),
-        expireAtMs = Disappear.fromEvent(obj).second
+        expireAtMs = Disappear.fromEvent(obj).second,
+        introCardIntroId = introCard?.first,
+        introCardBIdentityId = introCard?.second,
+        introCardExpiresAtMs = introCard?.third ?: 0L,
+        introCardState = if (introCard != null) SimpleChatAdapter.INTRO_CARD_PENDING else 0
     )
+}
+
+/** Local share-contact card rows (core-archived marker text, never sent to the peer):
+ *  intro_id, B's identity_id and the request expiry, as JSON after the prefix. */
+internal const val INTRO_CARD_PREFIX = "typeon-intro-card:"
+
+internal fun parseIntroCard(text: String): Triple<String, String, Long>? {
+    if (!text.startsWith(INTRO_CARD_PREFIX)) return null
+    return try {
+        val o = JSONObject(text.removePrefix(INTRO_CARD_PREFIX))
+        val id = o.optString("intro_id")
+        if (id.isEmpty()) null else Triple(id, o.optString("b_identity_id"), o.optLong("expires_at_ms"))
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** Resolves every share-contact card in this chat: pending counts from the outgoing
+ *  introductions (declined flag included); once the outgoing record is gone (consent
+ *  delivered) and the request has not expired, the card is approved and shows the
+ *  shared contact's name/photo from the contact list. */
+internal fun ChatActivity.refreshIntroCards() {
+    if (localMessages.none { it.introCardIntroId != null }) return
+    lifecycleScope.launch {
+        val (contacts, outgoing) = withContext(Dispatchers.IO) {
+            val cmap = mutableMapOf<String, Pair<String, ByteArray?>>()
+            try {
+                val arr = JSONArray(P2PLib.listContacts())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val id = o.optString("identity_id")
+                    if (id.isEmpty()) continue
+                    val hex = if (o.isNull("avatar_hex")) "" else o.optString("avatar_hex")
+                    cmap[id] = o.optString("display_name") to
+                        hex.takeIf { it.isNotEmpty() && it != "null" }
+                            ?.let { com.p2p.messenger.util.hexToBytesOrNull(it) }
+                }
+            } catch (e: Exception) {
+            }
+            val omap = mutableMapOf<String, Boolean>()
+            try {
+                val arr = JSONArray(P2PLib.listIntroductionOutgoing())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val id = o.optString("intro_id")
+                    if (id.isEmpty()) continue
+                    omap[id] = o.optBoolean("declined")
+                }
+            } catch (e: Exception) {
+            }
+            cmap to omap
+        }
+        var changed = false
+        val now = System.currentTimeMillis()
+        for (item in localMessages) {
+            val introId = item.introCardIntroId ?: continue
+            val declined = outgoing[introId]
+            val newState = when {
+                declined == true -> SimpleChatAdapter.INTRO_CARD_DECLINED
+                declined != null -> SimpleChatAdapter.INTRO_CARD_PENDING
+                item.introCardExpiresAtMs > 0 && item.introCardExpiresAtMs < now ->
+                    SimpleChatAdapter.INTRO_CARD_EXPIRED
+                else -> SimpleChatAdapter.INTRO_CARD_APPROVED
+            }
+            val contact = if (newState == SimpleChatAdapter.INTRO_CARD_APPROVED) {
+                contacts[item.introCardBIdentityId]
+            } else null
+            if (item.introCardState != newState || item.introCardName != contact?.first ||
+                item.introCardAvatarJpeg?.contentEquals(contact?.second) != true && item.introCardAvatarJpeg != contact?.second
+            ) {
+                item.introCardState = newState
+                item.introCardName = contact?.first
+                item.introCardAvatarJpeg = contact?.second
+                changed = true
+            }
+        }
+        if (changed) adapter.notifyDataSetChanged()
+    }
 }
 
 /** The 'replying to' label in the quote box. In 1:1 there are only two possibilities: me or the other side. */
@@ -316,12 +400,14 @@ internal fun ChatActivity.prependOlderMessages(items: List<SimpleChatAdapter.Ite
         resolveReplyLabels()
         adapter.notifyDataSetChanged()
         if (anchor != null) lm?.scrollToPositionWithOffset(localMessages.indexOf(anchor), anchorTop)
+        refreshIntroCards()
         return
     }
     localMessages.addAll(0, fresh)
     // See `resolveReplyLabels`: an older page may bring a reply chain not seen before (for example when the replied-to message is on this page too).
     resolveReplyLabels()
     adapter.notifyItemRangeInserted(0, fresh.size)
+    refreshIntroCards()
 }
 
 // the core lock is not taken on the main thread.
