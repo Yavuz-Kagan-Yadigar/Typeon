@@ -267,8 +267,9 @@ class ChatsFragment : Fragment() {
         offMain({
             val inbox = try { P2PLib.messageRequestCount() } catch (e: Throwable) { 0 }.coerceAtLeast(0)
             val share = try { P2PLib.introductionIncomingCount() } catch (e: Throwable) { 0 }.coerceAtLeast(0)
-            // Share approvals are merged into the Inbox pill: one combined count.
-            inbox + share
+            val introReq = try { P2PLib.introductionRequestCount() } catch (e: Throwable) { 0 }.coerceAtLeast(0)
+            // Share approvals + introduction requests merge into the Inbox pill: one combined count.
+            inbox + share + introReq
         }) { total ->
             if (total == 0) {
                 context?.let { com.p2p.messenger.util.NotificationHelper.clearMessageRequestNotification(it) }
@@ -382,7 +383,7 @@ class ChatsFragment : Fragment() {
 
     /** Confirmation popup for one inbox action, then the action off the main
      *  thread; [after] rebuilds the inbox list in place. */
-    private fun confirmInboxAction(message: String, positiveRes: Int, action: () -> Boolean, after: () -> Unit) {
+    private fun confirmInboxAction(message: String, positiveRes: Int, action: () -> Boolean, after: () -> Unit, row: View? = null) {
         MaterialAlertDialogBuilder(requireContext())
             .setMessage(message)
             .setPositiveButton(positiveRes) { _, _ ->
@@ -392,7 +393,13 @@ class ChatsFragment : Fragment() {
                     } else {
                         refreshList()
                         refreshPillCounts()
-                        after()
+                        // Fade the handled row out, then rebuild without it.
+                        if (row != null) {
+                            row.animate().alpha(0f).setDuration(250)
+                                .withEndAction { after() }.start()
+                        } else {
+                            after()
+                        }
                     }
                 }
             }
@@ -479,18 +486,21 @@ class ChatsFragment : Fragment() {
                             ?.ifEmpty { null }
                             ?: introducerId.take(8)
                         val subline = getString(R.string.feature_inbox_introduced_by, introducerName)
-                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
+                        var rowRef: View? = null
+                        val rowView = inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
                             R.string.feature_request_accept to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
                                     try { P2PLib.acceptIntroductionIncoming(introId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             },
                             R.string.feature_introduction_decline to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_decline, name), R.string.feature_introduction_decline, {
                                     try { P2PLib.declineIntroductionIncoming(introId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             }
-                        )))
+                        ))
+                        rowRef = rowView
+                        container.addView(rowView)
                     }
                 }
                 // C-side consent requests: A asked us (C) to consent to meet B; we decide here.
@@ -505,18 +515,21 @@ class ChatsFragment : Fragment() {
                             ?.let { com.p2p.messenger.util.ContactNames.cleanPeerName(it) }
                             ?.ifEmpty { null }
                             ?: fromId.take(8).ifEmpty { null }
-                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
+                        var rowRef: View? = null
+                        val rowView = inboxRow(ctx, inboxAvatarHex(obj), name, subline, listOf(
                             R.string.feature_request_accept to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
                                     try { P2PLib.acceptIntroduction(introId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             },
                             R.string.feature_introduction_decline to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_decline, name), R.string.feature_introduction_decline, {
                                     try { P2PLib.declineIntroduction(introId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             }
-                        )))
+                        ))
+                        rowRef = rowView
+                        container.addView(rowView)
                     }
                 }
                 if (requestRows.isNotEmpty()) {
@@ -529,23 +542,26 @@ class ChatsFragment : Fragment() {
                         val preview = obj.optString("first_message_preview").takeIf {
                             it.isNotEmpty() && !it.equals("null", ignoreCase = true)
                         }
-                        container.addView(inboxRow(ctx, inboxAvatarHex(obj), name, preview, listOf(
+                        var rowRef: View? = null
+                        val rowView = inboxRow(ctx, inboxAvatarHex(obj), name, preview, listOf(
                             R.string.feature_request_accept to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_accept, name), R.string.feature_request_accept, {
                                     try { P2PLib.acceptMessageRequest(identityId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             },
                             R.string.feature_request_ignore to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_ignore, name), R.string.feature_request_ignore, {
                                     try { P2PLib.ignoreMessageRequest(identityId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             },
                             R.string.action_block to {
                                 confirmInboxAction(getString(R.string.feature_inbox_confirm_block, name), R.string.action_block, {
                                     try { P2PLib.blockMessageRequest(identityId) } catch (e: Throwable) { false }
-                                }) { rebuild() }
+                                }, { rebuild() }, rowRef)
                             }
-                        )))
+                        ))
+                        rowRef = rowView
+                        container.addView(rowView)
                     }
                 }
                 // Introductions we sent (A side): informational only, no actions.

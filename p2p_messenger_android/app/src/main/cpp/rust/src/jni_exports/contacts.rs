@@ -212,6 +212,13 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_introductionIncomingCount<'
     result.unwrap_or_else(|e| { error!("introductionIncomingCount panicked: {}", e); 0 }).min(i32::MAX as usize) as jni::sys::jint
 }
 
+/// Pending C-side introduction-request count for UI badges.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_introductionRequestCount<'local>(mut _env: JNIEnv<'local>, _class: JClass<'local>) -> jni::sys::jint {
+    let result = catch_panic(|| core_lock_read().count_introduction_requests());
+    result.unwrap_or_else(|e| { error!("introductionRequestCount panicked: {}", e); 0 }).min(i32::MAX as usize) as jni::sys::jint
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptMessageRequest<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>) -> jboolean {
     let id: String = jstr(&mut env, &identity_id).unwrap_or_default();

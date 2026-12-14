@@ -665,6 +665,7 @@ object P2PLib {
     external fun listIntroductionOutgoing(): String
     /** Number of pending incoming introductions (cheap count for the inbox pill). */
     external fun introductionIncomingCount(): Int
+    external fun introductionRequestCount(): Int
     /** Trust ([trusted] true) or revoke (false) a device fingerprint as an introducer. */
     external fun setTrustedIntroducer(fp: String, trusted: Boolean)
     external fun revokeTrustedIntroducer(fp: String)

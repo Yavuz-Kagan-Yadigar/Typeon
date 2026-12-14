@@ -330,7 +330,13 @@ impl P2PCore {
             self.intro_meta_del(&format!("intro_pending:{}", intro_id));
             return Err("Introduction request expired".to_string());
         }
-        self.build_and_send_introduction_consent(&req)
+        let res = self.build_and_send_introduction_consent(&req);
+        if res.is_ok() {
+            // Handled: the request leaves the inbox at once instead of
+            // lingering (and being re-acceptable) until expiry.
+            self.intro_meta_del(&format!("intro_pending:{}", intro_id));
+        }
+        res
     }
 
     /// User-decline path (C side): signed IntroductionDecline to A, pending
@@ -546,6 +552,14 @@ impl P2PCore {
             .count()
     }
 
+    /// Number of pending C-side introduction requests, for UI badges.
+    pub(crate) fn count_introduction_requests(&self) -> usize {
+        self.prune_intro_states();
+        self.intro_meta_keys("intro_pending:").iter()
+            .filter(|k| self.intro_meta_get::<IntroRequestRecord>(k.as_str()).is_some())
+            .count()
+    }
+
     /// Pending introduction requests at C (JSON strings) for UI listing.
     pub(crate) fn list_introduction_requests(&self) -> Vec<String> {
         self.prune_intro_states();
@@ -644,9 +658,6 @@ impl P2PCore {
             }).unwrap_or_else(|| Err(last_err));
             match verdict {
                 Ok(()) => {
-                    let mut r2 = r.clone();
-                    r2.verified = true;
-                    self.intro_meta_put(&k, &r2);
                     // Consent verified: an intro-created contact for THIS
                     // introduction is no longer intro-suspect (keep its id).
                     let clear: Vec<String> = self.contacts.values()
@@ -661,6 +672,9 @@ impl P2PCore {
                             self.persist_contact(&c);
                         }
                     }
+                    // Verified: the approval has served its purpose; remove
+                    // it from the inbox instead of lingering until expiry.
+                    self.intro_meta_del(&k);
                     self.attachment_events.push(serde_json::json!({
                         "type": "introduction_verified", "intro_id": r.intro_id,
                     }).to_string());
