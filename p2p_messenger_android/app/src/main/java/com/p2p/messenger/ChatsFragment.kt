@@ -221,12 +221,21 @@ class ChatsFragment : Fragment() {
 
     // --- Inbox pill (message requests + share approvals merged) ---
 
+    /** Same hue as [color] but much less saturated: a muted Material tone. */
+    private fun mutedColor(color: Int): Int {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(color, hsv)
+        hsv[1] *= 0.45f
+        return android.graphics.Color.HSVToColor(android.graphics.Color.alpha(color), hsv)
+    }
+
     private fun applyPillBackground(view: View, icon: ImageView?, accent: Boolean) {
         val density = resources.displayMetrics.density
-        // Inactive pills take the outgoing-bubble colour with no border; the
-        // active (count > 0) pill stays solid accent (see stylePill).
+        // The pulsing (count > 0) pill keeps the bright accent; the steady
+        // pills take a muted, less saturated tone of the container colour.
         val colorAttr = if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorPrimaryContainer
-        val color = com.google.android.material.color.MaterialColors.getColor(view, colorAttr)
+        val base = com.google.android.material.color.MaterialColors.getColor(view, colorAttr)
+        val color = if (accent) base else mutedColor(base)
         view.background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = 20 * density
             setColor(color)
