@@ -101,7 +101,7 @@ impl Recording {
         let sink = make("filesink")?;
         let location = path.to_string_lossy().into_owned();
         sink.set_property("location", location.as_str());
-        let pipeline = gst::Pipeline::new(None);
+        let pipeline = gst::Pipeline::new();
         for element in [
             &src,
             &convert,
@@ -113,12 +113,12 @@ impl Recording {
         ] {
             pipeline.add(element).map_err(|e| e.to_string())?;
         }
-        if !src.link(&convert)
-            || !convert.link(&resample)
-            || !resample.link(&capsfilter)
-            || !capsfilter.link(&opusenc)
-            || !opusenc.link(&mux)
-            || !mux.link(&sink)
+        if src.link(&convert).is_err()
+            || convert.link(&resample).is_err()
+            || resample.link(&capsfilter).is_err()
+            || capsfilter.link(&opusenc).is_err()
+            || opusenc.link(&mux).is_err()
+            || mux.link(&sink).is_err()
         {
             let _ = pipeline.set_state(gst::State::Null);
             return Err(t("recording failed — is a microphone connected?").to_string());

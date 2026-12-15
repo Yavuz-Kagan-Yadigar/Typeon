@@ -47,7 +47,7 @@ pub fn autostart_enabled() -> bool {
             value.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            buffer.as_mut_ptr() as *mut u8,
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
             &mut size,
         )
     };
