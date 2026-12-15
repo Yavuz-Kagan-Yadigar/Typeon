@@ -21,46 +21,37 @@
      inkscape:pageopacity="0"
      inkscape:pagecheckerboard="1"
      inkscape:deskcolor="#505050"
-     inkscape:zoom="23"
-     inkscape:cx="19.804348"
-     inkscape:cy="13.847826"
-     inkscape:window-width="2542"
-     inkscape:window-height="1396"
+     inkscape:zoom="16.263456"
+     inkscape:cx="12.14379"
+     inkscape:cy="18.722958"
+     inkscape:window-width="1256"
+     inkscape:window-height="1156"
      inkscape:window-x="0"
      inkscape:window-y="0"
      inkscape:window-maximized="1"
      inkscape:current-layer="svg6" />
-  <rect
-     style="fill:#b3b3b3"
-     width="29"
-     height="29"
-     x="1.5"
-     y="1.5"
-     rx="8.6999998"
-     ry="8.6999998"
-     id="rect2" />
   <g
-     id="g6"
-     transform="translate(1.0434785,1.6521739)">
+     id="g1"
+     transform="translate(0.06148841,-0.3689245)">
     <path
-       style="fill:#1b1b1b;stroke-width:1.12532"
-       d="m 9.3299232,4.7826083 c -2.1752393,0 -3.9386191,1.76338 -3.9386189,3.9386194 0,2.1752403 1.7633798,3.9386193 3.9386189,3.9386193 H 20.582681 V 4.7826083 Z"
+       style="fill:#a1a1a1;fill-opacity:1;stroke-width:1.55212"
+       d="m 8.1779343,3.175942 c -3.0002343,0 -5.4324046,2.4321706 -5.4324044,5.432405 0,3.000236 2.4321704,5.432405 5.4324044,5.432405 H 23.698484 V 3.175942 Z"
        id="path2" />
     <path
-       style="fill:#676767;stroke-width:1.12532"
-       d="m 9.3303632,16.035806 v 7.877238 H 20.58312 c 2.175239,0 3.938619,-1.76338 3.938619,-3.938619 0,-2.17524 -1.76338,-3.938619 -3.938619,-3.938619 z"
+       style="fill:#606060;fill-opacity:1;stroke-width:1.55212"
+       d="M 8.1785411,18.697098 V 29.561907 H 23.699089 c 3.000234,0 5.432405,-2.43217 5.432405,-5.432404 0,-3.000235 -2.432171,-5.432405 -5.432405,-5.432405 z"
        id="path3" />
     <circle
-       style="fill:#ffffff;stroke-width:1.12532"
-       cx="20.58312"
-       cy="8.7212276"
+       style="fill:#ffffff;stroke-width:1.55212"
+       cx="23.699089"
+       cy="8.6083469"
        id="circle5"
-       r="3.9386189" />
+       r="5.4324045" />
     <circle
-       style="fill:#ffffff;stroke-width:1.12532"
-       cx="9.3299227"
-       cy="19.974424"
+       style="fill:#ffffff;stroke-width:1.55212"
+       cx="8.1779337"
+       cy="24.129501"
        id="circle6"
-       r="3.9386189" />
+       r="5.4324045" />
   </g>
 </svg>
