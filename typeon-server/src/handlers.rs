@@ -457,13 +457,12 @@ impl ServerCore {
             }
 
             ServerRequest::ArchiveProbe { buckets } => {
-                ServerResponse::ArchiveProbed { present: self.store.archive_probe(&buckets, &e.enrollment_id) }
+                ServerResponse::ArchiveProbed { present: self.store.archive_probe(&buckets) }
             }
 
             ServerRequest::ArchiveFetch { bucket, before_ms, before_id, max_items, max_bytes } => {
                 let (records, more) = self.store.archive_fetch(
                     &bucket,
-                    &e.enrollment_id,
                     before_ms.map(|ms| (ms, before_id.as_deref().unwrap_or(""))),
                     max_items.clamp(1, MAX_FETCH_BATCH_ITEMS),
                     max_bytes.clamp(1, MAX_FETCH_BATCH_BYTES),
@@ -525,9 +524,8 @@ impl ServerCore {
         let now = now_ms();
         let mono = mono_ms();
         // One global budget for anonymous work of every connection together: PeerIds are free, so a per-peer
-        // limit alone does not bound it. Charged before the box lookup on `Deposit` and before the delete on
-        // `Cancel`, misses included (see the `Deposit` arm). Misses also count toward the per-connection
-        // disconnect (`note_anon_miss`, `MAX_ANON_MISSES`).
+        // limit alone does not bound it. Taken only for work that passed every check (see the `Deposit` arm): misses
+        // count toward the per-connection disconnect instead (`note_anon_miss`, `MAX_ANON_MISSES`).
         let limits = self.config.limits.clone();
         match req {
             ServerRequest::Deposit { mailbox, deposit_secret, cancel_hash, sealed, not_before_ms } => {
@@ -536,12 +534,6 @@ impl ServerCore {
                 }
                 if sealed.len() > limits.max_item_bytes as usize || sealed.len() > MAX_DEPOSIT_BYTES {
                     return ServerResponse::Err(ServerErrorCode::TooLarge);
-                }
-                // One global anon token is charged BEFORE the lookup, misses included: otherwise a flood of
-                // unknown-box/wrong-secret probes costs only a hash and an index lookup each, unbounded by any
-                // global budget (PeerIds are free). Hits pay the same token (the late charge below is gone).
-                if !self.take_anon_budget(mono) {
-                    return ServerResponse::Err(ServerErrorCode::RateLimited);
                 }
                 // Unknown box and wrong secret: one query, one answer. The client reads it as "this recipient is not on my
                 // server" and pauses deposits to the box (its `UnknownMailbox` pause).
@@ -588,6 +580,12 @@ impl ServerCore {
                         || self.store.scheduled_count(&mailbox) >= server_proto::MAX_SCHEDULED_PER_MAILBOX)
                 {
                     return ServerResponse::Err(ServerErrorCode::QuotaExceeded);
+                }
+                // The global anon token is taken only here, once every check above passed: misses (unknown box, wrong
+                // secret) and refusals would otherwise let junk from free PeerIds drain it and refuse every real deposit
+                // on the server. Misses are bounded per connection instead (`note_anon_miss`).
+                if !self.take_anon_budget(mono) {
+                    return ServerResponse::Err(ServerErrorCode::RateLimited);
                 }
                 // Every other check passed: now admit against the per-connection, per-box and per-owner windows.
                 // A refusal at any of these steps rolls the counts taken in this request back, so a refused
@@ -710,19 +708,18 @@ impl ServerCore {
                 if !is_safe_id(&mailbox) || cancel_secret.len() != server_proto::DEPOSIT_SECRET_LEN {
                     return ServerResponse::Err(ServerErrorCode::BadDirection);
                 }
-                // Charged before the delete, hit or miss, like `Deposit`.
-                if !self.take_anon_budget(mono) {
-                    return ServerResponse::Err(ServerErrorCode::RateLimited);
-                }
                 if self.store.cancel_deposit(&mailbox, &cancel_secret) > 0 {
+                    // Done already (one DELETE): it only counts toward the budget of later requests. A miss does not
+                    // pay, so junk cannot drain the budget real deposits need (see `Deposit`).
+                    let _ = self.take_anon_budget(mono);
                     self.mail_recount_due = true;
                     self.note_anon_done(peer, mono);
                     // No `touch_enrollment`: an anonymous cancel is capability-only
                     // activity, not authenticated owner activity (see archive idle deletion).
                     info!("Sender withdrew a packet");
-                } else {
-                    self.note_anon_miss(peer);
                 }
+                // A miss is not counted toward the disconnect: withdrawing a packet the reader already fetched and
+                // acked is the normal case for a delete, and it costs one indexed DELETE.
                 ServerResponse::Ok
             }
             _ => ServerResponse::Err(ServerErrorCode::BadDirection),
@@ -738,8 +735,7 @@ impl ServerCore {
         ok
     }
 
-    /// One anonymous miss on this connection (`Deposit` unknown box/wrong secret, `Cancel` miss, `BlobGet`
-    /// miss — the paths that already pay the global budget). At `MAX_ANON_MISSES` the connection is dropped;
+    /// One anonymous miss on this connection (`Deposit` unknown box/wrong secret, `BlobGet` miss). At `MAX_ANON_MISSES` the connection is dropped;
     /// a fresh PeerId only buys a fresh counter until that connection also misses out.
     pub(super) fn note_anon_miss(&mut self, peer: PeerId) {
         let drop_it = match self.conns.get_mut(&peer) {

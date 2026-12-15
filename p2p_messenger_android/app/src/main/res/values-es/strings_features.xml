@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">Archivados</string>
     <string name="feature_no_archived_chats">No hay chats archivados</string>
     <string name="feature_hide_archived">Volver a los chats</string>
-    <string name="feature_no_search_results">Sin resultados</string>
     <string name="feature_no_messages">Aún no hay mensajes. ¡Di hola!</string>
     <string name="feature_no_group_members">Aún no hay miembros</string>
-    <string name="feature_skip_back_15">Retroceder 15 segundos</string>
-    <string name="feature_skip_forward_15">Adelantar 15 segundos</string>
     <string name="feature_format_bold">Negrita</string>
     <string name="feature_format_italic">Cursiva</string>
     <string name="feature_format_code">Código</string>
     <string name="feature_format_code_block">Bloque de código</string>
     <string name="feature_paste_as_code">Pegar como código</string>
-    <string name="feature_blur_background">Desenfocar fondo</string>
     <string name="feature_share_screen">Compartir pantalla</string>
     <string name="feature_stop_share">Detener compartir</string>
     <string name="feature_screen_share_denied">Permiso para compartir pantalla denegado</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">Los adjuntos más grandes no se descargan automáticamente.</string>
     <string name="feature_autodl_size_unlimited">Sin límite</string>
     <string name="feature_autodl_size_value">%1$d MB</string>
-    <string name="feature_quiet_hours">Horas silenciosas</string>
-    <string name="feature_quiet_hours_desc">Sin notificaciones de mensajes en este horario. Las llamadas siguen sonando.</string>
-    <string name="feature_quiet_off">Desactivado</string>
     <string name="feature_transcript_title">Transcripción</string>
     <string name="feature_transcript_none">Aún no hay transcripción</string>
     <string name="feature_transcript_delete">Eliminar transcripción</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">Distintivo</string>
     <string name="feature_callsign_hint">Etiqueta corta junto al nombre, solo en este dispositivo</string>
     <string name="feature_callsign_saved">Distintivo guardado</string>
-    <string name="feature_introductions">Presentaciones</string>
     <string name="feature_introductions_none">Sin presentaciones entrantes</string>
     <string name="feature_introduction_decline">Rechazar</string>
     <string name="feature_introduce_contact">Presentar a este contacto</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">Contacto compartido</string>
     <string name="feature_introduction_declined">Rechazada</string>
     <string name="feature_introduction_requests">Solicitudes de presentación</string>
-    <string name="feature_revoke_introducer">Revocar presentador de confianza</string>
-    <string name="feature_revoke_introducer_confirm">¿Revocar a %1$s como presentador de confianza?</string>
-    <string name="feature_introducer_revoked">Se revocó la confianza en el presentador</string>
     <string name="feature_mute_all">Silenciar a todos</string>
     <string name="feature_unmute_all">Activar sonido de todos</string>
-    <string name="feature_you">Tú</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">No se pudo hacer. Inténtalo de nuevo.</string>
     <string name="feature_delivery_other">Otros</string>
     <string name="feature_inbox">Bandeja de entrada</string>
     <string name="feature_share_approvals">Aprobaciones para compartir</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">Silenciar</string>
 </resources>

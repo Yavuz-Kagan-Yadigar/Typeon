@@ -768,6 +768,7 @@ impl P2PCore {
         // signed DeviceAdd does NOT reset it (that path never lands here).
         self.reset_verified(&identity_id);
         self.rekey_archive_to_canonical(&identity_id);
+        self.attachment_events.push(serde_json::json!({"type": "device_change", "identity_id": identity_id}).to_string());
         // The IdentityExchange that raised the alert was dropped before its
         // keys were stored, so there is no `known_remote_devices` record and
         // the accepted device could neither send nor receive. Ask again, as a
@@ -807,24 +808,6 @@ impl P2PCore {
 
     pub(crate) fn list_pending_device_alerts(&self) -> Vec<DeviceAlertInfo> {
         self.pending_device_alerts.values().cloned().collect()
-    }
-
-    /// "Re-verify and accept" for an unsigned new device (Description
-    /// section 2.2): the alert's identity must match, the existing accept
-    /// path adds the device, and identity verification is reset.
-    pub(crate) fn accept_alert_device(&mut self, identity_id: &str, device_fingerprint: &str) -> Result<(), String> {
-        let alert_identity = self.pending_device_alerts.get(device_fingerprint)
-            .map(|a| a.identity_id.clone())
-            .ok_or("No pending alert for this device")?;
-        if alert_identity != identity_id {
-            return Err("Pending alert is for a different identity".to_string());
-        }
-        self.accept_pending_device_alert(device_fingerprint)?;
-        self.reset_verified(identity_id);
-        self.attachment_events.push(serde_json::json!({
-            "type": "device_change", "identity_id": identity_id,
-        }).to_string());
-        Ok(())
     }
 
     // ---------------------------------------------------------------
@@ -1190,6 +1173,7 @@ impl P2PCore {
             }
             tx.commit().map_err(|e| e.to_string())?;
         }
+        self.meta_del(&format!("call_hist:id:{}", contact.trusted_identity_id));
         self.wb_delete_board(None, Some(&contact.trusted_identity_id));
         Ok(())
     }
@@ -1224,6 +1208,7 @@ impl P2PCore {
         for file_id in &file_ids {
             self.delete_attachment_file(file_id);
         }
+        self.meta_del(&format!("call_hist:group:{}", group_id));
         self.wb_delete_board(Some(group_id), None);
         Ok(())
     }

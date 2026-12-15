@@ -1380,6 +1380,20 @@ impl P2PCore {
             "SELECT total_size FROM files WHERE file_id = ?1", params![request.file_id], |r| r.get::<_, i64>(0),
         ).ok()).unwrap_or(0).max(0) as u64;
         let budget = total.saturating_mul(CHUNK_SERVE_FILE_MULTIPLE).saturating_add(16 * 1024 * 1024);
+        // The persisted `csb:` windows (one row per peer and file) are pruned at most hourly, first on the first
+        // serve of a process: the in-memory map restarts empty, so its size alone never triggered the prune and
+        // stale rows piled up in `app_meta` for good.
+        static LAST_CSB_PRUNE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let last_prune = LAST_CSB_PRUNE.load(std::sync::atomic::Ordering::Relaxed);
+        if last_prune == 0 || now.saturating_sub(last_prune) >= 60 * 60 * 1000 {
+            LAST_CSB_PRUNE.store(now.max(1), std::sync::atomic::Ordering::Relaxed);
+            if let Some(conn) = &self.db {
+                let _ = conn.execute(
+                    "DELETE FROM app_meta WHERE k LIKE 'csb:%' AND CAST(substr(v, 1, instr(v, ':') - 1) AS INTEGER) < ?1",
+                    params![current_time_ms().saturating_sub(DAY_MS) as i64],
+                );
+            }
+        }
         if self.chunk_bytes_served.len() > 4096 {
             self.chunk_bytes_served.retain(|_, (start, _)| now.saturating_sub(*start) < DAY_MS);
             if let Some(conn) = &self.db {

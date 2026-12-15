@@ -313,10 +313,6 @@ pub fn own_devices_json() -> String {
     catch_panic(|| crate::core_lock_read().own_devices_json()).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Connection diagnostics as JSON (`P2PCore::connection_doctor_json`).
-pub fn connection_doctor_json() -> String {
-    catch_panic(|| crate::core_lock_read().connection_doctor_json()).unwrap_or_else(|_| "{}".to_string())
-}
 
 pub fn set_node_mode(enabled: bool) {
     let _ = catch_panic(move || {
@@ -629,14 +625,6 @@ pub fn mark_verified(identity_id: &str, verified: bool) -> String {
     }))
 }
 
-pub fn accept_alert_device(identity_id: &str, device_fingerprint: &str) -> bool {
-    let (id, fp) = (identity_id.to_string(), device_fingerprint.to_string());
-    matches!(catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        core_lock().accept_alert_device(&id, &fp)
-    }), Ok(Ok(())))
-}
-
 /// Pending message requests as a JSON array of objects.
 pub fn list_message_requests() -> String {
     json_list(catch_panic(|| format!("[{}]", crate::core_lock_read().list_message_requests().join(","))))
@@ -687,15 +675,6 @@ pub fn decline_introduction(intro_id: &str) -> bool {
     }), Ok(Ok(())))
 }
 
-/// A side delivery: forward the stored consent to B. See `deliver_introduction_to_b`.
-pub fn deliver_introduction_to_b(intro_id: &str) -> bool {
-    let id = intro_id.to_string();
-    matches!(catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        core_lock().deliver_introduction_to_b(&id)
-    }), Ok(Ok(())))
-}
-
 pub fn accept_introduction_incoming(intro_id: &str) -> bool {
     let id = intro_id.to_string();
     matches!(catch_panic(move || {
@@ -717,27 +696,6 @@ pub fn list_introduction_requests() -> String {
 /// Pending incoming introductions (B side) as a JSON array of objects.
 pub fn list_introduction_incoming() -> String {
     json_list(catch_panic(|| format!("[{}]", crate::core_lock_read().list_introduction_incoming().join(","))))
-}
-
-pub fn set_trusted_introducer(device_fingerprint: &str) -> String {
-    let fp = device_fingerprint.to_string();
-    ok_result(catch_panic(move || {
-        core_lock().set_trusted_introducer(&fp);
-        Ok(())
-    }))
-}
-
-pub fn revoke_trusted_introducer(device_fingerprint: &str) -> String {
-    let fp = device_fingerprint.to_string();
-    ok_result(catch_panic(move || {
-        core_lock().revoke_trusted_introducer(&fp);
-        Ok(())
-    }))
-}
-
-pub fn is_trusted_introducer(device_fingerprint: &str) -> bool {
-    let fp = device_fingerprint.to_string();
-    catch_panic(move || crate::core_lock_read().is_trusted_introducer(&fp)).unwrap_or(false)
 }
 
 /// Rekeys the open database from the legacy master key to the derived db/skipped

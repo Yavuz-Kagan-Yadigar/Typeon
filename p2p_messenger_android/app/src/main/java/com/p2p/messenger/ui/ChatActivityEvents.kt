@@ -112,7 +112,7 @@ internal fun ChatActivity.sendNewMessage(text: String, expireSecs: Int = disappe
         if (result.startsWith("Error:") && findViewById<android.widget.EditText>(R.id.edtMessage).text.isNullOrBlank()) {
             // Nothing was queued: give the text back instead of a bubble that vanishes when the chat closes.
             Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
-            findViewById<android.widget.EditText>(R.id.edtMessage).apply { setText(text); setSelection(text.length) }
+            findViewById<android.widget.EditText>(R.id.edtMessage).apply { settingComposerText = true; try { setText(text) } finally { settingComposerText = false }; setSelection(text.length) }
             progressSending.visibility = View.GONE
             btnSend.visibility = View.VISIBLE
             btnSend.isEnabled = true
@@ -243,9 +243,13 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             // literal string "null" (not the fallback) for an explicit
             // JSON null, which then crashes hexToBytes below.
             val previewHex = if (obj.isNull("preview_hex")) null else obj.optString("preview_hex").ifEmpty { null }
+            // The event belongs to the chat shown now; a singleTop rebind to another peer
+            // during the decode must not put this bubble into that chat.
+            val eventPeer = peerDeviceFingerprint
             lifecycleScope.launch(Dispatchers.IO) {
                 val previewJpeg = previewHex?.let { try { hexToBytes(it) } catch (e: Exception) { null } }
                 withContext(Dispatchers.Main) {
+                if (peerDeviceFingerprint != eventPeer) return@withContext
                 val durationMs = obj.optInt("duration_ms", -1).let { if (it < 0) null else it }
                 // Attachment bubble with its caption and reply context (see the Rust `file_offer` event).
                 val attachmentCaption = obj.optString("caption", "")
@@ -341,9 +345,11 @@ internal fun ChatActivity.handleIncomingEvent(obj: JSONObject) {
             // The user notice is based on it; otherwise the same name would look 'changed' every time.
             val newName = if (obj.isNull("display_name")) null else obj.optString("display_name").ifEmpty { null }
             val oldName = if (obj.isNull("previous_display_name")) null else obj.optString("previous_display_name").ifEmpty { null }
+            val eventPeer = peerDeviceFingerprint
             lifecycleScope.launch(Dispatchers.IO) {
                 val decoded = avatarHex?.let { try { hexToBytes(it) } catch (e: Exception) { null } }
                 withContext(Dispatchers.Main) {
+                    if (peerDeviceFingerprint != eventPeer) return@withContext
                     toolbarAvatarBytes = decoded
                     toolbarAvatarLoaded = true
                     if (newName != null && oldName != null) {

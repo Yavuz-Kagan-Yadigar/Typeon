@@ -669,7 +669,7 @@ class P2PService : Service() {
             }
             "message" -> {
                 val peer = obj.optString("peer")
-                if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(obj, peer)) {
+                if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(peer)) {
                     NotificationHelper.showMessageNotification(applicationContext, peer, shownText(obj, obj.optString("text")), obj.optString("message_id"))
                 }
             }
@@ -678,13 +678,13 @@ class P2PService : Service() {
                 val peer = obj.optString("peer")
                 val groupId = obj.optString("group_id")
                 val conv = if (groupId.isNotEmpty()) "group:$groupId" else peer
-                if (conv.isNotEmpty() && activeConversationId != conv && !notifySuppressed(obj, conv)) {
+                if (conv.isNotEmpty() && activeConversationId != conv && !notifySuppressed(conv)) {
                     NotificationHelper.showWhiteboardNotification(applicationContext, peer, groupId)
                 }
             }
             "group_message" -> {
                 val groupId = obj.optString("group_id")
-                if (groupId.isNotEmpty() && activeConversationId != "group:$groupId" && !notifySuppressed(obj, "group:$groupId")) {
+                if (groupId.isNotEmpty() && activeConversationId != "group:$groupId" && !notifySuppressed("group:$groupId")) {
                     NotificationHelper.showGroupMessageNotification(
                         applicationContext, groupId, obj.optString("sender_identity_id"), shownText(obj, obj.optString("text")),
                         obj.optString("message_id"), mention = obj.optBoolean("mentions_me")
@@ -732,7 +732,7 @@ class P2PService : Service() {
                     obj.optString("mime_type", ""), obj.optString("file_name", ""), obj.optBoolean("sticker")
                 ))
                 if (groupId.isNotEmpty()) {
-                    if (activeConversationId != "group:$groupId" && !notifySuppressed(obj, "group:$groupId")) {
+                    if (activeConversationId != "group:$groupId" && !notifySuppressed("group:$groupId")) {
                         NotificationHelper.showGroupMessageNotification(
                             applicationContext, groupId, obj.optString("sender_identity_id"), label,
                             obj.optString("file_id")
@@ -740,7 +740,7 @@ class P2PService : Service() {
                     }
                 } else {
                     val peer = obj.optString("peer")
-                    if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(obj, peer)) {
+                    if (peer.isNotEmpty() && activeConversationId != peer && !notifySuppressed(peer)) {
                         NotificationHelper.showMessageNotification(applicationContext, peer, label, obj.optString("file_id"))
                     }
                 }
@@ -748,21 +748,9 @@ class P2PService : Service() {
         }
     }
 
-    /**
-     * Per-chat mute / per-device toggle gate for message notifications.
-     * Calls are exempt and ring through the "call" branch.
-     * The per-device toggle (`notif_device_<fp>`, Settings → Devices) applies only
-     * when the event names the sender's own device (`sender_device_fingerprint` /
-     * `own_device_fingerprint`); today's events carry no such field (1:1 `peer` is
-     * the *contact's* device, groups carry `sender_identity_id` only), so this is
-     * inert until the core adds it — see report.
-     */
-    private fun notifySuppressed(obj: JSONObject, conversationId: String): Boolean {
-        if (com.p2p.messenger.util.ChatListPrefs.isMuted(applicationContext, conversationId)) return true
-        val senderDevice = obj.optString("sender_device_fingerprint").ifEmpty { obj.optString("own_device_fingerprint") }
-        if (senderDevice.isNotEmpty() && !NotificationHelper.deviceNotificationsEnabled(applicationContext, senderDevice)) return true
-        return false
-    }
+    /** Per-chat mute gate for message notifications. Calls are exempt and ring through the "call" branch. */
+    private fun notifySuppressed(conversationId: String): Boolean =
+        com.p2p.messenger.util.ChatListPrefs.isMuted(applicationContext, NotificationHelper.muteKey(conversationId))
 
     /** A disappearing message's content never goes into a notification (it would outlive the message there). */
     private fun shownText(obj: JSONObject, text: String): String =

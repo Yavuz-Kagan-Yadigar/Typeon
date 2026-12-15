@@ -669,7 +669,7 @@ class ChatsFragment : Fragment() {
             }
             parent.addView(icon)
         }
-        val muted = ChatListPrefs.isMuted(child.context, muteKeyFor(item))
+        val muted = ChatListPrefs.isMuted(child.context, chatKeyFor(item))
         icon.visibility = if (muted) View.VISIBLE else View.GONE
         icon.contentDescription = getString(R.string.feature_muted)
     }
@@ -686,23 +686,16 @@ class ChatsFragment : Fragment() {
         onChatOpenedFromDrawer?.invoke()
     }
 
-    /** See PinnedChatsPrefs. It is the same key that `refreshList` uses to compute `message.isPinned` for this row. */
-    private fun pinKeyFor(message: ChatAdapter.ChatMessage): String =
-        if (message.isGroup) "group:${message.contactId}" else message.realContactId
-
     private fun togglePin(message: ChatAdapter.ChatMessage) {
-        val key = pinKeyFor(message)
+        val key = chatKeyFor(message)
         PinnedChatsPrefs.setPinned(requireContext(), key, !message.isPinned)
         refreshList()
     }
 
-    /** Stable local key for archive/unread marks: the pin key (real contact id, or group:<id>). */
+    /** Local chat-list key (pin, archive, unread mark, mute; see ChatListPrefs): the contact's identity id, so a
+     *  revoked or re-paired device keeps them; "group:<id>" for groups; the chat id for Saved messages. */
     private fun chatKeyFor(message: ChatAdapter.ChatMessage): String =
-        if (message.isGroup) "group:${message.contactId}" else message.realContactId.ifEmpty { message.contactId }
-
-    /** NotificationHelper's mute key: peer fingerprint for 1:1, "group:<id>" for groups. */
-    private fun muteKeyFor(message: ChatAdapter.ChatMessage): String =
-        if (message.isGroup) "group:${message.contactId}" else message.contactId
+        if (message.isGroup) "group:${message.contactId}" else message.identityId.ifEmpty { message.contactId }
 
     private fun toggleArchive(message: ChatAdapter.ChatMessage) {
         val key = chatKeyFor(message)
@@ -772,9 +765,9 @@ class ChatsFragment : Fragment() {
         add(R.drawable.ic_menu_archive,
             if (ChatListPrefs.isArchived(requireContext(), key)) R.string.feature_unarchive_chat else R.string.feature_archive_chat) { toggleArchive(message) }
         // Per-chat mute (local only, see ChatListPrefs.setMuteUntil). The key matches
-        // NotificationHelper: 1:1 = peer device fingerprint, group = "group:<id>".
+        // NotificationHelper.muteKey: 1:1 = identity id, group = "group:<id>".
         // One entry: if already muted it unmutes directly; otherwise it opens the duration slider.
-        val muteKey = muteKeyFor(message)
+        val muteKey = chatKeyFor(message)
         if (muteKey.isNotEmpty()) {
             if (ChatListPrefs.isMuted(requireContext(), muteKey)) {
                 add(R.drawable.ic_menu_unread, R.string.feature_mute_unmute_chat) {
@@ -927,8 +920,8 @@ class ChatsFragment : Fragment() {
                     if (result.startsWith("Error:")) {
                         Toast.makeText(requireContext(), errorText(result), Toast.LENGTH_SHORT).show()
                     } else {
-                        com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), message.realContactId, message.contactId, "contact:${message.realContactId}")
-                        ChatListPrefs.forget(requireContext(), message.realContactId)
+                        com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), chatKeyFor(message), message.contactId, "contact:${message.realContactId}")
+                        ChatListPrefs.forget(requireContext(), chatKeyFor(message))
                         Toast.makeText(requireContext(), R.string.msg_contact_deleted, Toast.LENGTH_SHORT).show()
                         refreshList()
                     }
@@ -1128,10 +1121,10 @@ class ChatsFragment : Fragment() {
                 hasUnread = (lastMessage != null &&
                     lastMessage.timestamp > ReadStatePrefs.lastReadAtForContact(ctx, contact.contactId, fingerprint)) ||
                     // A user mark-as-unread overrides the read state (local only, see ChatListPrefs).
-                    ChatListPrefs.isUnreadMarked(ctx, contact.contactId),
-                // Keyed on the STABLE contact id (not the device fingerprint, which changes if the contact re-pairs a
-                // device), so a pin survives that.
-                isPinned = PinnedChatsPrefs.isPinned(ctx, contact.contactId),
+                    ChatListPrefs.isUnreadMarked(ctx, contact.identityId),
+                // Keyed on the identity id (not the device fingerprint, which changes if the contact's device is
+                // revoked or re-paired), so a pin survives that.
+                isPinned = PinnedChatsPrefs.isPinned(ctx, contact.identityId),
                 realContactId = contact.contactId,
                 avatarJpeg = contact.avatarHex?.let { hexToBytes(it) },
                 draft = if (fingerprint.isNotEmpty()) draftOf(fingerprint) else null
@@ -1208,7 +1201,11 @@ class ChatsFragment : Fragment() {
         val msg = m?.let {
             // A deleted row shows the placeholder, as the bubble does.
             LastMessagePreview(
-                if (it.optBoolean("is_deleted", false)) getString(R.string.msg_deleted) else com.p2p.messenger.util.Quote.plain(it.optString("text", "")),
+                if (it.optBoolean("is_deleted", false)) getString(R.string.msg_deleted)
+                // A local share-contact card row (marker text) previews as the card, not raw JSON.
+                else if (it.optString("text", "").startsWith(com.p2p.messenger.ui.INTRO_CARD_PREFIX)) getString(R.string.feature_share_contact)
+                // Formatting markers stripped (spans dropped): the list shows plain text.
+                else com.p2p.messenger.ui.TextFormatting.format(com.p2p.messenger.util.Quote.plain(it.optString("text", ""))).toString(),
                 it.optLong("timestamp", 0L)
             )
         }

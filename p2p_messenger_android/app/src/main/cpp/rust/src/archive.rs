@@ -269,21 +269,21 @@ impl P2PCore {
 
     /// Structured per-chat call history, kept in `app_meta` (no new table):
     /// `call_hist:<chatkey>` = JSON list, newest last, bounded to 100 entries.
-    /// `<chatkey>` is the canonical 1:1 peer key, or `group:<group_id>` for a
-    /// group call. Entries: `{call_id, kind, at_ms, duration_ms, video}` with
+    /// `<chatkey>` is `id:<identity>` for a 1:1 contact, or `group:<group_id>` for a
+    /// group call. Entries: `{call_id, kind, at_ms, duration_ms, video, outgoing}` with
     /// `kind` one of `missed` (ring not answered / caller gave up),
-    /// `ended` (a connected call ended), `no_answer` (outgoing, never answered).
+    /// `ended` (a connected call ended), `no_answer` (outgoing, never answered), `declined` (incoming, rejected here).
     /// The missed-call `📞` archive row (`call::log_missed_call`) stays as the
     /// in-chat trace; this list is the machine-readable record the UI renders
     /// (formatting `duration_ms` as e.g. `02:31` is the UI's job). Not synced.
-    pub(crate) fn record_call_history(&mut self, chat_key: &str, call_id: &str, kind: &str, duration_ms: u64, video: bool) {
+    pub(crate) fn record_call_history(&mut self, chat_key: &str, call_id: &str, kind: &str, duration_ms: u64, video: bool, outgoing: bool) {
         let key = format!("call_hist:{}", chat_key);
         let mut list: Vec<serde_json::Value> = self.meta_str(&key)
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
         list.push(serde_json::json!({
             "call_id": call_id, "kind": kind, "at_ms": current_time_ms(),
-            "duration_ms": duration_ms, "video": video,
+            "duration_ms": duration_ms, "video": video, "outgoing": outgoing,
         }));
         if list.len() > 100 {
             list.drain(..list.len() - 100);
@@ -295,14 +295,33 @@ impl P2PCore {
         }).to_string());
     }
 
-    /// What the UI renders for one chat's call history (see
-    /// `record_call_history` for the key/entry shape): `{"chat_key":…,"calls":[…]}`
-    /// oldest first; an unknown chatkey yields an empty list, never an error.
-    pub(crate) fn call_history_json(&self, chatkey: &str) -> String {
-        let calls: serde_json::Value = self.meta_str(&format!("call_hist:{}", chatkey))
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_else(|| serde_json::json!([]));
-        serde_json::json!({"chat_key": chatkey, "calls": calls}).to_string()
+    /// Every chat's call history as one JSON array, newest first: each entry
+    /// of `record_call_history` plus `chat_key`, `group_id` (group calls, else
+    /// "") and `identity_id` (the 1:1 peer's identity, "" when unknown).
+    pub(crate) fn call_history_all_json(&self) -> String {
+        let mut all: Vec<serde_json::Value> = Vec::new();
+        for key in self.intro_meta_keys("call_hist:") {
+            let Some(chat_key) = key.strip_prefix("call_hist:") else { continue };
+            let list: Vec<serde_json::Value> = self.meta_str(&key)
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default();
+            let group_id = chat_key.strip_prefix("group:").unwrap_or("");
+            let identity_id = match chat_key.strip_prefix("id:") {
+                Some(id) => id.to_string(),
+                None if group_id.is_empty() => self.known_remote_devices.get(chat_key).map(|d| d.identity_id.clone()).unwrap_or_default(),
+                None => String::new(),
+            };
+            for mut e in list {
+                if let Some(obj) = e.as_object_mut() {
+                    obj.insert("chat_key".into(), chat_key.into());
+                    obj.insert("group_id".into(), group_id.into());
+                    obj.insert("identity_id".into(), identity_id.clone().into());
+                    all.push(e);
+                }
+            }
+        }
+        all.sort_by_key(|e| std::cmp::Reverse(e.get("at_ms").and_then(|v| v.as_u64()).unwrap_or(0)));
+        serde_json::Value::Array(all).to_string()
     }
 
     /// A row just archived from a peer's history answer: carry over its

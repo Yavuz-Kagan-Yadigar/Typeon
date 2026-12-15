@@ -8,8 +8,8 @@ import android.net.Uri
  * marked as unread by the user, per-contact ringtones and the auto-download gates. None of this
  * is synced to the user's other devices; like a pin, it lives only on this device.
  *
- * `conversationId` is the stable contact id for 1:1 chats, or `"group:$groupId"` for groups —
- * the same keys ChatsFragment uses for pins.
+ * `conversationId` is the contact's identity id for 1:1 chats, or `"group:$groupId"` for groups —
+ * the same keys ChatsFragment uses for pins. Ringtones are keyed by identity id too.
  */
 object ChatListPrefs {
     private const val PREFS_NAME = "chat_list_prefs"

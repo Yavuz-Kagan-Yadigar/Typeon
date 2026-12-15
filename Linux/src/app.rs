@@ -420,9 +420,7 @@ impl App {
                 // desktop still showing "you have a new message" for it.
                 // `notify_if_away` uses the conversation id as the
                 // notification id precisely so it can be addressed later.
-                withdraw_notification(&self.application, &conversation);
-                self.note_read(&conversation);
-                self.post_summary();
+                self.conversation_read(&conversation);
             }
             "message" => {
                 let peer = event.string("peer");
@@ -690,11 +688,24 @@ impl App {
         SUMMARY_COUNTS.with(|c| *c.borrow_mut().entry(conversation_id.to_string()).or_insert(0) += 1);
     }
 
-    fn note_read(&self, conversation_id: &str) {
-        SUMMARY_COUNTS.with(|c| { c.borrow_mut().remove(conversation_id); });
+    /// True when the conversation had counted, unannounced arrivals.
+    fn note_read(&self, conversation_id: &str) -> bool {
+        SUMMARY_COUNTS.with(|c| c.borrow_mut().remove(conversation_id).is_some())
     }
 
-    fn post_summary(&self) {
+    /// The conversation was read here or on a sibling: its count leaves the
+    /// summary. A smaller count is updated silently (low priority, no
+    /// Windows balloon); none left withdraws the summary.
+    pub fn conversation_read(&self, conversation_id: &str) {
+        withdraw_notification(&self.application, conversation_id);
+        if self.note_read(conversation_id) {
+            self.post_summary(None);
+        }
+    }
+
+    /// The single, content-free notification: `alert` = (title, priority)
+    /// for a new arrival, `None` for a silent count update.
+    fn post_summary(&self, alert: Option<(&str, gio::NotificationPriority)>) {
         let (total, chats) = self.summary_counts();
         if total == 0 {
             withdraw_notification(&self.application, "summary-all");
@@ -704,10 +715,26 @@ impl App {
             crate::i18n::plural("{} new message from {} chat", "{} new messages from {} chats", total),
             &[&total as &dyn std::fmt::Display, &chats as &dyn std::fmt::Display],
         );
-        post_notification(&self.application, "summary-all", "Typeon", &body, gio::NotificationPriority::Normal);
+        match alert {
+            Some((title, priority)) => {
+                post_notification(&self.application, "summary-all", title, &body, priority)
+            }
+            // A balloon cannot update silently; the next arrival shows the right count.
+            #[cfg(windows)]
+            None => {}
+            #[cfg(not(windows))]
+            None => post_notification(
+                &self.application,
+                "summary-all",
+                "Typeon",
+                &body,
+                gio::NotificationPriority::Low,
+            ),
+        }
     }
 
-    /// `conversation_id` decides "already looking at it"; `notification_id` is the replace slot.
+    /// `conversation_id` decides "already looking at it". Content is always
+    /// hidden: one summary notification titled `hidden_body` with the counts.
     fn notify_if_away_text(
         self: &Rc<Self>,
         conversation_id: &str,
@@ -717,6 +744,7 @@ impl App {
         hidden_body: &str,
         priority: gio::NotificationPriority,
     ) {
+        let _ = (notification_id, title, body);
         let is_open = self
             .active_conversation
             .borrow()
@@ -730,14 +758,11 @@ impl App {
         // A locked window is not: the content is hidden behind the lock
         // page, so a message that arrives then must still be announced.
         if is_open && is_focused && !self.locked.get() {
-            self.note_read(conversation_id);
-            self.post_summary();
+            self.conversation_read(conversation_id);
             return;
         }
-        let (title, body) = ("Typeon", hidden_body);
-        post_notification(&self.application, notification_id, title, body, priority);
         self.note_arrival(conversation_id);
-        self.post_summary();
+        self.post_summary(Some((hidden_body, priority)));
     }
 
     // --- name resolution ---

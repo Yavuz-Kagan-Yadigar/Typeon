@@ -57,7 +57,6 @@ import androidx.core.content.ContextCompat
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import com.p2p.messenger.service.P2PService
-import com.p2p.messenger.util.CallCaptions
 import com.p2p.messenger.util.CallMedia
 import com.p2p.messenger.util.ScreenShareService
 import org.json.JSONObject
@@ -184,14 +183,11 @@ class CallActivity : AppCompatActivity() {
     private lateinit var btnPip: Button
     private lateinit var btnScreenShare: Button
     private lateinit var btnMuteAll: Button
-    private lateinit var txtCaption: TextView
     /** True while this device's screen capture feeds the encoder (see ScreenShareService). */
     private var screenSharingUi = false
-    /** Last call_state fields kept for the caption/mute-all seams. */
+    /** Last call_state fields kept for the mute-all seam. */
     private var currentCallId = ""
-    private var currentCallName = ""
     private var mutedAllActive = false
-    private var callCaptions: CallCaptions? = null
 
     /** Saw a non-idle state at least once — only then does "idle" mean "ended". */
     private var callSeen = false
@@ -295,7 +291,6 @@ class CallActivity : AppCompatActivity() {
         unregisterReceiver(pipMuteReceiver)
         ui.removeCallbacksAndMessages(null)
         stopTones()
-        stopCaptions()
         stopMedia()
         // Leaving the screen any other way than Hang up must not leave a
         // zombie call ringing or holding the mic on the other side.
@@ -435,27 +430,6 @@ class CallActivity : AppCompatActivity() {
         if (restoreCamera && mediaRunning && video && hasPermissions(true)) startCamera()
     }
 
-    /** Live captions (SpeechText opt-in): remote speech is picked up via the loudspeaker
-     *  and labelled with the peer/group name from call_state ("You" until known). */
-    private fun startCaptions() {
-        if (callCaptions == null) {
-            callCaptions = CallCaptions { currentCallName.ifEmpty { getString(R.string.feature_you) } }
-        }
-        try {
-            callCaptions?.start(this) { caption ->
-                ui.post {
-                    if (isDestroyed || isFinishing) return@post
-                    txtCaption.text = getString(R.string.feature_caption_speaker, caption.speaker, caption.text)
-                    txtCaption.visibility = View.VISIBLE
-                }
-            }
-        } catch (e: Throwable) { }
-    }
-
-    private fun stopCaptions() {
-        try { callCaptions?.stop() } catch (e: Throwable) { }
-    }
-
     private val pipMuteReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) { toggleMute() }
     }
@@ -572,9 +546,8 @@ class CallActivity : AppCompatActivity() {
             return
         }
 
-        // Caption / mute-all seams from call_state (all keys optional).
+        // Mute-all seam from call_state (all keys optional).
         s.optString("call_id").takeIf { it.isNotEmpty() }?.let { currentCallId = it }
-        s.optString("name").takeIf { it.isNotEmpty() }?.let { currentCallName = it }
         mutedAllActive = s.has("muted_all") && s.optBoolean("muted_all", false)
         if (mutedAllActive && newState == "active" && !CallMedia.muted) {
             CallMedia.muted = true
@@ -625,7 +598,7 @@ class CallActivity : AppCompatActivity() {
         when (new) {
             "incoming" -> {
                 try {
-                    val ringUri = com.p2p.messenger.util.ChatListPrefs.ringtoneUri(this, s.optString("peer"))
+                    val ringUri = com.p2p.messenger.util.ChatListPrefs.ringtoneUri(this, s.optString("peer_identity"))
                         ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                     ringtone = RingtoneManager.getRingtone(this, ringUri)?.also {
                         it.isLooping = true
@@ -752,7 +725,6 @@ class CallActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         am.isSpeakerphoneOn = video
         CallMedia.start(video && hasPermissions(true))
-        startCaptions()
         refreshAudioIcons()
         if (video && hasPermissions(true)) startCamera()
     }
@@ -765,7 +737,6 @@ class CallActivity : AppCompatActivity() {
         cameraProvider?.unbindAll()
         cameraProvider = null
         selfView.visibility = View.GONE
-        stopCaptions()
         CallMedia.stop()
         tiles.clear()
         grid.removeAllViews()
@@ -1059,7 +1030,7 @@ class CallActivity : AppCompatActivity() {
             topMargin = (96 * dp).toInt(); bottomMargin = (88 * dp).toInt()
         })
         // Header row: the PiP button sits at the top-left corner (added later, at index 0);
-        // the name/status/caption column is beside it.
+        // the name/status column is beside it.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
@@ -1070,14 +1041,6 @@ class CallActivity : AppCompatActivity() {
         txtStatus = TextView(this).apply { setTextColor(Color.LTGRAY); textSize = 15f }
         headerCol.addView(txtName)
         headerCol.addView(txtStatus)
-        // Live captions: no caption area existed, so one small line under the header status.
-        txtCaption = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 13f; maxLines = 3
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            visibility = View.GONE
-            setPadding(0, (4 * dp).toInt(), 0, 0)
-        }
-        headerCol.addView(txtCaption)
         header.addView(headerCol)
         root.addView(header)
         this.header = header

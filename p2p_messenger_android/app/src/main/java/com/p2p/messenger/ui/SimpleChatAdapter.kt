@@ -511,7 +511,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     fun toggleSelection(item: Item) {
         // A disappearing message is never picked: selection copies and forwards.
-        if (item.isDeleted || Disappear.locked(item)) return
+        // A share-contact card is a local marker row: never part of a bulk copy/forward/delete.
+        if (item.isDeleted || Disappear.locked(item) || item.introCardIntroId != null) return
         if (!selectedIds.remove(item.messageId)) {
             val kind = kindOf(item)
             if (selectedKind != null && selectedKind != kind) {
@@ -1230,6 +1231,10 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             editCommitInFlight = false
         }
         items[idx].isDeleted = true
+        // A deleted voice message must not leave its transcript behind.
+        items[idx].attachment?.let { att ->
+            recyclerView?.context?.let { Transcripts.delete(it, transcriptKey(items[idx], att)) }
+        }
         notifyItemChanged(idx)
         // A selected row that is deleted leaves the selection.
         if (selectedIds.remove(targetMessageId)) {
@@ -1749,6 +1754,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             val att = item.attachment
             when {
                 item.isDeleted -> false
+                // A share-contact card is a local marker row: no edit/delete/copy/forward
+                // (an edit or delete would go out to the peer for a row it never received).
+                item.introCardIntroId != null -> false
                 att == null -> { longPress(item) { onItemLongPress?.invoke(it, holder.bubble) }; true }
                 // Caption text and the rest of an attachment bubble open the same menu as the file row.
                 else -> { longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }; true }
@@ -2008,6 +2016,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
 
     private fun bindTranscript(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
         val ctx = holder.itemView.context
+        // Disappearing / view-once audio: no transcript, it would outlive the message.
+        if (item.expireSecs > 0 || item.viewOnce) {
+            holder.txtTranscript.visibility = View.GONE
+            holder.txtTranscript.setOnClickListener(null)
+            holder.btnTranscribe.visibility = View.GONE
+            holder.btnTranscribe.setOnClickListener(null)
+            return
+        }
         val key = transcriptKey(item, attachment)
         val transcript = try { Transcripts.read(ctx, key) } catch (e: Throwable) { null }
         holder.txtTranscript.setTextColor(

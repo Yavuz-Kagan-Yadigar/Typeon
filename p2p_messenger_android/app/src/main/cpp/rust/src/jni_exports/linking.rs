@@ -290,18 +290,6 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_declineIntroduction<'local>
     result.unwrap_or(false) as jboolean
 }
 
-/// A side delivery: forward the stored consent to B (see `deliver_introduction_to_b`).
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_deliverIntroduction<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
-    let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
-    let result = catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        core.deliver_introduction_to_b(&id).map_err(|e| error!("deliver_introduction_to_b failed: {}", e)).is_ok()
-    });
-    result.unwrap_or(false) as jboolean
-}
-
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptIntroductionIncoming<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, intro_id: JString<'local>) -> jboolean {
     let id: String = jstr(&mut env, &intro_id).unwrap_or_default();
@@ -344,29 +332,3 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_listIntroductionOutgoing<'l
     safe_new_jstring(&mut env, json)
 }
 
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_setTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>, trusted: jboolean) {
-    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
-    let trusted = trusted != 0;
-    if let Err(e) = catch_panic(move || {
-        let core = core_lock();
-        if trusted { core.set_trusted_introducer(&fp) } else { core.revoke_trusted_introducer(&fp) }
-    }) {
-        error!("setTrustedIntroducer panicked: {}", e);
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_revokeTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>) {
-    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
-    if let Err(e) = catch_panic(move || core_lock().revoke_trusted_introducer(&fp)) {
-        error!("revokeTrustedIntroducer panicked: {}", e);
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_isTrustedIntroducer<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, device_fingerprint: JString<'local>) -> jboolean {
-    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
-    let result = catch_panic(move || core_lock_read().is_trusted_introducer(&fp));
-    result.unwrap_or(false) as jboolean
-}

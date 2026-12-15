@@ -132,19 +132,15 @@ pub fn has_stored_identity() -> bool {
 /// here (the phone decides them), whatever the core would answer. Signs are
 /// kept (`Err` / empty / `-1`) so existing callers fail through their usual
 /// error path instead of a changed signature.
-fn primary_refused(what: &str) -> Option<String> {
-    if is_secondary_device() {
-        Some(tf!(
-            "{} is not available on this device: Typeon desktop is a secondary device — use your phone (the primary device).",
-            what
-        ))
-    } else {
-        None
-    }
+fn primary_refused() -> Option<String> {
+    is_secondary_device().then(|| {
+        crate::i18n::t("This is not available on this device: Typeon desktop is a secondary device — use your phone (the primary device).")
+            .to_string()
+    })
 }
 
 pub fn create_identity(device_name: &str) -> Result<String, String> {
-    if let Some(error) = primary_refused("Creating an identity") {
+    if let Some(error) = primary_refused() {
         return Err(error);
     }
     parse(api::create_identity(device_name))
@@ -186,7 +182,7 @@ pub fn own_identity_id() -> Result<String, String> {
 pub fn export_recovery(passphrase: &str) -> Vec<u8> {
     // Signature returns bytes, not a Result: an empty vec is the refusal
     // (callers already report empty as a failed export).
-    if primary_refused("Exporting a recovery file").is_some() {
+    if primary_refused().is_some() {
         return Vec::new();
     }
     api::export_recovery(passphrase)
@@ -351,7 +347,7 @@ pub fn list_linked_devices() -> Vec<LinkedDevice> {
 }
 
 pub fn revoke_linked_device(fingerprint: &str) -> Result<(), String> {
-    if let Some(error) = primary_refused("Revoking a linked device") {
+    if let Some(error) = primary_refused() {
         return Err(error);
     }
     parse_unit(api::revoke_linked_device(fingerprint))
@@ -454,7 +450,7 @@ pub fn display_name() -> String {
 /// `-1` on failure.
 pub fn delete_account() -> i64 {
     // `-1` is this function's failure return everywhere.
-    if primary_refused("Deleting the account").is_some() {
+    if primary_refused().is_some() {
         return -1;
     }
     api::delete_account()

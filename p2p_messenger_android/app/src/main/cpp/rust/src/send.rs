@@ -352,7 +352,6 @@ impl P2PCore {
         } else if let Err(e) = self.publish_envelope(&peer_device_fingerprint, &NetworkEnvelope::Message(packet)) {
             error!("Message send temporarily failed (will retry): {}", e);
         }
-        self.touch_last_send_ms();
         let status = self.message_status.remove(&message_id).unwrap_or(MessageSendStatus::Pending);
         Ok((message_id, status.as_str().to_string()))
     }

@@ -606,10 +606,9 @@ object P2PLib {
     external fun callMuteAll(callId: String): Boolean
     /** Local screen-share toggle for the current call. */
     external fun callSetScreenShare(sharing: Boolean): Boolean
-    /** One chat's call history as JSON (`{"chat_key","calls":[...]}`). */
-    external fun callHistory(chatKey: String): String
-    /** Power profile (`instant_more_awake`/`balanced`/`power_saver`); false for an unknown name. */
-    external fun setPowerProfile(name: String): Boolean
+    /** Every chat's call history as one JSON array, newest first:
+     *  `[{"call_id","kind","at_ms","duration_ms","video","outgoing","chat_key","group_id","identity_id"}]`. */
+    external fun callHistoryAll(): String
     /** Update-check prefs: over Tor / Wi-Fi only (stored in the core). */
     external fun setUpdatePrefs(overTor: Boolean, wifiOnly: Boolean)
     /** Auto-download prefs per network kind and file kind; [maxMb] 0 = unlimited. */
@@ -645,13 +644,10 @@ object P2PLib {
     external fun ignoreMessageRequest(identityId: String): Boolean
     external fun acceptIntroduction(introId: String): Boolean
     external fun declineIntroduction(introId: String): Boolean
-    external fun deliverIntroduction(introId: String): Boolean
     /** Pending message requests as a JSON array of objects, oldest first. */
     external fun listMessageRequests(): String
     /** Number of pending message requests (cheap count for the inbox pill). */
     external fun messageRequestCount(): Int
-    /** "Re-verify and accept" for an unsigned new device of [identityId] ([fingerprint]). */
-    external fun acceptAlertDevice(identityId: String, fingerprint: String): Boolean
     /** Ask device [cFp] (C) to consent to meet B ([bIdentity]/[bName]); [bReachJson] is a JSON array of B's reach addresses. */
     /** Returns the new intro_id, or "" on failure. */
     external fun sendIntroductionRequest(cFp: String, bIdentity: String, bName: String, bReachJson: String): String
@@ -667,13 +663,8 @@ object P2PLib {
     /** Number of pending incoming introductions (cheap count for the inbox pill). */
     external fun introductionIncomingCount(): Int
     external fun introductionRequestCount(): Int
-    /** Trust ([trusted] true) or revoke (false) a device fingerprint as an introducer. */
-    external fun setTrustedIntroducer(fp: String, trusted: Boolean)
-    external fun revokeTrustedIntroducer(fp: String)
     /** Own devices JSON: [{"fp","name","platform","is_primary","last_seen_ms","version"}]. */
     external fun ownDevicesJson(): String
-    /** Connection doctor JSON (tor stage/state, bridge status, per-server reachability, last send/receive ms). */
-    external fun connectionDoctorJson(): String
     /** Rekeys the open database from the legacy master key to the derived db/skipped keys. All keys 32 bytes. */
     external fun rekeyDatabase(oldMaster: ByteArray, newDbKey: ByteArray, newSkippedKey: ByteArray): Boolean
     /** Completes a rekey interrupted between PRAGMA rekey and blob reseal (db_rekey_pending flag). */

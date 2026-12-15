@@ -5,6 +5,10 @@
         android:icon="@drawable/chatlist"
         android:title="@string/title_chats" />
     <item
+        android:id="@+id/nav_calls"
+        android:icon="@drawable/voicecall"
+        android:title="@string/title_calls" />
+    <item
         android:id="@+id/nav_contacts"
         android:icon="@drawable/ic_contacts"
         android:title="@string/title_contacts" />

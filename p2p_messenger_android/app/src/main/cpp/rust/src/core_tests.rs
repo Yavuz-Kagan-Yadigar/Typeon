@@ -1457,6 +1457,26 @@ mod recovery_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Calls tab list: every chat's history in one array, newest first,
+    /// tagged with its chat key and group id.
+    #[test]
+    fn call_history_all_merges_chats_newest_first() {
+        let dir = std::env::temp_dir().join(format!("typeon-callhist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = core_on_disk(&dir);
+        core.record_call_history("peerfp", "c1", "ended", 1000, false, true);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        core.record_call_history("group:g1", "c2", "missed", 0, true, false);
+        let all: Vec<serde_json::Value> = serde_json::from_str(&core.call_history_all_json()).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0]["call_id"], "c2");
+        assert_eq!(all[0]["group_id"], "g1");
+        assert_eq!(all[1]["chat_key"], "peerfp");
+        assert_eq!(all[1]["outgoing"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A device that said it is going offline (keepalive `bye`) is not
     /// dialed, even forced, for `RECONNECT_BACKOFF_MAX_MS`; then once per
     /// that interval until its connection clears the park mark.
@@ -2562,6 +2582,48 @@ mod fable_review_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Call history: a group ring the caller gives up on is "missed", a ring
+    /// I reject is "declined".
+    #[test]
+    fn group_missed_and_declined_calls_are_recorded() {
+        use crate::packet::CallAction;
+        let _serial = crate::call::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("typeon-callhist-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut me = P2PCore::new();
+        me.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        me.history_key = Some([2u8; 32]);
+        me.skipped_key_encryption_key = Some([3u8; 32]);
+        let mut other = P2PCore::new();
+        me.generate_identity("me".into()).unwrap();
+        let other_fp = other.generate_identity("o".into()).unwrap().0;
+        let my_id = me.my_identity_id().unwrap();
+        let other_id = other.my_identity_id().unwrap();
+        me.known_remote_devices.insert(other_fp.clone(), other.own_devices[&other_fp].clone());
+        let gid = "group-missed-0123456789".to_string();
+        let mut g = Group::new(gid.clone(), "g".into(), other_id.clone(), 1);
+        g.sync_members(&[other_id.clone(), my_id.clone()], 1);
+        me.groups.insert(gid.clone(), g);
+        let kinds = |core: &P2PCore| -> Vec<String> {
+            let all: Vec<serde_json::Value> = serde_json::from_str(&core.call_history_all_json()).unwrap();
+            all.iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect()
+        };
+        let c1 = "123e4567-e89b-12d3-a456-426614174011".to_string();
+        me.handle_call_signal(&other_fp, &other_id, c1.clone(), CallAction::Invite, Some(gid.clone()), false, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false);
+        assert!(me.call.is_some(), "rings");
+        me.handle_call_signal(&other_fp, &other_id, c1, CallAction::Hangup, Some(gid.clone()), false, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false);
+        assert!(me.call.is_none());
+        assert_eq!(kinds(&me), vec!["missed"]);
+        let c2 = "123e4567-e89b-12d3-a456-426614174012".to_string();
+        me.handle_call_signal(&other_fp, &other_id, c2, CallAction::Invite, Some(gid.clone()), false, vec![1; 32], vec![2; 8], current_time_ms(), Vec::new(), false);
+        assert!(me.call.is_some(), "rings again");
+        me.end_call();
+        assert!(kinds(&me).contains(&"declined".to_string()));
+        let all: Vec<serde_json::Value> = serde_json::from_str(&me.call_history_all_json()).unwrap();
+        assert!(all.iter().all(|e| e["group_id"] == gid.as_str()));
+    }
+
     /// A ring answered on a sibling stops here but the group call stays
     /// joinable ("Attend"); joining it here hides the offer.
     #[test]
@@ -3236,6 +3298,84 @@ mod local_schedule_tests {
         assert_eq!(row(&a, &id2), None);
         assert!(!a.message_exists_with_id(&id2));
         assert_eq!(a.next_local_scheduled_ms(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod review_dec15_tests {
+    use super::*;
+
+    fn core_on_disk(name: &str) -> (P2PCore, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("typeon-d15-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = P2PCore::new();
+        core.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+        core.history_key = Some([2u8; 32]);
+        core.skipped_key_encryption_key = Some([3u8; 32]);
+        (core, dir)
+    }
+
+    /// A sibling's stale copy of an intro record deleted here (tombstone)
+    /// does not come back; a newer one (created after the delete) does.
+    #[test]
+    fn sibling_sync_does_not_resurrect_a_tombstoned_intro_record() {
+        use crate::pairing::{IntroOutRecord, INTRO_TTL_MS};
+        let (mut a, dir) = core_on_disk("introtomb");
+        let now = current_time_ms();
+        let rec = |created: u64| IntroOutRecord {
+            intro_id: "intro-x".into(), b_name: "b".into(), b_identity_id: "ab".repeat(32),
+            c_identity_id: "cd".repeat(32), expires_at_ms: now + INTRO_TTL_MS, created_at_ms: created, declined_at_ms: 0,
+        };
+        let hexval = |r: &IntroOutRecord| hex::encode(ciborium_bytes(r).unwrap());
+        a.intro_meta_put("intro_out:intro-x", &rec(now - 10));
+        a.intro_meta_del("intro_out:intro-x");
+        let payload = |v: String| SyncPayload {
+            contacts: Vec::new(), groups: Vec::new(), siblings: Vec::new(), sibling_proofs: Vec::new(),
+            archive_root_key: None, name_changed_at_ms: 0, own_revokes: Vec::new(), blocked: Vec::new(),
+            removed_groups: Vec::new(),
+            intro_meta: vec![packet::SyncMetaEntry { key: "intro_out:intro-x".into(), value: v, avatar_hex: None }],
+        };
+        a.import_sync_payload(&payload(hexval(&rec(now - 10))));
+        assert!(a.meta_str("intro_out:intro-x").is_none(), "stale copy refused");
+        a.import_sync_payload(&payload(hexval(&rec(now + 60_000))));
+        assert!(a.meta_str("intro_out:intro-x").is_some(), "newer record taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Daily introduction rate counters of past days are pruned.
+    #[test]
+    fn old_intro_rate_counters_are_pruned() {
+        let (a, dir) = core_on_disk("introrate");
+        let today = current_time_ms() / (24 * 60 * 60 * 1000);
+        for p in ["intro_rate:", "intro_rate_in:", "intro_out_rate:"] {
+            a.meta_put(&format!("{p}x:{}", today - 2), "3");
+            a.meta_put(&format!("{p}x:{today}"), "1");
+        }
+        a.prune_intro_states();
+        for p in ["intro_rate:", "intro_rate_in:", "intro_out_rate:"] {
+            assert!(a.meta_str(&format!("{p}x:{}", today - 2)).is_none(), "{p} old day pruned");
+            assert!(a.meta_str(&format!("{p}x:{today}")).is_some(), "{p} today kept");
+            assert!(a.meta_str(&format!("intro_deleted:{p}x:{}", today - 2)).is_none(), "no tombstone for a counter");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A withdrawn copy kept only for its server cancel (`superseded = 1`)
+    /// does not make the bubble count as pending (editable/cancellable).
+    #[test]
+    fn withdrawn_scheduled_copy_is_not_pending() {
+        let (core, dir) = core_on_disk("schedpending");
+        let due = (current_time_ms() + 3_600_000) as i64;
+        core.db.as_ref().unwrap().execute(
+            "INSERT INTO scheduled_out (capsule_id, bubble_id, chat_fp, target_fp, copy_id, envelope, enc_key, nonce, deliver_at, deposited, superseded)
+             VALUES ('c1', 'b1', 'xa', 'xa', 'b1', x'00', x'00', x'00', ?1, 1, 1)",
+            params![due],
+        ).unwrap();
+        assert!(!core.scheduled_pending("b1"));
+        core.db.as_ref().unwrap().execute("UPDATE scheduled_out SET superseded = 0", []).unwrap();
+        assert!(core.scheduled_pending("b1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

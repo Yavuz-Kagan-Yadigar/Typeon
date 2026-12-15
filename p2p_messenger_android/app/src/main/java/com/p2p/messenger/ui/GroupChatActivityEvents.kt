@@ -136,7 +136,7 @@ internal fun GroupChatActivity.sendNewMessage(text: String, expireSecs: Int = di
         if (!ok && findViewById<android.widget.EditText>(R.id.edtMessage).text.isNullOrBlank()) {
             // Nothing was queued: give the text back instead of a bubble that vanishes when the chat closes.
             Toast.makeText(this@sendNewMessage, com.p2p.messenger.util.ScheduleMessage.sendErrorText(this@sendNewMessage, result), Toast.LENGTH_LONG).show()
-            findViewById<android.widget.EditText>(R.id.edtMessage).apply { setText(text); setSelection(text.length) }
+            findViewById<android.widget.EditText>(R.id.edtMessage).apply { settingComposerText = true; try { setText(text) } finally { settingComposerText = false }; setSelection(text.length) }
             return@launch
         }
         if (!ok) {

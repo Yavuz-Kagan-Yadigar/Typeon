@@ -88,10 +88,10 @@ const MAX_SKIP_AHEAD: u32 = 2_000;
 /// `message_number`: without a bound, one packet at `u32::MAX` would make
 /// the receiver derive-and-discard billions of chain steps before the tag
 /// fails. A legitimate gap is the packets sent on one chain (reset at
-/// least every `RATCHET_ROTATION_MS`): 100k in one period is far beyond any
+/// least every `RATCHET_ROTATION_MS`): 20k in one period is far beyond any
 /// real burst, and a packet past the bound reads as an ordinary decryption
 /// failure (the caller re-handshakes / the sender resends).
-const MAX_CHAIN_JUMP: u32 = 100_000;
+const MAX_CHAIN_JUMP: u32 = 20_000;
 
 /// The chain a rotation replaced is dropped this long after the rotation, even if no newer
 /// rotation came. A packet older than this stays unread, and its key is no longer kept in

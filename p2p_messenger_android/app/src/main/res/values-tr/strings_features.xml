@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">Arşivlenmiş</string>
     <string name="feature_no_archived_chats">Arşivlenmiş sohbet yok</string>
     <string name="feature_hide_archived">Sohbetlere dön</string>
-    <string name="feature_no_search_results">Sonuç bulunamadı</string>
     <string name="feature_no_messages">Henüz mesaj yok. Merhaba de!</string>
     <string name="feature_no_group_members">Henüz üye yok</string>
-    <string name="feature_skip_back_15">15 saniye geri</string>
-    <string name="feature_skip_forward_15">15 saniye ileri</string>
     <string name="feature_format_bold">Kalın</string>
     <string name="feature_format_italic">İtalik</string>
     <string name="feature_format_code">Kod</string>
     <string name="feature_format_code_block">Kod bloğu</string>
     <string name="feature_paste_as_code">Kod olarak yapıştır</string>
-    <string name="feature_blur_background">Arka planı bulanıklaştır</string>
     <string name="feature_share_screen">Ekranı paylaş</string>
     <string name="feature_stop_share">Paylaşımı durdur</string>
     <string name="feature_screen_share_denied">Ekran paylaşımı izni reddedildi</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">Bundan büyük ekler otomatik indirilmez.</string>
     <string name="feature_autodl_size_unlimited">Sınır yok</string>
     <string name="feature_autodl_size_value">%1$d MB</string>
-    <string name="feature_quiet_hours">Sessiz saatler</string>
-    <string name="feature_quiet_hours_desc">Bu saatlerde mesaj bildirimi yok. Aramalar yine de çalar.</string>
-    <string name="feature_quiet_off">Kapalı</string>
     <string name="feature_transcript_title">Deşifre</string>
     <string name="feature_transcript_none">Henüz deşifre yok</string>
     <string name="feature_transcript_delete">Deşifreyi sil</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">Çağrı adı</string>
     <string name="feature_callsign_hint">İsmin yanında yalnızca bu cihazda görünen kısa etiket</string>
     <string name="feature_callsign_saved">Çağrı adı kaydedildi</string>
-    <string name="feature_introductions">Tanıştırmalar</string>
     <string name="feature_introductions_none">Gelen tanıştırma yok</string>
     <string name="feature_introduction_decline">Reddet</string>
     <string name="feature_introduce_contact">Bu kişiyi tanıştır</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">Kişi paylaşıldı</string>
     <string name="feature_introduction_declined">Reddedildi</string>
     <string name="feature_introduction_requests">Tanıştırma istekleri</string>
-    <string name="feature_revoke_introducer">Güvenilen tanıştıranı kaldır</string>
-    <string name="feature_revoke_introducer_confirm">%1$s, güvenilen tanıştıran olmaktan çıkarılsın mı?</string>
-    <string name="feature_introducer_revoked">Güvenilen tanıştıranın yetkisi kaldırıldı</string>
     <string name="feature_mute_all">Herkesi sustur</string>
     <string name="feature_unmute_all">Herkesin sesini aç</string>
-    <string name="feature_you">Sen</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Bu yapılamadı. Tekrar dene.</string>
     <string name="feature_delivery_other">Diğer</string>
     <string name="feature_inbox">Gelen kutusu</string>
     <string name="feature_share_approvals">Paylaşım onayları</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">Sustur</string>
 </resources>

@@ -133,7 +133,4 @@
     <string name="feature_introductions_sent">Presentaciones enviadas</string>
     <string name="feature_introduction_declined">Rechazada</string>
     <string name="feature_introduction_requests">Solicitudes de presentación</string>
-    <string name="feature_revoke_introducer">Revocar presentador de confianza</string>
-    <string name="feature_revoke_introducer_confirm">¿Revocar a %1$s como presentador de confianza?</string>
-    <string name="feature_introducer_revoked">Se revocó la confianza en el presentador</string>
 </resources>

@@ -133,7 +133,4 @@
     <string name="feature_introductions_sent">Sent introductions</string>
     <string name="feature_introduction_declined">Declined</string>
     <string name="feature_introduction_requests">Introduction requests</string>
-    <string name="feature_revoke_introducer">Revoke trusted introducer</string>
-    <string name="feature_revoke_introducer_confirm">Revoke %1$s as a trusted introducer?</string>
-    <string name="feature_introducer_revoked">Trusted introducer revoked</string>
 </resources>

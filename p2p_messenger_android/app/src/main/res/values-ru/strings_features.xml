@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">Архив</string>
     <string name="feature_no_archived_chats">Нет архивированных чатов</string>
     <string name="feature_hide_archived">Назад к чатам</string>
-    <string name="feature_no_search_results">Ничего не найдено</string>
     <string name="feature_no_messages">Сообщений пока нет. Поздоровайтесь!</string>
     <string name="feature_no_group_members">Участников пока нет</string>
-    <string name="feature_skip_back_15">Назад на 15 секунд</string>
-    <string name="feature_skip_forward_15">Вперёд на 15 секунд</string>
     <string name="feature_format_bold">Жирный</string>
     <string name="feature_format_italic">Курсив</string>
     <string name="feature_format_code">Код</string>
     <string name="feature_format_code_block">Блок кода</string>
     <string name="feature_paste_as_code">Вставить как код</string>
-    <string name="feature_blur_background">Размыть фон</string>
     <string name="feature_share_screen">Поделиться экраном</string>
     <string name="feature_stop_share">Остановить показ</string>
     <string name="feature_screen_share_denied">Доступ к демонстрации экрана запрещён</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">Вложения больше этого не загружаются автоматически.</string>
     <string name="feature_autodl_size_unlimited">Без ограничения</string>
     <string name="feature_autodl_size_value">%1$d МБ</string>
-    <string name="feature_quiet_hours">Тихие часы</string>
-    <string name="feature_quiet_hours_desc">В эти часы нет уведомлений о сообщениях. Звонки по-прежнему звонят.</string>
-    <string name="feature_quiet_off">Выключено</string>
     <string name="feature_transcript_title">Расшифровка</string>
     <string name="feature_transcript_none">Расшифровки ещё нет</string>
     <string name="feature_transcript_delete">Удалить расшифровку</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">Позывной</string>
     <string name="feature_callsign_hint">Короткая метка рядом с именем, только на этом устройстве</string>
     <string name="feature_callsign_saved">Позывной сохранён</string>
-    <string name="feature_introductions">Знакомства</string>
     <string name="feature_introductions_none">Нет входящих знакомств</string>
     <string name="feature_introduction_decline">Отклонить</string>
     <string name="feature_introduce_contact">Познакомить этот контакт</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">Контакт отправлен</string>
     <string name="feature_introduction_declined">Отклонено</string>
     <string name="feature_introduction_requests">Запросы знакомства</string>
-    <string name="feature_revoke_introducer">Отозвать доверенного представителя</string>
-    <string name="feature_revoke_introducer_confirm">Отозвать доверие к %1$s как к представителю?</string>
-    <string name="feature_introducer_revoked">Доверие к представителю отозвано</string>
     <string name="feature_mute_all">Заглушить всех</string>
     <string name="feature_unmute_all">Включить звук всем</string>
-    <string name="feature_you">Вы</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Не удалось выполнить. Попробуйте ещё раз.</string>
     <string name="feature_delivery_other">Прочие</string>
     <string name="feature_inbox">Входящие</string>
     <string name="feature_share_approvals">Подтверждения доступа</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">Отключить звук</string>
 </resources>

@@ -85,15 +85,14 @@ impl P2PCore {
 
     /// All introduction state in `app_meta`, for dedicated intro sync parts:
     /// outgoing, incoming, consent, pending, declined, drop, ephemeral,
-    /// trusted/revoked markers, deletion tombstones and the first-contact
+    /// deletion tombstones and the first-contact
     /// mailbox secret (`pk:intro-{id}`), so every sibling device shows the
     /// same inbox/outgoing/consent state. Values are the raw stored strings
     /// (CBOR-hex for records, see `intro_meta_put`); no avatar lifting.
     fn collect_intro_meta(&self) -> Vec<packet::SyncMetaEntry> {
-        const PREFIXES: [&str; 11] = [
+        const PREFIXES: [&str; 9] = [
             "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
-            "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
-            "intro_revoked:", "pk:intro-", "intro_deleted:",
+            "intro_declined:", "intro_drop:", "intro_eph:", "pk:intro-", "intro_deleted:",
         ];
         let mut out: Vec<packet::SyncMetaEntry> = Vec::new();
         for prefix in PREFIXES {
@@ -280,15 +279,14 @@ impl P2PCore {
         let now = current_time_ms();
         let my_id = self.my_identity_id();
         let mut learned = Vec::new();
-        // Introduction state: same prefixes as `collect_intro_meta`. Revoke
-        // wins over trust, declined is presence-wins, CBOR-hex records merge
+        // Introduction state: same prefixes as `collect_intro_meta`. Declined
+        // is presence-wins, CBOR-hex records merge
         // on (declined_at_ms, created_at_ms) and stale (expired) copies are
-        // skipped; anything else: incoming wins. Trusted/revoked markers and
-        // `pk:intro-` secrets apply only from a trusted payload.
-        const INTRO_PREFIXES: [&str; 11] = [
+        // skipped; anything else: incoming wins. `pk:intro-` secrets
+        // apply only from a trusted payload.
+        const INTRO_PREFIXES: [&str; 9] = [
             "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
-            "intro_declined:", "intro_drop:", "intro_eph:", "intro_trusted:",
-            "intro_revoked:", "pk:intro-", "intro_deleted:",
+            "intro_declined:", "intro_drop:", "intro_eph:", "pk:intro-", "intro_deleted:",
         ];
         const INTRO_RECORD_PREFIXES: [&str; 7] = [
             "intro_out:", "intro_incoming:", "intro_consent:", "intro_pending:",
@@ -324,22 +322,7 @@ impl P2PCore {
                 }
                 continue;
             }
-            let gated = entry.key.starts_with("intro_trusted:")
-                || entry.key.starts_with("intro_revoked:")
-                || entry.key.starts_with("pk:intro-");
-            if gated && !trusted { continue; }
-            if let Some(fp) = entry.key.strip_prefix("intro_revoked:") {
-                self.meta_put(&entry.key, &value);
-                self.meta_del(&format!("intro_trusted:{}", fp));
-                continue;
-            }
-            if let Some(fp) = entry.key.strip_prefix("intro_trusted:") {
-                if self.meta_str(&format!("intro_revoked:{}", fp)).is_none() {
-                    self.meta_put(&entry.key, &value);
-                    self.meta_del(&format!("intro_revoked:{}", fp));
-                }
-                continue;
-            }
+            if entry.key.starts_with("pk:intro-") && !trusted { continue; }
             if entry.key.starts_with("intro_declined:") {
                 if self.meta_str(&entry.key).is_none() {
                     self.meta_put(&entry.key, &value);
@@ -349,6 +332,12 @@ impl P2PCore {
             let inc = stamps(&value);
             if let Some((_, _, expires)) = inc {
                 if expires > 0 && expires <= now { continue; }
+            }
+            // Deleted here (handled, consumed, expired): a sibling's older
+            // copy must not resurrect it (a consent would be re-delivered,
+            // an inbox row would come back).
+            if let Some(ts) = self.meta_str(&format!("intro_deleted:{}", entry.key)).and_then(|v| v.parse::<u64>().ok()) {
+                if inc.map_or(true, |(_, c, _)| c <= ts) { continue; }
             }
             match self.meta_str(&entry.key) {
                 None => self.meta_put(&entry.key, &value),

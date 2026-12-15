@@ -361,9 +361,10 @@ class ServerActivity : AppCompatActivity() {
 
         // The code appears by itself as soon as the address is ready. It is read only if it has not been shown yet, or if the address changed (the code
         // contains the addresses, and an old QR leads to the wrong address). `lastInvite` is cleared when the read fails, so the next poll tries again.
-        // The code expires after 3 days and the server then makes a new one, so it is also re-read once a minute.
+        // Every read MINTS a new code and kills the shown one (hash-only storage), so it is re-read only shortly before the
+        // 3-day expiry, never on a short timer: a code handed out a minute ago must keep working.
         val now = android.os.SystemClock.elapsedRealtime()
-        if (addrs.length() > 0 && (lastInvite == null || addressesChanged || now - lastInviteRead > 60_000)) {
+        if (addrs.length() > 0 && (lastInvite == null || addressesChanged || now - lastInviteRead > 70L * 60 * 60 * 1000)) {
             lastInviteRead = now
             showJoinCode()
         }
@@ -526,8 +527,9 @@ class ServerActivity : AppCompatActivity() {
     }
 
     private fun copyInvite() {
-        // Re-read the code first: `lastInvite` may be stale (rotated/expired,
-        // server down) or still null while showJoinCode() is in flight.
+        // The shown code when there is one: every read mints a new code and would kill the QR on screen. Read only when
+        // none is shown yet (server down, or showJoinCode() still in flight).
+        lastInvite?.let { copyCodeToClipboard(it); return }
         bg<Pair<String, Bitmap?>>({
             val code = ServerLib.joinCode(false)
             code to (if (code.startsWith("Error:") || code == lastInvite) null else encodeQr(code, 900, 900))

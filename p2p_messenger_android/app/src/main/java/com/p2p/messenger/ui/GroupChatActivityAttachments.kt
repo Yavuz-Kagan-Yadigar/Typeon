@@ -118,7 +118,7 @@ internal fun GroupChatActivity.consumeShare(intent: Intent) {
     }
     val share = com.p2p.messenger.util.ShareIntake.take(intent) ?: return
     com.p2p.messenger.util.ShareIntake.text(share)?.let {
-        findViewById<EditText>(R.id.edtMessage).apply { setText(it); setSelection(text.length) }
+        findViewById<EditText>(R.id.edtMessage).apply { settingComposerText = true; try { setText(it) } finally { settingComposerText = false }; setSelection(text.length) }
     }
     val uris = com.p2p.messenger.util.ShareIntake.uris(share)
     if (uris.isEmpty()) return

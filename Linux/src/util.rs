@@ -77,12 +77,22 @@ fn decoded_texture(bytes: &[u8]) -> Option<(gdk::Texture, usize)> {
     if bytes.is_empty() {
         return None;
     }
-    // Peer-supplied bytes of any common format (PNG/WebP previews included):
-    // the loader sniffs the content itself. A header that announces a huge
-    // canvas is refused before any pixel buffer is allocated. `set_size(0, 0)`
-    // would mean "natural size" (no abort), so shrink the decode to 1x1
-    // instead and drop the result.
-    let loader = gdk_pixbuf::PixbufLoader::new();
+    // Peer-supplied bytes: only JPEG, PNG and WebP (what clients send as
+    // previews/avatars), picked by magic. Sniffing with `PixbufLoader::new`
+    // would hand peer bytes to every installed loader (ICO, ANI, TGA, XPM…).
+    // A header that announces a huge canvas is refused before any pixel
+    // buffer is allocated. `set_size(0, 0)` would mean "natural size" (no
+    // abort), so shrink the decode to 1x1 instead and drop the result.
+    let kind = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpeg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return None;
+    };
+    let loader = gdk_pixbuf::PixbufLoader::with_type(kind).ok()?;
     let too_big = std::rc::Rc::new(std::cell::Cell::new(false));
     {
         let too_big = too_big.clone();

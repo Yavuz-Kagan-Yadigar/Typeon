@@ -239,8 +239,8 @@ impl ServerCore {
     /// server encrypts, decrypts and re-frames nothing.
     ///
     /// Limits: `CHUNKS_PER_MINUTE` per connection, and one global bucket for all chunk requests together
-    /// (`CHUNK_BUCKET_CAP`), since PeerIds are free. Both run before any disk read. The global bucket is
-    /// charged before the blob lookup, misses included, so an unknown-id flood is bounded too. Refusals
+    /// (`CHUNK_BUCKET_CAP`), since PeerIds are free. Both run before any disk read. The global bucket is taken only for
+    /// a file that exists; misses count toward the per-connection disconnect (`note_anon_miss`). Refusals
     /// log at debug only, so a request loop does not fill the journal.
     pub(super) fn serve_blob_get(&mut self, peer: PeerId, file_id: String, chunk_index: u32) -> ServerResponse {
         if !self.check_rate(peer, true, 1) {
@@ -252,19 +252,19 @@ impl ServerCore {
             self.note_anon_miss(peer);
             return ServerResponse::Err(ServerErrorCode::NotFound);
         }
-        // The server-wide chunk token is charged BEFORE the file lookup, unknown ids included: otherwise
-        // misses cost only a DB probe each, unbounded (PeerIds are free). Hits pay the same token.
-        if !anon_bucket_take_with(&mut self.chunk_bucket, mono_ms(), CHUNK_BUCKET_CAP, CHUNK_REFILL_PER_MS) {
-            debug!("File chunk request rejected (server-wide chunk budget)");
-            self.stats.rejected += 1;
-            return ServerResponse::Err(ServerErrorCode::RateLimited);
-        }
         // A partial upload is never served. On `NotFound` the client switches to another source at once
         // (see `handle_chunk_response` in the core).
         let Some(state) = self.store.blob_state(&file_id).filter(|s| s.complete) else {
             self.note_anon_miss(peer);
             return ServerResponse::Err(ServerErrorCode::NotFound);
         };
+        // The server-wide chunk token is taken only for a file that exists: unknown ids from free PeerIds would
+        // otherwise drain it and stop every real download. Misses are bounded per connection (`note_anon_miss`).
+        if !anon_bucket_take_with(&mut self.chunk_bucket, mono_ms(), CHUNK_BUCKET_CAP, CHUNK_REFILL_PER_MS) {
+            debug!("File chunk request rejected (server-wide chunk budget)");
+            self.stats.rejected += 1;
+            return ServerResponse::Err(ServerErrorCode::RateLimited);
+        }
         // Any chunk keeps the file alive (a resumed download may never ask for chunk 0), but at most one DB write
         // an hour per file.
         self.store.blob_touch(&file_id, now_ms(), 60 * 60 * 1000);

@@ -139,7 +139,17 @@ impl P2PCore {
     /// first-contact mailbox registration `pk:<intro_id>`/`pt:<intro_id>`).
     pub(crate) fn prune_intro_states(&self) {
         let now = current_time_ms();
+        let today = now / (24 * 60 * 60 * 1000);
         for key in self.intro_meta_keys("intro_") {
+            // Daily rate counters (`intro_rate:`, `intro_rate_in:`,
+            // `intro_out_rate:` + `:<day>`): one row per peer per day, never
+            // read again after that day.
+            if key.starts_with("intro_rate:") || key.starts_with("intro_rate_in:") || key.starts_with("intro_out_rate:") {
+                if key.rsplit(':').next().and_then(|d| d.parse::<u64>().ok()).map_or(true, |d| d < today) {
+                    self.meta_del(&key);
+                }
+                continue;
+            }
             let expired = if let Some(r) = self.intro_meta_get::<IntroRequestRecord>(&key) {
                 r.expires_at_ms <= now
             } else if let Some(r) = self.intro_meta_get::<IntroConsentRecord>(&key) {
@@ -153,7 +163,7 @@ impl P2PCore {
             } else if key.starts_with("intro_declined:") {
                 self.meta_str(&key).and_then(|v| v.parse::<u64>().ok()).map_or(false, |t| now.saturating_sub(t) > INTRO_TTL_MS)
             } else {
-                false // intro_eph:, intro_trusted:, intro_revoked:, intro_rate: live separately
+                false // intro_eph:, intro_rate: live separately
             };
             if expired {
                 if let Some(id) = key.strip_prefix("intro_drop:") {
@@ -173,26 +183,6 @@ impl P2PCore {
                 self.meta_del(&key);
             }
         }
-    }
-
-    pub(crate) fn is_trusted_introducer(&self, fp: &str) -> bool {
-        self.meta_str(&format!("intro_trusted:{}", fp)).as_deref() == Some("1")
-    }
-
-    pub(crate) fn set_trusted_introducer(&self, fp: &str) {
-        self.meta_put(&format!("intro_trusted:{}", fp), "1");
-        self.meta_del(&format!("intro_revoked:{}", fp));
-    }
-
-    /// Trusted-introducer set removal: future requests from this device are
-    /// auto-declined (signed IntroductionDecline) instead of held.
-    pub(crate) fn revoke_trusted_introducer(&self, fp: &str) {
-        self.meta_del(&format!("intro_trusted:{}", fp));
-        self.meta_put(&format!("intro_revoked:{}", fp), "1");
-    }
-
-    pub(crate) fn intro_revoked(&self, fp: &str) -> bool {
-        self.meta_str(&format!("intro_revoked:{}", fp)).is_some()
     }
 
     /// Counts this introducer's requests today; false past the daily cap.
@@ -530,7 +520,23 @@ impl P2PCore {
         }
         let reach0 = rec.c_reach.first().cloned().unwrap_or_default();
         let nonce16: Vec<u8> = rec.drop_deposit_secret[..16].to_vec();
+        let had_contact = self.identity_to_contact.contains_key(&rec.c_identity_id);
         self.pair_with_code(rec.c_identity_id.clone(), rec.c_identity_id.clone(), &rec.c_name, &reach0, &nonce16)?;
+        // A contact made here rests on the introducer's word (name, photo)
+        // until C's consent verifies: marked, so a failed verification
+        // removes it (`verify_pending_introductions_for`). A contact that
+        // existed before is never marked.
+        if !had_contact {
+            if let Some(cid) = self.identity_to_contact.get(&rec.c_identity_id).cloned() {
+                if let Some(c) = self.contacts.get_mut(&cid) {
+                    c.added_via_introduction = true;
+                    c.added_via_introduction_id = rec.intro_id.clone();
+                }
+                if let Some(c) = self.contacts.get(&cid).cloned() {
+                    self.persist_contact(&c);
+                }
+            }
+        }
         rec.accepted_at_ms = current_time_ms();
         self.intro_meta_put(&format!("intro_incoming:{}", intro_id), &rec);
         Ok(())
@@ -656,6 +662,10 @@ impl P2PCore {
             if r.b_identity_id == exchange.identity_id && r.drop_deposit_secret.len() >= 16
                 && ct_eq(&packet::pairing_nonce_proof(&r.drop_deposit_secret[..16], &exchange.device_fingerprint), &exchange.pairing_proof)
             {
+                // Kept as B's first-contact secret before the drop goes:
+                // `process_identity_exchange` looks the nonce up only after
+                // this consume, so our reply would miss B's mailbox.
+                self.put_pairing_secret("pk", &exchange.device_fingerprint, &r.drop_deposit_secret[..16]);
                 self.meta_del(&format!("pk:{}", r.intro_id));
                 self.meta_del(&format!("pt:{}", r.intro_id));
                 self.meta_del(&format!("intro_eph:{}", r.intro_id));

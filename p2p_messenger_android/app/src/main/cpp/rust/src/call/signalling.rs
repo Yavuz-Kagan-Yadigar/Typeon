@@ -132,12 +132,19 @@ impl P2PCore {
         self.call.as_ref().filter(|s| s.call_id == call_id).map_or(false, |s| s.my_screen_share)
     }
 
-    /// Chat key for `record_call_history`: the group id under a `group:` prefix
-    /// (a group id could collide with a peer key), else the canonical peer key.
+    /// Chat key for `record_call_history`: `group:<id>`, else `id:<identity>`
+    /// so a revoked device does not orphan the contact's history.
     fn call_history_chat_key(&self, s: &CallSession) -> String {
         match &s.group_id {
             Some(gid) => format!("group:{}", gid),
-            None => self.canonical_peer_key(&s.peer_fp),
+            None => self.call_history_peer_key(&s.peer_fp),
+        }
+    }
+
+    pub(crate) fn call_history_peer_key(&self, peer_fp: &str) -> String {
+        match self.known_remote_devices.get(peer_fp) {
+            Some(d) => format!("id:{}", d.identity_id),
+            None => self.canonical_peer_key(peer_fp),
         }
     }
 
@@ -147,6 +154,11 @@ impl P2PCore {
     /// already in the call (same key ⇒ no Accept reply loop). The peer records
     /// it as its `screen_share` view; `call_state_json` reports both flags.
     pub(crate) fn set_call_screen_share(&mut self, sharing: bool) -> Result<(), String> {
+        // Still ringing here: the flag goes out as an `Accept`, which the caller
+        // would take as the answer. Nothing to share before the call is answered.
+        if self.call.as_ref().map_or(false, |s| s.phase == CallPhase::Incoming) {
+            return Err("Call not answered".to_string());
+        }
         let Some(mut s) = self.call.take() else { return Err("No call".to_string()) };
         s.my_screen_share = sharing;
         // Outgoing: `screen_share` mirrors my own flag; incoming it is the
@@ -209,13 +221,15 @@ impl P2PCore {
             let now = current_time_ms();
             let hist = match (s.phase, reason) {
                 (CallPhase::Active, _) => Some(("ended", if s.connected_at > 0 { now.saturating_sub(s.connected_at) } else { now.saturating_sub(s.started_at) })),
-                (CallPhase::Outgoing, "no_answer") => Some(("no_answer", 0)),
-                (CallPhase::Outgoing, _) => Some(("ended", now.saturating_sub(s.started_at))),
+                // Hung up or timed out before anyone answered.
+                (CallPhase::Outgoing, _) => Some(("no_answer", 0)),
+                // I rejected it while it rang.
+                (CallPhase::Incoming, "local") => Some(("declined", 0)),
                 _ => None,
             };
             if let Some((kind, dur)) = hist {
                 let chat_key = self.call_history_chat_key(&s);
-                self.record_call_history(&chat_key, &s.call_id, kind, dur, s.video);
+                self.record_call_history(&chat_key, &s.call_id, kind, dur, s.video, s.host_is_me);
             }
         }
         let (action, to) = if s.phase == CallPhase::Incoming {
@@ -743,6 +757,8 @@ impl P2PCore {
                 };
                 // The caller gave up while it rang here.
                 let missed = over && action == CallAction::Hangup && s.phase == CallPhase::Incoming && s.group_id.is_none();
+                // A group ring that ended before I joined.
+                let missed_group = over && s.phase == CallPhase::Incoming && s.group_id.is_some();
                 if over {
                     if let Some(s) = self.call.take() {
                         // Devices still ringing for this call hear from nobody
@@ -762,7 +778,7 @@ impl P2PCore {
                         if s.phase == CallPhase::Active {
                             let dur = if s.connected_at > 0 { now.saturating_sub(s.connected_at) } else { now.saturating_sub(s.started_at) };
                             let chat_key = self.call_history_chat_key(&s);
-                            self.record_call_history(&chat_key, &s.call_id, "ended", dur, s.video);
+                            self.record_call_history(&chat_key, &s.call_id, "ended", dur, s.video, s.host_is_me);
                         }
                     }
                     media_stop();
@@ -775,6 +791,11 @@ impl P2PCore {
                 }
                 if missed {
                     self.log_missed_call(peer_fp, &call_id, video);
+                }
+                if missed_group {
+                    if let Some(gid) = group_id.as_deref() {
+                        self.record_call_history(&format!("group:{}", gid), &call_id, "missed", 0, video, false);
+                    }
                 }
                 serde_json::json!({
                     "type": "call", "action": format!("{:?}", action).to_lowercase(),
@@ -823,7 +844,8 @@ impl P2PCore {
         let chat_key = self.canonical_peer_key(peer_fp);
         let id = uuid::Uuid::new_v4().to_string();
         let _ = self.archive_message(&chat_key, "received", "\u{1F4DE} Missed call".as_bytes(), Some(&id), None, None, None, crate::current_time_ms());
-        self.record_call_history(&chat_key, call_id, "missed", 0, video);
+        let hist_key = self.call_history_peer_key(peer_fp);
+        self.record_call_history(&hist_key, call_id, "missed", 0, video, false);
     }
 
     /// Ring timeouts + link upkeep. Every poll turn; cheap when idle.
@@ -972,8 +994,9 @@ impl P2PCore {
                         "peer": self.canonical_peer_key(&s.peer_fp), "ended": true, "missed": true,
                     }).to_string());
                 }
-                if s.group_id.is_some() {
+                if let Some(gid) = s.group_id.as_deref() {
                     never_ring_again(&s.call_id);
+                    self.record_call_history(&format!("group:{}", gid), &s.call_id, "missed", 0, s.video, false);
                 }
                 self.last_call_end = Some((s.call_id, "missed".to_string()));
                 return;
@@ -1076,6 +1099,7 @@ impl P2PCore {
         serde_json::json!({
             "state": phase, "call_id": s.call_id, "group_id": s.group_id, "video": s.video,
             "peer": if s.peer_fp.is_empty() { String::new() } else { self.canonical_peer_key(&s.peer_fp) },
+            "peer_identity": self.known_remote_devices.get(&s.peer_fp).map(|d| d.identity_id.clone()).unwrap_or_default(),
             "name": self.call_title(), "started_at": s.started_at, "connected_at": s.connected_at,
             "now": current_time_ms(), "participants": participants, "media": media_stats(),
             "screen_share": s.screen_share, "my_screen_share": s.my_screen_share,

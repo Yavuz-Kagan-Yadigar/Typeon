@@ -630,27 +630,7 @@ impl P2PCore {
             // Only an explicit Ok settles it. Errors (incl. ErrDetail) fall
             // through to `handle_server_error`, which keeps the location, so
             // `resend_cancels` retries and the durable rows/marker stay.
-            (ServerInflight::Cancel { server_id, key }, ServerResponse::Ok) => {
-                self.server_deposit_locations.remove(&(server_id.clone(), key.clone()));
-                // Durable scheduled withdraw settles here: this ack is the first
-                // proof the server dropped its copy, so the kept DB rows go.
-                // `key` is "mailbox|<id>"; for a scheduled capsule the id is the
-                // capsule id (for plain messages the deletes simply match nothing).
-                // Only this server's location row goes; `scheduled_out` and the
-                // `wc:` marker go once the last server copy is acked.
-                if let Some(capsule_id) = key.rsplit('|').next().filter(|id| !id.is_empty()) {
-                    let remaining = self.db.as_ref().map(|conn| {
-                        let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1 AND server_id = ?2", rusqlite::params![capsule_id, server_id]);
-                        conn.query_row("SELECT COUNT(*) FROM scheduled_loc WHERE capsule_id = ?1", rusqlite::params![capsule_id], |r| r.get::<_, i64>(0)).unwrap_or(0)
-                    });
-                    if remaining == Some(0) {
-                        if let Some(conn) = &self.db {
-                            let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", rusqlite::params![capsule_id]);
-                        }
-                        self.meta_del(&format!("wc:{capsule_id}"));
-                    }
-                }
-            }
+            (ServerInflight::Cancel { server_id, key }, ServerResponse::Ok) => self.settle_cancel(&server_id, &key),
 
             // --- Fetch ---
             (ServerInflight::Fetch { server_id }, ServerResponse::Batch { items, more }) => {
@@ -1031,6 +1011,26 @@ impl P2PCore {
         }
     }
 
+    /// A `Cancel` is over for this server: its location goes, and a durable scheduled withdraw settles.
+    /// `key` is "mailbox|<id>"; for a scheduled capsule the id is the capsule id (for plain messages the
+    /// deletes simply match nothing). Only this server's location row goes; `scheduled_out` and the `wc:`
+    /// marker go once the last server copy is settled.
+    fn settle_cancel(&mut self, server_id: &str, key: &str) {
+        self.server_deposit_locations.remove(&(server_id.to_string(), key.to_string()));
+        if let Some(capsule_id) = key.rsplit('|').next().filter(|id| !id.is_empty()) {
+            let remaining = self.db.as_ref().map(|conn| {
+                let _ = conn.execute("DELETE FROM scheduled_loc WHERE capsule_id = ?1 AND server_id = ?2", rusqlite::params![capsule_id, server_id]);
+                conn.query_row("SELECT COUNT(*) FROM scheduled_loc WHERE capsule_id = ?1", rusqlite::params![capsule_id], |r| r.get::<_, i64>(0)).unwrap_or(0)
+            });
+            if remaining == Some(0) {
+                if let Some(conn) = &self.db {
+                    let _ = conn.execute("DELETE FROM scheduled_out WHERE capsule_id = ?1", rusqlite::params![capsule_id]);
+                }
+                self.meta_del(&format!("wc:{capsule_id}"));
+            }
+        }
+    }
+
     pub(super) fn handle_server_error(&mut self, inflight: ServerInflight, code: ServerErrorCode) {
         let server_id = inflight.server_id().to_string();
 
@@ -1075,6 +1075,12 @@ impl P2PCore {
             ServerInflight::BlobPut { blob_id, .. } if permanent => {
                 warn!("Server did not accept chunk ({:?}), upload dropped: {}", code, blob_id);
                 self.finish_blob_upload(blob_id);
+            }
+            // The same cancel gets the same refusal (malformed, unsupported): resent every sweep it never settles.
+            ServerInflight::Cancel { key, .. } if permanent => {
+                warn!("Server refused cancel ({:?}), given up", code);
+                let key = key.clone();
+                self.settle_cancel(&server_id, &key);
             }
             // Drop the head record, or it blocks every record behind it.
             ServerInflight::ArchivePut { records, .. } if permanent => {

@@ -249,7 +249,7 @@ pub const DEFAULT_ARCHIVE_IDLE_DAYS: i64 = 30;
 /// Soft cap used at infinite blob retention: once the stored total reaches the effective disk budget, new
 /// `BlobPut` chunks are refused with `QuotaExceeded` (see `disk_budget_exceeded`).
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// Cumulative anonymous misses (`Deposit` unknown box/wrong secret, `Cancel` miss, `BlobGet` miss) on one
+/// Cumulative anonymous misses (`Deposit` unknown box/wrong secret, `BlobGet` miss) on one
 /// connection after which it is dropped (see `handlers::note_anon_miss`).
 const MAX_ANON_MISSES: u32 = 8;
 /// Oldest protocol version the server still accepts in `Hello`/`Enroll` (see `handlers::protocol_supported`;

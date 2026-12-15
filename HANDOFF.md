@@ -159,7 +159,7 @@ If you change a JNI function, `jni_exports/` and `P2PLib.kt` (and `api.rs` if ne
 - Items the server sees (mailbox envelopes, first-contact items, archive records) are **padded with Padmé** inside the AEAD (0x80 marker + zeros, 512-byte floor, `server_seal.rs pad`/`unpad`), so the server sees only size classes. Padding is capped so the item still fits `MAX_DEPOSIT_BYTES` (archive record: half of it).
 - Deposit limits: per box 1200 deposits and 16 MiB per hour; per box owner (all its boxes together) 10 000 deposits per hour (`DEPOSITS_PER_OWNER_WINDOW`); the global anonymous bucket is charged before the box lookup on `Deposit`/`Cancel`/`BlobGet`, misses included (8 anonymous misses on one connection disconnect it); the per-box/per-owner windows are admitted last.
 - Scheduled messages: a `Deposit` with `not_before_ms` is held in `mail_scheduled` until due (at most 30 days ahead, 32 per box). Details: TECHNICAL_HANDOFF §19.
-- SQLite tables (`store/`, schema version 10): `enrollments, invites, mailbox_readers, mail, mail_seq, mail_scheduled, mail_acks, archive, archive_readers, blobs, blob_chunks, blocked_keys, meta`.
+- SQLite tables (`store/`, schema version 11): `enrollments, invites, mailbox_readers, mail, mail_seq, mail_scheduled, mail_acks, archive, blobs, blob_chunks, blocked_keys, meta`.
 
 ### 3.8 Local data
 - Database: SQLCipher, file `p2p_messenger.db`. Schema is in `init_db` (`db.rs`).

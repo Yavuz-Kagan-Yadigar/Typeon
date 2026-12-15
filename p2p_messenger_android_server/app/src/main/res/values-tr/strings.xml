@@ -133,7 +133,4 @@
     <string name="feature_introductions_sent">Gönderilen tanıştırmalar</string>
     <string name="feature_introduction_declined">Reddedildi</string>
     <string name="feature_introduction_requests">Tanıştırma istekleri</string>
-    <string name="feature_revoke_introducer">Güvenilen tanıştıranı kaldır</string>
-    <string name="feature_revoke_introducer_confirm">%1$s, güvenilen tanıştıran olmaktan çıkarılsın mı?</string>
-    <string name="feature_introducer_revoked">Güvenilen tanıştıranın yetkisi kaldırıldı</string>
 </resources>

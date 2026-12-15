@@ -67,13 +67,6 @@ object NotificationHelper {
         return id
     }
 
-    /** Per-device notification toggle written by Settings → Devices (`notif_device_<fp>` in `p2p_settings`, default ON). */
-    fun deviceNotificationsEnabled(context: Context, deviceFingerprint: String): Boolean {
-        if (deviceFingerprint.isEmpty()) return true
-        return context.getSharedPreferences("p2p_settings", Context.MODE_PRIVATE)
-            .getBoolean("notif_device_$deviceFingerprint", true)
-    }
-
     /** Unread-seen count per conversation for the summary notification (reset when the chat's notifications clear). */
     private val groupCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
@@ -113,7 +106,8 @@ object NotificationHelper {
             .setContentText(Quote.plain(summaryText))
             .setSmallIcon(R.drawable.ic_notification)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
+            // Silent: the chat's own notification already alerted; a first post would ring again.
+            .setSilent(true)
             .setContentIntent(intent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -172,7 +166,7 @@ object NotificationHelper {
      */
     fun showMessageNotification(context: Context, peerDeviceFingerprint: String, text: String, messageId: String = "", alert: Boolean = true, countAsNew: Boolean = true, fixedBody: String? = null) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
-        if (ChatListPrefs.isMuted(context, peerDeviceFingerprint)) return
+        if (ChatListPrefs.isMuted(context, muteKey(peerDeviceFingerprint))) return
         val resolved = resolveContactNameByFingerprint(peerDeviceFingerprint) ?: peerDeviceFingerprint.take(8)
         // Local callsign (ChatListPrefs): shown as `{username}-{sign}` here.
         val callsign = identityIdForFingerprint(peerDeviceFingerprint)?.let { ChatListPrefs.callsign(context, it) }
@@ -326,7 +320,7 @@ object NotificationHelper {
         val body = context.getString(R.string.notif_new_drawing)
         // Every stroke batch posts again: ring only for the first one until the notification is dismissed.
         val conversationKey = if (groupId.isNotEmpty()) "group:$groupId" else peerDeviceFingerprint
-        if (ChatListPrefs.isMuted(context, conversationKey)) return
+        if (ChatListPrefs.isMuted(context, muteKey(conversationKey))) return
         val channel = ensureChatChannel(context, conversationKey, chatName)
         show(context, ("wb:$groupId:$peerDeviceFingerprint").hashCode(), context.getString(R.string.app_name), body, intent, alert = false, channel = channel)
     }
@@ -505,7 +499,9 @@ object NotificationHelper {
                     .setStyle(NotificationCompat.BigTextStyle().bigText(Quote.plain(summaryText)))
                     .setGroup(groupKey)
                     .setGroupSummary(true)
-                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    // The child alerts (GROUP_ALERT_CHILDREN); the summary stays silent.
+                    .setSilent(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                     .build()
                 manager.notify(summaryId(groupKey), summary)
             }
@@ -570,6 +566,12 @@ object NotificationHelper {
 
     private fun identityIdForFingerprint(peerDeviceFingerprint: String): String? =
         lookup(peerDeviceFingerprint) { identityByFingerprint }
+
+    /** ChatListPrefs key of a conversation: a 1:1 peer (canonical device fingerprint) maps to its identity id,
+     *  "group:<id>" and unknown fingerprints stay as they are. */
+    fun muteKey(conversationId: String): String =
+        if (conversationId.startsWith("group:")) conversationId
+        else identityIdForFingerprint(conversationId)?.ifEmpty { null } ?: conversationId
 
     private fun resolveContactNameByIdentity(identityId: String): String? =
         lookup(identityId) { namesByIdentity }

@@ -123,6 +123,8 @@ class GroupChatActivity : AppCompatActivity() {
     internal var loadingNewer = false
     /** A restored draft is being put into the input: no typing notice or mention popup for it. */
     internal var restoringDraft = false
+    /** A programmatic setText (failed-send restore, shared text) is not a paste: no code fence. */
+    internal var settingComposerText = false
     /** The stored draft of this chat was read (`restoreDraft`): until then an empty composer does not clear it. */
     internal var draftLoaded = false
     internal lateinit var outbox: OutboxTab
@@ -635,7 +637,7 @@ class GroupChatActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {
                 if (restoringDraft) return
                 // Paste-as-code: a large multi-line paste is fenced (see TextFormatting).
-                s?.let { TextFormatting.wrapPastedAsCode(it, pasteStart, pasteCount) }
+                if (!settingComposerText) s?.let { TextFormatting.wrapPastedAsCode(it, pasteStart, pasteCount) }
                 updateMentionPopup(input)
                 typingHandler.removeCallbacks(stopTypingRunnable)
                 if (s.isNullOrBlank()) {

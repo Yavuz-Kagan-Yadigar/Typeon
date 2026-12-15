@@ -12,6 +12,11 @@
         tools:layout="@layout/fragment_chats" />
 
     <fragment
+        android:id="@+id/nav_calls"
+        android:name="com.p2p.messenger.CallsFragment"
+        android:label="@string/title_calls" />
+
+    <fragment
         android:id="@+id/nav_contacts"
         android:name="com.p2p.messenger.ContactsFragment"
         android:label="@string/title_contacts"

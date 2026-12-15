@@ -140,7 +140,7 @@ pub fn test_secret(mailbox_id: &str) -> [u8; 32] {
 }
 
 /// Bump on every change to `init_schema`, or existing databases skip the migration.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 /// Bytes an archive record is charged against its quota and the server-wide budget.
 pub fn archive_row_bytes(rec: &ArchiveRecord) -> usize {
@@ -445,12 +445,7 @@ impl Store {
                 );
                 CREATE INDEX IF NOT EXISTS idx_archive_page ON archive(bucket, sent_at_ms DESC);
                 CREATE INDEX IF NOT EXISTS idx_archive_owner ON archive(owner, byte_len);
-                -- Who may read a bucket (recorded on put; see store::archive).
-                -- Created at init so fresh DBs have it; the lazy CREATE in
-                -- `archive_note_reader` remains the fallback for a DB whose
-                -- schema run was skipped.
-                CREATE TABLE IF NOT EXISTS archive_readers (
-                    bucket TEXT NOT NULL, owner BLOB NOT NULL, PRIMARY KEY (bucket, owner));
+                DROP TABLE IF EXISTS archive_readers;
 
                 CREATE TABLE IF NOT EXISTS blobs (
                     blob_id         TEXT PRIMARY KEY,

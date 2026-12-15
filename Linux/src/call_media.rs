@@ -20,7 +20,7 @@
 //! from `core::call_backlog()`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -143,6 +143,10 @@ struct Shared {
     playback: Option<gst::Pipeline>,
     audio: Mutex<HashMap<u8, AudioLane>>,
     video: Mutex<HashMap<u8, VideoLane>>,
+    /// Slot whose lane `receive_video` holds outside `video` (`NO_SLOT` = none),
+    /// and whether `drop_slot` hit it meanwhile. Both change only under `video`.
+    video_feeding: AtomicU16,
+    video_feed_dropped: AtomicBool,
     camera: Mutex<Option<VideoTx>>,
     /// The running microphone pipeline, so a device change can reopen it.
     mic: Mutex<Option<gst::Pipeline>>,
@@ -195,6 +199,9 @@ pub fn local_sources_only() {
     DONE.store(true, Ordering::Relaxed);
 }
 
+/// Serialises the workers that change the microphone pipeline's state.
+static MIC_STATE: Mutex<()> = Mutex::new(());
+
 pub struct CallMedia {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
@@ -224,6 +231,8 @@ impl CallMedia {
             camera: Mutex::new(None),
             mic: Mutex::new(None),
             avc_only: AtomicBool::new(false),
+            video_feeding: AtomicU16::new(NO_SLOT),
+            video_feed_dropped: AtomicBool::new(false),
         });
         // Built first: a failed spawn below drops it, and `Drop` stops and joins
         // the threads already running.
@@ -278,11 +287,15 @@ impl CallMedia {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         // Stopping a WASAPI/Pulse source can block: never on the GTK thread.
+        // Quick mute/unmute spawns several workers: one at a time, each
+        // applying the newest flag, so the last toggle always wins.
         if let Some(p) = mic {
+            let shared = self.shared.clone();
             let _ = std::thread::Builder::new()
                 .name("call-mic-state".into())
                 .spawn(move || {
-                    let _ = p.set_state(if muted {
+                    let _turn = MIC_STATE.lock().unwrap_or_else(|p| p.into_inner());
+                    let _ = p.set_state(if shared.muted.load(Ordering::Relaxed) {
                         gst::State::Null
                     } else {
                         gst::State::Playing
@@ -317,6 +330,7 @@ impl CallMedia {
                 let _ = std::thread::Builder::new()
                     .name("call-mic-device".into())
                     .spawn(move || {
+                        let _turn = MIC_STATE.lock().unwrap_or_else(|p| p.into_inner());
                         let _ = p.set_state(gst::State::Null);
                         apply_device(&p, true);
                         if !shared.muted.load(Ordering::Relaxed) {
@@ -388,12 +402,15 @@ impl CallMedia {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&slot);
-        let video = self
-            .shared
-            .video
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&slot);
+        let video = {
+            let mut lanes = self.shared.video.lock().unwrap_or_else(|p| p.into_inner());
+            let lane = lanes.remove(&slot);
+            // The lane is out for a `feed`: `receive_video` tears it down on return.
+            if lane.is_none() && self.shared.video_feeding.load(Ordering::Relaxed) == slot as u16 {
+                self.shared.video_feed_dropped.store(true, Ordering::Relaxed);
+            }
+            lane
+        };
         if audio.is_none() && video.is_none() {
             return;
         }
@@ -470,6 +487,9 @@ impl Drop for CallMedia {
         }
     }
 }
+
+/// `Shared::video_feeding` value for "no lane out".
+const NO_SLOT: u16 = u16::MAX;
 
 /// Most live audio / video lanes per call; a group call has far fewer slots.
 const MAX_LANES: usize = 16;
@@ -998,22 +1018,23 @@ fn receive_video(shared: Arc<Shared>, frames: std::sync::mpsc::Receiver<Vec<u8>>
             if !lanes.contains_key(&slot) && lanes.len() >= MAX_LANES {
                 continue;
             }
+            shared.video_feeding.store(slot as u16, Ordering::Relaxed);
             lanes.remove(&slot).unwrap_or_else(VideoLane::new)
         };
         lane.feed(&shared, slot, payload);
-        if lane.pipeline.is_some()
+        let mut lanes = shared.video.lock().unwrap_or_else(|p| p.into_inner());
+        shared.video_feeding.store(NO_SLOT, Ordering::Relaxed);
+        let dropped = shared.video_feed_dropped.swap(false, Ordering::Relaxed);
+        let keep = lane.pipeline.is_some()
             || lane.asked_at.is_some()
             || lane.avc_asked
-            || lane.built_at.is_some()
-        {
-            let mut lanes = shared.video.lock().unwrap_or_else(|p| p.into_inner());
-            // A lane raced in meanwhile wins (newer state); tear ours down.
-            if lanes.contains_key(&slot) {
-                drop(lanes);
-                lane.teardown();
-            } else {
-                lanes.insert(slot, lane);
-            }
+            || lane.built_at.is_some();
+        // Dropped meanwhile (participant left), or a lane raced in (newer state wins): tear ours down.
+        if !dropped && keep && !lanes.contains_key(&slot) {
+            lanes.insert(slot, lane);
+        } else {
+            drop(lanes);
+            lane.teardown();
         }
     }
 }

@@ -116,13 +116,6 @@ pub(crate) const PRESENCE_GRACE_MS: u64 = 60_000;
 pub(crate) const RADIO_WINDOW_MS: u64 = 8 * 60 * 1000;
 /// Window on an unmetered network: a Wi-Fi wakeup has no LTE-style radio tail.
 pub(crate) const RADIO_WINDOW_WIFI_MS: u64 = 4 * 60 * 1000;
-/// Power profile `power_saver` (see `network/power.rs`): the radio saver stays on even
-/// when `power_save` (screen off / background) is off, and its windows are longer.
-pub(crate) const RADIO_WINDOW_POWER_SAVER_MS: u64 = 15 * 60 * 1000;
-pub(crate) const RADIO_WINDOW_POWER_SAVER_WIFI_MS: u64 = 8 * 60 * 1000;
-/// Power profile `instant_more_awake`: no radio-saver gating at all (`radio_saver`
-/// is false, windows never gate); kept named so a direct window reader stays sane.
-pub(crate) const RADIO_WINDOW_INSTANT_MS: u64 = 60_000;
 /// How long Tor stays non-dormant after a full wake, see `TOR_FULL_WAKE_MS`.
 pub(crate) const RADIO_AWAKE_MS: u64 = 30_000;
 /// In radio-saver mode, Tor leaves dormant only this often, not at every window. Leaving dormant re-fires arti's periodic tasks. They refill the

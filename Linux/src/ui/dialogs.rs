@@ -65,6 +65,30 @@ pub fn prompt(
         initial,
         accept_label,
         false,
+        false,
+        on_submit,
+    );
+}
+
+/// Like `prompt`, but an empty entry is submitted too (clears an optional value).
+pub fn prompt_clearable(
+    app: &Rc<App>,
+    heading: &str,
+    body: &str,
+    placeholder: &str,
+    initial: &str,
+    accept_label: &str,
+    on_submit: impl Fn(String) + 'static,
+) {
+    prompt_impl(
+        app,
+        heading,
+        body,
+        placeholder,
+        initial,
+        accept_label,
+        false,
+        true,
         on_submit,
     );
 }
@@ -88,6 +112,7 @@ pub fn prompt_masked(
         initial,
         accept_label,
         true,
+        false,
         on_submit,
     );
 }
@@ -100,6 +125,7 @@ fn prompt_impl(
     initial: &str,
     accept_label: &str,
     masked: bool,
+    allow_empty: bool,
     on_submit: impl Fn(String) + 'static,
 ) {
     let Some(window) = app.window() else { return };
@@ -140,7 +166,7 @@ fn prompt_impl(
             return;
         }
         let text = get_text().trim().to_string();
-        if !text.is_empty() {
+        if allow_empty || !text.is_empty() {
             on_submit(text);
         }
     });

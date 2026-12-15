@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">संग्रहीत</string>
     <string name="feature_no_archived_chats">कोई संग्रहीत चैट नहीं</string>
     <string name="feature_hide_archived">चैट पर वापस</string>
-    <string name="feature_no_search_results">कोई परिणाम नहीं मिला</string>
     <string name="feature_no_messages">अभी कोई संदेश नहीं। नमस्ते कहें!</string>
     <string name="feature_no_group_members">अभी कोई सदस्य नहीं</string>
-    <string name="feature_skip_back_15">15 सेकंड पीछे</string>
-    <string name="feature_skip_forward_15">15 सेकंड आगे</string>
     <string name="feature_format_bold">बोल्ड</string>
     <string name="feature_format_italic">इटैलिक</string>
     <string name="feature_format_code">कोड</string>
     <string name="feature_format_code_block">कोड ब्लॉक</string>
     <string name="feature_paste_as_code">कोड के रूप में चिपकाएँ</string>
-    <string name="feature_blur_background">पृष्ठभूमि धुंधली करें</string>
     <string name="feature_share_screen">स्क्रीन शेयर करें</string>
     <string name="feature_stop_share">शेयर बंद करें</string>
     <string name="feature_screen_share_denied">स्क्रीन शेयर अनुमति अस्वीकार की गई</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">इससे बड़े अटैचमेंट अपने-आप डाउनलोड नहीं होते।</string>
     <string name="feature_autodl_size_unlimited">कोई सीमा नहीं</string>
     <string name="feature_autodl_size_value">%1$d MB</string>
-    <string name="feature_quiet_hours">शांत घंटे</string>
-    <string name="feature_quiet_hours_desc">इन घंटों में कोई संदेश सूचना नहीं। कॉल फिर भी बजेंगी।</string>
-    <string name="feature_quiet_off">बंद</string>
     <string name="feature_transcript_title">प्रतिलेख</string>
     <string name="feature_transcript_none">अभी कोई प्रतिलेख नहीं</string>
     <string name="feature_transcript_delete">प्रतिलेख حذف करें</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">कॉलसाइन</string>
     <string name="feature_callsign_hint">नाम के साथ दिखाई जाने वाली छोटी पहचान, केवल इस डिवाइस पर</string>
     <string name="feature_callsign_saved">कॉलसाइन सहेजा गया</string>
-    <string name="feature_introductions">परिचय</string>
     <string name="feature_introductions_none">कोई आने वाला परिचय नहीं</string>
     <string name="feature_introduction_decline">अस्वीकार करें</string>
     <string name="feature_introduce_contact">इस संपर्क का परिचय कराएँ</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">संपर्क साझा किया गया</string>
     <string name="feature_introduction_declined">अस्वीकृत</string>
     <string name="feature_introduction_requests">परिचय अनुरोध</string>
-    <string name="feature_revoke_introducer">विश्वसनीय परिचय देने वाले का विश्वास रद्द करें</string>
-    <string name="feature_revoke_introducer_confirm">क्या %1$s को विश्वसनीय परिचय देने वाले के रूप में रद्द करें?</string>
-    <string name="feature_introducer_revoked">परिचय देने वाले का विश्वास रद्द किया गया</string>
     <string name="feature_mute_all">सभी को म्यूट करें</string>
     <string name="feature_unmute_all">सभी की ध्वनि चालू करें</string>
-    <string name="feature_you">आप</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">ऐसा नहीं हो सका। फिर से प्रयास करें।</string>
     <string name="feature_delivery_other">अन्य</string>
     <string name="feature_inbox">इनबॉक्स</string>
     <string name="feature_share_approvals">शेयर स्वीकृतियाँ</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">म्यूट करें</string>
 </resources>

@@ -149,9 +149,13 @@ impl<R: Runtime> PtReactor<R> {
         // Kill the PT now (bounded wait) rather than relying on drop: a PT
         // that never writes a line would otherwise linger, since the reader
         // thread only shuts it down after stdout closes or errors. The state
-        // lock is released first, so the bounded wait does not stall it.
-        pt.kill_and_wait();
-        drop(pt);
+        // lock is released first, and the wait (up to ~7 s for a PT that
+        // ignores stdin EOF) runs on its own thread: this is called from the
+        // async reactor, which must not block a runtime worker.
+        std::thread::spawn(move || {
+            pt.kill_and_wait();
+            drop(pt);
+        });
     }
 
     /// Run one step of the reactor. Returns true if the reactor should terminate.

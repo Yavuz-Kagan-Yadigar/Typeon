@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">المؤرشفة</string>
     <string name="feature_no_archived_chats">لا توجد محادثات مؤرشفة</string>
     <string name="feature_hide_archived">عودة إلى المحادثات</string>
-    <string name="feature_no_search_results">لا توجد نتائج</string>
     <string name="feature_no_messages">لا توجد رسائل بعد. قل مرحباً!</string>
     <string name="feature_no_group_members">لا يوجد أعضاء بعد</string>
-    <string name="feature_skip_back_15">رجوع 15 ثانية</string>
-    <string name="feature_skip_forward_15">تقديم 15 ثانية</string>
     <string name="feature_format_bold">عريض</string>
     <string name="feature_format_italic">مائل</string>
     <string name="feature_format_code">كود</string>
     <string name="feature_format_code_block">كتلة كود</string>
     <string name="feature_paste_as_code">لصق ككود</string>
-    <string name="feature_blur_background">تمويه الخلفية</string>
     <string name="feature_share_screen">مشاركة الشاشة</string>
     <string name="feature_stop_share">إيقاف المشاركة</string>
     <string name="feature_screen_share_denied">تم رفض إذن مشاركة الشاشة</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">المرفقات الأكبر من هذا لا تُنزَّل تلقائيًا.</string>
     <string name="feature_autodl_size_unlimited">بلا حد</string>
     <string name="feature_autodl_size_value">%1$d ميغابايت</string>
-    <string name="feature_quiet_hours">ساعات الصمت</string>
-    <string name="feature_quiet_hours_desc">لا إشعارات رسائل في هذه الساعات. المكالمات ما تزال ترنّ.</string>
-    <string name="feature_quiet_off">إيقاف</string>
     <string name="feature_transcript_title">التفريغ النصي</string>
     <string name="feature_transcript_none">لا تفريغ نصي بعد</string>
     <string name="feature_transcript_delete">حذف التفريغ النصي</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">اسم النداء</string>
     <string name="feature_callsign_hint">ملصق قصير بجانب الاسم، على هذا الجهاز فقط</string>
     <string name="feature_callsign_saved">تم حفظ اسم النداء</string>
-    <string name="feature_introductions">التعريفات</string>
     <string name="feature_introductions_none">لا توجد تعريفات واردة</string>
     <string name="feature_introduction_decline">رفض</string>
     <string name="feature_introduce_contact">تقديم جهة الاتصال هذه</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">تمت مشاركة جهة الاتصال</string>
     <string name="feature_introduction_declined">رُفض</string>
     <string name="feature_introduction_requests">طلبات التعريف</string>
-    <string name="feature_revoke_introducer">إلغاء الثقة بالمُعرِّف الموثوق</string>
-    <string name="feature_revoke_introducer_confirm">إلغاء اختيار %1$s كمُعرِّف موثوق؟</string>
-    <string name="feature_introducer_revoked">تم إلغاء الثقة بالمُعرِّف</string>
     <string name="feature_mute_all">كتم الجميع</string>
     <string name="feature_unmute_all">إلغاء كتم الجميع</string>
-    <string name="feature_you">أنت</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">تعذّر تنفيذ ذلك. حاول مرة أخرى.</string>
     <string name="feature_delivery_other">أخرى</string>
     <string name="feature_inbox">البريد الوارد</string>
     <string name="feature_share_approvals">موافقات المشاركة</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">كتم</string>
 </resources>

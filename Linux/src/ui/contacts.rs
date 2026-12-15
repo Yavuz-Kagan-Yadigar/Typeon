@@ -450,7 +450,7 @@ fn build_row(
             let app_inner = app.clone();
             let identity_id = identity_id.clone();
             let refresh = refresh.clone();
-            dialogs::prompt(
+            dialogs::prompt_clearable(
                 &app,
                 t("Nickname"),
                 t("Shown next to this contact's name on this device only."),

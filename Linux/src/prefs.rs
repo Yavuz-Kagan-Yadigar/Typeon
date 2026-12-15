@@ -36,9 +36,10 @@ pub struct Prefs {
     /// fingerprint for 1:1, `"group:<id>"` for groups — the same convention
     /// the core uses for `read_state_sync` events.
     pub read_state: HashMap<String, u64>,
-    /// Conversation ids pinned to the top of the chat list (same key form).
+    /// Conversation keys pinned to the top of the chat list (identity id /
+    /// `"group:<id>"`, same as `archived`).
     pub pinned: HashSet<String>,
-    /// Conversation keys (contact id / `"group:<id>"`) archived out of the
+    /// Conversation keys (identity id / `"group:<id>"`) archived out of the
     /// chat list; shown again behind the "Show archived" toggle.
     pub archived: HashSet<String>,
     /// Conversation keys manually marked unread (same key form as `archived`).
@@ -49,9 +50,6 @@ pub struct Prefs {
     /// background on Linux) instead of quitting. Default on: the behaviour
     /// the desktop clients have always had.
     pub minimize_to_tray: bool,
-    /// `"balanced"` or `"more_awake"` — stored on this device; the core
-    /// honouring it is a separate core change.
-    pub power_profile: String,
     /// UI language code (see `i18n::LANGUAGES`); `None` follows the system.
     pub language: Option<String>,
     /// `None` follows the desktop's light/dark preference.
@@ -120,7 +118,6 @@ impl Default for Prefs {
             unread_marks: HashSet::new(),
             nicknames: HashMap::new(),
             minimize_to_tray: true,
-            power_profile: "balanced".to_string(),
             language: None,
             dark_mode: None,
             accent_color: None,
@@ -292,15 +289,15 @@ impl Prefs {
         });
         self.pinned.retain(|key| {
             group_live(key.as_str())
-                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.identity_id == *key))
         });
         self.archived.retain(|key| {
             group_live(key.as_str())
-                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.identity_id == *key))
         });
         self.unread_marks.retain(|key| {
             group_live(key.as_str())
-                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.contact_id == *key))
+                .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.identity_id == *key))
         });
         if contacts_known {
             self.nicknames

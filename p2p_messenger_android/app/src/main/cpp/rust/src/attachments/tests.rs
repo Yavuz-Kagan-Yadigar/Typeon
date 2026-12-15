@@ -384,3 +384,23 @@ fn exif_is_cut_from_a_jpeg_and_a_doubtful_jpeg_is_refused() {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&enc);
 }
+
+/// A GIF goes out as it is (both clients send one they cannot convert); TIFF and an
+/// ISO-BMFF image brand (HEIC) are refused: their EXIF sits behind offsets.
+#[test]
+fn gif_is_sent_and_tiff_and_heic_are_refused() {
+    let base = std::env::temp_dir().join(format!("typeon-gif-{}", std::process::id()));
+    let (src, enc) = (base.with_extension("src"), base.with_extension("enc"));
+    let send = |bytes: &[u8]| {
+        std::fs::write(&src, bytes).unwrap();
+        encrypt_file_to_disk_with(&src, &enc, &[1u8; 32], 16)
+    };
+    let gif = b"GIF89a\x01\0\x01\0\0\0\0;";
+    assert_eq!(send(gif).unwrap().0, gif.len() as u64);
+    assert!(send(b"II*\0\x08\0\0\0\0\0").is_err());
+    assert!(send(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").is_err());
+    // A video brand passes (the clients remux and scrub it first).
+    assert!(send(b"\0\0\0\x18ftypisom\0\0\0\0isommp42").is_ok());
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&enc);
+}

@@ -596,81 +596,6 @@ pub fn bridge_in_use() -> bool {
     BRIDGE_IN_USE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// How arti reaches its first hop, for the connection doctor: `none` (no Tor handle),
-/// `always_bridge` (user setting: never try Direct), `bridge` (Direct blocked) or `direct`.
-pub(crate) fn bridge_mode(has_tor: bool) -> &'static str {
-    if !has_tor {
-        return "none";
-    }
-    let always = PT_SETUP.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map_or(false, |pt| pt.always);
-    if always {
-        "always_bridge"
-    } else if bridge_in_use() {
-        "bridge"
-    } else {
-        "direct"
-    }
-}
-
-impl crate::P2PCore {
-    /// Throttled `last_send_ms`/`last_recv_ms` stamps for the connection doctor:
-    /// a meta write is a sync SQLCipher commit, so at most one per minute per key.
-    fn touch_conn_meta(&self, key: &str) {
-        let now = crate::current_time_ms();
-        if now > 60_000 && self.meta_u64(key) < now - 60_000 {
-            self.meta_put(key, &now.to_string());
-        }
-    }
-
-    pub(crate) fn touch_last_send_ms(&self) {
-        self.touch_conn_meta("last_send_ms");
-    }
-
-    pub(crate) fn touch_last_recv_ms(&self) {
-        self.touch_conn_meta("last_recv_ms");
-    }
-
-    /// Connection doctor JSON for the settings/diagnostics screen:
-    /// `{"tor":{"state","stage","bridge","bridge_ready"},"servers":[{name,address,reachable,connected,last_error}],"last_send_ms","last_recv_ms"}`.
-    /// `stage` derives from the TorStatus/bridge fields only: disabled /
-    /// bootstrapping / direct_ready / bridge_ready / failed. A server is
-    /// reachable when connected and enrolled (as in `remove_server`).
-    pub(crate) fn connection_doctor_json(&self) -> String {
-        let (state, stage, bridge, bridge_ready) = match &self.tor {
-            None => ("disabled", "disabled", "none", false),
-            Some(h) => {
-                let st = h.status();
-                let mode = bridge_mode(true);
-                let ready_bridge = st == TorStatus::Ready && matches!(mode, "bridge" | "always_bridge");
-                let stage = match st {
-                    TorStatus::Disabled => "disabled",
-                    TorStatus::Bootstrapping => "bootstrapping",
-                    TorStatus::Failed => "failed",
-                    TorStatus::Ready => if ready_bridge { "bridge_ready" } else { "direct_ready" },
-                };
-                (st.as_str(), stage, mode, ready_bridge)
-            }
-        };
-        let servers: Vec<serde_json::Value> = self.servers.iter().map(|s| {
-            let rt = self.server_rt.get(&s.server_id);
-            let connected = rt.map_or(false, |r| r.connected);
-            serde_json::json!({
-                "name": s.name,
-                "address": s.address,
-                "reachable": connected && rt.map_or(false, |r| r.enrolled),
-                "connected": connected,
-                "last_error": rt.and_then(|r| r.last_error.clone()),
-            })
-        }).collect();
-        serde_json::to_string(&serde_json::json!({
-            "tor": { "state": state, "stage": stage, "bridge": bridge, "bridge_ready": bridge_ready },
-            "servers": servers,
-            "last_send_ms": self.meta_u64("last_send_ms"),
-            "last_recv_ms": self.meta_u64("last_recv_ms"),
-        })).unwrap_or_else(|_| "{}".to_string())
-    }
-}
-
 /// Direct was blocked less than `DIRECT_BLOCKED_TTL` ago. A file time in the future (clock moved back) counts as old.
 fn recently_blocked(file: &std::path::Path, now: std::time::SystemTime) -> bool {
     std::fs::metadata(file)
@@ -714,6 +639,34 @@ async fn wait_ready(
     }
 }
 
+/// Runs Direct until it stays unready for `DIRECT_GRACE` online, awake time, then notes the block. A ready
+/// Direct that drops (offline, dormant, a route change) gets the full grace again instead of an instant switch
+/// to the bridge plus a 24 h block marker. `Some(true)`: Direct was ready at some point. `None`: client gone.
+async fn hold_direct(
+    client: &std::sync::Weak<TorClient<TokioRustlsRuntime>>,
+    dormant: &Arc<std::sync::atomic::AtomicBool>,
+    blocked_file: &std::path::Path,
+) -> Option<bool> {
+    let mut was_ready = false;
+    while wait_ready(client, dormant, DIRECT_GRACE).await? {
+        let _ = std::fs::remove_file(blocked_file);
+        if BRIDGE_IN_USE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            log::warn!("Tor: Direct is back, leaving the bridge");
+        }
+        was_ready = true;
+        if !wait_unready(client).await {
+            return None;
+        }
+        log::warn!("Tor: Direct no longer ready, giving it {DIRECT_GRACE:?} online");
+    }
+    log::warn!("Tor: Direct not ready after {DIRECT_GRACE:?} online, switching to the bridge");
+    // Truncating write: the mtime is now.
+    if let Err(e) = std::fs::write(blocked_file, b"") {
+        log::warn!("Tor: could not note the Direct block: {e}");
+    }
+    Some(was_ready)
+}
+
 /// Waits on arti's status events until it is no longer ready for traffic. False = the client is gone.
 async fn wait_unready(client: &std::sync::Weak<TorClient<TokioRustlsRuntime>>) -> bool {
     let Some(mut events) = client.upgrade().map(|c| c.bootstrap_events()) else { return false };
@@ -746,26 +699,8 @@ async fn watch_bridge_fallback(
         c.reconfigure(cfg, Reconfigure::WarnOnFailures).map_err(|e| log::error!("Tor: reconfigure failed: {e}")).ok()
     };
     if !on_bridge {
-        match wait_ready(&client, &dormant, DIRECT_GRACE).await {
-            None => return,
-            Some(true) => {
-                let _ = std::fs::remove_file(&blocked_file);
-                // Direct reaching ready must not disable the fallback for
-                // good: a censor that starts blocking Tor mid-process (or a
-                // route change) would leave this device unreachable until
-                // restart. Keep watching, like a healthy bridge below, and
-                // fall through to the bridge switch when Direct goes unready.
-                if !wait_unready(&client).await {
-                    return;
-                }
-                log::warn!("Tor: Direct was ready but is no longer ready, switching to the bridge");
-            }
-            Some(false) => {}
-        }
-        log::warn!("Tor: Direct not ready after {DIRECT_GRACE:?} online, switching to the bridge");
-        // Truncating write: the mtime is now.
-        if let Err(e) = std::fs::write(&blocked_file, b"") {
-            log::warn!("Tor: could not note the Direct block: {e}");
+        if hold_direct(&client, &dormant, &blocked_file).await.is_none() {
+            return;
         }
         if reconfigure(&bridges[0]).is_none() {
             return;
@@ -810,25 +745,8 @@ async fn watch_bridge_fallback(
         // months. `always` (never Direct) skips this entirely.
         let mut direct_was_ready = false;
         if !always && reconfigure(&direct).is_some() {
-            match wait_ready(&client, &dormant, DIRECT_GRACE).await {
-                Some(true) => {
-                    let _ = std::fs::remove_file(&blocked_file);
-                    BRIDGE_IN_USE.store(false, std::sync::atomic::Ordering::SeqCst);
-                    log::warn!("Tor: Direct is back, leaving the bridge");
-                    if !wait_unready(&client).await {
-                        return;
-                    }
-                    log::warn!("Tor: Direct lost again, back to the bridge");
-                    if let Err(e) = std::fs::write(&blocked_file, b"") {
-                        log::warn!("Tor: could not note the Direct block: {e}");
-                    }
-                    direct_was_ready = true;
-                }
-                Some(false) => {
-                    if let Err(e) = std::fs::write(&blocked_file, b"") {
-                        log::warn!("Tor: could not note the Direct block: {e}");
-                    }
-                }
+            match hold_direct(&client, &dormant, &blocked_file).await {
+                Some(was_ready) => direct_was_ready = was_ready,
                 None => return,
             }
         }

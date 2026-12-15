@@ -7,62 +7,16 @@ use super::*;
 const MAX_ARCHIVE_REV_JUMP: u64 = 1_000_000;
 
 impl Store {
-    /// Records `owner` as a reader of `bucket` (created lazily; the schema lives in `store::mod`).
-    /// A device of either participant joins the bucket's reader set by putting to it — even a duplicate
-    /// copy — which is how the second participant, whose copies often lose the rev race, may fetch.
-    fn archive_note_reader(&self, bucket: &str, owner: &[u8]) {
-        let _ = self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS archive_readers (
-                 bucket TEXT NOT NULL, owner BLOB NOT NULL, PRIMARY KEY (bucket, owner))",
-        );
-        let _ = self.conn.execute(
-            "INSERT OR IGNORE INTO archive_readers (bucket, owner) VALUES (?1, ?2)",
-            params![bucket, owner],
-        );
-    }
-
-    /// `caller` may read `bucket`: it owns a row there or was recorded as a reader by a put.
-    /// A bucket with rows but no reader entry for `caller` is denied (the bucket id alone is not enough).
-    fn archive_caller_allowed(&self, bucket: &str, caller: &[u8]) -> bool {
-        let owns: bool = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM archive WHERE bucket = ?1 AND owner = ?2 LIMIT 1",
-                params![bucket, caller],
-                |_| Ok(true),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        if owns {
-            return true;
-        }
-        self.conn
-            .query_row(
-                "SELECT 1 FROM archive_readers WHERE bucket = ?1 AND owner = ?2",
-                params![bucket, caller],
-                |_| Ok(true),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-    }
-
-    /// Whether `caller` may write `rec_rev` over `old` (`(rev, owner)`): never a non-owner overwrite (the
-    /// row's owner is never replaced by a stranger), never `rev` past `i64::MAX`, never an absurd jump.
-    fn archive_write_allowed(rec_rev: u64, caller: &[u8], old: Option<&(i64, Vec<u8>)>) -> bool {
+    /// Whether `rec_rev` may be written over a row at `old_rev`: only a higher `rev`, never past `i64::MAX`, never an
+    /// absurd jump. Any writer: the record id is shared by both participants and all their linked devices, so an edit
+    /// or delete made on another device than the first uploader must still overwrite the row.
+    fn archive_write_allowed(rec_rev: u64, old_rev: Option<i64>) -> bool {
         if rec_rev > i64::MAX as u64 {
             return false;
         }
-        match old {
+        match old_rev {
             None => true,
-            Some((old_rev, old_owner)) => {
-                caller == old_owner.as_slice()
-                    && rec_rev > *old_rev as u64
-                    && rec_rev - *old_rev as u64 <= MAX_ARCHIVE_REV_JUMP
-            }
+            Some(old_rev) => rec_rev > old_rev as u64 && rec_rev - old_rev as u64 <= MAX_ARCHIVE_REV_JUMP,
         }
     }
     /// Deletes archive rows not written for `ARCHIVE_TTL_MS`. Quotas are recounted.
@@ -77,14 +31,11 @@ impl Store {
         let n = self.conn.execute("DELETE FROM archive WHERE updated_at < ?1", params![cutoff]).unwrap_or(0);
         if n > 0 {
             self.recount_archive_bytes(&owners);
-            // Reader rows of buckets that no longer hold anything (table absent on old DBs: ignored).
-            let _ = self.conn.execute("DELETE FROM archive_readers WHERE bucket NOT IN (SELECT bucket FROM archive)", []);
         }
         n
     }
 
-    /// Deletes archive records owned by enrollments idle since `before` (last_seen_at < before), plus their
-    /// reader rows. Rows owned by other (still active) enrollments in a shared bucket stay. Quotas of every
+    /// Deletes archive records owned by enrollments idle since `before` (last_seen_at < before). Rows owned by other (still active) enrollments in a shared bucket stay. Quotas of every
     /// affected owner are recounted. Returns records deleted.
     pub fn purge_idle_archive(&self, before: i64) -> usize {
         let idle = "SELECT enrollment_id FROM enrollments WHERE last_seen_at < ?1";
@@ -96,9 +47,7 @@ impl Store {
         }
         let n = self.conn.execute(&format!("DELETE FROM archive WHERE owner IN ({idle})"), params![before]).unwrap_or(0);
         if n > 0 {
-            let _ = self.conn.execute(&format!("DELETE FROM archive_readers WHERE owner IN ({idle})"), params![before]);
             self.recount_archive_bytes(&owners);
-            let _ = self.conn.execute("DELETE FROM archive_readers WHERE bucket NOT IN (SELECT bucket FROM archive)", []);
         }
         n
     }
@@ -112,15 +61,9 @@ impl Store {
     /// `WHERE excluded.rev > archive.rev`: an edit or delete carries the SAME `record_id` and overwrites the old row with a
     /// higher `rev`. The same rule also collapses N devices uploading the same record into one row.
     ///
-    /// Only the row's recorded owner may overwrite it (`archive_write_allowed`): a non-owner's copy is skipped,
-    /// never replaces the owner, and an absurd `rev` jump is refused. The writer pays for new rows it adds.
-    /// The caller is recorded as a bucket reader either way (see `archive_note_reader`).
+    /// An absurd `rev` jump is refused (`archive_write_allowed`). The last writer becomes `owner` and pays for the row;
+    /// the old owner is refunded (see `archive_row_bytes`).
     pub fn archive_put(&self, bucket: &str, records: &[ArchiveRecord], owner: &[u8], now: i64) -> Result<u64, String> {
-        // Only a put carrying at least one plausible record joins the caller to the bucket's readers: an
-        // empty (or all-invalid-id) put must not grant read access to a bucket the caller merely knows.
-        if records.iter().any(|r| r.record_id.len() <= 128) {
-            self.archive_note_reader(bucket, owner);
-        }
         let mut newest = 0u64;
         // One transaction: one WAL commit per batch, all or nothing. The charge moves by the delta of each row written, in
         // the same transaction. A `SUM` over all of the writer's rows per request would be a full scan on the event loop.
@@ -137,9 +80,8 @@ impl Store {
                 params![bucket, rec.record_id],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?)),
             ).ok();
-            // Skipped like an over-long id: a stranger's overwrite, a stale rev, or a bricking jump.
-            let old_rev_owner: Option<(i64, Vec<u8>)> = old.as_ref().map(|(rev, o, _)| (*rev, o.clone()));
-            if !Self::archive_write_allowed(rec.rev, owner, old_rev_owner.as_ref()) {
+            // Skipped like an over-long id: a stale rev or a bricking jump.
+            if !Self::archive_write_allowed(rec.rev, old.as_ref().map(|(rev, _, _)| *rev)) {
                 continue;
             }
             let bytes = archive_row_bytes(rec) as i64;
@@ -156,12 +98,11 @@ impl Store {
                 )
                 .map_err(|e| e.to_string())?;
             if written > 0 {
-                // The old owner is the caller here (`archive_write_allowed`): the charge moves within one account.
-                if let Some((_, _, old_bytes)) = &old {
+                if let Some((_, old_owner, old_bytes)) = &old {
                     self.conn
                         .execute(
                             "UPDATE enrollments SET bytes_archive = MAX(0, bytes_archive - ?1) WHERE enrollment_id = ?2",
-                            params![old_bytes, owner],
+                            params![old_bytes, old_owner],
                         )
                         .map_err(|e| e.to_string())?;
                 }
@@ -201,10 +142,8 @@ impl Store {
             if row.as_ref().is_some_and(|(old_rev, _, _)| rev <= *old_rev) {
                 continue;
             }
-            // Same gate as `archive_put`: a non-owner overwrite or a bricking jump changes nothing.
-            let old_rev_owner: Option<(i64, Vec<u8>)> =
-                row.as_ref().map(|(old_rev, _, old_owner)| (*old_rev, old_owner.clone()));
-            if !Self::archive_write_allowed(rec.rev, owner, old_rev_owner.as_ref()) {
+            // Same gate as `archive_put`: a bricking jump changes nothing.
+            if !Self::archive_write_allowed(rec.rev, row.as_ref().map(|(old_rev, _, _)| *old_rev)) {
                 continue;
             }
             let bytes = archive_row_bytes(rec) as i64;
@@ -232,14 +171,14 @@ impl Store {
         }
     }
 
-    pub fn archive_probe(&self, buckets: &[String], caller: &[u8]) -> Vec<BucketStat> {
+    pub fn archive_probe(&self, buckets: &[String]) -> Vec<BucketStat> {
         let mut out = Vec::new();
         // A repeated id is one scan, and the count stops at a cap: full scans of a large bucket would hold the event
-        // loop. MIN and MAX come from `idx_archive_page`. Only buckets the caller owns or was recorded
-        // reading are reported; others look absent.
+        // loop. MIN and MAX come from `idx_archive_page`. The bucket id is the capability (derived from the conversation
+        // key): a fresh linked or restored device has never put to an old bucket and must still read it.
         let mut seen = std::collections::HashSet::new();
         for b in buckets {
-            if !seen.insert(b.as_str()) || !self.archive_caller_allowed(b, caller) {
+            if !seen.insert(b.as_str()) {
                 continue;
             }
             let row = self.conn.query_row(
@@ -267,11 +206,7 @@ impl Store {
     ///
     /// The cursor is the last record the client received, `(sent_at_ms, record_id)`. Clients send `sent_at_ms` floored to
     /// the hour, so many records share one value, and a page can end inside such a group.
-    pub fn archive_fetch(&self, bucket: &str, caller: &[u8], before: Option<(u64, &str)>, max_items: u32, max_bytes: u32) -> (Vec<ArchiveRecord>, bool) {
-        // Only a recorded owner/reader of the bucket may read it; for anyone else it looks empty.
-        if !self.archive_caller_allowed(bucket, caller) {
-            return (Vec::new(), false);
-        }
+    pub fn archive_fetch(&self, bucket: &str, before: Option<(u64, &str)>, max_items: u32, max_bytes: u32) -> (Vec<ArchiveRecord>, bool) {
         let (before_ms, before_id) = match before {
             Some((ms, id)) => (ms.min(i64::MAX as u64) as i64, id),
             None => (i64::MAX, ""),
@@ -309,8 +244,7 @@ impl Store {
     }
 
     /// Deletes whole buckets, whoever uploaded the rows. The caller presents a purge secret (the handler hashes it
-    /// to the bucket id), so the bucket id is the capability here; `archive_fetch` additionally requires a
-    /// recorded reader/owner. A chat deleted on one linked device is deleted for all of them.
+    /// to the bucket id), so the bucket id is the capability, as for `archive_fetch`. A chat deleted on one linked device is deleted for all of them.
     pub fn archive_purge(&self, buckets: &[String]) -> usize {
         let mut n = 0;
         let mut owners: Vec<Vec<u8>> = Vec::new();
@@ -325,7 +259,6 @@ impl Store {
                 }
             }
             n += self.conn.execute("DELETE FROM archive WHERE bucket = ?1", params![b]).unwrap_or(0);
-            let _ = self.conn.execute("DELETE FROM archive_readers WHERE bucket = ?1", params![b]);
         }
         self.recount_archive_bytes(&owners);
         n

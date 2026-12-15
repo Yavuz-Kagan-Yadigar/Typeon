@@ -853,7 +853,19 @@ impl ChatView {
     /// Local only. Cheap enough to call per incoming message.
     pub(super) fn mark_read(&self) {
         let key = self.conversation.key();
-        self.app().prefs.borrow_mut().mark_read_now(&key);
+        // A manual "mark unread" (keyed like the chat list's pin key) ends when the chat is read.
+        let pin_key = match &self.conversation {
+            Conversation::Direct { identity_id, .. } if !identity_id.is_empty() => identity_id.clone(),
+            _ => key.clone(),
+        };
+        {
+            let mut prefs = self.app().prefs.borrow_mut();
+            prefs.mark_read_now(&key);
+            if prefs.is_unread_marked(&pin_key) {
+                prefs.set_unread_marked(&pin_key, false);
+            }
+        }
+        self.app().conversation_read(&key);
         self.main.refresh_chats();
         // Also up to the chat's newest row: with this clock behind the stored
         // rows, "now" alone left them unread.

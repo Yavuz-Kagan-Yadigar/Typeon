@@ -481,7 +481,9 @@ impl P2PCore {
     /// `bubble_id` is a scheduled message of mine still open to change.
     pub(crate) fn scheduled_pending(&self, bubble_id: &str) -> bool {
         self.db.as_ref().map_or(false, |c| c.query_row(
-            "SELECT 1 FROM scheduled_out WHERE bubble_id = ?1 AND deliver_at > ?2 LIMIT 1",
+            // `superseded = 1`: a withdrawn copy kept only until its server
+            // cancel is acked (`withdraw_capsules`), not a pending message.
+            "SELECT 1 FROM scheduled_out WHERE bubble_id = ?1 AND superseded = 0 AND deliver_at > ?2 LIMIT 1",
             params![bubble_id, (current_time_ms() + LAST_CHANGE_MS) as i64],
             |_| Ok(()),
         ).is_ok())
@@ -657,11 +659,11 @@ impl P2PCore {
                 // withdrawn: cancel the bubble outright (remaining local rows
                 // go too), so it reads as cancelled, never as the old text
                 // resurrecting at the due time.
+                // Withdrawn copies (`superseded = 1`, `wc:` marker) stay until
+                // their server cancel is acked: deleting them dropped the
+                // durable cancel (a restart left the copies on the servers).
                 if let Some(conn) = &self.db {
-                    let _ = conn.execute("DELETE FROM scheduled_out WHERE bubble_id = ?1", params![bubble_id]);
-                }
-                for (capsule_id, _) in &old {
-                    self.meta_del(&format!("wc:{capsule_id}"));
+                    let _ = conn.execute("DELETE FROM scheduled_out WHERE bubble_id = ?1 AND superseded = 0", params![bubble_id]);
                 }
                 self.purge_attachment_if_exists(bubble_id);
                 self.apply_delete_to_archive(group_id.as_deref(), &chat_fp, bubble_id);

@@ -66,6 +66,19 @@ class ScreenShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start came through startForegroundService: go foreground first, on every path.
+        // A service stopped before startForeground crashes the app ("did not then call
+        // Service.startForeground()"), and Android 14+ needs it before the token is used.
+        try {
+            startForeground(
+                NOTIFICATION_ID, buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Screen share foreground start refused", e)
+            stopCapture(force = true)
+            return START_NOT_STICKY
+        }
         if (intent == null || stopping) {
             // A start on an already-stopping instance never becomes a session, but the caller has
             // already entered its sharing UI/state: run the normal stop path (forced past the
@@ -81,12 +94,6 @@ class ScreenShareService : Service() {
             releaseCapture()
             running = false
         }
-        // Foreground first: Android 14+ requires this service to be in the
-        // foreground (as mediaProjection) before the token is used.
-        startForeground(
-            NOTIFICATION_ID, buildNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
-        )
         running = true
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         @Suppress("DEPRECATION")

@@ -381,7 +381,8 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
             pinned: false,
             archived: false,
             unread_marked: false,
-            pin_key: contact.contact_id.clone(),
+            // Identity id: a revoked or re-paired device keeps pin/archive/unread mark.
+            pin_key: contact.identity_id.clone(),
             conversation: Conversation::Direct {
                 fingerprint,
                 contact_id: contact.contact_id,
@@ -487,7 +488,8 @@ fn apply_prefs(main: &Rc<MainUi>, rows: &mut Vec<Row>) {
         {
             if let Some(nick) = prefs.nickname(identity_id) {
                 if nick != name.as_str() {
-                    *name = format!("{} · {}", name, nick);
+                    // `{username}-{sign}`, as `App::with_nickname`.
+                    *name = format!("{}-{}", name, nick);
                 }
             }
         }

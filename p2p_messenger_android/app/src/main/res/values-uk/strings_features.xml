@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">Архів</string>
     <string name="feature_no_archived_chats">Немає архівованих чатів</string>
     <string name="feature_hide_archived">Назад до чатів</string>
-    <string name="feature_no_search_results">Нічого не знайдено</string>
     <string name="feature_no_messages">Повідомлень ще немає. Привітайтеся!</string>
     <string name="feature_no_group_members">Ще немає учасників</string>
-    <string name="feature_skip_back_15">Назад на 15 секунд</string>
-    <string name="feature_skip_forward_15">Уперед на 15 секунд</string>
     <string name="feature_format_bold">Жирний</string>
     <string name="feature_format_italic">Курсив</string>
     <string name="feature_format_code">Код</string>
     <string name="feature_format_code_block">Блок коду</string>
     <string name="feature_paste_as_code">Вставити як код</string>
-    <string name="feature_blur_background">Розмити тло</string>
     <string name="feature_share_screen">Поділитися екраном</string>
     <string name="feature_stop_share">Зупинити показ</string>
     <string name="feature_screen_share_denied">Доступ до демонстрації екрана відхилено</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">Вкладення більші за це не завантажуються автоматично.</string>
     <string name="feature_autodl_size_unlimited">Без обмеження</string>
     <string name="feature_autodl_size_value">%1$d МБ</string>
-    <string name="feature_quiet_hours">Тихі години</string>
-    <string name="feature_quiet_hours_desc">У ці години немає сповіщень про повідомлення. Дзвінки досі дзвонять.</string>
-    <string name="feature_quiet_off">Вимкнено</string>
     <string name="feature_transcript_title">Розшифрування</string>
     <string name="feature_transcript_none">Розшифрування ще немає</string>
     <string name="feature_transcript_delete">Видалити розшифрування</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">Позивний</string>
     <string name="feature_callsign_hint">Коротка мітка поруч з іменем, лише на цьому пристрої</string>
     <string name="feature_callsign_saved">Позивний збережено</string>
-    <string name="feature_introductions">Знайомства</string>
     <string name="feature_introductions_none">Немає вхідних знайомств</string>
     <string name="feature_introduction_decline">Відхилити</string>
     <string name="feature_introduce_contact">Познайомити цей контакт</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">Контакт надіслано</string>
     <string name="feature_introduction_declined">Відхилено</string>
     <string name="feature_introduction_requests">Запити знайомства</string>
-    <string name="feature_revoke_introducer">Відкликати довіреного представника</string>
-    <string name="feature_revoke_introducer_confirm">Відкликати довіру до %1$s як до представника?</string>
-    <string name="feature_introducer_revoked">Довіру до представника відкликано</string>
     <string name="feature_mute_all">Заглушити всіх</string>
     <string name="feature_unmute_all">Увімкнути звук усім</string>
-    <string name="feature_you">Ви</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Не вдалося виконати. Спробуйте ще раз.</string>
     <string name="feature_delivery_other">Інші</string>
     <string name="feature_inbox">Вхідні</string>
     <string name="feature_share_approvals">Підтвердження доступу</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">Вимкнути звук</string>
 </resources>

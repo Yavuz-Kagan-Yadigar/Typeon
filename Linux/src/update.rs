@@ -1,8 +1,7 @@
 //! Self-update for the Flatpak and Windows builds. The core checks GitHub releases once a day over Tor and
 //! downloads the verified asset (see `p2p_messenger::update`); this side installs it and restarts Typeon.
 //!
-//! - Flatpak: `flatpak install --bundle` on the host through `flatpak-spawn` (needs the
-//!   `org.freedesktop.Flatpak` talk-name), then `flatpak run` again.
+//! - Flatpak: off (see `supported`); the sandbox has no host access to install a bundle.
 //! - Windows: a hidden PowerShell waits for this process to exit, unpacks the zip over the install
 //!   directory and starts Typeon again in the tray.
 //!
@@ -147,14 +146,19 @@ fn verified_ready() -> bool {
 }
 
 fn installable(version: &str) -> bool {
+    // Not "strictly newer": the core's signed floors also approve a beta
+    // install going back to the newest stable (`downgrade` = true below), and
+    // a stable newer than the stable floor while a beta is installed.
     valid_version(version)
-        && cmp_version(version, env!("CARGO_PKG_VERSION")) == Some(std::cmp::Ordering::Greater)
+        && cmp_version(version, env!("CARGO_PKG_VERSION")) != Some(std::cmp::Ordering::Equal)
         && verified_ready()
 }
 
-/// The only builds with an installer path. A plain `cargo run` must never replace itself.
-fn supported() -> bool {
-    cfg!(windows) || Path::new("/.flatpak-info").exists()
+/// The only builds with an installer path. A plain `cargo run` must never replace itself, and the
+/// Flatpak has no host access any more (no `org.freedesktop.Flatpak` talk-name): checking there would
+/// only download bundles that can never install. Flatpak updates come from the system.
+pub fn supported() -> bool {
+    cfg!(windows)
 }
 
 pub fn start(app: &Rc<App>) {
@@ -254,13 +258,17 @@ pub fn tick(app: &Rc<App>) {
     let app = app.clone();
     app::run_in_background(
         || {
-            p2p_messenger::update::check_blocking(
-                &dir().to_string_lossy(),
-                env!("CARGO_PKG_VERSION"),
-                ASSET,
-                false,
-                true,
-            )
+            // A panic must still reach the closure below, or IN_FLIGHT stays set for good.
+            std::panic::catch_unwind(|| {
+                p2p_messenger::update::check_blocking(
+                    &dir().to_string_lossy(),
+                    env!("CARGO_PKG_VERSION"),
+                    ASSET,
+                    false,
+                    true,
+                )
+            })
+            .unwrap_or_else(|_| Err("update check panicked".to_string()))
         },
         move |result| {
             IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);

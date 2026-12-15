@@ -29,29 +29,14 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_callSetScreenShare<'local>(
     result.unwrap_or(false) as jboolean
 }
 
-/// One chat's call history as JSON (`{"chat_key":…,"calls":[…]}`); an unknown
-/// chat key yields an empty list. On a panic, an empty list for that key.
+/// All chats' call history, newest first (see `call_history_all_json`). On a panic, `[]`.
 #[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_callHistory<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, chat_key: JString<'local>) -> jstring {
-    let key: String = jstr(&mut env, &chat_key).unwrap_or_default();
-    let result = catch_panic({
-        let key = key.clone();
-        move || core_lock_read().call_history_json(&key)
-    });
-    let out = result.unwrap_or_else(|e| {
-        error!("call_history_json panicked: {}", e);
-        format!("{{\"chat_key\":{},\"calls\":[]}}", serde_json::Value::String(key))
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_callHistoryAll<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
+    let out = catch_panic(|| core_lock_read().call_history_all_json()).unwrap_or_else(|e| {
+        error!("call_history_all_json panicked: {}", e);
+        "[]".to_string()
     });
     safe_new_jstring(&mut env, out)
-}
-
-/// Validates and stores the power profile in meta (`power_profile`); `false`
-/// (storing nothing) for an unknown name or a panic.
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_setPowerProfile<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, name: JString<'local>) -> jboolean {
-    let profile: String = jstr(&mut env, &name).unwrap_or_default();
-    let result = catch_panic(move || core_lock().set_power_profile(&profile));
-    result.unwrap_or(false) as jboolean
 }
 
 /// Stores the update prefs in meta (`update_over_tor` / `update_wifi_only`).

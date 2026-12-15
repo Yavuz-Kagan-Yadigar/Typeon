@@ -445,3 +445,17 @@ fn old_key_archive_records_are_carried_to_the_new_key() {
     assert_eq!(core.server_archive_queue[0].record_id, "m1");
     assert_eq!(core.server_archive_queue[0].plaintext, cbor);
 }
+
+/// A cancel the server refuses for good (malformed, unsupported) settles: kept, it was resent every sweep forever.
+/// A rate limit keeps it for the retry.
+#[test]
+fn a_permanently_refused_cancel_settles_and_a_rate_limited_one_stays() {
+    let mut core = P2PCore::new();
+    let loc = || DepositLocation { mailbox: "mb".into(), seq: 1, cancel: CancelSecret::new([7u8; 32]), cancelling: true };
+    let key = ("s".to_string(), "mb|m1".to_string());
+    core.server_deposit_locations.insert(key.clone(), loc());
+    core.handle_server_error(ServerInflight::Cancel { server_id: key.0.clone(), key: key.1.clone() }, ServerErrorCode::RateLimited);
+    assert!(core.server_deposit_locations.contains_key(&key), "rate limited: retried later");
+    core.handle_server_error(ServerInflight::Cancel { server_id: key.0.clone(), key: key.1.clone() }, ServerErrorCode::BadDirection);
+    assert!(!core.server_deposit_locations.contains_key(&key), "permanent refusal: given up");
+}

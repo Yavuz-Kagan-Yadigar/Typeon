@@ -189,39 +189,6 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     connectivity.add(&minimize);
 
-    // Stored on this device only for now: the core honouring a power
-    // profile is separate. "More Awake" is the label for the stored
-    // `more_awake` value; the stored value itself never changes meaning.
-    let power = adw::ComboRow::builder()
-        .title(t("Power profile"))
-        .subtitle(t(
-            "Stored on this device for now; it does not change behaviour yet.",
-        ))
-        .build();
-    power.set_model(Some(&gtk::StringList::new(&[
-        t("Balanced"),
-        t("More Awake"),
-    ])));
-    power.set_selected(if app.prefs.borrow().power_profile == "more_awake" {
-        1
-    } else {
-        0
-    });
-    {
-        let app = app.clone();
-        power.connect_selected_notify(move |row| {
-            let mut prefs = app.prefs.borrow_mut();
-            prefs.power_profile = if row.selected() == 1 {
-                "more_awake"
-            } else {
-                "balanced"
-            }
-            .to_string();
-            prefs.save();
-        });
-    }
-    connectivity.add(&power);
-
     let doctor = adw::ActionRow::builder()
         .title(t("Connection doctor"))
         .subtitle(t("What this device's network is doing right now."))
@@ -235,7 +202,7 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
 
     // Builds without an installer path (a plain cargo build) do not self-update; no group there.
     let updates = adw::PreferencesGroup::builder().title(t("Updates")).build();
-    let self_updating = cfg!(windows) || std::path::Path::new("/.flatpak-info").exists();
+    let self_updating = crate::update::supported();
     if self_updating {
         let beta = adw::SwitchRow::builder()
             .title(t("Beta updates"))

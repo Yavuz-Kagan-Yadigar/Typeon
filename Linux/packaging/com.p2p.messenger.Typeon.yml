@@ -22,11 +22,10 @@ finish-args:
     # No `--socket=fallback-x11` and no `--share=ipc` (X11 shared memory was
     # only needed for that fallback).
   - --socket=wayland
-    # GPU (VA-API video encode/decode). Camera for video calls must move to the
-    # camera portal (`pipewiresrc`); until then direct `v4l2src` access is NOT
-    # granted. `--device=dri` only (was `--device=all`, owner decision reversed:
-    # that exposed every device node, not just GPU/camera).
-  - --device=dri
+    # GPU (VA-API) and the camera: video calls capture with `v4l2src`, which
+    # needs the /dev/video* nodes. `--device=dri` alone left calls without a
+    # camera. Narrow this once capture moves to the camera portal (`pipewiresrc`).
+  - --device=all
     # Voice message recording and playback, and call audio.
   - --socket=pulseaudio
     # CRITICAL: the vault key is kept in the system keyring, and the app does NOT start

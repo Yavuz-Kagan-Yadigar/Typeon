@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">Archived</string>
     <string name="feature_no_archived_chats">No archived chats</string>
     <string name="feature_hide_archived">Back to chats</string>
-    <string name="feature_no_search_results">No results found</string>
     <string name="feature_no_messages">No messages yet. Say hello!</string>
     <string name="feature_no_group_members">No members yet</string>
-    <string name="feature_skip_back_15">Back 15 seconds</string>
-    <string name="feature_skip_forward_15">Forward 15 seconds</string>
     <string name="feature_format_bold">Bold</string>
     <string name="feature_format_italic">Italic</string>
     <string name="feature_format_code">Code</string>
     <string name="feature_format_code_block">Code block</string>
     <string name="feature_paste_as_code">Paste as code</string>
-    <string name="feature_blur_background">Blur background</string>
     <string name="feature_share_screen">Share screen</string>
     <string name="feature_stop_share">Stop sharing</string>
     <string name="feature_screen_share_denied">Screen sharing permission denied</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">Attachments larger than this are not downloaded automatically.</string>
     <string name="feature_autodl_size_unlimited">No limit</string>
     <string name="feature_autodl_size_value">%1$d MB</string>
-    <string name="feature_quiet_hours">Quiet hours</string>
-    <string name="feature_quiet_hours_desc">No message notifications during these hours. Calls still ring.</string>
-    <string name="feature_quiet_off">Off</string>
     <string name="feature_transcript_title">Transcript</string>
     <string name="feature_transcript_none">No transcript yet</string>
     <string name="feature_transcript_delete">Delete transcript</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">Callsign</string>
     <string name="feature_callsign_hint">Short label shown after the name, only on this device</string>
     <string name="feature_callsign_saved">Callsign saved</string>
-    <string name="feature_introductions">Introductions</string>
     <string name="feature_introductions_none">No incoming introductions</string>
     <string name="feature_introduction_decline">Decline</string>
     <string name="feature_introduce_contact">Introduce this contact</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">Contact shared</string>
     <string name="feature_introduction_declined">Declined</string>
     <string name="feature_introduction_requests">Introduction requests</string>
-    <string name="feature_revoke_introducer">Revoke trusted introducer</string>
-    <string name="feature_revoke_introducer_confirm">Revoke %1$s as a trusted introducer?</string>
-    <string name="feature_introducer_revoked">Trusted introducer revoked</string>
     <string name="feature_mute_all">Mute all</string>
     <string name="feature_unmute_all">Unmute all</string>
-    <string name="feature_you">You</string>
-    <string name="feature_caption_speaker">%1$s: %2$s</string>
     <string name="feature_action_failed">Could not do that. Try again.</string>
     <string name="feature_delivery_other">Other</string>
     <string name="feature_inbox">Inbox</string>
     <string name="feature_share_approvals">Share approvals</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">Mute</string>
 </resources>

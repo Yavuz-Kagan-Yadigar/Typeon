@@ -133,7 +133,4 @@
     <string name="feature_introductions_sent">Надіслані знайомства</string>
     <string name="feature_introduction_declined">Відхилено</string>
     <string name="feature_introduction_requests">Запити знайомства</string>
-    <string name="feature_revoke_introducer">Відкликати довіреного представника</string>
-    <string name="feature_revoke_introducer_confirm">Відкликати довіру до %1$s як до представника?</string>
-    <string name="feature_introducer_revoked">Довіру до представника відкликано</string>
 </resources>

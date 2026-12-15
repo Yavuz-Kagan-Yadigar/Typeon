@@ -295,9 +295,3 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_torBridgeInUse<'local>(_env
     crate::api::tor_bridge_in_use() as jboolean
 }
 
-/// Connection doctor JSON (see `P2PCore::connection_doctor_json`).
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_connectionDoctorJson<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {
-    let out = crate::api::connection_doctor_json();
-    safe_new_jstring(&mut env, out)
-}

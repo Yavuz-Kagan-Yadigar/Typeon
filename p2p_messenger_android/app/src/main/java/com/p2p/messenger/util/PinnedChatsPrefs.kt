@@ -5,8 +5,8 @@ import android.content.Context
 /**
  * Pinned conversation ids for the chat list — pinned chats always sort
  * above unpinned ones (see ChatsFragment.refreshList). `conversationId` is
- * the peer device fingerprint for 1:1 chats, or `"group:$groupId"` for
- * groups — same convention as ReadStatePrefs/P2PService.activeConversationId.
+ * the contact's identity id for 1:1 chats, or `"group:$groupId"` for
+ * groups (see ChatsFragment.chatKeyFor).
  * Multiple chats can be pinned at once (it's a set, not a single slot).
  */
 object PinnedChatsPrefs {

@@ -1,6 +1,6 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/builder.rs vendor/tor-chanmgr/src/builder.rs
---- upstream/tor-chanmgr/src/builder.rs	2026-12-13 01:17:51.696502690 +0300
-+++ vendor/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.595089521 +0300
+--- upstream/tor-chanmgr/src/builder.rs	2026-12-15 09:04:43.389318512 +0300
++++ vendor/tor-chanmgr/src/builder.rs	2026-12-15 09:04:43.393222941 +0300
 @@ -243,7 +243,10 @@
          let delay = if target.chan_method().is_direct() {
              std::time::Duration::new(5, 0)
@@ -14,8 +14,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
          self.runtime
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/event.rs vendor/tor-chanmgr/src/event.rs
---- upstream/tor-chanmgr/src/event.rs	2026-12-13 01:17:51.696502690 +0300
-+++ vendor/tor-chanmgr/src/event.rs	2026-12-13 01:17:24.847994997 +0300
+--- upstream/tor-chanmgr/src/event.rs	2026-12-15 09:04:43.389318512 +0300
++++ vendor/tor-chanmgr/src/event.rs	2026-12-15 09:04:43.393222941 +0300
 @@ -217,6 +217,9 @@
      /// If we get to this point, we can successfully talk to something that
      /// holds the private key that it's supposed to.
@@ -121,8 +121,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          let s1 = ConnStatus::default();
          assert_eq!(s1.to_string(), "connecting to the internet");
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/mgr.rs vendor/tor-chanmgr/src/mgr.rs
---- upstream/tor-chanmgr/src/mgr.rs	2026-12-13 01:17:51.697834685 +0300
-+++ vendor/tor-chanmgr/src/mgr.rs	2026-12-13 01:17:30.411957390 +0300
+--- upstream/tor-chanmgr/src/mgr.rs	2026-12-15 09:04:43.389844888 +0300
++++ vendor/tor-chanmgr/src/mgr.rs	2026-12-15 09:04:43.393222941 +0300
 @@ -636,6 +636,14 @@
                  // Easy case: we have an error or a channel to return.
                  Some(Action::Return(v)) => {
@@ -152,8 +152,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                          }
                      }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-circmgr/src/timeouts/pareto.rs vendor/tor-circmgr/src/timeouts/pareto.rs
---- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-13 01:17:51.704269532 +0300
-+++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.615163561 +0300
+--- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-15 09:04:43.407615895 +0300
++++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-15 09:04:43.411926009 +0300
 @@ -561,6 +561,12 @@
          self.p = parameters;
          let new_success_len = self.p.success_history_len;
@@ -168,8 +168,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
      fn note_hop_completed(&mut self, hop: u8, delay: Duration, is_last: bool) {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/anon_level.rs vendor/tor-hsservice/src/anon_level.rs
---- upstream/tor-hsservice/src/anon_level.rs	2026-12-13 01:17:51.708404374 +0300
-+++ vendor/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.636193700 +0300
+--- upstream/tor-hsservice/src/anon_level.rs	2026-12-15 09:04:43.425615771 +0300
++++ vendor/tor-hsservice/src/anon_level.rs	2026-12-15 09:04:43.432615723 +0300
 @@ -16,7 +16,7 @@
      ///
      /// (This is implemented using our "single onion service" design.)
@@ -180,8 +180,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      DangerouslyNonAnonymous,
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_mgr.rs vendor/tor-hsservice/src/ipt_mgr.rs
---- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-13 01:17:51.709713155 +0300
-+++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-13 01:17:13.077074558 +0300
+--- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-15 09:04:43.427002638 +0300
++++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-15 09:04:43.432615723 +0300
 @@ -28,6 +28,17 @@
  /// Expiry time to put on a final descriptor (IPT publication set Certain
  const IPT_PUBLISH_CERTAIN: Duration = IPT_PUBLISH_UNCERTAIN;
@@ -277,8 +277,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
              ISS::Establishing => TS::Establishing {
                  started: started.unwrap_or_else(|()| now()),
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_set.rs vendor/tor-hsservice/src/ipt_set.rs
---- upstream/tor-hsservice/src/ipt_set.rs	2026-12-13 01:17:51.709713155 +0300
-+++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.636193700 +0300
+--- upstream/tor-hsservice/src/ipt_set.rs	2026-12-15 09:04:43.427002638 +0300
++++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-15 09:04:43.432615723 +0300
 @@ -235,7 +235,7 @@
  /// Lock the shared state and obtain a lock guard
  ///
@@ -289,8 +289,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      // the other one cannot survive.
      shared.lock().expect("IPT set shared state poisoned")
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/keys.rs vendor/tor-hsservice/src/keys.rs
---- upstream/tor-hsservice/src/keys.rs	2026-12-13 01:17:51.709713155 +0300
-+++ vendor/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.636193700 +0300
+--- upstream/tor-hsservice/src/keys.rs	2026-12-15 09:04:43.427002638 +0300
++++ vendor/tor-hsservice/src/keys.rs	2026-12-15 09:04:43.432615723 +0300
 @@ -129,7 +129,7 @@
  pub(crate) enum IptKeyRole {
      /// `k_hss_ntor`
@@ -301,8 +301,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  }
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/publish/reactor.rs vendor/tor-hsservice/src/publish/reactor.rs
---- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-13 01:17:51.711053458 +0300
-+++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.635627575 +0300
+--- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-15 09:04:43.427615758 +0300
++++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-15 09:04:43.432033475 +0300
 @@ -145,6 +145,9 @@
      inner: Arc<Mutex<Inner>>,
      /// A channel for receiving IPT change notifications.
@@ -368,8 +368,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                  debug!(nickname=%self.imm.nickname, "the introduction points have changed");
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/timeout_track.rs vendor/tor-hsservice/src/timeout_track.rs
---- upstream/tor-hsservice/src/timeout_track.rs	2026-12-13 01:17:51.712271416 +0300
-+++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.636193700 +0300
+--- upstream/tor-hsservice/src/timeout_track.rs	2026-12-15 09:04:43.428615751 +0300
++++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-15 09:04:43.432615723 +0300
 @@ -582,7 +582,7 @@
      /// also,
      /// when working with checked time arithmetic,
@@ -389,8 +389,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-netdir/src/params.rs vendor/tor-netdir/src/params.rs
---- upstream/tor-netdir/src/params.rs	2026-12-13 01:17:51.717702771 +0300
-+++ vendor/tor-netdir/src/params.rs	2026-12-10 16:59:59.654386531 +0300
+--- upstream/tor-netdir/src/params.rs	2026-12-15 09:04:43.443615647 +0300
++++ vendor/tor-netdir/src/params.rs	2026-12-15 09:04:43.447206572 +0300
 @@ -33,7 +33,8 @@
  ///   <https://gitlab.torproject.org/tpo/core/arti/-/merge_requests/586#note_2813638>
  /// pending an update to the specifications
@@ -401,10 +401,211 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
  /// An object that can be constructed from an i32, with saturating semantics.
  pub trait FromInt32Saturating {
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/ipc.rs vendor/tor-ptmgr/src/ipc.rs
+--- upstream/tor-ptmgr/src/ipc.rs	2026-12-15 09:04:43.459615537 +0300
++++ vendor/tor-ptmgr/src/ipc.rs	2026-12-15 09:04:43.462987976 +0300
+@@ -16,9 +16,9 @@
+ use std::io::{BufRead, BufReader};
+ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+ use std::path::PathBuf;
+-use std::process::{Child, Command, Stdio};
++use std::process::{Child, ChildStdin, Command, Stdio};
+ use std::str::FromStr;
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex};
+ use std::{io, thread};
+ use tor_basic_utils::PathExt as _;
+ use tor_error::{internal, warn_report};
+@@ -373,6 +373,11 @@
+         stdout: Receiver<io::Result<String>>,
+         /// Identifier to put in logging messages.
+         pub identifier: String,
++        /// Shared handle to the child process, so it can be killed even
++        /// while the reader thread is blocked on a silent PT.
++        pub child: Arc<Mutex<Child>>,
++        /// Shared stdin handle (`None` once dropped), likewise.
++        pub stdin: Arc<Mutex<Option<ChildStdin>>>,
+     }
+ 
+     impl AsyncPtChild {
+@@ -390,9 +395,12 @@
+             // TODO RELAY #1649 We don't use a tor_memquota::mq_queue here yet
+             let (mut tx, rx) = tor_async_utils::mpsc_channel_no_memquota(PT_STDIO_BUFFER);
+             let ident = identifier.clone();
++            let child = Arc::new(Mutex::new(child));
++            let stdin = Arc::new(Mutex::new(Some(stdin)));
++            let thread_child = Arc::clone(&child);
++            let thread_stdin = Arc::clone(&stdin);
+             thread::spawn(move || {
+                 let reader = BufReader::new(stdout);
+-                let _stdin = stdin;
+                 let mut noted_full = false;
+                 // Forward lines from the blocking reader to the async channel.
+                 for line in reader.lines() {
+@@ -425,38 +433,46 @@
+                     }
+                 }
+                 // Has it already quit? If so, just exit now.
+-                if let Ok(Some(_)) = child.try_wait() {
+-                    // FIXME(eta): We currently throw away the exit code, which might be useful
+-                    //             for debugging purposes!
+-                    debug!("PT {} has exited.", ident);
+-                    return;
++                {
++                    let mut child = thread_child.lock().unwrap_or_else(|e| e.into_inner());
++                    if let Ok(Some(_)) = child.try_wait() {
++                        // FIXME(eta): We currently throw away the exit code, which might be useful
++                        //             for debugging purposes!
++                        debug!("PT {} has exited.", ident);
++                        return;
++                    }
+                 }
+                 // Otherwise, tell it to exit.
+                 // Dropping stdin should tell the PT to exit, since we set the correct environment
+                 // variable for that to happen.
+                 trace!("Asking PT {} to exit, nicely.", ident);
+-                drop(_stdin);
++                drop(thread_stdin.lock().unwrap_or_else(|e| e.into_inner()).take());
+                 // Give it some time to exit.
+                 thread::sleep(GRACEFUL_EXIT_TIME);
+-                match child.try_wait() {
+-                    Ok(None) => {
+-                        // Kill it.
+-                        debug!("Sending kill signal to PT {}", ident);
+-                        if let Err(e) = child.kill() {
+-                            warn_report!(e, "Failed to kill() spawned PT {}", ident);
++                {
++                    let mut child = thread_child.lock().unwrap_or_else(|e| e.into_inner());
++                    match child.try_wait() {
++                        Ok(None) => {
++                            // Kill it.
++                            debug!("Sending kill signal to PT {}", ident);
++                            if let Err(e) = child.kill() {
++                                warn_report!(e, "Failed to kill() spawned PT {}", ident);
++                            }
++                        }
++                        Ok(Some(_)) => {
++                            debug!("PT {} shut down successfully.", ident);
++                        } // It exited.
++                        Err(e) => {
++                            warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                         }
+-                    }
+-                    Ok(Some(_)) => {
+-                        debug!("PT {} shut down successfully.", ident);
+-                    } // It exited.
+-                    Err(e) => {
+-                        warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
+                     }
+                 }
+             });
+             Ok(AsyncPtChild {
+                 stdout: rx,
+                 identifier,
++                child,
++                stdin,
+             })
+         }
+ 
+@@ -897,6 +913,65 @@
+         }
+     }
+ 
++    /// Kill the child if it is still running and wait (bounded) for it to exit.
++    ///
++    /// Unlike dropping this transport, this works even for a PT that never
++    /// writes a line, where the reader thread stays blocked on stdout.
++    pub fn kill_and_wait(&self) {
++        let Some(inner) = &self.inner else {
++            return;
++        };
++        let ident = &inner.identifier;
++        // Drop stdin if still stored; the reader thread shares the same slot.
++        let had_stdin = inner
++            .stdin
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .take()
++            .is_some();
++        let mut child = inner.child.lock().unwrap_or_else(|e| e.into_inner());
++        match child.try_wait() {
++            Ok(Some(_)) => return,
++            Ok(None) => {}
++            Err(e) => {
++                warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
++                return;
++            }
++        }
++        if !had_stdin {
++            if let Err(e) = child.kill() {
++                warn_report!(e, "Failed to kill() spawned PT {}", ident);
++            }
++        }
++        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
++        loop {
++            match child.try_wait() {
++                Ok(Some(_)) => return,
++                Ok(None) => {
++                    if std::time::Instant::now() >= deadline {
++                        // Still running (e.g. it ignored stdin EOF): kill it,
++                        // then wait briefly once more.
++                        if let Err(e) = child.kill() {
++                            warn_report!(e, "Failed to kill() spawned PT {}", ident);
++                        }
++                        for _ in 0..20 {
++                            thread::sleep(std::time::Duration::from_millis(50));
++                            if let Ok(Some(_)) = child.try_wait() {
++                                return;
++                            }
++                        }
++                        return;
++                    }
++                }
++                Err(e) => {
++                    warn_report!(e, "Failed to call try_wait() on spawned PT {}", ident);
++                    return;
++                }
++            }
++            thread::sleep(std::time::Duration::from_millis(50));
++        }
++    }
++
+     /// Launch the pluggable transport, executing the binary.
+     ///
+     /// Will return an error if the launch fails, one of the transports fail, not all transports
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/managed.rs vendor/tor-ptmgr/src/managed.rs
---- upstream/tor-ptmgr/src/managed.rs	2026-12-13 01:17:51.724663505 +0300
-+++ vendor/tor-ptmgr/src/managed.rs	2026-12-13 01:17:16.393052145 +0300
-@@ -192,7 +192,53 @@
+--- upstream/tor-ptmgr/src/managed.rs	2026-12-15 09:04:43.459615537 +0300
++++ vendor/tor-ptmgr/src/managed.rs	2026-12-15 09:04:43.462987976 +0300
+@@ -140,13 +140,22 @@
+ 
+     /// Called to remove a pluggable transport from the shared state.
+     fn remove_pt(&self, pt: PluggableClientTransport) {
+-        let mut state = self.state.write().expect("ptmgr state poisoned");
+-        for transport in pt.transport_methods().keys() {
+-            state.managed_cmethods.remove(transport);
++        {
++            let mut state = self.state.write().expect("ptmgr state poisoned");
++            for transport in pt.transport_methods().keys() {
++                state.managed_cmethods.remove(transport);
++            }
+         }
+-        // to satisfy clippy, and make it clear that this is a desired side-effect: doing this
+-        // shuts down the PT (asynchronously).
+-        drop(pt);
++        // Kill the PT now (bounded wait) rather than relying on drop: a PT
++        // that never writes a line would otherwise linger, since the reader
++        // thread only shuts it down after stdout closes or errors. The state
++        // lock is released first, and the wait (up to ~7 s for a PT that
++        // ignores stdin EOF) runs on its own thread: this is called from the
++        // async reactor, which must not block a runtime worker.
++        std::thread::spawn(move || {
++            pt.kill_and_wait();
++            drop(pt);
++        });
+     }
+ 
+     /// Run one step of the reactor. Returns true if the reactor should terminate.
+@@ -192,7 +201,53 @@
                  drop(all_next_messages);
  
                  match internal {

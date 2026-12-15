@@ -240,12 +240,13 @@ pub fn encrypt_file_to_disk_with(
         (ranges, None)
     } else if ftyp_image_brand(&mut src, got, &magic)
         || (got >= 4 && (magic[..4] == *b"II*\0" || magic[..4] == *b"MM\0*"))
-        || (got >= 6 && (magic[..6] == *b"GIF87a" || magic[..6] == *b"GIF89a"))
     {
-        // ISO-BMFF image brands (HEIC/AVIF), TIFF and GIF keep their
-        // metadata/comments here: it sits behind item offsets (`iloc`), IFD
-        // offsets or extension blocks that a byte cut would break, and
-        // sending it unstripped leaks EXIF/GPS. Refuse, not pass through:
+        // ISO-BMFF image brands (HEIC/AVIF) and TIFF keep their EXIF/GPS
+        // here: it sits behind item offsets (`iloc`) or IFD offsets that a
+        // byte cut would break. Refuse, not pass through. GIF is not refused:
+        // it carries no EXIF, and both clients send a GIF they cannot convert
+        // (desktop always, Android over its frame caps) as it is, so refusing
+        // it stopped GIFs from going out at all:
         // only a re-encode by the client may send these. Video brands pass:
         // the clients remux video into a fresh container and scrub it
         // (`OutgoingMedia.remuxVideo` / desktop `prepare_outgoing`) before

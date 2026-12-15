@@ -177,19 +177,6 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_markVerified<'local>(mut en
     }
 }
 
-/// "Re-verify and accept" for an unsigned new device (see `accept_alert_device`).
-#[no_mangle]
-pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptAlertDevice<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_id: JString<'local>, device_fingerprint: JString<'local>) -> jboolean {
-    let id: String = jstr(&mut env, &identity_id).unwrap_or_default();
-    let fp: String = jstr(&mut env, &device_fingerprint).unwrap_or_default();
-    let result = catch_panic(move || {
-        let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        core.accept_alert_device(&id, &fp).map_err(|e| error!("accept_alert_device failed: {}", e)).is_ok()
-    });
-    result.unwrap_or(false) as jboolean
-}
-
 /// Pending message requests as a JSON array of objects, oldest first.
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_listMessageRequests<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>) -> jstring {

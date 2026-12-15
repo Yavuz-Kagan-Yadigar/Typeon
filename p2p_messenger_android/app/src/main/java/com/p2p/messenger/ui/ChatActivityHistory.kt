@@ -146,7 +146,9 @@ internal fun ChatActivity.itemFromHistoryJson(obj: JSONObject): SimpleChatAdapte
     val replyToPreview = if (obj.isNull("reply_to_preview")) null else obj.optString("reply_to_preview").ifEmpty { null }
     val isDeleted = obj.optBoolean("is_deleted", false)
     val isEdited = obj.optBoolean("is_edited", false)
-    val introCard = parseIntroCard(text)
+    // Only our own archived rows can be cards: the core writes them as "sent". A received
+    // text that imitates the marker stays plain text.
+    val introCard = if (direction == "sent") parseIntroCard(text) else null
     return SimpleChatAdapter.Item(
         // A row without an id gets one from its content: the same on every load, so the id-based dedupe holds.
         messageId = messageId ?: "row:$direction:$rawTimestamp:${text.hashCode()}",

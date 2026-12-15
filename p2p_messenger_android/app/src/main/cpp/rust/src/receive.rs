@@ -3,6 +3,12 @@
 use super::*;
 use crate::pairing::{IntroConsentRecord, IntroIncomingRecord, IntroOutRecord, IntroRequestRecord};
 
+/// An introduction expiry the peer set past one TTL (+1 h clock skew): the
+/// stored record would outlive the lazy prune (`prune_intro_states`) forever.
+fn intro_expiry_too_far(expires_at_ms: u64) -> bool {
+    expires_at_ms > current_time_ms().saturating_add(crate::pairing::INTRO_TTL_MS + 60 * 60 * 1000)
+}
+
 /// Rollback for a decrypt whose persist failed. A packet whose header carries no rotation
 /// ciphertext cannot rotate (rotation needs the announcement), so the common path takes the
 /// cheap `RecvSnapshot` (see ratchet.rs: no clone of the own/peer KEM keys or the skipped map).
@@ -298,7 +304,6 @@ impl P2PCore {
             self.ask_resend(&ask_fp, &ask_id);
         } else {
             self.delete_durable_inbox(&ask_fp, &ask_id);
-            self.touch_last_recv_ms();
         }
         result
     }
@@ -435,7 +440,7 @@ impl P2PCore {
         if !self.identity_to_contact.contains_key(sender_identity_id) || sender_identity_id == my_id {
             return noop();
         }
-        if expires_at_ms <= current_time_ms() || !is_fingerprint_hex(&b_identity_id) {
+        if expires_at_ms <= current_time_ms() || !is_fingerprint_hex(&b_identity_id) || intro_expiry_too_far(expires_at_ms) {
             return noop();
         }
         let input = packet::intro_request_signing_input(&intro_id, &b_identity_id, &b_name, &b_reach, expires_at_ms as i64);
@@ -454,12 +459,6 @@ impl P2PCore {
         let from_name = self.identity_to_contact.get(sender_identity_id)
             .and_then(|cid| self.contacts.get(cid))
             .map(|c| c.display_name.clone()).unwrap_or_default();
-        if self.intro_revoked(peer_fp) {
-            if let Err(e) = self.send_introduction_decline(&intro_id, sender_identity_id, peer_fp) {
-                warn!("Auto-decline could not be sent: {}", e);
-            }
-            return noop();
-        }
         let rec = IntroRequestRecord {
             intro_id: intro_id.clone(),
             a_identity_id: sender_identity_id.to_string(),
@@ -470,25 +469,12 @@ impl P2PCore {
             expires_at_ms,
             created_at_ms: current_time_ms(),
         };
-        if self.is_trusted_introducer(peer_fp) {
-            // Auto-consent: no pending record is kept.
-            if let Err(e) = self.build_and_send_introduction_consent(&rec) {
-                warn!("Trusted-introducer consent could not be sent: {}", e);
-                self.intro_meta_put(&key, &rec);
-            }
-            return serde_json::json!({
-                "type": "introduction_request", "intro_id": intro_id,
-                "from_identity_id": sender_identity_id, "from_name": from_name,
-                "b_name": b_name, "b_identity_id": b_identity_id,
-                "expires_at_ms": expires_at_ms, "auto_accepted": true,
-            });
-        }
         self.intro_meta_put(&key, &rec);
         serde_json::json!({
             "type": "introduction_request", "intro_id": intro_id,
             "from_identity_id": sender_identity_id, "from_name": from_name,
             "b_name": b_name, "b_identity_id": b_identity_id,
-            "expires_at_ms": expires_at_ms, "auto_accepted": false,
+            "expires_at_ms": expires_at_ms,
         })
     }
 
@@ -498,7 +484,7 @@ impl P2PCore {
                                    c_eph_x25519_pub: Vec<u8>, c_avatar: Option<Vec<u8>>, expires_at_ms: u64,
                                    sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
         let noop = || serde_json::json!({"type": "noop"});
-        if sender_identity_id != c_identity_id || expires_at_ms <= current_time_ms() {
+        if sender_identity_id != c_identity_id || expires_at_ms <= current_time_ms() || intro_expiry_too_far(expires_at_ms) {
             return noop();
         }
         let input = packet::intro_consent_signing_input(&intro_id, &c_identity_id, &c_name, &c_reach, &drop_box_id, &drop_deposit_secret, &c_eph_x25519_pub, c_avatar.as_deref(), expires_at_ms as i64);
@@ -560,12 +546,18 @@ impl P2PCore {
         if !self.identity_to_contact.contains_key(&introducer_identity_id)
             || introducer_identity_id != sender_identity_id
             || expires_at_ms <= current_time_ms()
+            || intro_expiry_too_far(expires_at_ms)
             || !is_fingerprint_hex(&c_identity_id)
         {
             return noop();
         }
         let key = format!("intro_incoming:{}", intro_id);
-        if self.intro_meta_get::<IntroIncomingRecord>(&key).is_some() {
+        // Handled already (declined, verified, failed): a second copy (the
+        // introducer's sibling delivering the same synced consent) must not
+        // bring the row back.
+        if self.intro_meta_get::<IntroIncomingRecord>(&key).is_some()
+            || self.meta_str(&format!("intro_deleted:{}", key)).is_some()
+        {
             return noop();
         }
         // No signature can be checked yet, so the daily cap is the bound on
@@ -603,7 +595,7 @@ impl P2PCore {
         })
     }
 
-    fn handle_introduction_decline(&mut self, peer_fp: &str, _sender_identity_id: &str,
+    fn handle_introduction_decline(&mut self, peer_fp: &str, sender_identity_id: &str,
                                    intro_id: String, sig_ed: Vec<u8>, sig_pq: Vec<u8>) -> serde_json::Value {
         let noop = || serde_json::json!({"type": "noop"});
         let input = packet::intro_decline_signing_input(&intro_id);
@@ -614,7 +606,10 @@ impl P2PCore {
         // A decline answers our outstanding request: without the `intro_out`
         // record it is junk, and recording every invented id would grow
         // app_meta without bound.
-        if self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id)).is_none() {
+        // Only C, the contact the request went to, may decline it.
+        if self.intro_meta_get::<IntroOutRecord>(&format!("intro_out:{}", intro_id))
+            .map_or(true, |o| o.c_identity_id != sender_identity_id)
+        {
             return noop();
         }
         self.meta_put(&format!("intro_declined:{}", intro_id), &current_time_ms().to_string());

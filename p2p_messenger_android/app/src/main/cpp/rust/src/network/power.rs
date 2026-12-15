@@ -2,52 +2,15 @@
 
 use super::*;
 
-/// Canonical core power-profile names (meta `power_profile`). The Kotlin pref
-/// values (`instant` / `power_save`) are accepted as aliases and normalized here.
-fn canonical_power_profile(name: &str) -> Option<&'static str> {
-    match name.trim().to_ascii_lowercase().as_str() {
-        "instant_more_awake" | "instant" | "more_awake" => Some("instant_more_awake"),
-        "balanced" => Some("balanced"),
-        "power_saver" | "power_save" | "power-saver" => Some("power_saver"),
-        _ => None,
-    }
-}
-
 impl P2PCore {
-    /// Stored power profile; unset or unknown = `balanced` (the behavior before
-    /// profiles existed: radio saver follows the screen-off `power_save` flag).
-    pub(crate) fn power_profile(&self) -> &'static str {
-        self.meta_str("power_profile")
-            .as_deref()
-            .and_then(canonical_power_profile)
-            .unwrap_or("balanced")
-    }
-
-    /// Validates and stores the profile in meta `power_profile`. Returns false
-    /// (storing nothing) for an unknown name.
-    pub(crate) fn set_power_profile(&self, name: &str) -> bool {
-        let Some(canonical) = canonical_power_profile(name) else { return false };
-        self.meta_put("power_profile", canonical);
-        true
-    }
-
     /// See `RADIO_WINDOW_MS`. Wi-Fi too: with Tor awake, a night on Wi-Fi woke the CPU about once a second (measured: 64 % of 7 hours with the
-    /// screen off). Profile: `instant_more_awake` never gates, `power_saver`
-    /// always gates, `balanced` follows `power_save` as before.
+    /// screen off).
     pub(crate) fn radio_saver(&self) -> bool {
-        match self.power_profile() {
-            "instant_more_awake" => false,
-            "power_saver" => true,
-            _ => self.power_save,
-        }
+        self.power_save
     }
 
     pub(crate) fn radio_window_ms(&self) -> u64 {
-        match self.power_profile() {
-            "instant_more_awake" => RADIO_WINDOW_INSTANT_MS,
-            "power_saver" => if self.metered { RADIO_WINDOW_POWER_SAVER_MS } else { RADIO_WINDOW_POWER_SAVER_WIFI_MS },
-            _ => if self.metered { RADIO_WINDOW_MS } else { RADIO_WINDOW_WIFI_MS },
-        }
+        if self.metered { RADIO_WINDOW_MS } else { RADIO_WINDOW_WIFI_MS }
     }
 
     pub(crate) fn set_metered(&mut self, metered: bool) {

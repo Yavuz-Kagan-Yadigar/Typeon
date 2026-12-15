@@ -441,7 +441,7 @@ fn archive_rows_expire_after_ttl() {
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"x")], &a, 1000).unwrap();
     assert_eq!(s.sweep_expired_archive(1000 + ARCHIVE_TTL_MS), 0);
     assert_eq!(s.sweep_expired_archive(1001 + ARCHIVE_TTL_MS), 1);
-    assert!(s.archive_fetch("ar_1", &a, None, 10, 65536).0.is_empty());
+    assert!(s.archive_fetch("ar_1", None, 10, 65536).0.is_empty());
 }
 
 #[test]
@@ -546,13 +546,13 @@ fn archive_higher_rev_supersedes_lower() {
     let a = enroll(&s, b"aaaa", "peerA");
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"ilk")], &a, 0).unwrap();
     s.archive_put("ar_1", &[rec("m1", 2, 100, b"duzeltilmis")], &a, 0).unwrap();
-    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 65536);
+    let (page, _) = s.archive_fetch("ar_1", None, 10, 65536);
     assert_eq!(page.len(), 1, "same record_id must be one row");
     assert_eq!(page[0].sealed, b"duzeltilmis");
 
     // A LOWER rev must not restore the old version (out-of-order delivery).
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"ilk")], &a, 0).unwrap();
-    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 65536);
+    let (page, _) = s.archive_fetch("ar_1", None, 10, 65536);
     assert_eq!(page[0].sealed, b"duzeltilmis");
 }
 
@@ -563,12 +563,12 @@ fn archive_pages_newest_first_and_reports_more() {
     let records: Vec<_> = (0..5).map(|i| rec(&format!("m{i}"), 1, 100 + i, b"x")).collect();
     s.archive_put("ar_1", &records, &a, 0).unwrap();
 
-    let (page, more) = s.archive_fetch("ar_1", &a, None, 2, 65536);
+    let (page, more) = s.archive_fetch("ar_1", None, 2, 65536);
     assert_eq!(page.len(), 2);
     assert!(more);
     assert_eq!(page[0].sent_at_ms, 104, "newest first");
     // Paging: from the newest seen to older.
-    let (older, _) = s.archive_fetch("ar_1", &a, Some((page[1].sent_at_ms, page[1].record_id.as_str())), 10, 65536);
+    let (older, _) = s.archive_fetch("ar_1", Some((page[1].sent_at_ms, page[1].record_id.as_str())), 10, 65536);
     assert_eq!(older.len(), 3);
     assert!(older.iter().all(|r| r.sent_at_ms < page[1].sent_at_ms));
 }
@@ -578,8 +578,7 @@ fn archive_probe_only_reports_non_empty_buckets() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     s.archive_put("ar_full", &[rec("m1", 1, 100, b"x")], &a, 0).unwrap();
-    let stats = s.archive_probe(&["ar_full".into(), "ar_empty".into()], &a);
-    assert!(s.archive_probe(&["ar_full".into()], &b"stranger".to_vec()).is_empty(), "a non-reader sees no buckets");
+    let stats = s.archive_probe(&["ar_full".into(), "ar_empty".into()]);
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].bucket, "ar_full");
 }
@@ -677,7 +676,7 @@ fn archive_paging_walks_shared_timestamps_and_never_stalls() {
     let mut seen = Vec::new();
     let mut before: Option<(u64, String)> = None;
     loop {
-        let (page, more) = s.archive_fetch("ar_1", &a, before.as_ref().map(|(ms, id)| (*ms, id.as_str())), 2, 65536);
+        let (page, more) = s.archive_fetch("ar_1", before.as_ref().map(|(ms, id)| (*ms, id.as_str())), 2, 65536);
         before = page.last().map(|r| (r.sent_at_ms, r.record_id.clone()));
         seen.extend(page.into_iter().map(|r| r.record_id));
         if !more {
@@ -687,26 +686,24 @@ fn archive_paging_walks_shared_timestamps_and_never_stalls() {
     seen.sort();
     assert_eq!(seen, ["m1", "m2", "m3", "m4", "m5"], "a page may end inside the ts=200 group");
     // A record over the byte cap is still returned.
-    let (page, _) = s.archive_fetch("ar_1", &a, None, 10, 0);
+    let (page, _) = s.archive_fetch("ar_1", None, 10, 0);
     assert_eq!(page.len(), 1);
 }
 
 #[test]
-fn archive_charges_the_owner_non_owner_overwrite_skipped_and_any_holder_can_purge() {
+fn archive_charges_the_last_writer_and_any_holder_can_purge() {
     let s = Store::open_in_memory().unwrap();
     let a = enroll(&s, b"aaaa", "peerA");
     let b = enroll(&s, b"bbbb", "peerB");
     s.archive_put("ar_1", &[rec("m1", 1, 100, b"small")], &a, 0).unwrap();
-    // Only the row's owner may overwrite it: b's higher-rev copy is skipped,
-    // b pays nothing, and a keeps the charge (and the row).
+    // An edit from another device (b) overwrites a's row: b pays, a is refunded.
     s.archive_put("ar_1", &[rec("m1", 2, 100, &[0u8; 1000])], &b, 0).unwrap();
-    assert_eq!(s.enrollment_by_id(&a).unwrap().bytes_archive, (5 + 2 + ARCHIVE_ROW_OVERHEAD) as i64, "sealed + record_id + row");
-    assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, 0);
-    // b's put recorded it as a bucket reader, so it may fetch — a's row, not its own.
-    let (page, _) = s.archive_fetch("ar_1", &b, None, 10, 65536);
-    assert_eq!(page[0].sealed, b"small");
-    assert_eq!(s.archive_purge(&["ar_1".to_string()]), 1, "any holder's purge removes the row");
     assert_eq!(s.enrollment_by_id(&a).unwrap().bytes_archive, 0);
+    assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, (1000 + 2 + ARCHIVE_ROW_OVERHEAD) as i64, "sealed + record_id + row");
+    // A device that never put to the bucket (fresh link) still reads it: the bucket id is the capability.
+    let (page, _) = s.archive_fetch("ar_1", None, 10, 65536);
+    assert_eq!(page[0].sealed, vec![0u8; 1000]);
+    assert_eq!(s.archive_purge(&["ar_1".to_string()]), 1, "any holder's purge removes the row");
     assert_eq!(s.enrollment_by_id(&b).unwrap().bytes_archive, 0);
 }
 
@@ -723,9 +720,8 @@ fn archive_put_delta_matches_what_put_charges() {
     assert_eq!(s.archive_put_delta("ar_1", &first, &a), (0, 0));
     // A delete that shrinks a row refunds the writer: the quota check must let it through.
     assert_eq!(s.archive_put_delta("ar_1", &[rec("m1", 2, 100, b"x")], &a), (row(1) - row(100), row(1) - row(100)));
-    // Another enrollment overwriting a's row is skipped entirely: the owner is
-    // never replaced by a non-owner, so neither charge nor total moves.
-    assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 2, 100, &[0u8; 20])], &b), (0, 0));
+    // Another enrollment overwriting a's row pays the whole new row; the total moves by the difference.
+    assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 2, 100, &[0u8; 20])], &b), (row(20), row(20) - row(10)));
     // An absurd rev jump by the owner is likewise refused (it would brick the
     // record at a rev no later edit could pass).
     assert_eq!(s.archive_put_delta("ar_1", &[rec("m2", 1 + 1_000_001, 100, &[0u8; 20])], &a), (0, 0));
@@ -845,8 +841,8 @@ fn infinite_blob_retention_never_gcs() {
     s.blob_record_chunk("bl_old", 0, 10).unwrap();
     s.blob_finish("bl_old", b"h", 0).unwrap();
     s.blob_begin("bl_half", &a, 1, 0).unwrap();
-    // ttl = 0 (∞): no age GC at all — neither the 2xTTL nor the 7-day hard cap fires.
-    assert!(s.blobs_to_gc(i64::MAX / 2, 0).is_empty(), "infinity keeps completed and unfinished blobs");
+    // ttl = 0 (∞): a completed blob is never collected by age; an abandoned upload still is.
+    assert_eq!(s.blobs_to_gc(i64::MAX / 2, 0), vec!["bl_half".to_string()], "infinity keeps completed blobs only");
     assert_eq!(s.blobs_to_gc(i64::MAX / 2, 1000).len(), 2, "finite ttl still collects both");
 }
 
@@ -861,7 +857,7 @@ fn idle_archive_purge_deletes_only_idle_owners_rows() {
     assert_eq!(s.purge_idle_archive(5_000), 1, "only the idle owner's record goes");
     assert_eq!(s.enrollment_by_id(&idle).unwrap().bytes_archive, 0, "quota recounted");
     assert!(s.enrollment_by_id(&live).unwrap().bytes_archive > 0, "the active owner's row stays");
-    let (page, _) = s.archive_fetch("ar_shared", &live, None, 10, 65536);
+    let (page, _) = s.archive_fetch("ar_shared", None, 10, 65536);
     assert_eq!(page.len(), 1);
 }
 

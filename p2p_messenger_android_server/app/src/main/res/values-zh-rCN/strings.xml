@@ -133,7 +133,4 @@
     <string name="feature_introductions_sent">已发送的介绍</string>
     <string name="feature_introduction_declined">已拒绝</string>
     <string name="feature_introduction_requests">介绍请求</string>
-    <string name="feature_revoke_introducer">撤销受信任的介绍人</string>
-    <string name="feature_revoke_introducer_confirm">撤销对 %1$s 作为受信任介绍人的信任？</string>
-    <string name="feature_introducer_revoked">已撤销介绍人信任</string>
 </resources>

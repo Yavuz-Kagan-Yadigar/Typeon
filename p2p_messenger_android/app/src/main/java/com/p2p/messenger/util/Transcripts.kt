@@ -38,14 +38,24 @@ object Transcripts {
         messageId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(128).ifEmpty { "_" }
 
     private fun textFile(context: Context, messageId: String) = File(dir(context), safeId(messageId) + ".txt")
+
+    // Transcripts are message plaintext: sealed at rest like the history (vault-bound
+    // KeystoreCrypto, history alias). Unreadable while the vault is closed.
+    private fun writeSealed(file: File, text: String) =
+        file.writeBytesAtomic(KeystoreCrypto.encrypt(text.toByteArray(Charsets.UTF_8), KeystoreCrypto.ALIAS_HISTORY))
+
+    private fun readSealed(file: File): String? {
+        if (!file.isFile) return null
+        return String(KeystoreCrypto.decrypt(file.readBytes(), KeystoreCrypto.ALIAS_HISTORY), Charsets.UTF_8)
+    }
     private fun metaFile(context: Context, messageId: String) = File(dir(context), safeId(messageId) + ".meta")
 
     fun save(context: Context, messageId: String, text: String, chatKind: String = "", chatId: String = "", chatName: String = "") {
         if (messageId.isEmpty()) return
         try {
-            textFile(context, messageId).writeText(text)
+            writeSealed(textFile(context, messageId), text)
             if (chatId.isNotEmpty()) {
-                metaFile(context, messageId).writeText("$chatKind\n$chatId\n$chatName")
+                writeSealed(metaFile(context, messageId), "$chatKind\n$chatId\n$chatName")
             }
         } catch (e: Exception) { }
     }
@@ -53,7 +63,7 @@ object Transcripts {
     fun read(context: Context, messageId: String): String? {
         if (messageId.isEmpty()) return null
         return try {
-            textFile(context, messageId).takeIf { it.isFile }?.readText()?.takeIf { it.isNotBlank() }
+            readSealed(textFile(context, messageId))?.takeIf { it.isNotBlank() }
         } catch (e: Exception) { null }
     }
 
@@ -68,7 +78,7 @@ object Transcripts {
 
     private fun meta(context: Context, messageId: String): Triple<String, String, String> {
         return try {
-            val lines = metaFile(context, messageId).takeIf { it.isFile }?.readLines() ?: return Triple("", "", "")
+            val lines = readSealed(metaFile(context, messageId))?.lines() ?: return Triple("", "", "")
             Triple(lines.getOrElse(0) { "" }, lines.getOrElse(1) { "" }, lines.getOrElse(2) { "" })
         } catch (e: Exception) { Triple("", "", "") }
     }
@@ -80,7 +90,7 @@ object Transcripts {
         val files = dir(context).listFiles { f -> f.name.endsWith(".txt") } ?: return emptyList()
         val out = ArrayList<Hit>()
         for (file in files) {
-            val text = try { file.readText() } catch (e: Exception) { continue }
+            val text = try { readSealed(file) ?: continue } catch (e: Exception) { continue }
             val idx = text.indexOf(q, ignoreCase = true)
             if (idx < 0) continue
             val messageId = file.name.removeSuffix(".txt")

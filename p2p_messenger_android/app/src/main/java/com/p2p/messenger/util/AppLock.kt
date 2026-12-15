@@ -267,13 +267,9 @@ object AppLock {
     fun lockNow(context: Context?) {
         if (!unlocked) return
         unlocked = false
-        // Close the vault too, not just the screen: without this the vault key
-        // stayed usable for KeystoreCrypto seals/opens while "locked". EXCEPT
-        // when biometric unlock is enabled: the biometric prompt requires the
-        // vault to stay open (it only unlocks the screen gate), so closing it
-        // here would make biometric unlock impossible after a lock. The
-        // password path then still opens/reopens the vault as before.
-        if (context == null || !(biometricEnabled(context) && biometricAvailable(context))) Vault.close()
+        // Screen gate only: the vault stays open, with or without biometric
+        // unlock, so the service keeps signing, answering handshakes and
+        // receiving while the screen is locked (owner decision 2026-12-15).
         if (context == null) return
         val leftAt = excursionLeftAt
         if (leftAt == 0L) {
@@ -344,10 +340,6 @@ object AppLock {
         // never reaches here unlocked: `unlocked` starts false in a new process.
         if (bgAt != 0L && SystemClock.elapsedRealtime() - bgAt > backgroundLockMs(activity)) unlocked = false
         if ((wasUnlocked && !unlocked) || purgePending) {
-            // The timeout locked the screen here, not `lockNow`: close the vault too (idempotent), or the
-            // vault key and the core's device secrets would stay usable behind the password screen.
-            // Except with biometric enabled (see lockNow): the vault must stay open for the prompt.
-            if (wasUnlocked && !unlocked && !(biometricEnabled(activity) && biometricAvailable(activity))) Vault.close()
             purgePending = false
             activity.getSystemService(android.app.AlarmManager::class.java).cancel(purgeLater)
             purgePlainCache(activity)

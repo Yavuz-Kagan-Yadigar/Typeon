@@ -7,17 +7,13 @@
     <string name="feature_archived_chats">已归档</string>
     <string name="feature_no_archived_chats">没有已归档的聊天</string>
     <string name="feature_hide_archived">返回聊天</string>
-    <string name="feature_no_search_results">未找到结果</string>
     <string name="feature_no_messages">暂无消息，来打招呼吧！</string>
     <string name="feature_no_group_members">暂无成员</string>
-    <string name="feature_skip_back_15">后退 15 秒</string>
-    <string name="feature_skip_forward_15">前进 15 秒</string>
     <string name="feature_format_bold">粗体</string>
     <string name="feature_format_italic">斜体</string>
     <string name="feature_format_code">代码</string>
     <string name="feature_format_code_block">代码块</string>
     <string name="feature_paste_as_code">以代码粘贴</string>
-    <string name="feature_blur_background">模糊背景</string>
     <string name="feature_share_screen">分享屏幕</string>
     <string name="feature_stop_share">停止分享</string>
     <string name="feature_screen_share_denied">屏幕共享权限被拒绝</string>
@@ -44,9 +40,6 @@
     <string name="feature_autodl_size_desc">大于此大小的附件不会自动下载。</string>
     <string name="feature_autodl_size_unlimited">无限制</string>
     <string name="feature_autodl_size_value">%1$d MB</string>
-    <string name="feature_quiet_hours">静音时段</string>
-    <string name="feature_quiet_hours_desc">这些时段内不发消息通知。来电仍会响铃。</string>
-    <string name="feature_quiet_off">关闭</string>
     <string name="feature_transcript_title">转写文本</string>
     <string name="feature_transcript_none">尚无转写</string>
     <string name="feature_transcript_delete">删除转写</string>
@@ -82,7 +75,6 @@
     <string name="feature_callsign">呼号</string>
     <string name="feature_callsign_hint">仅在本设备上显示在名称旁的短标签</string>
     <string name="feature_callsign_saved">呼号已保存</string>
-    <string name="feature_introductions">介绍</string>
     <string name="feature_introductions_none">暂无收到的介绍</string>
     <string name="feature_introduction_decline">拒绝</string>
     <string name="feature_introduce_contact">介绍此联系人</string>
@@ -95,19 +87,13 @@
     <string name="feature_intro_card_shared">已共享联系人</string>
     <string name="feature_introduction_declined">已拒绝</string>
     <string name="feature_introduction_requests">介绍请求</string>
-    <string name="feature_revoke_introducer">撤销受信任的介绍人</string>
-    <string name="feature_revoke_introducer_confirm">撤销对 %1$s 作为受信任介绍人的信任？</string>
-    <string name="feature_introducer_revoked">已撤销介绍人信任</string>
     <string name="feature_mute_all">全员静音</string>
     <string name="feature_unmute_all">取消全员静音</string>
-    <string name="feature_you">你</string>
-    <string name="feature_caption_speaker">%1$s：%2$s</string>
     <string name="feature_action_failed">操作失败，请重试。</string>
     <string name="feature_delivery_other">其他</string>
     <string name="feature_inbox">收件箱</string>
     <string name="feature_share_approvals">分享批准</string>
     <string name="feature_inbox_count">%1$s (%2$d)</string>
-    <string name="feature_share_approvals_count">%1$s (%2$d)</string>
     <string name="feature_archived_count">%1$s (%2$d)</string>
     <string name="feature_mute">静音</string>
 </resources>

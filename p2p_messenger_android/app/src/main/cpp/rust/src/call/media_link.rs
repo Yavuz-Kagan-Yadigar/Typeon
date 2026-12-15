@@ -127,13 +127,7 @@ pub(super) fn media_screen_sharing_of(fp: &str) -> bool {
     media().remotes.get(fp).map_or(false, |r| r.screen_sharing)
 }
 
-/// The local video capture source for this call (reset by `media_start`).
-pub fn media_source_kind() -> SourceKind {
-    media().source_kind
-}
-
-/// Selects the local video capture source. The frames themselves still enter
-/// via `media_send_from`; this only records which capture produced them.
+/// Records which capture (camera / screen) produces the local `KIND_VIDEO` frames.
 pub fn media_set_source_kind(kind: SourceKind) {
     media().source_kind = kind;
 }
@@ -192,21 +186,6 @@ pub(super) fn depth_max(kind: u8) -> usize {
 /// a full link queue drops the frame (live media, late = useless).
 pub fn media_send(kind: u8, payload: &[u8]) -> bool {
     media_send_to(kind, payload, None)
-}
-
-/// `media_send` from a named capture source. Camera and screen frames share
-/// the one `KIND_VIDEO` packetizer (same seq/key per target); `source` is
-/// recorded in `Media::source_kind` so `call_state`/stats can report it, and
-/// the sender marks the capture in its `KIND_STATE` flags (bit 2) for receivers.
-pub fn media_send_from(kind: u8, payload: &[u8], source: SourceKind) -> bool {
-    media().source_kind = source;
-    media_send(kind, payload)
-}
-
-/// Screen-capture video frame: the `KIND_VIDEO` seam, fed by Android's
-/// `MediaProjection` encoder (deferred; core needs no new path).
-pub fn media_send_screen(payload: &[u8]) -> bool {
-    media_send_from(KIND_VIDEO, payload, SourceKind::Screen)
 }
 
 /// `media_send`, to the one device `only` when given (a report is about

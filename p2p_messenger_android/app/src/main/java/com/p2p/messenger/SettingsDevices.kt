@@ -28,7 +28,6 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.color.MaterialColors
-import com.google.android.material.switchmaterial.SwitchMaterial
 import com.p2p.messenger.ui.QrScanActivity
 import com.p2p.messenger.util.ArchiveKeyManager
 import com.p2p.messenger.service.P2PService
@@ -93,20 +92,25 @@ internal fun SettingsFragment.showLinkedDevicesDialog() {
                         name = o.optString("name").ifEmpty { o.optString("device_name") },
                         platform = o.optString("platform"),
                         isPrimary = o.optBoolean("is_primary", false),
-                        isThis = o.optBoolean("is_this_device", false),
-                        isActive = o.optBoolean("is_active", true),
+                        // Core keys (devices.rs own_devices_json): `is_this`, `revoked`.
+                        isThis = o.optBoolean("is_this", o.optBoolean("is_this_device", false)),
+                        isActive = !o.optBoolean("revoked", false) && o.optBoolean("is_active", true),
                         lastSeenMs = o.optLong("last_seen_ms", 0L),
                         version = o.optString("version")
                     ))
                 }
             } catch (e: Exception) { rows.clear() }
         }
-        if (rows.isEmpty()) {
+        // ownDevicesJson lists active devices only: revoked ones (for "Forget") still come from
+        // listLinkedDevices, merged in when the richer list is present.
+        val haveOwn = rows.isNotEmpty()
+        run {
             val json = try { P2PLib.listLinkedDevices() } catch (e: Throwable) { "[]" }
             try {
                 val arr = org.json.JSONArray(json)
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    if (haveOwn && (o.optBoolean("is_active", true) || rows.any { it.fp == o.optString("device_fingerprint") })) continue
                     rows.add(DeviceRow(
                         fp = o.optString("device_fingerprint"),
                         name = o.optString("device_name"),
@@ -311,8 +315,7 @@ internal fun SettingsFragment.confirmRevokeLinkedDevice(fingerprint: String) {
 }
 
 /**
- * Per-device detail (device manager): local label (rename, `device_label_<fp>`), local
- * notification toggle (`notif_device_<fp>`, read by NotificationHelper — not owned here),
+ * Per-device detail (device manager): local label (rename, `device_label_<fp>`),
  * version/out-of-date warning, and remote sign-out via the existing revoke flow
  * (`revokeLinkedDevice`, primary device excepted — server-side primary-only).
  */
@@ -350,13 +353,6 @@ private fun SettingsFragment.showDeviceDetailDialog(row: DeviceRow) {
             setTextColor(com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorError))
         })
     }
-    layout.addView(SwitchMaterial(ctx).apply {
-        text = getString(R.string.lbl_device_notifications)
-        isChecked = prefs.getBoolean("notif_device_${row.fp}", true)
-        setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean("notif_device_${row.fp}", checked).apply()
-        }
-    })
     layout.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
         text = getString(R.string.action_rename_device)
         setOnClickListener {
