@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rowBubbleEditActions"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_gravity="end"
+    android:layout_marginTop="2dp"
+    android:orientation="horizontal"
+    android:visibility="gone">
+
+    <TextView
+        android:id="@+id/btnBubbleEditCancel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="48dp"
+        android:minHeight="40dp"
+        android:gravity="center"
+        android:padding="8dp"
+        android:text="@android:string/cancel"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:background="@drawable/bubble_edit_cancel_background"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <TextView
+        android:id="@+id/btnBubbleEditSave"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:minWidth="48dp"
+        android:minHeight="40dp"
+        android:gravity="center"
+        android:padding="8dp"
+        android:text="@string/action_edit_message"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:background="@drawable/send_button_background"
+        android:clickable="true"
+        android:focusable="true" />
+
+</LinearLayout>

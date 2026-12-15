@@ -133,59 +133,21 @@
 
     <!-- In-place message edit (SimpleChatAdapter.startEditInline): replaces
          txtBubbleText inside this bubble instead of opening a dialog. -->
-    <EditText
-        android:id="@+id/edtBubbleEdit"
+    <ViewStub
+        android:id="@+id/stubBubbleEdit"
         android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:background="@drawable/bubble_editor_background"
-        android:padding="10dp"
-        android:textColor="?attr/colorOnSurface"
-        android:textSize="16sp"
-        android:gravity="start"
-        android:inputType="textMultiLine"
-        android:visibility="gone" />
+        android:inflatedId="@id/edtBubbleEdit"
+        android:layout="@layout/item_bubble_edit" />
 
-    <LinearLayout
-        android:id="@+id/rowBubbleEditActions"
+    <ViewStub
+        android:id="@+id/stubBubbleEditActions"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="end"
         android:layout_marginTop="2dp"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/btnBubbleEditCancel"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="48dp"
-            android:minHeight="40dp"
-            android:gravity="center"
-            android:padding="8dp"
-            android:text="@android:string/cancel"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:background="@drawable/bubble_edit_cancel_background"
-            android:clickable="true"
-            android:focusable="true" />
-
-        <TextView
-            android:id="@+id/btnBubbleEditSave"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:minWidth="48dp"
-            android:minHeight="40dp"
-            android:gravity="center"
-            android:padding="8dp"
-            android:text="@string/action_edit_message"
-            android:textSize="13sp"
-            android:textStyle="bold"
-            android:background="@drawable/send_button_background"
-            android:clickable="true"
-            android:focusable="true" />
-
-    </LinearLayout>
+        android:inflatedId="@id/rowBubbleEditActions"
+        android:layout="@layout/item_bubble_edit_actions" />
 
     <!-- Disappearing message: time left, accent bold (SimpleChatAdapter.bindDisappear). -->
     <TextView
@@ -273,7 +235,7 @@
 
             </LinearLayout>
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnAttachmentDownload"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="wrap_content"
@@ -307,79 +269,12 @@
 
                 <!-- Voice message bubble: it replaces the generic file row (see
              SimpleChatAdapter.bindVoiceMessage) when the MIME type starts with audio/. -->
-        <LinearLayout
-            android:id="@+id/layoutVoiceMessage"
+        <ViewStub
+            android:id="@+id/stubVoiceMessage"
             android:layout_width="270dp"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:visibility="gone">
-
-            <ImageButton
-                android:id="@+id/btnVoicePlayPause"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:padding="10dp"
-                android:background="@drawable/round_icon_button_background"
-                android:src="@drawable/ic_play"
-                android:contentDescription="@string/cd_play_pause" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:layout_marginStart="4dp"
-                android:orientation="vertical"
-                android:gravity="center_vertical">
-
-                                <!-- Material You: the same slider is used both for download progress and for
-                     the playback position after the download completes. A Slider replaces
-                     LinearProgressIndicator so the user can drag to change position (touch-to-
-                     seek). Material progress indicators are intentionally non-interactive, so
-                     dragging on a progress bar does nothing. -->
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/progressVoicePlayback"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="-8dp"
-                    android:layout_marginEnd="-8dp"
-                    android:valueFrom="0"
-                    android:valueTo="1"
-                    android:value="0"
-                    app:thumbRadius="7dp"
-                    app:trackHeight="4dp"
-                    app:labelBehavior="gone" />
-
-                <TextView
-                    android:id="@+id/txtVoiceDuration"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:textSize="12sp"
-                    android:textColor="?attr/colorOnSurfaceVariant" />
-
-            </LinearLayout>
-
-                        <!-- Speed control: tapping it cycles in 0.25 steps (see PlaybackSpeed). -->
-            <TextView
-                android:id="@+id/btnVoiceSpeed"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="2dp"
-                android:minWidth="48dp"
-                android:minHeight="48dp"
-                android:gravity="center"
-                android:padding="8dp"
-                android:text="1x"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:textColor="?attr/colorOnSurface"
-                android:background="@drawable/voice_speed_background"
-                android:contentDescription="@string/lbl_playback_speed"
-                android:clickable="true"
-                android:focusable="true" />
-
-        </LinearLayout>
+            android:inflatedId="@id/layoutVoiceMessage"
+            android:layout="@layout/item_bubble_voice" />
 
     </LinearLayout>
 
@@ -465,64 +360,13 @@
              SimpleChatAdapter.applySeen; all earlier messages count as seen implicitly). The
              same row serves 1:1 (one avatar) and groups (the avatars of several viewers). In
              groups, only the 5 latest viewers show; the rest is +N. A tap lists who saw it, when. -->
-        <LinearLayout
-            android:id="@+id/rowSeenBy"
+        <ViewStub
+            android:id="@+id/stubSeenBy"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:background="?attr/selectableItemBackground"
-            android:visibility="gone">
-
-            <ImageView
-                android:id="@+id/imgSeenBy1"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="2dp"
-                android:contentDescription="@string/msg_read" />
-
-            <ImageView
-                android:id="@+id/imgSeenBy2"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="2dp"
-                android:visibility="gone"
-                android:contentDescription="@null" />
-
-            <ImageView
-                android:id="@+id/imgSeenBy3"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="2dp"
-                android:visibility="gone"
-                android:contentDescription="@null" />
-
-            <ImageView
-                android:id="@+id/imgSeenBy4"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="2dp"
-                android:visibility="gone"
-                android:contentDescription="@null" />
-
-            <ImageView
-                android:id="@+id/imgSeenBy5"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_marginEnd="2dp"
-                android:visibility="gone"
-                android:contentDescription="@null" />
-
-            <TextView
-                android:id="@+id/txtSeenByMore"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textSize="10sp"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:visibility="gone" />
-
-        </LinearLayout>
+            android:inflatedId="@id/rowSeenBy"
+            android:layout="@layout/item_bubble_seen_by" />
 
         </LinearLayout>
 

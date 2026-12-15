@@ -130,9 +130,11 @@ internal fun GroupChatActivity.readNewestGroupPage(gid: String, knownIds: Set<St
  */
 internal fun GroupChatActivity.loadGroupHistoryIfAvailable() {
     val targetGroupId = groupId
+    historyLoading = true
     lifecycleScope.launch {
         val (merged, seenEntries) = withContext(Dispatchers.IO) { readNewestGroupPage(targetGroupId) }
         if (groupId != targetGroupId) return@launch
+        historyLoading = false
         // syncMissedGroupMessages (onResume) can race this: both fetch on
         // IO and either can finish first. Filter by what's already in
         // localMessages, checked here on the main thread right before
@@ -147,8 +149,12 @@ internal fun GroupChatActivity.loadGroupHistoryIfAvailable() {
             resolveReplyLabels()
             adapter.notifyDataSetChanged()
             adapter.dedupeByMessageId()
+            // Before the first layout: one pass at the bottom. Laid out from the top first, the
+            // screen was built twice (every bubble inflated twice on open).
             recycler.scrollToPosition(localMessages.size - 1)
+            scrollToLastSettled()
         }
+        if (syncAfterLoad) { syncAfterLoad = false; syncMissedGroupMessages() }
         // See `seenViewersFromHistoryJson`. The replay runs AFTER all messages are added to the adapter. `applySeen` returns -1 from `indexOfMessageId` for a row
         // not added yet, and only ONE pending entry (`pendingSeenMessageId`) can be held, so earlier calls would be overwritten.
         // The "who saw" info is refreshed even when `newItems` is empty (for example when these rows are already in localMessages).
@@ -302,10 +308,13 @@ internal fun GroupChatActivity.resolveReplyLabels() {
     val byId = localMessages.associateBy { it.messageId }
     for (item in localMessages) {
         val id = item.replyToMessageId ?: continue
-        val target = byId[id]
+        val target = byId[id] ?: adapter.quoteTargets[id]
         item.replyToSenderLabel = if (target == null) null
             else if (target.isMine) getString(R.string.lbl_you) else target.senderName
     }
+    val gid = groupId
+    loadQuoteTargets(gid, localMessages, adapter, { itemFromGroupHistoryJson(it) }, { itemFromGroupAttachmentJson(it) },
+        { groupId == gid }) { resolveReplyLabels() }
 }
 
 /**
@@ -420,6 +429,7 @@ internal fun GroupChatActivity.scheduleGroupReadWatermark() {
  *  ChatActivity.syncMissedMessages, same "only newer" idea keyed on
  *  message/file id so it's safe to call redundantly. */
 internal fun GroupChatActivity.syncMissedGroupMessages() {
+    if (historyLoading) { syncAfterLoad = true; return }
     val targetGroupId = groupId
     // See ChatActivity.syncMissedMessages: rows on screen keep their preview.
     val knownIds = localMessages.mapTo(HashSet()) { it.messageId }

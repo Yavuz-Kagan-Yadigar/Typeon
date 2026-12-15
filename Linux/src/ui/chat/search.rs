@@ -77,13 +77,18 @@ impl ChatView {
         self.scroll_into_view(&bubble.root);
     }
 
-    /// A click on `widget` (a quote) jumps to message `target`.
+    /// A click on `widget` (a quote) jumps to message `target`. Not in the loaded page:
+    /// the page around it, like a search hit (`jump_to`); paging works from there both ways.
     pub(super) fn click_to_scroll(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, target: String) {
         let click = gtk::GestureClick::new();
         let view = Rc::downgrade(self);
         click.connect_released(move |_, _, _, _| {
             if let Some(view) = view.upgrade() {
-                view.scroll_to_message(&target);
+                if view.bubbles.borrow().contains_key(&target) {
+                    view.scroll_to_message(&target);
+                } else {
+                    view.jump_to(target.clone());
+                }
             }
         });
         widget.add_controller(click);

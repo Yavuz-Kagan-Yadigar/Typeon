@@ -145,7 +145,10 @@ internal fun GroupChatActivity.syncRecyclerBottomInset() {
     val inputLoc = IntArray(2).also { layoutMessageInput.getLocationInWindow(it) }
     val inset = (recyclerLoc[1] + recycler.height) - inputLoc[1] + gap
     if (recycler.paddingBottom == inset) return
+    // At the bottom (also the first layout after open): keep the last message above the bar.
+    val atBottom = isRecyclerNearBottom()
     recycler.setPadding(recycler.paddingLeft, recycler.paddingTop, recycler.paddingRight, inset)
+    if (atBottom && localMessages.isNotEmpty()) scrollToLastSettled()
 }
 
 /** Unconditional scroll, for our own sent messages and attachments. */

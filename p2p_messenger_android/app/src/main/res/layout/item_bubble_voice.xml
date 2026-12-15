@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/layoutVoiceMessage"
+    android:layout_width="270dp"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:visibility="gone">
+
+    <ImageButton
+        android:id="@+id/btnVoicePlayPause"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:padding="10dp"
+        android:background="@drawable/round_icon_button_background"
+        android:src="@drawable/ic_play"
+        android:contentDescription="@string/cd_play_pause" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="4dp"
+        android:orientation="vertical"
+        android:gravity="center_vertical">
+
+                        <!-- Material You: the same slider is used both for download progress and for
+             the playback position after the download completes. A Slider replaces
+             LinearProgressIndicator so the user can drag to change position (touch-to-
+             seek). Material progress indicators are intentionally non-interactive, so
+             dragging on a progress bar does nothing. -->
+        <com.google.android.material.slider.Slider
+            android:id="@+id/progressVoicePlayback"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-8dp"
+            android:layout_marginEnd="-8dp"
+            android:valueFrom="0"
+            android:valueTo="1"
+            android:value="0"
+            app:thumbRadius="7dp"
+            app:trackHeight="4dp"
+            app:labelBehavior="gone" />
+
+        <TextView
+            android:id="@+id/txtVoiceDuration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:textSize="12sp"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+
+    </LinearLayout>
+
+                <!-- Speed control: tapping it cycles in 0.25 steps (see PlaybackSpeed). -->
+    <TextView
+        android:id="@+id/btnVoiceSpeed"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="2dp"
+        android:minWidth="48dp"
+        android:minHeight="48dp"
+        android:gravity="center"
+        android:padding="8dp"
+        android:text="1x"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:textColor="?attr/colorOnSurface"
+        android:background="@drawable/voice_speed_background"
+        android:contentDescription="@string/lbl_playback_speed"
+        android:clickable="true"
+        android:focusable="true" />
+
+</LinearLayout>

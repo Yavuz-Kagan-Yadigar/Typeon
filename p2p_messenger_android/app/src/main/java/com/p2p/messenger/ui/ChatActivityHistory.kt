@@ -92,9 +92,11 @@ import com.p2p.messenger.ui.ChatActivity.Companion.TYPING_INDICATOR_TIMEOUT_MS
 // ---------------------------------------------------------------
 
 internal fun ChatActivity.loadHistoryIfAvailable(targetPeer: String) {
+    historyLoading = true
     lifecycleScope.launch {
         val merged = withContext(Dispatchers.IO) { readNewestPage(targetPeer) }
         if (peerDeviceFingerprint != targetPeer) return@launch
+        historyLoading = false
         val (mergedItems, seenMessageIds) = merged
         // `syncMissedMessages` (onResume) can race this: both fetch on
         // IO and either can finish first. Filter by what's already in
@@ -112,8 +114,12 @@ internal fun ChatActivity.loadHistoryIfAvailable(targetPeer: String) {
             adapter.notifyDataSetChanged()
             // `dedupeByMessageId`: the loadHistory and syncMissed paths can race and add the same message_id twice.
             adapter.dedupeByMessageId()
+            // Before the first layout: one pass at the bottom. Laid out from the top first, the
+            // screen was built twice (every bubble inflated twice on open).
             recycler.scrollToPosition(localMessages.size - 1)
+            scrollToLastSettled()
         }
+        if (syncAfterLoad) { syncAfterLoad = false; syncMissedMessages() }
         refreshIntroCards()
         // The 'seen' state is read from the archive too, not only from live events, so a message seen while the chat was closed still shows as seen after a reopen
         // (the Rust `message_seen` table holds it). A replay for a row not added yet is held by `applySeen` and applied when the row arrives.
@@ -265,10 +271,13 @@ internal fun ChatActivity.resolveReplyLabels() {
     val byId = localMessages.associateBy { it.messageId }
     for (item in localMessages) {
         val id = item.replyToMessageId ?: continue
-        val target = byId[id]
+        val target = byId[id] ?: adapter.quoteTargets[id]
         item.replyToSenderLabel = if (target == null) null
             else if (target.isMine) getString(R.string.lbl_you) else txtToolbarTitle.text?.toString()
     }
+    val chat = peerDeviceFingerprint
+    loadQuoteTargets(chat, localMessages, adapter, { itemFromHistoryJson(it) }, { attachmentItemFromJson(it) },
+        { peerDeviceFingerprint == chat }) { resolveReplyLabels() }
 }
 
 /**
@@ -438,6 +447,7 @@ internal fun ChatActivity.scheduleReadWatermark() {
 /** Messages that arrive while the screen is in the background are not heard by `messageListener`, so they do not reach the screen. They are read from
  *  the archive and the missing ones are filled in. For the race condition see the same note under `loadHistoryIfAvailable` (both run on IO, and which finishes first is not known). */
 internal fun ChatActivity.syncMissedMessages() {
+    if (historyLoading) { syncAfterLoad = true; return }
     val targetPeer = peerDeviceFingerprint
     // Runs on every resume: rows already on screen keep their decoded
     // preview (see `refreshFrom`) instead of decoding it from hex again.

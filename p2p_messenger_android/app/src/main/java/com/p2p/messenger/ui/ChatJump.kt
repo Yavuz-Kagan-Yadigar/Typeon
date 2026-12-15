@@ -58,6 +58,34 @@ private fun readNewer(
     null
 }
 
+/**
+ * Reads quoted messages that are not in the loaded page from the local archive (one `historyAround`
+ * per id), so their quote box shows the real text and author instead of the placeholder. The rows go
+ * to `adapter.quoteTargets` only: `localMessages` and the paging cursors stay as they are.
+ * [onLoaded] runs on the main thread when at least one row was found.
+ */
+internal fun AppCompatActivity.loadQuoteTargets(
+    chat: String, localMessages: List<SimpleChatAdapter.Item>, adapter: SimpleChatAdapter,
+    text: (JSONObject) -> SimpleChatAdapter.Item, file: (JSONObject) -> SimpleChatAdapter.Item,
+    stillSameChat: () -> Boolean, onLoaded: () -> Unit
+) {
+    val loaded = localMessages.mapTo(HashSet()) { it.messageId }
+    val missing = localMessages.mapNotNull { it.replyToMessageId?.takeIf { id -> id != "null" } }
+        .filter { it !in loaded && it !in adapter.quoteLookups }.distinct()
+    if (missing.isEmpty()) return
+    adapter.quoteLookups.addAll(missing)
+    lifecycleScope.launch {
+        val found = withContext(Dispatchers.IO) {
+            missing.mapNotNull { id -> readAround(chat, id, text, file)?.first?.firstOrNull { it.messageId == id } }
+        }
+        if (found.isEmpty() || !stillSameChat()) return@launch
+        found.forEach { adapter.quoteTargets[it.messageId] = it }
+        onLoaded()
+        // Only the rows that quote a found message: a full rebind redraws every bubble on screen.
+        localMessages.forEachIndexed { i, item -> if (item.replyToMessageId in adapter.quoteTargets) adapter.notifyItemChanged(i) }
+    }
+}
+
 /** Replaces the list with [page], keeps the downward paging state and highlights the target. */
 private fun applyJumpPage(
     localMessages: MutableList<SimpleChatAdapter.Item>, adapter: SimpleChatAdapter, page: List<SimpleChatAdapter.Item>
@@ -105,7 +133,7 @@ internal fun ChatActivity.jumpToMessage(messageId: String, keepHighlighted: Bool
         noMoreOlderHistory = false
         applyJumpPage(localMessages, adapter, around.first)
         resolveReplyLabels()
-        scrollToMessage(messageId)
+        scrollToMessage(messageId, jumpIfMissing = false)
         if (keepHighlighted) {
             replyHighlightHandler.removeCallbacksAndMessages(null)
             adapter.setHighlighted(messageId)
@@ -157,7 +185,7 @@ internal fun GroupChatActivity.jumpToGroupMessage(messageId: String, keepHighlig
         noMoreOlderHistory = false
         applyJumpPage(localMessages, adapter, around.first)
         resolveReplyLabels()
-        scrollToMessage(messageId)
+        scrollToMessage(messageId, jumpIfMissing = false)
         if (keepHighlighted) {
             replyHighlightHandler.removeCallbacksAndMessages(null)
             adapter.setHighlighted(messageId)

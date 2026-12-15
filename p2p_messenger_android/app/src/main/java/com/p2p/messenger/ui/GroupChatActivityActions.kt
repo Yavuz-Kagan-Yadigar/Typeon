@@ -332,10 +332,11 @@ internal fun GroupChatActivity.replyPreviewFor(item: SimpleChatAdapter.Item): St
 }
 
 /** Same pattern as ChatActivity.scrollToMessage. */
-internal fun GroupChatActivity.scrollToMessage(targetMessageId: String) {
+internal fun GroupChatActivity.scrollToMessage(targetMessageId: String, jumpIfMissing: Boolean = true) {
     val position = localMessages.indexOfFirst { it.messageId == targetMessageId }
     if (position < 0) {
-        Toast.makeText(this, R.string.msg_reply_target_not_loaded, Toast.LENGTH_SHORT).show()
+        // Not in the loaded page: load the page around it, like a search jump (ChatJump.kt).
+        if (jumpIfMissing) jumpToGroupMessage(targetMessageId)
         return
     }
     recycler.scrollToPosition(position)

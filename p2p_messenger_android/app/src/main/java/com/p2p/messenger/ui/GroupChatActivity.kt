@@ -120,6 +120,10 @@ class GroupChatActivity : AppCompatActivity() {
     /** Search jump (ui/ChatJump.kt): rows newer than the loaded page are not on screen yet. */
     internal var newerGap = false
     internal var jumpPending = false
+    /** The newest page is being read on open. The resume sync waits for it instead of reading the same page
+     *  in parallel (both take the core lock, so the second read delayed the first paint). */
+    internal var historyLoading = false
+    internal var syncAfterLoad = false
     internal var loadingNewer = false
     /** A restored draft is being put into the input: no typing notice or mention popup for it. */
     internal var restoringDraft = false
@@ -489,7 +493,10 @@ class GroupChatActivity : AppCompatActivity() {
 
         recycler = findViewById(R.id.recyclerMessages)
         adapter = SimpleChatAdapter(localMessages)
-        val groupLayoutManager = LinearLayoutManager(this)
+        // Laid out from the bottom: when a row above changes height after the first layout
+        // (a thumbnail, sticker or link preview decoded later), the rows above move, not the
+        // bottom one, so an open chat stays at its newest message.
+        val groupLayoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         recycler.layoutManager = groupLayoutManager
         recycler.adapter = adapter
         // Empty chat hint (see txtEmptyChat in activity_chat.xml).
@@ -704,6 +711,8 @@ class GroupChatActivity : AppCompatActivity() {
         newerGap = false
         // A jump or downward load of the previous chat may still be running: its early return leaves these set.
         jumpPending = false
+        historyLoading = false
+        syncAfterLoad = false
         loadingNewer = false
         draftLoaded = false
         restoreDraft(input, newGroupId, { groupId == newGroupId }, { draftLoaded = true }) { restoringDraft = it }
@@ -722,6 +731,7 @@ class GroupChatActivity : AppCompatActivity() {
         refreshCallOffer()
         P2PService.activeConversationId = "group:$groupId"
         localMessages.clear()
+        adapter.quoteTargets.clear(); adapter.quoteLookups.clear()
         adapter.notifyDataSetChanged()
         adapter.updateDisappearPulse()
         seenByPerMessage.clear()

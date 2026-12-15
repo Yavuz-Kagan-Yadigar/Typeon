@@ -725,10 +725,23 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val pillReactions: TextView = itemView.findViewById(R.id.pillReactions)
         val txtAttachmentCaption: TextView = itemView.findViewById(R.id.txtAttachmentCaption)
         val textView: TextView = itemView.findViewById(R.id.txtBubbleText)
-        val edtBubbleEdit: android.widget.EditText = itemView.findViewById(R.id.edtBubbleEdit)
-        val rowBubbleEditActions: View = itemView.findViewById(R.id.rowBubbleEditActions)
-        val btnBubbleEditCancel: TextView = itemView.findViewById(R.id.btnBubbleEditCancel)
-        val btnBubbleEditSave: TextView = itemView.findViewById(R.id.btnBubbleEditSave)
+        // Rare parts of a row (in-place editor, voice player, seen-by avatars) are ViewStubs,
+        // inflated on first use: most rows never need them, and inflating every TextView,
+        // EditText and Slider up front made each row slow to create (chat open, first scroll).
+        // `*Lazy.isInitialized()` tells whether a part exists, so hiding it never inflates it.
+        /** Set by onCreateViewHolder: wires up the editor once it is inflated. */
+        var onEditorInflated: ((android.widget.EditText) -> Unit)? = null
+        val editLazy = lazy {
+            (itemView.findViewById<android.view.ViewStub>(R.id.stubBubbleEdit).inflate() as android.widget.EditText)
+                .also { onEditorInflated?.invoke(it) }
+        }
+        val edtBubbleEdit: android.widget.EditText by editLazy
+        val editActionsLazy = lazy {
+            itemView.findViewById<android.view.ViewStub>(R.id.stubBubbleEditActions).inflate()
+        }
+        val rowBubbleEditActions: View by editActionsLazy
+        val btnBubbleEditCancel: TextView by lazy { rowBubbleEditActions.findViewById(R.id.btnBubbleEditCancel) }
+        val btnBubbleEditSave: TextView by lazy { rowBubbleEditActions.findViewById(R.id.btnBubbleEditSave) }
         /** The message this holder is currently bound to (edit-draft tracking). */
         var boundMessageId: String? = null
         val txtForwarded: TextView = itemView.findViewById(R.id.txtForwarded)
@@ -748,18 +761,25 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val progressAttachment: LinearProgressIndicator = itemView.findViewById(R.id.progressAttachment)
         val txtAttachmentEta: TextView = itemView.findViewById(R.id.txtAttachmentEta)
         val btnAttachmentDownload: Button = itemView.findViewById(R.id.btnAttachmentDownload)
-        val layoutVoiceMessage: View = itemView.findViewById(R.id.layoutVoiceMessage)
-        val btnVoicePlayPause: ImageView = itemView.findViewById(R.id.btnVoicePlayPause)
-        val progressVoicePlayback: Slider = itemView.findViewById(R.id.progressVoicePlayback)
-        val txtVoiceDuration: TextView = itemView.findViewById(R.id.txtVoiceDuration)
-        val btnVoiceSpeed: TextView = itemView.findViewById(R.id.btnVoiceSpeed)
-        val rowSeenBy: View = itemView.findViewById(R.id.rowSeenBy)
-        val imgSeenBy1: ImageView = itemView.findViewById(R.id.imgSeenBy1)
-        val imgSeenBy2: ImageView = itemView.findViewById(R.id.imgSeenBy2)
-        val imgSeenBy3: ImageView = itemView.findViewById(R.id.imgSeenBy3)
-        val imgSeenBy4: ImageView = itemView.findViewById(R.id.imgSeenBy4)
-        val imgSeenBy5: ImageView = itemView.findViewById(R.id.imgSeenBy5)
-        val txtSeenByMore: TextView = itemView.findViewById(R.id.txtSeenByMore)
+        private val stubVoiceMessage: View = itemView.findViewById(R.id.stubVoiceMessage)
+        val voiceLazy = lazy {
+            (stubVoiceMessage as android.view.ViewStub).inflate()
+        }
+        val layoutVoiceMessage: View by voiceLazy
+        val btnVoicePlayPause: ImageView by lazy { layoutVoiceMessage.findViewById(R.id.btnVoicePlayPause) }
+        val progressVoicePlayback: Slider by lazy { layoutVoiceMessage.findViewById(R.id.progressVoicePlayback) }
+        val txtVoiceDuration: TextView by lazy { layoutVoiceMessage.findViewById(R.id.txtVoiceDuration) }
+        val btnVoiceSpeed: TextView by lazy { layoutVoiceMessage.findViewById(R.id.btnVoiceSpeed) }
+        val seenLazy = lazy {
+            itemView.findViewById<android.view.ViewStub>(R.id.stubSeenBy).inflate()
+        }
+        val rowSeenBy: View by seenLazy
+        val imgSeenBy1: ImageView by lazy { rowSeenBy.findViewById(R.id.imgSeenBy1) }
+        val imgSeenBy2: ImageView by lazy { rowSeenBy.findViewById(R.id.imgSeenBy2) }
+        val imgSeenBy3: ImageView by lazy { rowSeenBy.findViewById(R.id.imgSeenBy3) }
+        val imgSeenBy4: ImageView by lazy { rowSeenBy.findViewById(R.id.imgSeenBy4) }
+        val imgSeenBy5: ImageView by lazy { rowSeenBy.findViewById(R.id.imgSeenBy5) }
+        val txtSeenByMore: TextView by lazy { rowSeenBy.findViewById(R.id.txtSeenByMore) }
         val txtExpire: TextView = itemView.findViewById(R.id.txtExpire)
         // Voice transcript rows: built in code (no layout change), inserted under the voice
         // player inside layoutAttachment and bound by bindVoiceMessage. txtTranscript shows
@@ -825,7 +845,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             introCardRow.addView(imgIntroCardAvatar)
             introCardRow.addView(cardTexts)
             bubble.addView(introCardRow, bubble.indexOfChild(textView))
-            val idx = layoutAttachment.indexOfChild(layoutVoiceMessage)
+            val idx = layoutAttachment.indexOfChild(stubVoiceMessage)
             val at = if (idx >= 0) idx + 1 else layoutAttachment.childCount
             layoutAttachment.addView(txtTranscript, at)
             layoutAttachment.addView(btnTranscribe, at + 1)
@@ -1315,6 +1335,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         notifyItemChanged(idx)
     }
 
+    /** Quoted rows outside the loaded page, read from the archive by `loadQuoteTargets`
+     *  (ChatJump.kt). Only the quote box reads them; they never enter `items`, so paging is unchanged. */
+    val quoteTargets = HashMap<String, Item>()
+    /** Quote ids already looked up (found or not), so each one is read at most once. */
+    val quoteLookups = HashSet<String>()
+
     /** The RecyclerView pool keeps 5 rows by default. A screen of short text rows needs about 20,
      *  and each inflate is slow (font lookup per TextView). The pool is pre-filled when idle, so the
      *  first scroll from tall media rows into text rows does not stutter. */
@@ -1330,9 +1356,21 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
     }
 
+    /** Rows are inflated WITHOUT the AppCompat view factory, so `<TextView>` and `<ImageView>`
+     *  stay framework views. The AppCompat/Material replacements run extra theme checks
+     *  and styled-attribute reads in every constructor (ThemeUtils.checkAppCompatTheme,
+     *  TintTypedArray), and on some ROMs each read does a slow resource lookup by name:
+     *  with about 30 views per row, opening a chat with images took 0.7 s of layout on the
+     *  Redmi Note 9S. The row needs none of their extras: the font comes from
+     *  android:textViewStyle in the theme, and Material widgets are named explicitly in
+     *  the XML. The clone keeps the Activity's theme. */
+    private var rowInflaterCache: Pair<android.content.Context, LayoutInflater>? = null
+    private fun rowInflater(ctx: android.content.Context): LayoutInflater =
+        rowInflaterCache?.takeIf { it.first === ctx }?.second
+            ?: LayoutInflater.from(ctx.applicationContext).cloneInContext(ctx).also { rowInflaterCache = ctx to it }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): BubbleViewHolder {
-        val view = LayoutInflater.from(parent.context)
-            .inflate(R.layout.item_message_bubble, parent, false)
+        val view = rowInflater(parent.context).inflate(R.layout.item_message_bubble, parent, false)
         val holder = BubbleViewHolder(view)
         // The max width is derived from the screen width, so the row fits narrow screens
         // together with the side column (reactions, seen marks).
@@ -1352,17 +1390,22 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.imgSticker.clipToOutline = true
         // In-place editor: quote boxes and live formatting like the composer,
         // and the draft is kept in the adapter so recycling cannot lose it.
-        com.p2p.messenger.util.Quote.attach(holder.edtBubbleEdit)
-        TextFormatting.attachLiveFormatting(holder.edtBubbleEdit)
-        holder.edtBubbleEdit.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) {
-                if (holder.boundMessageId != null && holder.boundMessageId == editingMessageId) {
-                    editingDraft = s?.toString()
+        holder.onEditorInflated = { edt ->
+            com.p2p.messenger.util.Quote.attach(edt)
+            TextFormatting.attachLiveFormatting(edt)
+            edt.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    if (holder.boundMessageId != null && holder.boundMessageId == editingMessageId) {
+                        editingDraft = s?.toString()
+                    }
                 }
-            }
-        })
+            })
+            edt.setTextColor(MaterialColors.getColor(edt, com.google.android.material.R.attr.colorOnSurface))
+            holder.btnBubbleEditSave.setTextColor(MaterialColors.getColor(holder.btnBubbleEditSave, com.google.android.material.R.attr.colorOnPrimary))
+            holder.btnBubbleEditCancel.setTextColor(MaterialColors.getColor(holder.btnBubbleEditCancel, com.google.android.material.R.attr.colorOnSurface))
+        }
         return holder
     }
 
@@ -1374,8 +1417,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.boundMessageId = item.messageId
         // The in-place editor is hidden unless this bind is the editing row
         // (the text branch below shows it); a recycled holder must not leak it.
-        holder.edtBubbleEdit.visibility = View.GONE
-        holder.rowBubbleEditActions.visibility = View.GONE
+        if (holder.editLazy.isInitialized()) holder.edtBubbleEdit.visibility = View.GONE
+        if (holder.editActionsLazy.isInitialized()) holder.rowBubbleEditActions.visibility = View.GONE
         val due = scheduledAt(item)
         holder.itemView.visibility = if (due != null) View.GONE else View.VISIBLE
         holder.itemView.layoutParams = holder.itemView.layoutParams.apply { height = if (due != null) 0 else ViewGroup.LayoutParams.WRAP_CONTENT }
@@ -1448,9 +1491,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         val onColor = MaterialColors.getColor(holder.textView, onColorAttr)
         holder.textView.setTextColor(onColor)
-        holder.edtBubbleEdit.setTextColor(MaterialColors.getColor(holder.edtBubbleEdit, com.google.android.material.R.attr.colorOnSurface))
-        holder.btnBubbleEditSave.setTextColor(MaterialColors.getColor(holder.btnBubbleEditSave, com.google.android.material.R.attr.colorOnPrimary))
-        holder.btnBubbleEditCancel.setTextColor(MaterialColors.getColor(holder.btnBubbleEditCancel, com.google.android.material.R.attr.colorOnSurface))
         holder.txtAttachmentName.setTextColor(onColor)
         holder.txtAttachmentCaption.setTextColor(onColor)
         holder.txtForwarded.setTextColor(onColor)
@@ -1469,7 +1509,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // unreadable on an outgoing accent bubble.
         holder.txtAttachmentSize.setTextColor(metaColor)
         holder.txtAttachmentEta.setTextColor(metaColor)
-        holder.txtVoiceDuration.setTextColor(metaColor)
         // The status tick and the "seen by" indicator are NOT inside the bubble. They sit BESIDE it,
         // directly on the chat background, so they use colorOnSurfaceVariant, not the bubble's
         // text colour (`onColor`), which only works inside the bubble.
@@ -1479,7 +1518,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.status.imageTintList = android.content.res.ColorStateList.valueOf(sideColor)
         // No bubble behind a sticker: its time sits on the chat background too.
         if (isSticker(item)) holder.timestamp.setTextColor(sideColor)
-        holder.txtSeenByMore.setTextColor(sideColor)
 
         if (!item.isMine && item.senderName != null && !groupedWithPrevious) {
             holder.senderName.text = item.senderName
@@ -1505,7 +1543,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             // No preview left: the quoted message was deleted.
             // The preview comes from the sender. When the quoted message is available locally, its own
             // text is shown instead, so the text is never put under the wrong name.
-            val replyTarget = items.firstOrNull { it.messageId == replyToId }
+            val replyTarget = items.firstOrNull { it.messageId == replyToId } ?: quoteTargets[replyToId]
             val quoteText = when {
                 // Not present locally: never show the peer-supplied preview verbatim
                 // (it could be attributed to the wrong sender). Fall through to the
@@ -1741,7 +1779,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             bindSeenBy(holder)
             holder.rowSeenBy.setOnClickListener { onSeenByClick?.invoke(item) }
         } else {
-            holder.rowSeenBy.visibility = View.GONE
+            if (holder.seenLazy.isInitialized()) holder.rowSeenBy.visibility = View.GONE
         }
 
         val longPressListener = View.OnLongClickListener {
@@ -1865,7 +1903,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             bindVoiceMessage(holder, item, attachment)
             return
         }
-        holder.layoutVoiceMessage.visibility = View.GONE
+        if (holder.voiceLazy.isInitialized()) holder.layoutVoiceMessage.visibility = View.GONE
         // An audio file (for example a voice message forwarded by an older version) can be transcribed too.
         if (attachment.mimeType.startsWith("audio/")) bindTranscript(holder, item, attachment)
         else {
@@ -1973,7 +2011,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** A sticker: the picture fitted into 160 dp, no frame (MergedBubbleDecoration skips it), no name row. */
     private fun bindSticker(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
         holder.rowGenericAttachment.visibility = View.GONE
-        holder.layoutVoiceMessage.visibility = View.GONE
+        if (holder.voiceLazy.isInitialized()) holder.layoutVoiceMessage.visibility = View.GONE
         holder.txtTranscript.visibility = View.GONE
         holder.btnTranscribe.visibility = View.GONE
         holder.imgAttachmentThumbnail.visibility = View.GONE
@@ -2080,6 +2118,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val isComplete = attachment.status == AttachmentStatus.COMPLETE
         val durationMs = attachment.durationMs ?: 0
         val slider = holder.progressVoicePlayback
+        // Same faded bubble-text colour as the time (set in onBindViewHolder).
+        holder.txtVoiceDuration.setTextColor(holder.editedLabel.currentTextColor)
 
         holder.itemView.setTag(R.id.layoutVoiceMessage, attachment.fileId)
         boundVoiceHolders[attachment.fileId] = holder
@@ -2140,6 +2180,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
      *  as "+N". In 1:1 chats `lastSeenAvatars` always has one entry. */
     private fun bindSeenBy(holder: BubbleViewHolder) {
         holder.rowSeenBy.visibility = View.VISIBLE
+        // Beside the bubble, like the status tick (colorOnSurfaceVariant, set in onBindViewHolder).
+        holder.status.imageTintList?.let { holder.txtSeenByMore.setTextColor(it.defaultColor) }
         val slots = listOf(holder.imgSeenBy1, holder.imgSeenBy2, holder.imgSeenBy3, holder.imgSeenBy4, holder.imgSeenBy5)
         val avatars = lastSeenAvatars.takeLast(slots.size)
         for (i in slots.indices) {

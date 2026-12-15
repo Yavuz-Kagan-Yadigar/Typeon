@@ -58,7 +58,7 @@
                     android:layout_height="20dp"
                     android:layout_marginEnd="6dp"
                     android:src="@drawable/ic_pill_inbox"
-                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:tint="?attr/colorOnSurfaceVariant"
                     android:contentDescription="@null" />
                 <TextView
                     android:id="@+id/txtPillInbox"
@@ -86,7 +86,7 @@
                     android:layout_height="20dp"
                     android:layout_marginEnd="6dp"
                     android:src="@drawable/ic_pill_archive"
-                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:tint="?attr/colorOnSurfaceVariant"
                     android:contentDescription="@null" />
                 <TextView
                     android:id="@+id/txtPillArchived"
@@ -115,7 +115,7 @@
                     android:layout_height="20dp"
                     android:layout_marginEnd="6dp"
                     android:src="@drawable/ic_pill_search"
-                    android:tint="?attr/colorOnPrimaryContainer"
+                    android:tint="?attr/colorOnSurfaceVariant"
                     android:contentDescription="@null" />
                 <TextView
                     android:id="@+id/txtPillSearch"

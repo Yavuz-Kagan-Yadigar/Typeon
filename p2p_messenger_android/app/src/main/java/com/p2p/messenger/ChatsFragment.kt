@@ -176,10 +176,9 @@ class ChatsFragment : Fragment() {
         }
         // Initial pill styling (surface colour) until the first counts land.
         pillInboxView?.let { stylePill(it, pillInboxLabel, pillInboxIcon, R.string.feature_inbox, 0) }
-        pillArchivedView?.let { applyPillBackground(it, pillArchivedIcon, false); pillArchivedLabel?.setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer)) }
+        pillArchivedView?.let { applyPillBackground(it, pillArchivedIcon, pillArchivedLabel, false) }
         view.findViewById<View>(R.id.pillSearch).let {
-            applyPillBackground(it, view.findViewById(R.id.imgPillSearch), false)
-            view.findViewById<TextView>(R.id.txtPillSearch).setTextColor(com.google.android.material.color.MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimaryContainer))
+            applyPillBackground(it, view.findViewById(R.id.imgPillSearch), view.findViewById(R.id.txtPillSearch), false)
         }
         recycler.layoutManager = LinearLayoutManager(requireContext())
 
@@ -221,30 +220,20 @@ class ChatsFragment : Fragment() {
 
     // --- Inbox pill (message requests + share approvals merged) ---
 
-    /** Same hue as [color] but much less saturated: a muted Material tone. */
-    private fun mutedColor(color: Int): Int {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(color, hsv)
-        hsv[1] *= 0.45f
-        return android.graphics.Color.HSVToColor(android.graphics.Color.alpha(color), hsv)
-    }
-
-    private fun applyPillBackground(view: View, icon: ImageView?, accent: Boolean) {
-        val density = resources.displayMetrics.density
-        // The pulsing (count > 0) pill keeps the bright accent; the steady
-        // pills take a muted, less saturated tone of the container colour.
-        val colorAttr = if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorPrimaryContainer
-        val base = com.google.android.material.color.MaterialColors.getColor(view, colorAttr)
-        val color = if (accent) base else mutedColor(base)
-        view.background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = 20 * density
-            setColor(color)
-        }
-        // The pill's icon (inbox/archive/search SVGs) follows the text colour.
-        val iconColor = com.google.android.material.color.MaterialColors.getColor(
-            view, if (accent) com.google.android.material.R.attr.colorOnPrimary else com.google.android.material.R.attr.colorOnPrimaryContainer
+    /** Accent (count > 0) = colorPrimary; steady pills = Material's grey inactive tone. */
+    private fun applyPillBackground(view: View, icon: ImageView?, label: TextView?, accent: Boolean) {
+        val bg = com.google.android.material.color.MaterialColors.getColor(
+            view, if (accent) com.google.android.material.R.attr.colorPrimary else com.google.android.material.R.attr.colorSurfaceVariant
         )
-        icon?.imageTintList = android.content.res.ColorStateList.valueOf(iconColor)
+        view.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 20 * resources.displayMetrics.density
+            setColor(bg)
+        }
+        val fg = com.google.android.material.color.MaterialColors.getColor(
+            view, if (accent) com.google.android.material.R.attr.colorOnPrimary else com.google.android.material.R.attr.colorOnSurfaceVariant
+        )
+        icon?.imageTintList = android.content.res.ColorStateList.valueOf(fg)
+        label?.setTextColor(fg)
     }
 
     private fun stylePill(container: View, label: TextView?, icon: ImageView?, labelRes: Int, count: Int) {
@@ -252,8 +241,7 @@ class ChatsFragment : Fragment() {
             getString(R.string.feature_inbox_count, getString(labelRes), count)
         } else getString(labelRes)
         if (count > 0) {
-            applyPillBackground(container, icon, true)
-            label?.setTextColor(com.google.android.material.color.MaterialColors.getColor(container, com.google.android.material.R.attr.colorOnPrimary))
+            applyPillBackground(container, icon, label, true)
             if (inboxPulse?.isRunning != true) {
                 val animator = android.animation.ValueAnimator.ofFloat(1.0f, 0.45f, 1.0f).apply {
                     duration = 1200L
@@ -267,8 +255,7 @@ class ChatsFragment : Fragment() {
         } else {
             inboxPulse?.cancel(); inboxPulse = null
             container.alpha = 1.0f
-            applyPillBackground(container, icon, false)
-            label?.setTextColor(com.google.android.material.color.MaterialColors.getColor(container, com.google.android.material.R.attr.colorOnPrimaryContainer))
+            applyPillBackground(container, icon, label, false)
         }
     }
 
@@ -296,8 +283,7 @@ class ChatsFragment : Fragment() {
             count > 0 -> getString(R.string.feature_archived_count, getString(R.string.feature_archived_chats), count)
             else -> getString(R.string.feature_archived_chats)
         }
-        applyPillBackground(view, pillArchivedIcon, false)
-        pillArchivedLabel?.setTextColor(com.google.android.material.color.MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimaryContainer))
+        applyPillBackground(view, pillArchivedIcon, pillArchivedLabel, false)
     }
 
     // --- Inbox list: share approvals on top, then message requests. Each row

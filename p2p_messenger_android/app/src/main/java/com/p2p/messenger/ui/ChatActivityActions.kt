@@ -406,10 +406,11 @@ internal fun ChatActivity.replyPreviewFor(item: SimpleChatAdapter.Item): String 
 }
 
 /** Tapping the quote box scrolls to the replied message and highlights it briefly. If the target is not loaded yet (older history), it warns. */
-internal fun ChatActivity.scrollToMessage(targetMessageId: String) {
+internal fun ChatActivity.scrollToMessage(targetMessageId: String, jumpIfMissing: Boolean = true) {
     val position = localMessages.indexOfFirst { it.messageId == targetMessageId }
     if (position < 0) {
-        Toast.makeText(this, R.string.msg_reply_target_not_loaded, Toast.LENGTH_SHORT).show()
+        // Not in the loaded page: load the page around it, like a search jump (ChatJump.kt).
+        if (jumpIfMissing) jumpToMessage(targetMessageId)
         return
     }
     recycler.scrollToPosition(position)
