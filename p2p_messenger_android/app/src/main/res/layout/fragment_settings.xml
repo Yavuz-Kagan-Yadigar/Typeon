@@ -356,8 +356,23 @@
                     app:labelBehavior="gone" />
                 </LinearLayout>
 
-                <View style="@style/Settings.Divider" />
-                <TextView style="@style/Settings.Subheader" android:text="@string/lbl_accessibility" />
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <!-- ===================== Accessibility ===================== -->
+    <com.google.android.material.card.MaterialCardView style="@style/Settings.Card">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/section_accessibility_header"
+                style="@style/Settings.Header"
+                android:text="@string/lbl_accessibility" />
+
+            <LinearLayout android:id="@+id/section_accessibility_body" style="@style/Settings.Body">
 
                 <LinearLayout style="@style/Settings.Row">
                     <TextView

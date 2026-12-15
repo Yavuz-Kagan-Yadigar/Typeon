@@ -398,7 +398,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_downloadSpeechModel<'local>
         return safe_new_jstring(&mut env, "Error: bad arguments");
     };
     let size = size.max(0) as u64;
-    let out = match catch_panic(move || crate::update::download_model_blocking(&url, &sha256, size, &dest)) {
+    let out = match catch_panic(move || crate::update::download_model_blocking(&url, &sha256, size, &dest, true)) {
         Ok(Ok(())) => String::new(),
         Ok(Err(e)) | Err(e) => format!("Error: {e}"),
     };

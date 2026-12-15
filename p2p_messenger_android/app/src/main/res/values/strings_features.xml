@@ -92,7 +92,9 @@
     <string name="stt_choose_model">Choose speech model</string>
     <string name="stt_import_model">Import model file</string>
     <string name="stt_import_desc">Any whisper.cpp model in ggml format (.bin), for example one trained for your language.</string>
-    <string name="stt_remove_others">Remove unused models</string>
+    <string name="stt_delete_model">Delete</string>
+    <string name="stt_delete_model_confirm">Delete the speech model %1$s? This frees %2$s.</string>
+    <string name="stt_import_gguf">GGUF files are not supported: whisper.cpp needs a ggml .bin model.</string>
     <string name="stt_removed">Freed %1$s</string>
     <string name="stt_importing">Copying the model…</string>
     <string name="stt_import_done">Model imported and selected</string>

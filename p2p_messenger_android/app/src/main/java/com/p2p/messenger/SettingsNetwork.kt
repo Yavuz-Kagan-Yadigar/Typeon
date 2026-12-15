@@ -513,10 +513,10 @@ internal fun SettingsFragment.setupUpdatePrefs(view: View) {
 /**
  * Voice-message transcription rows: the speech model in use, a picker that
  * downloads the built-in models over Tor, import of a custom ggml model, and
- * removal of unused models. Transcription itself runs from the voice bubble.
+ * one delete row per installed model. Transcription itself runs from the voice bubble.
  */
 internal fun SettingsFragment.setupTranscriptionRows(view: View) {
-    val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
+    val body = view.findViewById<LinearLayout>(R.id.section_accessibility_body) ?: return
     val ctx = requireContext()
     val value = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
     sttModelValue = value
@@ -550,28 +550,50 @@ internal fun SettingsFragment.setupTranscriptionRows(view: View) {
         setOnClickListener { pickSttModelLauncher.launch(arrayOf("application/octet-stream", "*/*")) }
     })
     body.addView(TextView(ctx).apply { text = getString(R.string.stt_import_desc); textSize = 12f; alpha = 0.7f })
-    body.addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.stt_remove_others)
-        setOnClickListener {
-            val freed = Transcriber.removeOthers(ctx)
-            Toast.makeText(ctx, getString(R.string.stt_removed, android.text.format.Formatter.formatShortFileSize(ctx, freed)), Toast.LENGTH_SHORT).show()
-            refreshSttModelRow()
-        }
-    })
+    sttModelRows = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    body.addView(sttModelRows)
+    refreshSttModelRow()
 }
 
 internal fun SettingsFragment.refreshSttModelRow() {
     val ctx = context ?: return
     val id = Transcriber.selected(ctx)
     sttModelValue?.text = getString(R.string.stt_model_value, if (id == null) getString(R.string.stt_model_none) else Transcriber.label(ctx, id))
+    val rows = sttModelRows ?: return
+    rows.removeAllViews()
+    for (mid in Transcriber.models.map { it.id } + Transcriber.CUSTOM) {
+        if (!Transcriber.installed(ctx, mid)) continue
+        val size = android.text.format.Formatter.formatShortFileSize(ctx, Transcriber.fileFor(ctx, mid).length())
+        val label = Transcriber.label(ctx, mid)
+        rows.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(TextView(ctx).apply { text = "$label\n$size"; textSize = 13f },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+                text = getString(R.string.stt_delete_model)
+                setOnClickListener {
+                    com.google.android.material.dialog.MaterialAlertDialogBuilder(requireContext())
+                        .setMessage(getString(R.string.stt_delete_model_confirm, label, size))
+                        .setPositiveButton(R.string.stt_delete_model) { _, _ ->
+                            val freed = Transcriber.remove(ctx, mid)
+                            Toast.makeText(ctx, getString(R.string.stt_removed, android.text.format.Formatter.formatShortFileSize(ctx, freed)), Toast.LENGTH_SHORT).show()
+                            refreshSttModelRow()
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+            })
+        })
+    }
 }
 
 internal fun SettingsFragment.onSttModelPicked(uri: Uri) {
     val ctx = requireContext().applicationContext
     Toast.makeText(ctx, R.string.stt_importing, Toast.LENGTH_SHORT).show()
     lifecycleScope.launch {
-        val ok = withContext(Dispatchers.IO) { Transcriber.importModel(ctx, uri) }
-        Toast.makeText(ctx, if (ok) R.string.stt_import_done else R.string.stt_import_bad, Toast.LENGTH_SHORT).show()
+        val msg = withContext(Dispatchers.IO) { Transcriber.importModel(ctx, uri) }
+        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
         refreshSttModelRow()
     }
 }

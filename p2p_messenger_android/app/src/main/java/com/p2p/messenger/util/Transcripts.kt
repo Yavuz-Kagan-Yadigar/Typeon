@@ -101,7 +101,7 @@ object Transcripts {
     }
 
     /** Transcript view dialog with a Delete button. Entry point for bubble/MediaViewer hooks. */
-    fun showDialog(activity: AppCompatActivity, messageId: String) {
+    fun showDialog(activity: AppCompatActivity, messageId: String, onDeleted: () -> Unit = {}) {
         val text = read(activity, messageId)
         if (text == null) {
             Toast.makeText(activity, R.string.feature_transcript_none, Toast.LENGTH_SHORT).show()
@@ -118,6 +118,7 @@ object Transcripts {
             .setView(body)
             .setNeutralButton(R.string.feature_transcript_delete) { _, _ ->
                 delete(activity, messageId)
+                onDeleted()
                 Toast.makeText(activity, R.string.feature_transcript_deleted, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(android.R.string.ok, null)

@@ -60,6 +60,15 @@ modules:
       env:
         CARGO_HOME: /run/build/typeon/cargo
         CARGO_TERM_COLOR: never
+        # whisper.cpp: portable x86-64 (AVX2/FMA/F16C floor, see Linux/.cargo/config.toml, which
+        # cargo does not read here: it runs from the repo root) and the crate's bundled Linux
+        # bindings (the SDK has no libclang).
+        GGML_NATIVE: 'OFF'
+        GGML_AVX: 'ON'
+        GGML_AVX2: 'ON'
+        GGML_FMA: 'ON'
+        GGML_F16C: 'ON'
+        WHISPER_DONT_GENERATE_BINDINGS: '1'
             # Network is open so cargo can fetch dependencies inside the sandbox:
             # there is no `cargo vendor` tree in the repo (Linux/vendor does
             # not exist; the core's vendor/ holds only the five patched arti

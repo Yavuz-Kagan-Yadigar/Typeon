@@ -193,11 +193,12 @@ class SettingsFragment : Fragment() {
         uri?.let { onChatWallpaperPicked(it) }
     }
 
-    /** Custom speech model import (Settings → Network → transcription). */
+    /** Custom speech model import (Settings → Accessibility → transcription). */
     internal val pickSttModelLauncher = registerForActivityResult(com.p2p.messenger.util.OpenDocumentAtHome()) { uri ->
         uri?.let { onSttModelPicked(it) }
     }
     internal var sttModelValue: TextView? = null
+    internal var sttModelRows: LinearLayout? = null
 
     /** Font picker: chooses a `.ttf` or `.otf` font file. The same `OpenDocument` pattern as `pickWallpaperLauncher`. */
     internal val pickFontLauncher = registerForActivityResult(com.p2p.messenger.util.OpenDocumentAtHome()) { uri ->
@@ -239,6 +240,7 @@ class SettingsFragment : Fragment() {
         val sections = mapOf(
             "profile" to (R.id.section_profile_header to R.id.section_profile_body),
             "appearance" to (R.id.section_appearance_header to R.id.section_appearance_body),
+            "accessibility" to (R.id.section_accessibility_header to R.id.section_accessibility_body),
             "privacy" to (R.id.section_privacy_header to R.id.section_privacy_body),
             "network" to (R.id.section_network_header to R.id.section_network_body),
             "servers" to (R.id.section_servers_header to R.id.section_servers_body),

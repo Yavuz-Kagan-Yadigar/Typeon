@@ -112,13 +112,17 @@ object Transcriber {
         return features.containsAll(listOf("asimddp", "fphp", "asimdhp"))
     }
 
-    /** Removes every installed model except the selected one. Returns bytes freed. */
-    fun removeOthers(c: Context): Long {
-        val keep = selected(c)?.let { fileFor(c, it) }
+    /** Deletes one model and any partial download of it; clears the selection if it was selected. Returns bytes freed. */
+    fun remove(c: Context, id: String): Long {
+        val file = fileFor(c, id)
         var freed = 0L
         dir(c).listFiles()?.forEach { f ->
-            if (f != keep) { freed += f.length(); f.delete() }
+            if (f == file || f.name.startsWith(file.name + ".part")) { freed += f.length(); f.delete() }
         }
+        val edit = prefs(c).edit()
+        if (prefs(c).getString("model", null) == id) edit.remove("model")
+        if (id == CUSTOM) edit.remove("custom_name")
+        edit.apply()
         return freed
     }
 
@@ -224,22 +228,26 @@ object Transcriber {
         return if (part.renameTo(dest)) "" else "Error: rename"
     }
 
-    /** Copies a user-picked ggml model in as the custom model and selects it. Blocking; false if not a model. */
-    fun importModel(c: Context, uri: Uri): Boolean {
+    /** Copies a user-picked ggml model in as the custom model and selects it. Blocking; returns the message to show. */
+    @StringRes
+    fun importModel(c: Context, uri: Uri): Int {
         val tmp = File(dir(c), "custom.bin.tmp")
         try {
             val name = c.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "model.bin"
             c.contentResolver.openInputStream(uri)?.use { input ->
                 val magic = ByteArray(4)
-                if (input.read(magic) != 4 || !magic.contentEquals(byteArrayOf(0x6c, 0x6d, 0x67, 0x67))) return false
+                if (input.read(magic) != 4) return R.string.stt_import_bad
+                // whisper.cpp loads only legacy ggml files ("lmgg"); GGUF ("GGUF") is not loadable.
+                if (magic.contentEquals("GGUF".toByteArray())) return R.string.stt_import_gguf
+                if (!magic.contentEquals(byteArrayOf(0x6c, 0x6d, 0x67, 0x67))) return R.string.stt_import_bad
                 tmp.outputStream().use { out -> out.write(magic); input.copyTo(out, 1 shl 20) }
-            } ?: return false
-            if (!tmp.renameTo(fileFor(c, CUSTOM))) return false
+            } ?: return R.string.stt_import_bad
+            if (!tmp.renameTo(fileFor(c, CUSTOM))) return R.string.stt_import_bad
             prefs(c).edit().putString("custom_name", name).putString("model", CUSTOM).apply()
-            return true
+            return R.string.stt_import_done
         } catch (e: Exception) {
-            return false
+            return R.string.stt_import_bad
         } finally {
             tmp.delete()
         }

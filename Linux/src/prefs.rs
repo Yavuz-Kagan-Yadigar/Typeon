@@ -92,6 +92,16 @@ pub struct Prefs {
     pub disable_animations: bool,
     /// Settings → Appearance → Accessibility: pure black/white palette.
     pub high_contrast: bool,
+    /// Voice-message transcription: selected model id (`stt::MODELS` or `stt::CUSTOM`).
+    pub stt_model: Option<String>,
+    /// File name of the imported custom model, for display.
+    pub stt_custom_name: Option<String>,
+    /// Models download over Tor (default) or straight from Hugging Face.
+    pub stt_over_tor: bool,
+    /// Transcribe without asking for the language; Whisper detects it.
+    pub stt_auto_lang: bool,
+    /// Last language picked ("auto" or a Whisper code).
+    pub stt_lang: String,
 
     #[serde(skip)]
     path: PathBuf,
@@ -133,6 +143,11 @@ impl Default for Prefs {
             active_custom_font_id: None,
             disable_animations: false,
             high_contrast: false,
+            stt_model: None,
+            stt_custom_name: None,
+            stt_over_tor: true,
+            stt_auto_lang: false,
+            stt_lang: "auto".into(),
             path: PathBuf::new(),
             dirty: false,
         }

@@ -13,22 +13,49 @@ if [ -n "${LLVM_MINGW_DIR:-}" ]; then
     LLVM=$LLVM_MINGW_DIR
     [ -d "$LLVM" ] || { echo "LLVM_MINGW_DIR=$LLVM_MINGW_DIR is not a directory" >&2; exit 1; }
 else
-    set -- "$HOME"/tools/llvm-mingw-*
-    if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
-        echo "expected exactly one $HOME/tools/llvm-mingw-* (found $#), or set LLVM_MINGW_DIR" >&2
-        exit 1
-    fi
-    LLVM=$1
+    # In a function: its `set --` must not replace the script's own arguments (the cargo flags).
+    pick_llvm() {
+        set -- "$HOME"/tools/llvm-mingw-*
+        if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+            echo "expected exactly one $HOME/tools/llvm-mingw-* (found $#), or set LLVM_MINGW_DIR" >&2
+            exit 1
+        fi
+        LLVM=$1
+    }
+    pick_llvm
 fi
 [ -x "$LLVM/bin/x86_64-w64-mingw32-clang" ] || { echo "no x86_64-w64-mingw32-clang under $LLVM/bin" >&2; exit 1; }
 SYS=${TYPEON_WIN_SYSROOT:-$HOME/tools/msys2-clang64}
 export PATH="$LLVM/bin:$PATH"
 export CC_$TV=x86_64-w64-mingw32-clang CXX_$TV=x86_64-w64-mingw32-clang++ AR_$TV=llvm-ar
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=x86_64-w64-mingw32-clang
-# Rust links against the sysroot's import libraries (gtk, glib, gstreamer).
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-L $SYS/clang64/lib"
+# Rust links against the sysroot's import libraries (gtk, glib, gstreamer): RUSTFLAGS below.
 export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_SYSROOT_DIR_$TV="$SYS"
 export PKG_CONFIG_LIBDIR_$TV="$SYS/clang64/lib/pkgconfig:$SYS/clang64/share/pkgconfig"
 cd "$(dirname "$0")/../.."
+# whisper-rs-sys (voice transcription): its bundled bindings assume Linux type sizes, so bindgen
+# must run for this target. It needs a libclang: $LIBCLANG_PATH, else the PyPI `libclang` wheel
+# unpacked under ~/tools/libclang-wheel/x (python3 -I -m zipfile -e libclang-*.whl x).
+if [ -z "${LIBCLANG_PATH:-}" ]; then
+    LIBCLANG_PATH=$(dirname "$(find "$HOME/tools/libclang-wheel/x" -name 'libclang.so*' 2>/dev/null | head -n1)" 2>/dev/null || true)
+    [ -n "$LIBCLANG_PATH" ] && [ -d "$LIBCLANG_PATH" ] || { echo "no libclang: set LIBCLANG_PATH (see build.sh)" >&2; exit 1; }
+    export LIBCLANG_PATH
+fi
+export BINDGEN_EXTRA_CLANG_ARGS_$TV="--target=x86_64-w64-mingw32 -isystem $LLVM/generic-w64-mingw32/include -isystem $LLVM/x86_64-w64-mingw32/include"
+# whisper-rs-sys links "stdc++" on every *-gnu* target; llvm-mingw has libc++ instead (the
+# package ships its libc++.dll already). An alias import library named libstdc++ points at it.
+ALIAS=target/win-stdcxx
+mkdir -p "$ALIAS"
+cp "$SYS/clang64/lib/libc++.dll.a" "$ALIAS/libstdc++.dll.a"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-L $SYS/clang64/lib -L $PWD/$ALIAS"
+# ggml drops the "lib" prefix on WIN32 (ggml.a), which rustc does not look for. Build the crate
+# once (its cmake step runs; the rustc step then fails on the name), alias the archives
+# into $ALIAS, then build for real. Later runs find the aliases and pass at once.
+if ! cargo build --target $T -p whisper-rs-sys "$@"; then
+    PROFILE=debug
+    for a in "$@"; do [ "$a" = --release ] && PROFILE=release; done
+    OUTLIB=$(ls -td target/$T/$PROFILE/build/whisper-rs-sys-*/out/lib | head -n1)
+    for l in ggml ggml-base ggml-cpu; do cp "$OUTLIB/$l.a" "$ALIAS/lib$l.a"; done
+fi
 exec cargo build --target $T "$@"

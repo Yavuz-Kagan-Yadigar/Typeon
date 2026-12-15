@@ -92,7 +92,9 @@
     <string name="stt_choose_model">اختيار نموذج الكلام</string>
     <string name="stt_import_model">استيراد ملف نموذج</string>
     <string name="stt_import_desc">أي نموذج whisper.cpp بصيغة ggml (‎.bin)، مثل نموذج مدرّب على لغتك.</string>
-    <string name="stt_remove_others">إزالة النماذج غير المستخدمة</string>
+    <string name="stt_delete_model">حذف</string>
+    <string name="stt_delete_model_confirm">حذف نموذج الكلام %1$s؟ سيُحرَّر %2$s.</string>
+    <string name="stt_import_gguf">ملفات GGUF غير مدعومة: يحتاج whisper.cpp إلى نموذج ggml بصيغة .bin.</string>
     <string name="stt_removed">تم تحرير %1$s</string>
     <string name="stt_importing">جارٍ نسخ النموذج…</string>
     <string name="stt_import_done">تم استيراد النموذج واختياره</string>

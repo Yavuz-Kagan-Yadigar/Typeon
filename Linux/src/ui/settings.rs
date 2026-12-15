@@ -55,6 +55,7 @@ pub fn present_page(app: &Rc<App>, page: Option<&str>) {
 
     preferences.add(&network_page(app));
     preferences.add(&appearance_page(app));
+    preferences.add(&accessibility_page(app));
     preferences.add(&security_page(app));
     if let Some(page) = page {
         preferences.set_visible_page_name(page);
@@ -1002,6 +1003,46 @@ fn rebuild_font_model(app: &Rc<App>, active_id: Option<&str>, font_row: &adw::Co
     font_row.set_selected(active_idx.unwrap_or(0) as u32);
 }
 
+fn accessibility_page(app: &Rc<App>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title(t("Accessibility"))
+        .name("accessibility")
+        .icon_name("preferences-desktop-accessibility-symbolic")
+        .build();
+    let accessibility = adw::PreferencesGroup::new();
+    for (title, get, set) in [
+        (
+            t("Disable animations"),
+            (|p: &crate::prefs::Prefs| p.disable_animations) as fn(&crate::prefs::Prefs) -> bool,
+            (|p: &mut crate::prefs::Prefs, v| p.disable_animations = v)
+                as fn(&mut crate::prefs::Prefs, bool),
+        ),
+        (
+            t("High contrast"),
+            |p| p.high_contrast,
+            |p, v| p.high_contrast = v,
+        ),
+    ] {
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .active(get(&app.prefs.borrow()))
+            .build();
+        let app = app.clone();
+        row.connect_active_notify(move |row| {
+            {
+                let mut prefs = app.prefs.borrow_mut();
+                set(&mut prefs, row.is_active());
+                prefs.save();
+            }
+            apply_theme(&app);
+        });
+        accessibility.add(&row);
+    }
+    page.add(&accessibility);
+    page.add(&crate::ui::transcribe::settings_group(app));
+    page
+}
+
 fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title(t("Appearance"))
@@ -1071,40 +1112,6 @@ fn appearance_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     scheme_group.add(&theme);
     page.add(&scheme_group);
-
-    // --- accessibility ---
-    let accessibility = adw::PreferencesGroup::builder()
-        .title(t("Accessibility"))
-        .build();
-    for (title, get, set) in [
-        (
-            t("Disable animations"),
-            (|p: &crate::prefs::Prefs| p.disable_animations) as fn(&crate::prefs::Prefs) -> bool,
-            (|p: &mut crate::prefs::Prefs, v| p.disable_animations = v)
-                as fn(&mut crate::prefs::Prefs, bool),
-        ),
-        (
-            t("High contrast"),
-            |p| p.high_contrast,
-            |p, v| p.high_contrast = v,
-        ),
-    ] {
-        let row = adw::SwitchRow::builder()
-            .title(title)
-            .active(get(&app.prefs.borrow()))
-            .build();
-        let app = app.clone();
-        row.connect_active_notify(move |row| {
-            {
-                let mut prefs = app.prefs.borrow_mut();
-                set(&mut prefs, row.is_active());
-                prefs.save();
-            }
-            apply_theme(&app);
-        });
-        accessibility.add(&row);
-    }
-    page.add(&accessibility);
 
     // --- colours ---
     let colours = adw::PreferencesGroup::builder()

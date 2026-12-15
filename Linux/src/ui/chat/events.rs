@@ -373,12 +373,17 @@ impl ChatView {
                     child = widget.next_sibling();
                     if widget.has_css_class("forwarded-label")
                         || widget.has_css_class("quote-block")
+                        || widget.has_css_class("transcript-row")
                     {
                         widget.set_visible(false);
                     }
                 }
             }
             bubble.entry.borrow_mut().deleted = true;
+            // A deleted voice message must not leave its transcript behind.
+            if let Some(attachment) = &bubble.entry.borrow().attachment {
+                crate::stt::delete_transcript(&self.app().data_dir, &attachment.file_id);
+            }
             bubble
                 .text
                 .set_markup(&glib::markup_escape_text(t("Message deleted")));

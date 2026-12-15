@@ -92,7 +92,9 @@
     <string name="stt_choose_model">Konuşma modeli seç</string>
     <string name="stt_import_model">Model dosyası içe aktar</string>
     <string name="stt_import_desc">ggml biçiminde (.bin) herhangi bir whisper.cpp modeli; örneğin kendi dilin için eğitilmiş bir model.</string>
-    <string name="stt_remove_others">Kullanılmayan modelleri sil</string>
+    <string name="stt_delete_model">Sil</string>
+    <string name="stt_delete_model_confirm">%1$s konuşma modeli silinsin mi? %2$s yer açılır.</string>
+    <string name="stt_import_gguf">GGUF dosyaları desteklenmiyor: whisper.cpp bir ggml .bin modeli gerektirir.</string>
     <string name="stt_removed">%1$s boşaltıldı</string>
     <string name="stt_importing">Model kopyalanıyor…</string>
     <string name="stt_import_done">Model içe aktarıldı ve seçildi</string>

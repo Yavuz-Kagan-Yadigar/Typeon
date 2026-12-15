@@ -48,6 +48,7 @@ Testing on Windows: write findings to `Linux/packaging/windows/TEST-NOTES.md` (w
 
 ## Linux client
 Build inside the GNOME SDK (the host has no GStreamer -devel):
-`flatpak run --user --filesystem=home --share=network --command=sh org.gnome.Sdk//49 -c 'export PATH=/usr/lib/sdk/rust-stable/bin:$PATH CARGO_TARGET_DIR=target-sdk; cargo build'`
+`flatpak run --user --filesystem=home --share=network --command=sh org.gnome.Sdk//49 -c 'export PATH=/usr/lib/sdk/rust-stable/bin:$PATH CARGO_TARGET_DIR=target-sdk WHISPER_DONT_GENERATE_BINDINGS=1; cargo build'`
+(whisper-rs-sys: the SDK has no libclang, so Linux uses the crate's bundled bindings; Windows generates its own, see `build.sh`.)
 Release packaging is a Flatpak: see `Linux/packaging/README.md`.
 Tor bridges: the manifest installs `pt-bin/linux-x86_64/lyrebird` (obfs4 + snowflake) into `/app/bin` (from `tools/fetch-pt-binaries.sh`); Android gets `jniLibs/<abi>/liblyrebird.so` from the same script.

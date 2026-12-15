@@ -263,7 +263,7 @@ async fn idle<T, E: std::error::Error>(what: &str, f: impl std::future::Future<O
 /// `from` > 0 asks for the bytes from that offset on (a resumed download); a server that ignores the range
 /// fails with `range ignored`.
 async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send)) -> Result<(), String> {
-    get_from(tor, url, max, from, None, github_host, sink).await
+    get_from(Some(tor), url, max, from, None, github_host, sink).await
 }
 
 fn github_host(host: &str) -> bool {
@@ -275,10 +275,15 @@ fn huggingface_host(host: &str) -> bool {
     host == "huggingface.co" || host.ends_with(".huggingface.co") || host == "hf.co" || host.ends_with(".hf.co")
 }
 
+/// A connection [`get_from`] can run TLS over: a Tor stream or a direct TCP socket.
+trait Io: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send {}
+impl<T: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send> Io for T {}
+
 /// [`get`] with the hosts it may connect to (the first URL and every redirect), and an optional
-/// last byte (inclusive) for a bounded range.
+/// last byte (inclusive) for a bounded range. `tor` None connects directly (speech models with the
+/// user's Tor switch off only).
 async fn get_from(
-    tor: &Tor,
+    tor: Option<&Tor>,
     url: &str,
     max: u64,
     from: u64,
@@ -298,14 +303,22 @@ async fn get_from(
         // traffic shares no circuit with anything else.
         let mut prefs = arti_client::StreamPrefs::new();
         prefs.set_isolation(arti_client::IsolationToken::new());
-        let what = format!("tor connect {host}");
-        let stream = match idle(&what, tor.connect_with_prefs((host.as_str(), 443), &prefs)).await {
-            Ok(s) => s,
-            // Seen on a phone: arti kept failing isolated exit circuits ("internal error (bug)") while
-            // shared ones worked. One more try on the shared circuit before giving up.
-            Err(e) => {
-                log::warn!("update: {e}; retrying on a shared circuit");
-                idle(&what, tor.connect((host.as_str(), 443))).await?
+        let stream: Box<dyn Io> = match tor {
+            Some(tor) => {
+                let what = format!("tor connect {host}");
+                Box::new(match idle(&what, tor.connect_with_prefs((host.as_str(), 443), &prefs)).await {
+                    Ok(s) => s,
+                    // Seen on a phone: arti kept failing isolated exit circuits ("internal error (bug)") while
+                    // shared ones worked. One more try on the shared circuit before giving up.
+                    Err(e) => {
+                        log::warn!("update: {e}; retrying on a shared circuit");
+                        idle(&what, tor.connect((host.as_str(), 443))).await?
+                    }
+                })
+            }
+            None => {
+                use tokio_util::compat::TokioAsyncReadCompatExt;
+                Box::new(idle(&format!("connect {host}"), tokio::net::TcpStream::connect((host.as_str(), 443))).await?.compat())
             }
         };
         let mut roots = rustls::RootCertStore::empty();
@@ -703,8 +716,9 @@ pub fn model_download_progress() -> u64 {
 /// `sha256` (lowercase hex). One Tor circuit is slow (a phone saw ~20 KB/s), so the file is
 /// fetched as 4 MB ranges by several workers, each on its own isolated circuit. A finished range
 /// is kept as `dest.partN`, so a stopped download resumes with the ranges still missing.
-/// Always over Tor: the app's direct path (Tor switch off) is its own Kotlin code.
-pub fn download_model_blocking(url: &str, sha256: &str, size: u64, dest: &str) -> Result<(), String> {
+/// `over_tor` false connects straight to Hugging Face (the user's Tor switch off; the desktop uses
+/// this, the Android app has its own direct path in Kotlin).
+pub fn download_model_blocking(url: &str, sha256: &str, size: u64, dest: &str, over_tor: bool) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     const CHUNK: u64 = 4 << 20;
     const WORKERS: usize = 6;
@@ -718,7 +732,11 @@ pub fn download_model_blocking(url: &str, sha256: &str, size: u64, dest: &str) -
     if sha256_file(&target).as_deref() == Some(want.as_str()) {
         return Ok(());
     }
-    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))?.ok_or("Tor is not running")?;
+    let tor = if over_tor {
+        Some(crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))?.ok_or("Tor is not running")?)
+    } else {
+        None
+    };
     MODEL_CANCEL.store(false, Ordering::Relaxed);
     let parts = size.div_ceil(CHUNK);
     let part = |i: u64| PathBuf::from(format!("{dest}.part{i}"));
@@ -735,7 +753,7 @@ pub fn download_model_blocking(url: &str, sha256: &str, size: u64, dest: &str) -
                 let mut body = Vec::with_capacity(len as usize);
                 let got = tokio::time::timeout(
                     Duration::from_secs(600),
-                    get_from(&tor, &url, len, from, Some(from + len - 1), huggingface_host, &mut |b| {
+                    get_from(tor.as_ref(), &url, len, from, Some(from + len - 1), huggingface_host, &mut |b| {
                         if MODEL_CANCEL.load(Ordering::Relaxed) {
                             return Err("cancelled".into());
                         }

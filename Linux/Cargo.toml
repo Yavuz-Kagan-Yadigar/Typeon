@@ -75,6 +75,9 @@ gstreamer = "0.23"
 gstreamer-app = "0.23"
 gstreamer-video = "0.23"
 
+# Offline voice-message transcription (whisper.cpp, built from source; see .cargo/config.toml).
+whisper-rs = "0.16"
+
 # Windows: DPAPI for the vault key (keyring_win.rs), tray + balloon
 # notifications, autostart registry value, private font registration.
 [target.'cfg(windows)'.dependencies]

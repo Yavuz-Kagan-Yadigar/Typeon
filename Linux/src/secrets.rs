@@ -400,6 +400,29 @@ fn archive_cipher() -> Result<ChaCha20Poly1305, String> {
     ChaCha20Poly1305::new_from_slice(&*key).map_err(|_| t("bad archive key").to_string())
 }
 
+/// Seals small local data (voice-message transcripts) with the vault-derived key: nonce ‖ ciphertext.
+pub fn seal_local(plain: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let mut out = nonce_bytes.to_vec();
+    out.extend(
+        archive_cipher()?
+            .encrypt(Nonce::from_slice(&nonce_bytes), plain)
+            .map_err(|_| "seal failed".to_string())?,
+    );
+    Ok(out)
+}
+
+/// Opens what [`seal_local`] sealed.
+pub fn open_local(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() < NONCE_LEN + 16 {
+        return Err("damaged".into());
+    }
+    archive_cipher()?
+        .decrypt(Nonce::from_slice(&raw[..NONCE_LEN]), &raw[NONCE_LEN..])
+        .map_err(|_| "cannot be opened".to_string())
+}
+
 /// Reads the stored archive root key. `Ok(None)` only when no file exists;
 /// a file that cannot be read or opened is an `Err`, never "no key".
 pub fn load_archive_key(dir: &Path) -> Result<Option<[u8; 32]>, String> {

@@ -103,7 +103,9 @@ uuid = { version = "1.6", features = ["v4", "serde"] }
 # not support that. The "ping" feature is removed because nothing uses it.
 # "request-response" and "cbor" stay, since `file_chunks` already used them.
 libp2p = { version = "0.57", features = ["tcp", "noise", "yamux", "kad", "identify", "tokio", "macros", "request-response", "cbor", "relay", "mdns"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+# Direct (non-Tor) speech-model download: tokio TCP behind the futures-io TLS of update.rs.
+tokio-util = { version = "0.7", features = ["compat"] }
 # Call media: one long-lived stream per peer instead of a request/response
 # substream (and multistream round trip) per 60 ms audio packet. See call.rs.
 libp2p-stream = "=0.5.0-alpha"

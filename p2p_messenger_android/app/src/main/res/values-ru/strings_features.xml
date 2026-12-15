@@ -92,7 +92,9 @@
     <string name="stt_choose_model">Выбрать модель речи</string>
     <string name="stt_import_model">Импортировать файл модели</string>
     <string name="stt_import_desc">Любая модель whisper.cpp в формате ggml (.bin), например обученная для вашего языка.</string>
-    <string name="stt_remove_others">Удалить неиспользуемые модели</string>
+    <string name="stt_delete_model">Удалить</string>
+    <string name="stt_delete_model_confirm">Удалить модель речи %1$s? Освободится %2$s.</string>
+    <string name="stt_import_gguf">Файлы GGUF не поддерживаются: для whisper.cpp нужна модель ggml .bin.</string>
     <string name="stt_removed">Освобождено %1$s</string>
     <string name="stt_importing">Копирование модели…</string>
     <string name="stt_import_done">Модель импортирована и выбрана</string>

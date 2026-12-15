@@ -214,6 +214,18 @@ impl ChatView {
             ));
         }
 
+        if let Some(attachment) = entry.attachment.as_ref().filter(|a| {
+            !entry.deleted && crate::stt::read_transcript(&self.app().data_dir, &a.file_id).is_some()
+        }) {
+            let (view, file_id, column) = (self.clone(), attachment.file_id.clone(), anchor.clone());
+            actions.push((
+                "edit-delete-symbolic",
+                t("Delete transcript").to_string(),
+                true,
+                Box::new(move || crate::ui::transcribe::delete(view.app(), &file_id, &column)),
+            ));
+        }
+
         if entry.mine && !entry.deleted && !entry.id.starts_with("legacy:") {
             // Edit is offered for text only: the protocol's `Edit` content is plain text, and a locked (disappearing) message
             // would show its hidden text in the dialog.

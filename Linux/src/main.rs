@@ -30,6 +30,7 @@ mod keyring;
 mod prefs;
 mod qr;
 mod secrets;
+mod stt;
 mod theme;
 mod ui;
 mod update;

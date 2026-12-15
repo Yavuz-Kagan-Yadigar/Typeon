@@ -2039,7 +2039,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.txtTranscript.visibility = View.VISIBLE
             holder.txtTranscript.setOnClickListener {
                 val act = activityOf(it) ?: return@setOnClickListener
-                Transcripts.showDialog(act, key)
+                Transcripts.showDialog(act, key) {
+                    indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+                }
             }
             holder.btnTranscribe.visibility = View.GONE
             holder.btnTranscribe.setOnClickListener(null)

@@ -460,6 +460,10 @@ impl ChatView {
             // caption, hidden when there is none.
             text.set_visible(!own_text.is_empty());
             column.append(&widgets);
+            // Offline transcription for audio; never for disappearing messages (the text would outlive them).
+            if util::is_audio(&attachment.mime) && entry.expire.is_none() {
+                column.append(&crate::ui::transcribe::bubble_row(self.app(), &attachment.file_id));
+            }
             column.append(&text);
             attachment_widgets = Some(widgets);
             attachment_state = Some(state);

@@ -92,7 +92,9 @@
     <string name="stt_choose_model">选择语音模型</string>
     <string name="stt_import_model">导入模型文件</string>
     <string name="stt_import_desc">任何 ggml 格式（.bin）的 whisper.cpp 模型，例如针对你的语言训练的模型。</string>
-    <string name="stt_remove_others">删除未使用的模型</string>
+    <string name="stt_delete_model">删除</string>
+    <string name="stt_delete_model_confirm">删除语音模型 %1$s？将释放 %2$s。</string>
+    <string name="stt_import_gguf">不支持 GGUF 文件：whisper.cpp 需要 ggml .bin 模型。</string>
     <string name="stt_removed">已释放 %1$s</string>
     <string name="stt_importing">正在复制模型…</string>
     <string name="stt_import_done">模型已导入并选中</string>
