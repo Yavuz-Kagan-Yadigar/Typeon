@@ -1536,7 +1536,7 @@ impl P2PCore {
     /// For the Groups tab list. See the `GroupSummary` note.
     pub(crate) fn list_groups(&self) -> Vec<GroupSummary> {
         let own_identity_id = self.identity.as_ref().map(|i| i.identity_id.clone()).unwrap_or_default();
-        self.groups.values().map(|g| GroupSummary {
+        self.groups.values().filter(|g| !g.hidden).map(|g| GroupSummary {
             group_id: g.group_id.clone(),
             name: g.name.clone(),
             founder_identity_id: g.founder_identity_id.clone(),

@@ -815,4 +815,5 @@
     <string name="calls_no_answer">Без відповіді</string>
     <string name="calls_declined">Відхилено</string>
     <string name="calls_call_back_confirm">Зателефонувати %1$s?</string>
+    <string name="calls_new_call">Новий дзвінок</string>
 </resources>

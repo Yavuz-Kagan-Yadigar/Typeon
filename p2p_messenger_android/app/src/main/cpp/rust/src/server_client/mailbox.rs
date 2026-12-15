@@ -209,7 +209,7 @@ impl P2PCore {
         };
 
         let now_ms = mono_ms();
-        let candidates = self.deposit_targets(target_fp, fc_secret.is_some());
+        let candidates = self.deposit_targets(target_fp);
 
         let mut any = false;
         let mut tried = false;
@@ -354,15 +354,14 @@ impl P2PCore {
         self.anon_inflight_mut().any(|i| matches!(i, ServerInflight::Deposit { envelope: NetworkEnvelope::Capsule(c), .. } if c.capsule_id == capsule_id))
     }
 
-    /// The servers a deposit for `target_fp` goes to: those the device listed (`InboundServers`), whoever runs
-    /// them. A device that never listed any, and a first-contact box (no session yet), get our own routing servers
-    /// that are up; their ids are scoped per server, so a server that does not host the box learns nothing it can use
+    /// The servers a deposit for `target_fp` goes to: those the device listed (`InboundServers`, or a group
+    /// founder's vouch for a stranger), whoever runs them. A device with no list gets our own routing servers that
+    /// are up; their ids are scoped per server, so a server that does not host the box learns nothing it can use
     /// elsewhere. A server in deposit backoff (`SERVER_DEPOSIT_BACKOFF_MS`) is skipped: otherwise every poll turn
     /// would produce the same error, a busy loop.
-    pub(crate) fn deposit_targets(&self, target_fp: &str, first_contact: bool) -> Vec<String> {
+    pub(crate) fn deposit_targets(&self, target_fp: &str) -> Vec<String> {
         let now = mono_ms();
-        let listed = if first_contact { None } else { self.peer_inbound_servers(target_fp) };
-        let ids = listed.unwrap_or_else(|| {
+        let ids = self.peer_inbound_servers(target_fp).unwrap_or_else(|| {
             self.servers
                 .iter()
                 .filter(|s| s.route_messages && self.server_rt.get(&s.server_id).is_some_and(|r| r.connected && r.enrolled))

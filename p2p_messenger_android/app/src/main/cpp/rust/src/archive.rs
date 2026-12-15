@@ -277,14 +277,29 @@ impl P2PCore {
     /// in-chat trace; this list is the machine-readable record the UI renders
     /// (formatting `duration_ms` as e.g. `02:31` is the UI's job). Not synced.
     pub(crate) fn record_call_history(&mut self, chat_key: &str, call_id: &str, kind: &str, duration_ms: u64, video: bool, outgoing: bool) {
+        let mut entry = serde_json::json!({
+            "call_id": call_id, "kind": kind, "at_ms": current_time_ms(),
+            "duration_ms": duration_ms, "video": video, "outgoing": outgoing,
+        });
+        // A call-only group is deleted after its call, with its `group:` history:
+        // its rows go under `callgroup:<id>` and carry the name and the other
+        // members, so the Calls tab can show the row and call them again.
+        let hidden = chat_key.strip_prefix("group:").and_then(|gid| self.groups.get(gid)).filter(|g| g.hidden);
+        let chat_key = match hidden {
+            Some(g) => {
+                let me = self.my_identity_id().unwrap_or_default();
+                entry["group_name"] = self.call_group_title(g).into();
+                entry["members"] = g.other_members(&me).into();
+                format!("callgroup:{}", g.group_id)
+            }
+            None => chat_key.to_string(),
+        };
+        let chat_key = chat_key.as_str();
         let key = format!("call_hist:{}", chat_key);
         let mut list: Vec<serde_json::Value> = self.meta_str(&key)
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
-        list.push(serde_json::json!({
-            "call_id": call_id, "kind": kind, "at_ms": current_time_ms(),
-            "duration_ms": duration_ms, "video": video, "outgoing": outgoing,
-        }));
+        list.push(entry);
         if list.len() > 100 {
             list.drain(..list.len() - 100);
         }

@@ -516,6 +516,28 @@ mod review_oct2026_tests {
         }
     }
 
+    /// A call-only group arrives hidden, stays out of `list_groups`, and the
+    /// flag is signed: flipping it fails verification.
+    #[test]
+    fn hidden_call_group_is_signed_and_not_listed() {
+        let mut cores: Vec<P2PCore> = (0..2).map(|_| P2PCore::new()).collect();
+        let ids: Vec<String> = cores.iter_mut().enumerate()
+            .map(|(i, c)| c.generate_identity(format!("h{i}")).unwrap().0).collect();
+        let rec = cores[0].own_devices[&ids[0]].clone();
+        cores[1].known_remote_devices.insert(rec.device_fingerprint.clone(), rec);
+        let gid = P2PCore::group_id_for_founder(&ids[0], "0123456789abcdef");
+        let mut g = Group::new(gid.clone(), "A, B".into(), ids[0].clone(), 1);
+        g.hidden = true;
+        let add = cores[0].sign_group_change(&g, &GroupChange::Add(ids[1].clone())).unwrap();
+        assert!(add.hidden);
+        let mut flipped = add.clone();
+        flipped.hidden = false;
+        assert!(cores[1].process_group_update(&flipped).is_err());
+        cores[1].process_group_update(&add).unwrap();
+        assert!(cores[1].groups[&gid].hidden);
+        assert!(cores[1].list_groups().is_empty());
+    }
+
     /// The founder's own handover update must be accepted by every receiver. Otherwise the group is left without a working founder.
     #[test]
     fn founder_handover_is_accepted_and_heals_a_member_that_missed_it() {
@@ -665,6 +687,8 @@ mod review_oct2026_tests {
             kem_pubkey_mlkem: rec.kem_pubkey_mlkem,
             last_addr: None,
             first_contact_secret: Vec::new(),
+            inbound_servers: Vec::new(),
+            prekey: None,
         };
         me.adopt_vouched_member_devices(&[claim.clone()], &[]);
         assert!(me.contacts.is_empty() && me.known_remote_devices.is_empty());

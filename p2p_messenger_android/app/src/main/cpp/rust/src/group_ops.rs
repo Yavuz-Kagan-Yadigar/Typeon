@@ -49,9 +49,9 @@ impl P2PCore {
             .map_err(|e| format!("Could not serialize group members: {}", e))?;
         let founder_chain_json = serde_json::to_string(&group.founder_chain).unwrap_or_else(|_| "[]".to_string());
         conn.execute(
-            "INSERT OR REPLACE INTO groups (group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![group.group_id, group.founder_identity_id, group.name, group.version, members_json, group.created_at as i64, group.avatar_jpeg, founder_chain_json],
+            "INSERT OR REPLACE INTO groups (group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json, hidden)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![group.group_id, group.founder_identity_id, group.name, group.version, members_json, group.created_at as i64, group.avatar_jpeg, founder_chain_json, group.hidden],
         ).map_err(|e| format!("Could not write group ({}): {}", group.group_id, e))?;
         Ok(())
     }
@@ -76,7 +76,7 @@ impl P2PCore {
             None => return,
         };
         let mut stmt = match conn.prepare(
-            "SELECT group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json FROM groups"
+            "SELECT group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json, hidden FROM groups"
         ) {
             Ok(s) => s,
             Err(_) => return,
@@ -86,12 +86,13 @@ impl P2PCore {
                 row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                 row.get::<_, u32>(3)?, row.get::<_, String>(4)?, row.get::<_, i64>(5)?,
                 row.get::<_, Option<Vec<u8>>>(6)?, row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<bool>>(8)?.unwrap_or(false),
             ))
         });
         let mut loaded = Vec::new();
         if let Ok(rows) = rows {
             for row in rows.flatten() {
-                let (group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json) = row;
+                let (group_id, founder, name, version, members_json, created_at, avatar_jpeg, founder_chain_json, hidden) = row;
                 let members: Vec<group::GroupMember> = serde_json::from_str(&members_json).unwrap_or_default();
                 let founder_chain: Vec<packet::FounderTransfer> = founder_chain_json
                     .and_then(|j| serde_json::from_str(&j).ok())
@@ -105,6 +106,7 @@ impl P2PCore {
                     version,
                     avatar_jpeg,
                     founder_chain,
+                    hidden,
                 });
             }
         }
@@ -142,7 +144,7 @@ impl P2PCore {
         }
         let own_keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
         let sign = |vouched: &[GroupMemberDevice]| sign_group_update(
-            &group.group_id, new_version, change, &projected.name, &members_after, vouched,
+            &group.group_id, new_version, change, &projected.name, group.hidden, &members_after, vouched,
             &self.vouch_proofs(vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
         );
         let mut update = sign(&vouched)?;
@@ -213,7 +215,7 @@ impl P2PCore {
         let vouched = self.collect_vouched_member_devices(&group.group_id, &members);
         let own_keys = self.own_device_keys.get(&own_fp).ok_or("Missing own keys")?;
         let update = sign_group_update(
-            &group.group_id, group.version, &change, &group.name, &members, &vouched,
+            &group.group_id, group.version, &change, &group.name, group.hidden, &members, &vouched,
             &self.vouch_proofs(&vouched), &own_identity_id, &own_fp, own_keys, &group.founder_chain,
         )?;
         // Refused here, never queued: an oversize resync in
@@ -356,7 +358,7 @@ impl P2PCore {
         // their account has already dropped the group, so a notice would
         // never be acknowledged and would just be retried.
         let removal_notice = if notify_removed {
-            Some(sign_group_update(group_id, new_version, &change, &group.name, &[], &[], &[], &own_identity_id, &own_fp, own_keys, &group.founder_chain)?)
+            Some(sign_group_update(group_id, new_version, &change, &group.name, group.hidden, &[], &[], &[], &own_identity_id, &own_fp, own_keys, &group.founder_chain)?)
         } else {
             None
         };
@@ -672,6 +674,34 @@ impl P2PCore {
             }
         }
         self.groups.remove(group_id);
+        // Contacts a call-only group brought, still unverified: gone with it
+        // (`delete_contact_local` keeps one that is in another group).
+        let key = format!("cgc:{}", group_id);
+        let met: Vec<String> = self.meta_str(&key).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        self.meta_del(&key);
+        let mut removed = false;
+        for id in met {
+            let Some(cid) = self.identity_to_contact.get(&id).cloned() else { continue };
+            // Still in another call-only group (calls overlapped, or a late
+            // update of an old one came): that group's end removes it.
+            if let Some(other) = self.groups.values().find(|g| g.hidden && g.is_member(&id)).map(|g| format!("cgc:{}", g.group_id)) {
+                let mut list: Vec<String> = self.meta_str(&other).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                if !list.contains(&id) {
+                    list.push(id);
+                    self.meta_put(&other, &serde_json::to_string(&list).unwrap_or_default());
+                }
+                continue;
+            }
+            if self.contacts.get(&cid).map_or(false, |c| c.added_via_group) {
+                match self.delete_contact_local(&cid, current_time_ms()) {
+                    Ok(gone) => removed |= gone,
+                    Err(e) => warn!("Call contact not removed: {}", e),
+                }
+            }
+        }
+        if removed {
+            self.attachment_events.push(serde_json::json!({"type": "contacts_changed"}).to_string());
+        }
         // See `pending_group_syncs`: a group that no longer exists must not be retried forever.
         self.pending_group_syncs.retain(|(gid, _), _| gid != group_id);
         // Same note as `pending_group_messages`.
@@ -1147,7 +1177,7 @@ impl P2PCore {
         let signer = self.known_remote_devices.get(&update.signed_by_device).cloned()
             .ok_or("Unknown signer device")?;
         let to_verify = group_update_signing_input(
-            &update.group_id, update.new_version, &update.change, &update.group_name,
+            &update.group_id, update.new_version, &update.change, &update.group_name, update.hidden,
             &update.members, &update.member_devices, &update.signed_by, &update.signed_by_device,
         )?;
         // The same hybrid (Ed25519 + ML-DSA) model as MessagePacket/HandshakeInit. See `sign_group_update` and the packet.rs
@@ -1335,6 +1365,11 @@ impl P2PCore {
             return Ok(());
         }
         if matches!(update.change, GroupChange::Delete) {
+            // A call-only group whose call this device is still in: deleted
+            // when that call ends here (see `sweep_call_groups`).
+            if group_ref.hidden && self.defer_call_group_delete(update) {
+                return Ok(());
+            }
             info!("Group deleted by founder: {}", update.group_id);
             // The version of the Delete, not the local one: an update between
             // the two that we missed would bring the group back.
@@ -1386,7 +1421,10 @@ impl P2PCore {
                 return Err(format!("Too many groups held from one founder (at most {})", group::MAX_GROUPS_PER_FOUNDER));
             }
             // The `removed_groups` row goes once the group is persisted (below).
-            self.groups.insert(update.group_id.clone(), Group::new(update.group_id.clone(), update.group_name.clone(), group_ref.founder_identity_id.clone(), current_time_ms()));
+            let mut g = Group::new(update.group_id.clone(), update.group_name.clone(), group_ref.founder_identity_id.clone(), current_time_ms());
+            // Fixed at creation: a later update cannot hide or show a group.
+            g.hidden = update.hidden;
+            self.groups.insert(update.group_id.clone(), g);
         }
         // See `MAX_AVATAR_BYTES`. The incoming direction had no limit. Founder authority is not a size authority: an oversized avatar is DROPPED, but
         // the rest of the update (membership, name, version) is processed normally. Otherwise one large photo would lock the group.
@@ -1485,7 +1523,20 @@ impl P2PCore {
             .filter(|d| members.contains(&d.identity_id))
             .cloned()
             .collect();
+        // A call-only group: the contacts it brings are noted (`cgc:<group>`),
+        // so they go again with the group (see `remove_group_locally`).
+        let hidden = self.groups.get(&update.group_id).map_or(false, |g| g.hidden);
+        let before: std::collections::HashSet<String> = if hidden { self.identity_to_contact.keys().cloned().collect() } else { Default::default() };
         self.adopt_vouched_member_devices(&devices, &update.member_device_proofs);
+        if hidden {
+            let key = format!("cgc:{}", update.group_id);
+            let mut met: Vec<String> = self.meta_str(&key).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+            let len = met.len();
+            met.extend(self.identity_to_contact.keys().filter(|id| !before.contains(*id)).cloned());
+            if met.len() > len {
+                self.meta_put(&key, &serde_json::to_string(&met).unwrap_or_default());
+            }
+        }
         // Only for a device we hold with these keys (adopted above or
         // known before), and the first one given wins: a founder of
         // another group cannot redirect our first contact with it.
@@ -1497,12 +1548,32 @@ impl P2PCore {
                 self.meta_put(&key, &hex::encode(&d.first_contact_secret));
             }
         }
+        // Where a member we hold reads mail, on the founder's word: version 0,
+        // so the device's own `InboundServers` always replaces it, and it never
+        // replaces a list the device sent.
+        for d in devices.iter().filter(|d| !d.inbound_servers.is_empty()) {
+            let known = self.known_remote_devices.get(&d.device_fingerprint)
+                .map_or(false, |k| k.sign_pubkey_ed25519 == d.sign_pubkey_ed25519 && k.sign_pubkey_mldsa == d.sign_pubkey_mldsa);
+            if known {
+                self.store_peer_inbound_servers(&d.device_fingerprint, 0, &d.inbound_servers);
+            }
+        }
+        // The prekey checks against the device's own keys (`store_peer_prekey`),
+        // and never replaces a newer one we hold.
+        for d in devices.iter() {
+            let Some(pk) = &d.prekey else { continue };
+            if let Some(rec) = self.known_remote_devices.get(&d.device_fingerprint).cloned() {
+                self.store_peer_prekey(&d.device_fingerprint, pk, &rec, false);
+            }
+        }
     }
 
     /// On the FOUNDER side, collects the device records to vouch for the given member identities (see `GroupUpdate.member_devices`). Our own devices
     /// come from `own_devices`, the others from `known_remote_devices`. Unknown members are skipped (if the founder does not know them either, it cannot vouch).
     pub(crate) fn collect_vouched_member_devices(&self, group_id: &str, member_ids: &[String]) -> Vec<GroupMemberDevice> {
         let own_identity_id = self.identity.as_ref().map(|i| i.identity_id.clone()).unwrap_or_default();
+        let own_fp = self.get_active_own_device_fingerprint().ok();
+        let hidden = self.groups.get(group_id).map_or(false, |g| g.hidden);
         let mut out = Vec::new();
         for id in member_ids {
             // The identity's first device if we have it (it needs no proof,
@@ -1533,6 +1604,18 @@ impl P2PCore {
                         self.own_group_contact_secret(group_id)
                     } else {
                         self.member_group_secret(&d.device_fingerprint, group_id).unwrap_or_default()
+                    },
+                    inbound_servers: if *id == own_identity_id {
+                        self.own_inbound_servers()
+                    } else {
+                        self.peer_inbound_server_addrs(&d.device_fingerprint)
+                    },
+                    prekey: if !hidden {
+                        None
+                    } else if own_fp.as_ref() == Some(&d.device_fingerprint) {
+                        self.own_prekeys.last().map(|k| k.signed.clone())
+                    } else {
+                        self.peer_prekeys.get(&d.device_fingerprint).cloned()
                     },
                 });
             }

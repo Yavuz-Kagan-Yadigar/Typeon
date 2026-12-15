@@ -745,4 +745,5 @@
     <string name="calls_no_answer">Без ответа</string>
     <string name="calls_declined">Отклонён</string>
     <string name="calls_call_back_confirm">Позвонить %1$s?</string>
+    <string name="calls_new_call">Новый звонок</string>
 </resources>

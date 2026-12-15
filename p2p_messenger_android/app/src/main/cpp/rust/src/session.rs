@@ -617,7 +617,7 @@ impl P2PCore {
             return Err("Session state not loaded yet".to_string());
         }
         let sender =self.known_remote_devices.get(&handshake.sender_device_fingerprint).cloned()
-            .ok_or("Unknown sender device; cannot verify signatures")?;
+            .ok_or_else(|| format!("Unknown sender device {}; cannot verify signatures", crate::log_id(&handshake.sender_device_fingerprint)))?;
         // `revoke_contact_device` sets `is_active` to `false`, and it is enforced here: a handshake from a revoked device is rejected.
         if !sender.is_active {
             self.answer_revoked_sibling(&sender.device_fingerprint);

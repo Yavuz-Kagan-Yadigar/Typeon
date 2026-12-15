@@ -12,6 +12,45 @@ pub(super) static LAST_CALL_SIG: Mutex<String> = Mutex::new(String::new());
 /// previous server copy, so a device that was offline finds one Invite, not one per re-invite.
 pub(super) static LAST_INVITES: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
+/// A group Invite that came before the `GroupUpdate` that makes us a member
+/// (a new call-only group: both are sent at once, on two paths). Replayed by
+/// `replay_parked_invites` once the group is here; every check runs again then.
+pub(super) struct ParkedInvite {
+    group_id: String,
+    peer_fp: String,
+    sender_identity_id: String,
+    call_id: String,
+    video: bool,
+    media_key: Zeroizing<Vec<u8>>,
+    stream_id: Vec<u8>,
+    sent_at_ms: u64,
+    participants: Vec<String>,
+    screen_share: bool,
+}
+
+/// Call-only groups one founder keeps; the oldest goes first (see `call_group_for`).
+const MAX_CALL_GROUPS: usize = 16;
+
+/// A call-only group the founder made but never rang is deleted after this
+/// (a restart forgets `CALL_GROUPS_RUNG`; a call screen that never placed it).
+const CALL_GROUP_UNUSED_MS: u64 = 10 * 60 * 1000;
+/// A member drops a call group itself this long after it came, when not in its
+/// call: the founder deletes it after the call, but that delete can be lost
+/// (founder offline), and the strangers the group brought would stay.
+const CALL_GROUP_MEMBER_MAX_MS: u64 = 60 * 60 * 1000;
+
+/// Call-only groups rung from this device: deleted once that call is over here.
+pub(super) static CALL_GROUPS_RUNG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A founder's `Delete` of a call-only group that came while this device is
+/// still in its call: applied once the call is over here (the others talk on).
+pub(super) static DEFERRED_GROUP_DELETES: Mutex<Vec<crate::packet::GroupUpdate>> = Mutex::new(Vec::new());
+
+/// At most this many parked Invites; each also expires with `INVITE_MAX_AGE_MS`.
+const MAX_PARKED_INVITES: usize = 8;
+
+pub(super) static PARKED_INVITES: Mutex<Vec<ParkedInvite>> = Mutex::new(Vec::new());
+
 /// Call ids we mint are `Uuid::new_v4().to_string()` (36 chars, hyphenated).
 /// Anything else (empty included, which would always win a lexicographic
 /// glare tie-break) is not a call id we could have minted.
@@ -84,6 +123,9 @@ impl P2PCore {
             return Err("No members to call".to_string());
         }
         let call_id = uuid::Uuid::new_v4().to_string();
+        if self.groups.get(&group_id).map_or(false, |g| g.hidden) {
+            CALL_GROUPS_RUNG.lock().unwrap_or_else(|p| p.into_inner()).push(group_id.clone());
+        }
         let s = CallSession::new(call_id.clone(), Some(group_id), video, CallPhase::Outgoing, String::new(), invited);
         media_start(&s.my_key, s.my_sid);
         self.call = Some(s);
@@ -92,6 +134,60 @@ impl P2PCore {
         self.silence_siblings(CallAction::Joined);
         info!("Group call started: {} video={}", &call_id[..8], video);
         Ok(call_id)
+    }
+
+    /// The call-only (hidden) group for a "new call" with several contacts:
+    /// the one made before for exactly these contacts, else a new one named
+    /// `name`. Members need no acceptance (a founder's Add makes the group
+    /// on their side). The caller then rings it with `start_group_call`.
+    pub(crate) fn call_group_for(&mut self, identity_ids: Vec<String>, name: &str) -> Result<String, String> {
+        let me = self.my_identity_id().ok_or("No identity")?;
+        let mut ids: Vec<String> = identity_ids.into_iter().filter(|id| *id != me).collect();
+        ids.sort();
+        ids.dedup();
+        if ids.len() < 2 {
+            return Err("Pick at least two contacts".to_string());
+        }
+        if let Some(id) = ids.iter().find(|id| !self.identity_to_contact.contains_key(id.as_str())) {
+            return Err(format!("Not a contact: {}", crate::log_id(id)));
+        }
+        let same = |g: &crate::group::Group| {
+            let mut m = g.other_members(&me);
+            m.sort();
+            g.hidden && g.founder_identity_id == me && m == ids
+        };
+        if let Some(g) = self.groups.values().find(|g| same(g)) {
+            return Ok(g.group_id.clone());
+        }
+        // Keep the newest call groups only: each counts against the held-group caps.
+        let mut mine: Vec<(u64, String)> = self.groups.values()
+            .filter(|g| g.hidden && g.founder_identity_id == me)
+            .map(|g| (g.created_at, g.group_id.clone()))
+            .collect();
+        mine.sort();
+        while mine.len() >= MAX_CALL_GROUPS {
+            let (_, old) = mine.remove(0);
+            if let Err(e) = self.delete_group(&old) {
+                warn!("Old call group not deleted: {}", e);
+                break;
+            }
+        }
+        let mut name: String = name.trim().chars().take(64).collect();
+        if name.is_empty() {
+            name = "Call".to_string();
+        }
+        let gid = self.create_group(name)?;
+        if let Some(g) = self.groups.get_mut(&gid) {
+            g.hidden = true;
+        }
+        self.persist_group_or_rollback(&gid, None)?;
+        for id in &ids {
+            if let Err(e) = self.invite_to_group(&gid, id) {
+                let _ = self.delete_group(&gid);
+                return Err(e);
+            }
+        }
+        Ok(gid)
     }
 
     pub(crate) fn accept_call(&mut self) -> Result<(), String> {
@@ -384,6 +480,81 @@ impl P2PCore {
         }
     }
 
+    /// `update` (a founder's Delete of a call-only group) is held while this
+    /// device is in that group's call. True when held.
+    pub(crate) fn defer_call_group_delete(&self, update: &crate::packet::GroupUpdate) -> bool {
+        if self.call.as_ref().and_then(|s| s.group_id.as_deref()) != Some(update.group_id.as_str()) {
+            return false;
+        }
+        let mut d = DEFERRED_GROUP_DELETES.lock().unwrap_or_else(|p| p.into_inner());
+        if !d.iter().any(|u| u.group_id == update.group_id) {
+            d.push(update.clone());
+        }
+        true
+    }
+
+    /// Call-only groups end with their call: the founder deletes its group
+    /// for everyone once its own call in it is over; a member applies a
+    /// `Delete` that came during its call afterwards.
+    pub(super) fn sweep_call_groups(&mut self) {
+        let in_call = self.call.as_ref().and_then(|s| s.group_id.clone());
+        let deferred: Vec<crate::packet::GroupUpdate> = {
+            let mut d = DEFERRED_GROUP_DELETES.lock().unwrap_or_else(|p| p.into_inner());
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut *d).into_iter().partition(|u| in_call.as_deref() != Some(u.group_id.as_str()));
+            *d = later;
+            now
+        };
+        for u in deferred {
+            if let Err(e) = self.process_group_update(&u) {
+                warn!("Deferred call group delete failed: {}", e);
+            }
+        }
+        let Some(me) = self.my_identity_id() else { return };
+        let now = current_time_ms();
+        let rung: Vec<String> = CALL_GROUPS_RUNG.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let done: Vec<String> = self.groups.values()
+            .filter(|g| g.hidden && g.founder_identity_id == me && in_call.as_deref() != Some(g.group_id.as_str()))
+            .filter(|g| rung.contains(&g.group_id) || now.saturating_sub(g.created_at) > CALL_GROUP_UNUSED_MS)
+            .map(|g| g.group_id.clone())
+            .collect();
+        for gid in done {
+            CALL_GROUPS_RUNG.lock().unwrap_or_else(|p| p.into_inner()).retain(|g| *g != gid);
+            match self.delete_group(&gid) {
+                Ok(()) => info!("Call group deleted after its call"),
+                Err(e) => warn!("Call group not deleted: {}", e),
+            }
+        }
+        let stale: Vec<String> = self.groups.values()
+            .filter(|g| g.hidden && g.founder_identity_id != me && in_call.as_deref() != Some(g.group_id.as_str()))
+            .filter(|g| now.saturating_sub(g.created_at) > CALL_GROUP_MEMBER_MAX_MS)
+            .map(|g| g.group_id.clone())
+            .collect();
+        for gid in stale {
+            info!("Call group dropped: no delete from its founder");
+            self.remove_group_locally(&gid);
+        }
+    }
+
+    /// Runs the Invites parked for `group_id` (see `ParkedInvite`) now that
+    /// the group is held; their UI events go out with the next poll.
+    pub(crate) fn replay_parked_invites(&mut self, group_id: &str) {
+        let mine: Vec<ParkedInvite> = {
+            let mut parked = PARKED_INVITES.lock().unwrap_or_else(|p| p.into_inner());
+            let (mine, rest): (Vec<ParkedInvite>, Vec<ParkedInvite>) = std::mem::take(&mut *parked).into_iter().partition(|p| p.group_id == group_id);
+            *parked = rest;
+            mine
+        };
+        for p in mine {
+            let ev = self.handle_call_signal(
+                &p.peer_fp, &p.sender_identity_id, p.call_id, CallAction::Invite, Some(p.group_id), p.video,
+                p.media_key.to_vec(), p.stream_id, p.sent_at_ms, p.participants, p.screen_share,
+            );
+            if ev.get("type").and_then(|t| t.as_str()) != Some("noop") {
+                self.attachment_events.push(ev.to_string());
+            }
+        }
+    }
+
     /// `receive_message` arm for `MessageContent::Call`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_call_signal(
@@ -437,6 +608,17 @@ impl P2PCore {
                 }
                 if let Some(gid) = &group_id {
                     if !is_member(self, gid) {
+                        if !self.groups.contains_key(gid) {
+                            let mut parked = PARKED_INVITES.lock().unwrap_or_else(|p| p.into_inner());
+                            parked.retain(|p| now.abs_diff(p.sent_at_ms) <= INVITE_MAX_AGE_MS && p.call_id != call_id);
+                            if parked.len() >= MAX_PARKED_INVITES {
+                                parked.remove(0);
+                            }
+                            parked.push(ParkedInvite {
+                                group_id: gid.clone(), peer_fp: peer_fp.to_string(), sender_identity_id: sender_identity_id.to_string(),
+                                call_id, video, media_key: Zeroizing::new(media_key), stream_id, sent_at_ms, participants, screen_share,
+                            });
+                        }
                         return noop();
                     }
                     // An Invite after the call's `Ended` brings "Attend" back (the
@@ -884,6 +1066,7 @@ impl P2PCore {
     }
 
     pub(super) fn call_sweep_inner(&mut self) {
+        self.sweep_call_groups();
         if let Some(s) = &self.call {
             // the group caller rings members not in the call again, so a
             // device that comes online late still rings (the first Invite
@@ -1055,9 +1238,21 @@ impl P2PCore {
     pub(super) fn call_title(&self) -> String {
         let Some(s) = &self.call else { return String::new() };
         match &s.group_id {
-            Some(gid) => self.groups.get(gid).map(|g| g.name.clone()).unwrap_or_else(|| gid.chars().take(8).collect()),
+            Some(gid) => self.groups.get(gid).map(|g| if g.hidden { self.call_group_title(g) } else { g.name.clone() })
+                .unwrap_or_else(|| gid.chars().take(8).collect()),
             None => self.device_display_name(&s.peer_fp),
         }
+    }
+
+    /// A call-only group's title on this device: the other members' names
+    /// (the stored name is the founder's view, which leaves the founder out).
+    pub(crate) fn call_group_title(&self, g: &crate::group::Group) -> String {
+        let me = self.my_identity_id().unwrap_or_default();
+        g.other_members(&me).iter().map(|id| {
+            self.identity_to_contact.get(id).and_then(|cid| self.contacts.get(cid)).map(|c| c.display_name.clone())
+                .or_else(|| self.known_remote_devices.values().find(|d| d.identity_id == *id).map(|d| d.device_name.clone()))
+                .unwrap_or_else(|| id.chars().take(8).collect())
+        }).collect::<Vec<_>>().join(", ")
     }
 
     pub(super) fn device_display_name(&self, fp: &str) -> String {

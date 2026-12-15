@@ -754,4 +754,5 @@
     <string name="calls_no_answer">无人接听</string>
     <string name="calls_declined">已拒绝</string>
     <string name="calls_call_back_confirm">呼叫 %1$s？</string>
+    <string name="calls_new_call">新通话</string>
 </resources>

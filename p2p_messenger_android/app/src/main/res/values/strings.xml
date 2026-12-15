@@ -810,4 +810,5 @@
     <string name="calls_no_answer">Not answered</string>
     <string name="calls_declined">Declined</string>
     <string name="calls_call_back_confirm">Call %1$s?</string>
+    <string name="calls_new_call">New call</string>
 </resources>

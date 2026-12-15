@@ -581,6 +581,9 @@ object P2PLib {
     // --- Voice/video calls (Rust `call.rs`) ---
     /** Rings a 1:1 contact device. Returns the call id or "Error: ...". */
     external fun startCall(peerFingerprint: String, video: Boolean): String
+    /** The call-only (hidden) group for these contacts (JSON array of identity ids, 2+):
+     *  reused for the same contacts, else made and named [name]. Group id or "Error: ...". */
+    external fun callGroupFor(identityIdsJson: String, name: String): String
     /** Rings every other member of the group. Returns the call id or "Error: ...". */
     external fun startGroupCall(groupId: String, video: Boolean): String
     /** A call running in the group that this device is not in: 0 none, 1 voice, 2 video.

@@ -731,6 +731,23 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_startGroupCall<'local>(mut 
     crate::safe_new_jstring(&mut env, out)
 }
 
+/// `identity_ids_json`: JSON array of contact identity ids. Returns the group id or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_callGroupFor<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, identity_ids_json: JString<'local>, name: JString<'local>) -> jstring {
+    let ids = jstr(&mut env, &identity_ids_json);
+    let name = jstr(&mut env, &name);
+    let out = match crate::catch_panic(move || {
+        let ids: Vec<String> = serde_json::from_str(&ids).map_err(|e| e.to_string())?;
+        let _guard = RUNTIME.enter();
+        crate::core_lock().call_group_for(ids, &name)
+    }) {
+        Ok(Ok(id)) => id,
+        Ok(Err(e)) => format!("Error: {}", e),
+        Err(e) => format!("Error: {}", e),
+    };
+    crate::safe_new_jstring(&mut env, out)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_acceptCall<'local>(_env: JNIEnv<'local>, _class: JClass<'local>) -> jboolean {
     let r = crate::catch_panic(|| {

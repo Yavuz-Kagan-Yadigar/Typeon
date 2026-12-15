@@ -469,6 +469,8 @@ impl P2PCore {
         migrate("ALTER TABLE groups ADD COLUMN avatar_jpeg BLOB")?;
         // See `packet::FounderTransfer`. The founder transfer chain prevents a missed transfer from permanently removing a member from the group.
         migrate("ALTER TABLE groups ADD COLUMN founder_chain_json TEXT")?;
+        // Call-only group (see `Group.hidden`).
+        migrate("ALTER TABLE groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")?;
         // Group history and send status. Rows with `group_id` set are group messages. For them peer_device_fingerprint is an empty string:
         // the column is NOT NULL, and '' marks "not a 1:1 chat". `sender_identity_id` stores the author, since a group has many senders.
         // `message_id` / `status` (pending, sent or error) are kept on disk, so a restart does not show every row as "sent".

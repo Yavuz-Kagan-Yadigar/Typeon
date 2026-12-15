@@ -317,6 +317,17 @@ pub struct GroupMemberDevice {
     /// registered only while the device is in the group.
     #[serde(default, with = "serde_bytes", skip_serializing_if = "Vec::is_empty")]
     pub first_contact_secret: Vec<u8>,
+    /// The servers the device reads mail at, as the founder knows them (its
+    /// `InboundServers`). A member that never paired with the device deposits
+    /// first contact there: on its own servers the device would never look.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "bounded::seq_256")]
+    pub inbound_servers: Vec<String>,
+    /// The device's signed prekey, as the founder holds it. Sent only in a
+    /// call-only group (its members often never met), so the first handshake
+    /// between two strangers goes to a prekey and is not refused as id 0.
+    /// The device's own signature covers it: the founder cannot forge one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prekey: Option<SignedPrekey>,
 }
 
 /// Compact, self-verifying evidence of a founder transfer (see
@@ -384,6 +395,10 @@ pub struct GroupUpdate {
     /// `Rename` changes. A member that is added for the first time has no local
     /// `Group` record yet, so `process_group_update` takes the name from the update.
     pub group_name: String,
+    /// A call-only group (made by "new call" with several contacts): no chat,
+    /// not listed. Set at creation and never changed. The signature covers it.
+    #[serde(default)]
+    pub hidden: bool,
     /// Full member list after this change, as the founder knows it. Every update
     /// carries it, so a member added later learns the members added before it, and
     /// missed updates heal on their own.

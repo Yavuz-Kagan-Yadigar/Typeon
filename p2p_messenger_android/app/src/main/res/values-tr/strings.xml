@@ -774,4 +774,5 @@
     <string name="calls_no_answer">Yanıt yok</string>
     <string name="calls_declined">Reddedildi</string>
     <string name="calls_call_back_confirm">%1$s aransın mı?</string>
+    <string name="calls_new_call">Yeni arama</string>
 </resources>

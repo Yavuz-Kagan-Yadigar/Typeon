@@ -36,7 +36,7 @@ impl P2PCore {
     /// gets a few failed decrypts per window, and only a proven one (`Some(true)`) can count toward a session reset.
     pub(crate) fn receive_message(&mut self, source: Option<PeerId>, packet: &MessagePacket, carrier: Option<bool>) -> Result<String, String> {
         let sender = self.known_remote_devices.get(&packet.header.sender_device_fingerprint).cloned()
-            .ok_or("Unknown sender device")?;
+            .ok_or_else(|| format!("Unknown sender device {}", crate::log_id(&packet.header.sender_device_fingerprint)))?;
         // Same sender-identity check as in `process_handshake_init`.
         if !sender.is_active {
             self.answer_revoked_sibling(&sender.device_fingerprint);
@@ -625,6 +625,31 @@ impl P2PCore {
         // (see `canonical_peer_key`). Replies such as ACK/Seen still go to the real sender `peer_fp` (over the ratchet with that device). Only the
         // local archive key and the "peer" field sent to the UI are canonicalised. For single-device contacts `chat_key == peer_fp` (no change).
         let chat_key = self.canonical_peer_key(&peer_fp);
+        // A call-only group carries calls and its own membership updates only:
+        // anything else in it (text, files, reactions, whiteboard...) is
+        // acknowledged, so the sender stops resending it, and dropped.
+        let in_group = match &content {
+            MessageContent::Text { group_id: Some(g), .. }
+            | MessageContent::Reaction { group_id: Some(g), .. }
+            | MessageContent::Edit { group_id: Some(g), .. }
+            | MessageContent::Delete { group_id: Some(g), .. }
+            | MessageContent::HistorySyncRequest { group_id: Some(g), .. }
+            | MessageContent::HistorySyncResponse { group_id: Some(g), .. }
+            | MessageContent::FileOffer { group_id: Some(g), .. }
+            | MessageContent::TypingIndicator { group_id: Some(g), .. }
+            | MessageContent::ReadStateSync { group_id: Some(g), .. }
+            | MessageContent::SiblingEcho { group_id: Some(g), .. }
+            | MessageContent::SiblingHistoryRequest { group_id: Some(g), .. }
+            | MessageContent::WbOps { group_id: Some(g), .. }
+            | MessageContent::WbDigest { group_id: Some(g), .. }
+            | MessageContent::WbPageRequest { group_id: Some(g), .. }
+            | MessageContent::WbPage { group_id: Some(g), .. } => Some(g),
+            _ => None,
+        };
+        if in_group.map_or(false, |g| self.groups.get(g).map_or(false, |g| g.hidden)) {
+            self.send_ack(&peer_fp, &message_id);
+            return Ok(serde_json::json!({"type": "noop"}).to_string());
+        }
         // The stored `sent_at_ms` is clamped to our clock. With our clock behind
         // the sender's, a read boundary built from it stays below their newest
         // messages; `sync_read_state` uses this unclamped maximum (sender clock).
@@ -1483,6 +1508,7 @@ impl P2PCore {
                     Ok(()) => {
                         self.send_ack(&peer_fp, &message_id);
                         self.give_founder_contact_secret(&update, &sender_identity_id, &peer_fp);
+                        self.replay_parked_invites(&group_id);
                         serde_json::json!({"type": "group_updated", "peer": peer_fp, "group_id": group_id})
                     }
                     Err(e) => {

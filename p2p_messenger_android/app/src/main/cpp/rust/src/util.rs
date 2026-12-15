@@ -772,13 +772,14 @@ pub(crate) fn group_update_signing_input(
     new_version: u32,
     change: &GroupChange,
     group_name: &str,
+    hidden: bool,
     members: &[String],
     member_devices: &[GroupMemberDevice],
     signed_by: &str,
     signed_by_device: &str,
 ) -> Result<Vec<u8>, String> {
     ciborium_bytes(&(
-        "typeon-group-update-v2", group_id, new_version, change, group_name,
+        "typeon-group-update-v3", group_id, new_version, change, group_name, hidden,
         members, member_devices, signed_by, signed_by_device,
     ))
 }
@@ -796,6 +797,7 @@ pub(crate) fn sign_group_update(
     new_version: u32,
     change: &GroupChange,
     group_name: &str,
+    hidden: bool,
     members: &[String],
     member_devices: &[GroupMemberDevice],
     member_device_proofs: &[packet::DeviceAddProof],
@@ -805,7 +807,7 @@ pub(crate) fn sign_group_update(
     founder_chain: &[packet::FounderTransfer],
 ) -> Result<GroupUpdate, String> {
     let to_sign = group_update_signing_input(
-        group_id, new_version, change, group_name, members, member_devices, signed_by, signed_by_device,
+        group_id, new_version, change, group_name, hidden, members, member_devices, signed_by, signed_by_device,
     )?;
     // GroupUpdate uses the SAME hybrid signature model (Ed25519 + ML-DSA) as MessagePacket and HandshakeInit.
     // Classical Ed25519 alone would let a quantum-capable attacker forge the founder's authority
@@ -817,6 +819,7 @@ pub(crate) fn sign_group_update(
         new_version,
         change: change.clone(),
         group_name: group_name.to_string(),
+        hidden,
         members: members.to_vec(),
         member_devices: member_devices.to_vec(),
         // Not in `to_sign`: see `GroupUpdate.member_device_proofs`.

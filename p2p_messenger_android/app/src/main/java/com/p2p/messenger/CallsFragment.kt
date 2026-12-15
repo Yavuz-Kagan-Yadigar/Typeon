@@ -25,7 +25,9 @@ import org.json.JSONArray
 
 /**
  * Calls tab: every recorded call of every chat (core `callHistoryAll`), newest first.
- * Each row has a call-back button that asks first, then starts the same kind of call.
+ * Each row shows the call type by the name and has voice and video call-back buttons
+ * that ask first. The "new call" button rings one or more picked contacts: several
+ * contacts share a call-only group (core `callGroupFor`).
  */
 class CallsFragment : Fragment() {
 
@@ -35,6 +37,8 @@ class CallsFragment : Fragment() {
         /** Current device to call (1:1), null when the contact is gone. */
         val peer: String?,
         val groupId: String?,
+        /** A call-only group's contacts (2+), rung again in a new call-only group. */
+        val members: List<String>,
         val kind: String,
         val outgoing: Boolean,
         val video: Boolean,
@@ -59,6 +63,7 @@ class CallsFragment : Fragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val ctx = requireContext()
         val dp = resources.displayMetrics.density
+        val frame = android.widget.FrameLayout(ctx)
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), 0)
@@ -80,8 +85,97 @@ class CallsFragment : Fragment() {
         root.addView(RecyclerView(ctx).apply {
             layoutManager = LinearLayoutManager(ctx)
             adapter = this@CallsFragment.adapter
+            // The last row scrolls clear of the "new call" button.
+            setPadding(0, 0, 0, (88 * dp).toInt())
+            clipToPadding = false
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        return root
+        frame.addView(root)
+        // Same look and place as the chat list's "create group" button.
+        frame.addView(com.google.android.material.floatingactionbutton.FloatingActionButton(ctx).apply {
+            setImageResource(R.drawable.voicecall)
+            contentDescription = getString(R.string.calls_new_call)
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                com.google.android.material.color.MaterialColors.getColor(ctx, R.attr.hcFabIconTint, android.graphics.Color.WHITE))
+            setOnClickListener { showNewCallDialog() }
+        }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END).apply { setMargins((24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt()) })
+        return frame
+    }
+
+    /** Contacts with checkboxes and a video switch. One contact: a 1:1 call. Several: a call in
+     *  their call-only group, the same one each time for the same contacts. */
+    private fun showNewCallDialog() {
+        try {
+            worker.execute {
+                val contacts = try {
+                    val a = JSONArray(P2PLib.listContacts())
+                    (0 until a.length()).map { a.getJSONObject(it) }
+                        .filter { !it.isNull("active_device_fingerprint") && it.optString("active_device_fingerprint").isNotEmpty() }
+                } catch (e: Exception) { emptyList() }
+                ui.post { if (isAdded) newCallDialog(contacts) }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) { }
+    }
+
+    private fun newCallDialog(contacts: List<org.json.JSONObject>) {
+        val ctx = requireContext()
+        if (contacts.isEmpty()) {
+            android.widget.Toast.makeText(ctx, R.string.msg_no_contacts, android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val names = contacts.map { it.optString("display_name", getString(R.string.lbl_unknown)) }
+        val checked = BooleanArray(names.size)
+        val dp = resources.displayMetrics.density
+        val video = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
+            setText(R.string.action_video_call)
+            setPadding((24 * dp).toInt(), (8 * dp).toInt(), (24 * dp).toInt(), (8 * dp).toInt())
+        }
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        fun callButton() = dialog?.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+        val d = MaterialAlertDialogBuilder(ctx)
+            .setTitle(R.string.calls_new_call)
+            .setMultiChoiceItems(names.toTypedArray(), checked) { _, which, on ->
+                checked[which] = on
+                callButton()?.isEnabled = checked.any { it }
+            }
+            .setView(video)
+            .setPositiveButton(R.string.action_voice_call) { _, _ ->
+                val picked = contacts.indices.filter { checked[it] }
+                placeNewCall(picked.map { contacts[it] }, picked.map { names[it] }, video.isChecked)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog = d
+        video.setOnCheckedChangeListener { _, on -> callButton()?.setText(if (on) R.string.action_video_call else R.string.action_voice_call) }
+        d.show()
+        callButton()?.isEnabled = false
+    }
+
+    private fun placeNewCall(picked: List<org.json.JSONObject>, names: List<String>, video: Boolean) {
+        if (picked.isEmpty()) return
+        if (picked.size == 1) {
+            CallActivity.startOutgoing(requireContext(), picked[0].optString("active_device_fingerprint"), null, video)
+            return
+        }
+        callContacts(picked.map { it.optString("identity_id") }, names.joinToString(", "), video)
+    }
+
+    /** Rings 2+ contacts in a new call-only group (deleted after the call). */
+    private fun callContacts(identityIds: List<String>, name: String, video: Boolean) {
+        val ids = JSONArray(identityIds).toString()
+        val ctx = requireContext().applicationContext
+        try {
+            worker.execute {
+                val gid = try { P2PLib.callGroupFor(ids, name) } catch (e: Throwable) { "Error: $e" }
+                ui.post {
+                    if (gid.startsWith("Error")) {
+                        android.widget.Toast.makeText(ctx, com.p2p.messenger.util.coreErrorText(ctx, gid), android.widget.Toast.LENGTH_LONG).show()
+                    } else if (isAdded) {
+                        CallActivity.startOutgoing(requireContext(), null, gid, video)
+                    }
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) { }
     }
 
     override fun onResume() {
@@ -153,13 +247,22 @@ class CallsFragment : Fragment() {
         return (0 until calls.length()).map { i ->
             val c = calls.getJSONObject(i)
             val groupId = c.optString("group_id").ifEmpty { null }
-            val who = if (groupId != null) groups[groupId] else contacts[c.optString("identity_id")]
+            // A call-only group (deleted after its call): its contacts that are still contacts.
+            val members = c.optJSONArray("members")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                ?.filter { contacts[it]?.fp != null }
+            val who = when {
+                members != null -> Who(c.optString("group_name").ifEmpty { ctx.getString(R.string.lbl_unknown) }, null,
+                    members.singleOrNull()?.let { contacts[it]?.fp })
+                groupId != null -> groups[groupId]
+                else -> contacts[c.optString("identity_id")]
+            }
             Row(
                 name = who?.name ?: ctx.getString(R.string.lbl_unknown),
                 avatar = who?.let { avatarOf(groupId ?: c.optString("identity_id"), it.avatarHex) },
                 peer = if (groupId == null) who?.fp else null,
                 // A group that is gone cannot be called back.
                 groupId = groupId?.takeIf { who != null },
+                members = members?.takeIf { it.size > 1 } ?: emptyList(),
                 kind = c.optString("kind"),
                 outgoing = c.optBoolean("outgoing", false),
                 video = c.optBoolean("video", false),
@@ -178,19 +281,19 @@ class CallsFragment : Fragment() {
             row.outgoing -> getString(R.string.calls_outgoing)
             else -> getString(R.string.calls_incoming)
         }
-        val type = getString(if (row.video) R.string.action_video_call else R.string.action_voice_call)
         val time = DateUtils.formatDateTime(ctx, row.atMs,
             DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
         val secs = row.durationMs / 1000
         val duration = if (row.kind == "ended" && secs > 0) " · " + String.format("%02d:%02d", secs / 60, secs % 60) else ""
-        return "$direction · $type · $time$duration"
+        return "$direction · $time$duration"
     }
 
-    private fun confirmCall(row: Row) {
+    private fun confirmCall(row: Row, video: Boolean) {
         MaterialAlertDialogBuilder(requireContext())
             .setMessage(getString(R.string.calls_call_back_confirm, row.name))
-            .setPositiveButton(if (row.video) R.string.action_video_call else R.string.action_voice_call) { _, _ ->
-                CallActivity.startOutgoing(requireContext(), row.peer, row.groupId, row.video)
+            .setPositiveButton(if (video) R.string.action_video_call else R.string.action_voice_call) { _, _ ->
+                if (row.members.isNotEmpty()) callContacts(row.members, row.name, video)
+                else CallActivity.startOutgoing(requireContext(), row.peer, row.groupId, video)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -200,7 +303,8 @@ class CallsFragment : Fragment() {
         val avatar: ImageView = view.getChildAt(0) as ImageView
         val name: TextView = (view.getChildAt(1) as LinearLayout).getChildAt(0) as TextView
         val sub: TextView = (view.getChildAt(1) as LinearLayout).getChildAt(1) as TextView
-        val call: ImageButton = view.getChildAt(2) as ImageButton
+        val voice: ImageButton = view.getChildAt(2) as ImageButton
+        val video: ImageButton = view.getChildAt(3) as ImageButton
     }
 
     private inner class Adapter : RecyclerView.Adapter<Holder>() {
@@ -224,11 +328,15 @@ class CallsFragment : Fragment() {
                 addView(TextView(ctx).apply { textSize = 16f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                 addView(TextView(ctx).apply { textSize = 13f; alpha = 0.7f })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(ImageButton(ctx).apply {
-                val tv = android.util.TypedValue()
-                ctx.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
-                setBackgroundResource(tv.resourceId)
-            }, LinearLayout.LayoutParams(px(48), px(48)))
+            for ((icon, label) in listOf(R.drawable.voicecall to R.string.action_voice_call, R.drawable.videocall to R.string.action_video_call)) {
+                row.addView(ImageButton(ctx).apply {
+                    val tv = android.util.TypedValue()
+                    ctx.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
+                    setBackgroundResource(tv.resourceId)
+                    setImageResource(icon)
+                    contentDescription = ctx.getString(label)
+                }, LinearLayout.LayoutParams(px(48), px(48)))
+            }
             return Holder(row)
         }
 
@@ -236,14 +344,24 @@ class CallsFragment : Fragment() {
             val row = rows[position]
             AvatarUtil.renderInto(holder.avatar, row.avatar, row.name)
             holder.name.text = row.name
+            // The call type, small, right after the name.
+            val size = (16 * holder.name.resources.displayMetrics.density).toInt()
+            val type = androidx.core.content.ContextCompat.getDrawable(holder.name.context,
+                if (row.video) R.drawable.videocall else R.drawable.voicecall)?.mutate()?.apply {
+                setBounds(0, 0, size, size)
+                setTint(holder.name.currentTextColor)
+            }
+            holder.name.setCompoundDrawablesRelative(null, null, type, null)
+            holder.name.compoundDrawablePadding = size / 3
+            holder.name.contentDescription = row.name + ", " + getString(if (row.video) R.string.action_video_call else R.string.action_voice_call)
             holder.sub.text = subline(row)
             // Missed calls stand out, as in the chat list's unread rows.
             holder.sub.setTextColor(if (row.kind == "missed") android.graphics.Color.rgb(0xE5, 0x39, 0x35) else holder.name.currentTextColor)
-            holder.call.setImageResource(if (row.video) R.drawable.videocall else R.drawable.voicecall)
-            holder.call.contentDescription = getString(if (row.video) R.string.action_video_call else R.string.action_voice_call)
-            val callable = row.peer != null || row.groupId != null
-            holder.call.visibility = if (callable) View.VISIBLE else View.INVISIBLE
-            holder.call.setOnClickListener { if (callable) confirmCall(row) }
+            val callable = row.peer != null || row.groupId != null || row.members.isNotEmpty()
+            for ((button, video) in listOf(holder.voice to false, holder.video to true)) {
+                button.visibility = if (callable) View.VISIBLE else View.INVISIBLE
+                button.setOnClickListener { if (callable) confirmCall(row, video) }
+            }
         }
     }
 }

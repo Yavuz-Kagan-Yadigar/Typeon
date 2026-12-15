@@ -1213,6 +1213,7 @@ impl P2PCore {
         let held: Option<i64> = conn
             .query_row("SELECT version FROM peer_inbound_servers WHERE device_fp = ?1", params![device_fp], |r| r.get(0))
             .ok();
+        // `>=`, so a founder's vouch (version 0) never replaces a list held.
         if held.is_some_and(|h| h as u64 >= version) || version > i64::MAX as u64 {
             return;
         }
@@ -1221,6 +1222,14 @@ impl P2PCore {
             "INSERT OR REPLACE INTO peer_inbound_servers (device_fp, version, servers) VALUES (?1, ?2, ?3)",
             params![device_fp, version as i64, serde_json::to_string(&kept).unwrap_or_default()],
         );
+    }
+
+    /// The server addresses `device_fp` listed (for a group vouch), empty when it never said.
+    pub(crate) fn peer_inbound_server_addrs(&self, device_fp: &str) -> Vec<String> {
+        self.db.as_ref()
+            .and_then(|c| c.query_row("SELECT servers FROM peer_inbound_servers WHERE device_fp = ?1", params![device_fp], |r| r.get::<_, String>(0)).ok())
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
     }
 
     /// The servers (ids) `device_fp` reads mail at, or `None` when it never said.

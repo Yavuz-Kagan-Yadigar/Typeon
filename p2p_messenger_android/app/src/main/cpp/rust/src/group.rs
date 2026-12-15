@@ -31,6 +31,9 @@ pub struct Group {
     /// permanently cut off from the group.
     #[serde(default)]
     pub founder_chain: Vec<crate::packet::FounderTransfer>,
+    /// Call-only group (see `GroupUpdate.hidden`): left out of `list_groups`.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// Maximum number of entries kept in the founder transfer chain.
@@ -62,6 +65,7 @@ impl Group {
             version: 0,
             avatar_jpeg: None,
             founder_chain: Vec::new(),
+            hidden: false,
         }
     }
 

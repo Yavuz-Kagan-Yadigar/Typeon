@@ -414,3 +414,145 @@ fn replayed_accept_after_hangup_is_ignored() {
     assert!(me.call.is_none());
     media_stop();
 }
+
+/// A call-only group ends with its call: the founder deletes it once its own
+/// call is over; a member still in the call applies that Delete only after
+/// its call ends, and then forgets the stranger the group introduced (the
+/// founder, a contact from before, stays).
+#[test]
+fn call_group_is_deleted_after_the_call() {
+    use crate::packet::GroupChange;
+    let (mut founder, mut member, mut stranger) = (P2PCore::new(), P2PCore::new(), P2PCore::new());
+    // On disk: the group's contacts are noted in `app_meta`.
+    let dir = std::env::temp_dir().join(format!("typeon-callgrp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    member.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+    member.history_key = Some([2u8; 32]);
+    member.skipped_key_encryption_key = Some([3u8; 32]);
+    let f_id = founder.generate_identity("f".into()).unwrap().0;
+    let m_id = member.generate_identity("m".into()).unwrap().0;
+    let s_id = stranger.generate_identity("s".into()).unwrap().0;
+    for (who, id) in [(&member, &m_id), (&stranger, &s_id)] {
+        founder.known_remote_devices.insert(id.clone(), who.own_devices[id].clone());
+        founder.register_contact_from_pairing(id.clone(), id.clone(), "x".into()).unwrap();
+    }
+    member.known_remote_devices.insert(f_id.clone(), founder.own_devices[&f_id].clone());
+    member.register_contact_from_pairing(f_id.clone(), f_id.clone(), "f".into()).unwrap();
+    let gid = founder.create_group("f, m, s".into()).unwrap();
+    founder.groups.get_mut(&gid).unwrap().hidden = true;
+    founder.invite_to_group(&gid, &s_id).unwrap();
+    let add = founder.sign_group_change_with(&founder.groups[&gid].clone(), &GroupChange::Add(m_id.clone()), true).unwrap();
+    founder.invite_to_group(&gid, &m_id).unwrap();
+    // An older call group with the same stranger comes in first (its updates
+    // were queued), and is deleted while this one still holds the stranger.
+    let old = founder.create_group("old".into()).unwrap();
+    founder.groups.get_mut(&old).unwrap().hidden = true;
+    founder.invite_to_group(&old, &s_id).unwrap();
+    let old_add = founder.sign_group_change_with(&founder.groups[&old].clone(), &GroupChange::Add(m_id.clone()), true).unwrap();
+    founder.invite_to_group(&old, &m_id).unwrap();
+    member.process_group_update(&old_add).unwrap();
+    member.process_group_update(&add).unwrap();
+    assert!(member.groups[&gid].hidden);
+    assert!(member.identity_to_contact.contains_key(&s_id), "the group introduces the stranger");
+    let old_delete = founder.sign_group_change(&founder.groups[&old].clone(), &GroupChange::Delete).unwrap();
+    member.process_group_update(&old_delete).unwrap();
+    assert!(!member.groups.contains_key(&old));
+    assert!(member.identity_to_contact.contains_key(&s_id), "still in the other call group");
+    // A call group whose Delete never comes: the member drops it an hour on.
+    let lost = founder.create_group("lost".into()).unwrap();
+    founder.groups.get_mut(&lost).unwrap().hidden = true;
+    founder.invite_to_group(&lost, &s_id).unwrap();
+    let lost_add = founder.sign_group_change_with(&founder.groups[&lost].clone(), &GroupChange::Add(m_id.clone()), true).unwrap();
+    member.process_group_update(&lost_add).unwrap();
+    member.sweep_call_groups();
+    assert!(member.groups.contains_key(&lost), "young call group kept");
+    member.groups.get_mut(&lost).unwrap().created_at -= 2 * 60 * 60 * 1000;
+    member.sweep_call_groups();
+    assert!(!member.groups.contains_key(&lost), "stale call group dropped");
+    assert!(member.groups.contains_key(&gid), "the live one stays");
+    assert!(member.identity_to_contact.contains_key(&s_id), "still in the live call group");
+
+    // The member is still in the call when the founder's Delete arrives.
+    member.call = Some(CallSession::new(uuid_seed(0x51), Some(gid.clone()), false, CallPhase::Active, f_id.clone(), vec![f_id.clone()]));
+    let delete = founder.sign_group_change(&founder.groups[&gid].clone(), &GroupChange::Delete).unwrap();
+    signalling::CALL_GROUPS_RUNG.lock().unwrap().push(gid.clone());
+    founder.sweep_call_groups();
+    assert!(!founder.groups.contains_key(&gid), "founder deletes after its call");
+
+    member.process_group_update(&delete).unwrap();
+    assert!(member.groups.contains_key(&gid), "kept while the member talks on");
+    assert!(member.identity_to_contact.contains_key(&s_id));
+    member.call = None;
+    member.sweep_call_groups();
+    assert!(!member.groups.contains_key(&gid), "deleted once the member's call is over");
+    assert!(!member.identity_to_contact.contains_key(&s_id), "stranger forgotten");
+    assert!(!member.known_remote_devices.contains_key(&s_id), "stranger's device forgotten");
+    assert!(member.identity_to_contact.contains_key(&f_id), "contact from before kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only calls and membership updates count in a call-only group: a text sent
+/// into one is acknowledged and dropped.
+#[test]
+fn call_group_drops_everything_but_calls() {
+    let (mut me, other_fp, other_id) = signalling_pair();
+    let gid = crate::P2PCore::group_id_for_founder(&other_id, "0123456789abcdef");
+    let mut g = crate::group::Group::new(gid.clone(), "x".into(), other_id.clone(), 1);
+    g.sync_members(&[other_id.clone(), me.my_identity_id().unwrap()], 1);
+    g.hidden = true;
+    me.groups.insert(gid.clone(), g);
+    let text = crate::packet::MessageContent::Text {
+        group_id: Some(gid.clone()), text: "hi".into(), group_message_local_id: Some("l1".into()), sent_at_ms: crate::current_time_ms(),
+        reply_to_message_id: None, reply_to_preview: None, reply_to_sender_identity_id: None, mentions: Vec::new(), expire_secs: None,
+    };
+    let ev = me.dispatch_received_content_inner(None, other_fp, other_id, "m1".into(), text, crate::current_time_ms()).unwrap();
+    assert!(ev.contains("noop"), "{ev}");
+}
+
+/// A founder's vouch says where a member reads mail: a stranger's first
+/// contact goes there, not only to our own servers, and the member's own
+/// `InboundServers` later replaces the founder's word.
+#[test]
+fn a_vouch_names_where_a_stranger_reads_mail() {
+    use crate::packet::GroupChange;
+    const ADDR: &str = "/dns/jnkan6ii7ps6ezftgq5b6r5g4z7o35wwnzxci3znh3lumlpoknijzsyd.onion/tcp/42612/p2p/12D3KooWGu8phafwgsjmqj7osALwa7xfa83sgczdXC3Bn89FLkza";
+    let dir = std::env::temp_dir().join(format!("typeon-vouchsrv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut founder, mut member, mut stranger) = (P2PCore::new(), P2PCore::new(), P2PCore::new());
+    member.init_db(dir.to_str().unwrap(), &[1u8; 32]).unwrap();
+    member.history_key = Some([2u8; 32]);
+    member.skipped_key_encryption_key = Some([3u8; 32]);
+    let f_id = founder.generate_identity("f".into()).unwrap().0;
+    let m_id = member.generate_identity("m".into()).unwrap().0;
+    let s_id = stranger.generate_identity("s".into()).unwrap().0;
+    founder.known_remote_devices.insert(s_id.clone(), stranger.own_devices[&s_id].clone());
+    member.known_remote_devices.insert(f_id.clone(), founder.own_devices[&f_id].clone());
+
+    let gid = crate::P2PCore::group_id_for_founder(&f_id, "0123456789abcdef");
+    let mut devs = founder.collect_vouched_member_devices(&gid, &[s_id.clone()]);
+    devs[0].inbound_servers = vec![ADDR.to_string()];
+    // The stranger's own signed prekey rides along, so the first handshake to it is not an id-0 init it refuses.
+    let sdir = dir.join("s");
+    std::fs::create_dir_all(&sdir).unwrap();
+    stranger.init_db(sdir.to_str().unwrap(), &[4u8; 32]).unwrap();
+    stranger.skipped_key_encryption_key = Some([5u8; 32]);
+    let pk = stranger.current_own_prekey().unwrap();
+    devs[0].prekey = Some(pk.clone());
+    let members = vec![f_id.clone(), m_id.clone(), s_id.clone()];
+    let u = crate::util::sign_group_update(&gid, 1, &GroupChange::Add(m_id.clone()), "g", true, &members, &devs, &[],
+        &f_id, &f_id, &founder.own_device_keys[&f_id], &[]).unwrap();
+    member.process_group_update(&u).unwrap();
+    assert_eq!(member.peer_inbound_server_addrs(&s_id), vec![ADDR.to_string()]);
+    assert_eq!(member.peer_prekeys.get(&s_id).map(|p| p.id), Some(pk.id));
+    let sid = "12D3KooWGu8phafwgsjmqj7osALwa7xfa83sgczdXC3Bn89FLkza".to_string();
+    assert!(member.deposit_targets(&s_id).contains(&sid), "first contact goes where the stranger reads mail");
+
+    // The device's own announcement wins over the vouch, and a later vouch does not undo it.
+    member.store_peer_inbound_servers(&s_id, 5, &[]);
+    assert!(member.peer_inbound_server_addrs(&s_id).is_empty());
+    member.store_peer_inbound_servers(&s_id, 0, &[ADDR.to_string()]);
+    assert!(member.peer_inbound_server_addrs(&s_id).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

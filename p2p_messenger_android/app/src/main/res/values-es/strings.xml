@@ -804,4 +804,5 @@
     <string name="calls_no_answer">Sin respuesta</string>
     <string name="calls_declined">Rechazada</string>
     <string name="calls_call_back_confirm">¿Llamar a %1$s?</string>
+    <string name="calls_new_call">Nueva llamada</string>
 </resources>

@@ -735,4 +735,5 @@
     <string name="calls_no_answer">जवाब नहीं मिला</string>
     <string name="calls_declined">अस्वीकार किया</string>
     <string name="calls_call_back_confirm">%1$s को कॉल करें?</string>
+    <string name="calls_new_call">नई कॉल</string>
 </resources>
