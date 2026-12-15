@@ -375,7 +375,10 @@ fn stale_invite_does_not_ring() {
     let _serial = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (mut me, fp, id) = signalling_pair();
     let now = current_time_ms();
-    for sent in [now - INVITE_MAX_AGE_MS - 1, now + INVITE_MAX_AGE_MS + 1, 0] {
+    // A wide margin: the core reads its own clock later, so `+ 1` ms in the
+    // future fell back inside the window on a loaded machine and rang.
+    let margin = 60_000;
+    for sent in [now - INVITE_MAX_AGE_MS - margin, now + INVITE_MAX_AGE_MS + margin, 0] {
         let ev = me.handle_call_signal(&fp, &id, uuid_seed(0xc0), CallAction::Invite, None, false, vec![1; 32], vec![2; 8], sent, Vec::new(), false);
         assert_eq!(ev["type"], "noop", "sent={sent}");
         assert!(me.call.is_none(), "sent={sent}");
