@@ -43,7 +43,7 @@ import com.p2p.messenger.util.MAX_FOREIGN_URI_BYTES
 import com.p2p.messenger.util.ChatListPrefs
 import com.p2p.messenger.util.LanguagePicker
 import com.p2p.messenger.util.NotificationPrefs
-import com.p2p.messenger.util.SpeechText
+import com.p2p.messenger.util.Transcriber
 import com.p2p.messenger.util.ThemePrefs
 import com.p2p.messenger.util.max
 import com.p2p.messenger.util.onSteps
@@ -511,64 +511,69 @@ internal fun SettingsFragment.setupUpdatePrefs(view: View) {
 }
 
 /**
- * Transcription (on-device STT) rows: explicit opt-in (default OFF), language
- * picker from the known language codes plus the system default, and the engine
- * note. The system SpeechRecognizer is preferred offline (API 31+); nothing is
- * sent to a network recognizer by this app.
- * Parent wiring: call `setupTranscriptionRows(view)` from SettingsFragment.
+ * Voice-message transcription rows: the speech model in use, a picker that
+ * downloads the built-in models over Tor, import of a custom ggml model, and
+ * removal of unused models. Transcription itself runs from the voice bubble.
  */
 internal fun SettingsFragment.setupTranscriptionRows(view: View) {
     val body = view.findViewById<LinearLayout>(R.id.section_network_body) ?: return
     val ctx = requireContext()
-    addTitleDescRow(body, R.string.feature_transcription, R.string.feature_transcription_desc)
-    val available = try { SpeechText.isAvailable(ctx) } catch (e: Throwable) { false }
-    if (!available) {
-        body.addView(TextView(ctx).apply {
-            // Specific reason (no on-device speech recognition); generic fallback kept.
-            val reasonRes = SpeechText.unavailableReason(ctx)
-            text = if (reasonRes != null) getString(reasonRes) else getString(R.string.feature_transcription_unavailable)
-            textSize = 12f; alpha = 0.7f
-        })
+    val value = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
+    sttModelValue = value
+    refreshSttModelRow()
+    addTitleDescRow(body, R.string.stt_title, R.string.stt_desc, value)
+    if (!Transcriber.cpuSupported()) {
+        body.addView(TextView(ctx).apply { text = getString(R.string.stt_cpu_unsupported); textSize = 12f; alpha = 0.7f })
+        return
     }
-    val master = SwitchMaterial(ctx).apply {
-        text = getString(R.string.feature_transcription_enable)
-        isChecked = SpeechText.isEnabled(ctx)
-        isEnabled = available
-        setOnCheckedChangeListener { _, checked -> SpeechText.setEnabled(ctx, checked) }
-    }
-    body.addView(master)
-    val langValue = TextView(ctx).apply { textSize = 13f; alpha = 0.7f }
-    fun refreshLang() {
-        val tag = SpeechText.languageTag(ctx)
-        val idx = LanguagePicker.codes.indexOf(tag)
-        langValue.text = if (tag.isEmpty()) getString(R.string.feature_transcription_system_lang)
-            else if (idx >= 0) LanguagePicker.labels[idx]
-            else java.util.Locale.forLanguageTag(tag).getDisplayLanguage(java.util.Locale.forLanguageTag(tag))
-    }
-    refreshLang()
-    addTitleDescRow(body, R.string.feature_transcription_language, R.string.feature_transcription_language_desc, langValue)
-    body.addView(Button(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-        text = getString(R.string.action_choose)
-        isEnabled = available
+    body.addView(SwitchMaterial(ctx).apply {
+        text = getString(R.string.stt_over_tor)
+        isChecked = Transcriber.overTor(ctx)
+        setOnCheckedChangeListener { _, checked -> Transcriber.setOverTor(ctx, checked) }
+    })
+    body.addView(TextView(ctx).apply { text = getString(R.string.stt_over_tor_desc); textSize = 12f; alpha = 0.7f })
+    body.addView(SwitchMaterial(ctx).apply {
+        text = getString(R.string.stt_auto_lang)
+        isChecked = Transcriber.autoLanguage(ctx)
+        setOnCheckedChangeListener { _, checked -> Transcriber.setAutoLanguage(ctx, checked) }
+    })
+    body.addView(TextView(ctx).apply { text = getString(R.string.stt_auto_lang_desc); textSize = 12f; alpha = 0.7f })
+    body.addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.stt_choose_model)
         setOnClickListener {
-            val tags = listOf("") + LanguagePicker.codes.toList()
-            val labels = listOf(getString(R.string.feature_transcription_system_lang)) + LanguagePicker.labels.toList()
-            val current = tags.indexOf(SpeechText.languageTag(ctx)).coerceAtLeast(0)
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle(R.string.feature_transcription_language)
-                .setSingleChoiceItems(labels.toTypedArray(), current) { dialog, which ->
-                    SpeechText.setLanguageTag(ctx, tags[which])
-                    refreshLang()
-                    dialog.dismiss()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+            val act = activity as? androidx.appcompat.app.AppCompatActivity ?: return@setOnClickListener
+            Transcriber.showModelPicker(act) { refreshSttModelRow() }
         }
     })
-    body.addView(TextView(ctx).apply {
-        text = getString(R.string.feature_transcription_note)
-        textSize = 12f; alpha = 0.7f
+    body.addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.stt_import_model)
+        setOnClickListener { pickSttModelLauncher.launch(arrayOf("application/octet-stream", "*/*")) }
     })
+    body.addView(TextView(ctx).apply { text = getString(R.string.stt_import_desc); textSize = 12f; alpha = 0.7f })
+    body.addView(com.google.android.material.button.MaterialButton(ctx, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+        text = getString(R.string.stt_remove_others)
+        setOnClickListener {
+            val freed = Transcriber.removeOthers(ctx)
+            Toast.makeText(ctx, getString(R.string.stt_removed, android.text.format.Formatter.formatShortFileSize(ctx, freed)), Toast.LENGTH_SHORT).show()
+            refreshSttModelRow()
+        }
+    })
+}
+
+internal fun SettingsFragment.refreshSttModelRow() {
+    val ctx = context ?: return
+    val id = Transcriber.selected(ctx)
+    sttModelValue?.text = getString(R.string.stt_model_value, if (id == null) getString(R.string.stt_model_none) else Transcriber.label(ctx, id))
+}
+
+internal fun SettingsFragment.onSttModelPicked(uri: Uri) {
+    val ctx = requireContext().applicationContext
+    Toast.makeText(ctx, R.string.stt_importing, Toast.LENGTH_SHORT).show()
+    lifecycleScope.launch {
+        val ok = withContext(Dispatchers.IO) { Transcriber.importModel(ctx, uri) }
+        Toast.makeText(ctx, if (ok) R.string.stt_import_done else R.string.stt_import_bad, Toast.LENGTH_SHORT).show()
+        refreshSttModelRow()
+    }
 }
 
 /** Auto-download size-limit steps (MB); 0 = no limit. */

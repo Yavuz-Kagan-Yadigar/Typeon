@@ -193,6 +193,12 @@ class SettingsFragment : Fragment() {
         uri?.let { onChatWallpaperPicked(it) }
     }
 
+    /** Custom speech model import (Settings → Network → transcription). */
+    internal val pickSttModelLauncher = registerForActivityResult(com.p2p.messenger.util.OpenDocumentAtHome()) { uri ->
+        uri?.let { onSttModelPicked(it) }
+    }
+    internal var sttModelValue: TextView? = null
+
     /** Font picker: chooses a `.ttf` or `.otf` font file. The same `OpenDocument` pattern as `pickWallpaperLauncher`. */
     internal val pickFontLauncher = registerForActivityResult(com.p2p.messenger.util.OpenDocumentAtHome()) { uri ->
         uri?.let { onFontPicked(it) }
@@ -501,6 +507,7 @@ class SettingsFragment : Fragment() {
         super.onDestroyView()
         torStatusHandler.removeCallbacks(torStatusRunnable)
         torStatusView = null
+        sttModelValue = null
         updateStatusView = null
         updateLastCheckView = null
         updateProgressView = null

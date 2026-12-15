@@ -114,7 +114,8 @@ internal fun ChatActivity.flushPendingShare() {
                     var done = 0
                     try {
                         for (p in f) {
-                            if (p.file != null) onFilePicked(Uri.fromFile(p.file), p.caption, hiRes = true, name = p.fileName, mime = p.mimeType).join()
+                            if (p.isVoice) p.voiceCopy(cacheDir)?.let { sendVoiceMessage(it, p.durationMs.toLong(), p.caption).join() }
+                            else if (p.file != null) onFilePicked(Uri.fromFile(p.file), p.caption, hiRes = true, name = p.fileName, mime = p.mimeType).join()
                             else p.text?.let { sendNewMessage(it).join() }
                             done++
                         }

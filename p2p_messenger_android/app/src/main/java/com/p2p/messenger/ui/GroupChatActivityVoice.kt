@@ -231,9 +231,9 @@ internal fun GroupChatActivity.finishVoiceRecording(send: Boolean) {
  * Same pattern as ChatActivity.sendVoiceMessage. The differences: `prepareAndSendGroupFile` (offered to ALL members), and the return value
  * is a plain file-id string, not the JSON `{message_id, status}` of the 1:1 path.
  */
-internal fun GroupChatActivity.sendVoiceMessage(file: File, durationMs: Long, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) {
+internal fun GroupChatActivity.sendVoiceMessage(file: File, durationMs: Long, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null): kotlinx.coroutines.Job {
     val targetGroupId = groupId
-    lifecycleScope.launch(Dispatchers.IO) {
+    return lifecycleScope.launch(Dispatchers.IO) {
         // The copy is deleted even if the screen closes while sending.
         // The recorder's MP4 carries the Android version (on many phones
         // maker and model) and creation times: scrubbed like a picked

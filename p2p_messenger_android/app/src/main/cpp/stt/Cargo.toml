@@ -1,0 +1,23 @@
+[package]
+name = "typeon_stt"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Offline voice-message transcription (whisper.cpp). A separate library from the
+# core: the app loads it only when the user transcribes, after checking that the
+# CPU has the instructions ggml was built for (see Transcriber.kt).
+[lib]
+crate-type = ["cdylib"]
+name = "typeon_stt"
+
+[dependencies]
+whisper-rs = "0.16"
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -16,7 +16,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.slider.Slider
 import com.p2p.messenger.R
 import com.p2p.messenger.util.AvatarUtil
-import com.p2p.messenger.util.SpeechText
+import com.p2p.messenger.util.Transcriber
 import com.p2p.messenger.util.Transcripts
 import com.p2p.messenger.util.formatAbsoluteTime
 import java.util.Locale
@@ -586,8 +586,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
      *  drags the slider (`userSeekingFileIds`) programmatic updates are skipped, so the thumb
      *  does not jump back. */
     private val boundVoiceHolders = mutableMapOf<String, BubbleViewHolder>()
-    /** Message ids with a live transcription listening session (see startTranscription). */
-    private val transcribingIds = mutableSetOf<String>()
     private val userSeekingFileIds = mutableSetOf<String>()
 
     /** A sticker bubble's picture, resolved off the main thread (see StickerPicker.provideBubbleImages). */
@@ -765,7 +763,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val txtExpire: TextView = itemView.findViewById(R.id.txtExpire)
         // Voice transcript rows: built in code (no layout change), inserted under the voice
         // player inside layoutAttachment and bound by bindVoiceMessage. txtTranscript shows
-        // a stored transcript; btnTranscribe starts a live re-listen (see Transcripts).
+        // a stored transcript; btnTranscribe starts offline transcription (see Transcriber).
         val txtTranscript: TextView = TextView(itemView.context).apply {
             visibility = View.GONE
             textSize = 13f
@@ -1868,8 +1866,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             return
         }
         holder.layoutVoiceMessage.visibility = View.GONE
-        holder.txtTranscript.visibility = View.GONE
-        holder.btnTranscribe.visibility = View.GONE
+        // An audio file (for example a voice message forwarded by an older version) can be transcribed too.
+        if (attachment.mimeType.startsWith("audio/")) bindTranscript(holder, item, attachment)
+        else {
+            holder.txtTranscript.visibility = View.GONE
+            holder.btnTranscribe.visibility = View.GONE
+        }
         holder.rowGenericAttachment.visibility = View.VISIBLE
         holder.txtAttachmentName.text = attachment.fileName
         val context = holder.itemView.context
@@ -2045,16 +2047,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         holder.txtTranscript.visibility = View.GONE
         holder.txtTranscript.setOnClickListener(null)
-        val listening = key in transcribingIds
-        val showButton = attachment.status == AttachmentStatus.COMPLETE &&
-            (try { SpeechText.isEnabled(ctx) } catch (e: Throwable) { false })
+        val showButton = attachment.status == AttachmentStatus.COMPLETE
         holder.btnTranscribe.visibility = if (showButton) View.VISIBLE else View.GONE
-        holder.btnTranscribe.text = ctx.getString(
-            if (listening) R.string.feature_transcribing_listening else R.string.feature_transcribe
-        )
-        holder.btnTranscribe.isEnabled = !listening
-        holder.btnTranscribe.setOnClickListener(if (showButton && !listening) View.OnClickListener {
-            startTranscription(holder, item, attachment)
+        holder.btnTranscribe.text = ctx.getString(R.string.feature_transcribe)
+        holder.btnTranscribe.isEnabled = true
+        holder.btnTranscribe.setOnClickListener(if (showButton) View.OnClickListener { v ->
+            val act = activityOf(v) ?: return@OnClickListener
+            Transcriber.start(act, key, attachment.fileId) {
+                indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+            }
         } else null)
     }
 
@@ -2065,52 +2066,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             ctx = ctx.baseContext
         }
         return ctx as? androidx.appcompat.app.AppCompatActivity
-    }
-
-    /**
-     * Live re-listen transcription (see Transcripts.listenAndStore): the system recognizer
-     * cannot read the audio file, so the user plays the voice message aloud near the mic
-     * while it listens once. The recognizer session itself hops to the main thread inside
-     * SpeechText; this call is started off the UI thread and results rebind the row.
-     */
-    private fun startTranscription(holder: BubbleViewHolder, item: Item, attachment: AttachmentInfo) {
-        val ctx = holder.itemView.context
-        if (!SpeechText.isEnabled(ctx)) {
-            android.widget.Toast.makeText(ctx, R.string.feature_transcription_not_enabled, android.widget.Toast.LENGTH_LONG).show()
-            return
-        }
-        val key = transcriptKey(item, attachment)
-        if (!transcribingIds.add(key)) return
-        android.widget.Toast.makeText(ctx, R.string.feature_transcribing_listening, android.widget.Toast.LENGTH_LONG).show()
-        indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
-        Thread {
-            try {
-                Transcripts.listenAndStore(
-                    ctx.applicationContext, key,
-                    onDone = { text ->
-                        holder.itemView.post {
-                            transcribingIds.remove(key)
-                            if (text.isBlank()) {
-                                android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
-                            }
-                            indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
-                        }
-                    },
-                    onError = {
-                        holder.itemView.post {
-                            transcribingIds.remove(key)
-                            android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
-                            indexOfMessageId(item.messageId).takeIf { it >= 0 }?.let { notifyItemChanged(it) }
-                        }
-                    },
-                )
-            } catch (e: Throwable) {
-                holder.itemView.post {
-                    transcribingIds.remove(key)
-                    android.widget.Toast.makeText(ctx, R.string.feature_transcription_failed, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
     }
 
     /**

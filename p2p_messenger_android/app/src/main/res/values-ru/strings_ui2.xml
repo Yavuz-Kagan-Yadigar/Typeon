@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui2_biometric_vault_closed">Введите пароль, чтобы открыть хранилище</string>
-    <string name="ui2_stt_no_ondevice">На этом устройстве нет распознавания речи на устройстве. Для транскрипции нужно устройство со службами речи на устройстве.</string>
     <string name="ui2_format_underline">Подчёркнутый</string>
     <string name="ui2_format_title">Форматирование текста</string>
 </resources>

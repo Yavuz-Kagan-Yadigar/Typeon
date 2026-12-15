@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui2_biometric_vault_closed">أدخل كلمة المرور لفتح الخزنة</string>
-    <string name="ui2_stt_no_ondevice">لا يوجد تعرف على الكلام على الجهاز على هذا الجهاز. النسخ يحتاج إلى جهاز به خدمات كلام على الجهاز.</string>
     <string name="ui2_format_underline">تحته خط</string>
     <string name="ui2_format_title">تنسيق النص</string>
 </resources>

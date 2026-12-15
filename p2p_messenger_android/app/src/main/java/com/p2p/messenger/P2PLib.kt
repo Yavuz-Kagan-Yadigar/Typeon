@@ -74,6 +74,13 @@ object P2PLib {
     /** Self-update check (update.rs). Blocking, network. `"<verified APK path>\t<verified SHA-256 hex>"`
      *  (tab-separated), "" if nothing to do, or "Error: ...". */
     external fun checkUpdate(dir: String, current: String, force: Boolean): String
+    /** Downloads a pinned speech model from Hugging Face over Tor into [dest] (via `[dest].part`, resumable). Blocking.
+     *  "" on success, or "Error: ...". */
+    external fun downloadSpeechModel(url: String, sha256: String, size: Long, dest: String): String
+    /** Bytes of the running [downloadSpeechModel] so far. */
+    external fun speechModelDownloaded(): Long
+    /** Stops a running [downloadSpeechModel]; it then returns "Error: cancelled". */
+    external fun cancelSpeechModelDownload()
     /** The general network status of THIS device (not the peer's; see hasActiveSession and isPeerConnected). JSON:
      *  {"connected_peers": Int, "listening": Bool, "tor_enabled": Bool, "tor_status": String, "node_mode": Bool}. Shown in the chat screen's top bar. */
     external fun ownConnectionStatus(): String

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui2_biometric_vault_closed">输入密码以打开保险库</string>
-    <string name="ui2_stt_no_ondevice">此设备没有设备端语音识别。转录需要支持设备端语音服务的设备。</string>
     <string name="ui2_format_underline">下划线</string>
     <string name="ui2_format_title">文本格式</string>
 </resources>

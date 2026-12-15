@@ -245,9 +245,9 @@ internal fun ChatActivity.finishVoiceRecording(send: Boolean) {
 }
 
 /** A voice message is sent as a normal file attachment (MIME 'audio/mp4'). The only difference is that `durationMs` is carried (see Rust `FileOffer.duration_ms`). */
-internal fun ChatActivity.sendVoiceMessage(file: File, durationMs: Long, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) {
+internal fun ChatActivity.sendVoiceMessage(file: File, durationMs: Long, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null): kotlinx.coroutines.Job {
     val targetPeer = peerDeviceFingerprint
-    lifecycleScope.launch(Dispatchers.IO) {
+    return lifecycleScope.launch(Dispatchers.IO) {
         // The copy is deleted even if the screen closes while sending.
         // The recorder's MP4 carries the Android version (on many phones
         // maker and model) and creation times: scrubbed like a picked

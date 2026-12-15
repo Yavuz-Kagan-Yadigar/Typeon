@@ -236,6 +236,42 @@ task cargoNdkBuild(type: Exec) {
             *(debugOnly ? ['--features', 'debug-hooks'] : [])
 }
 
-preBuild.dependsOn cargoNdkBuild
+// Offline transcription engine (cpp/stt: whisper.cpp), its own libtypeon_stt.so plus libc++_shared.so.
+// One cargo-ndk run per ABI: GGML_CPU_ARM_ARCH applies to the whole run, and only arm64 gets
+// ARMv8.2 dot product + FP16 (Transcriber.cpuSupported checks the CPU before loading the library).
+// bindgen needs a versioned target triple for the NDK headers; cargo-ndk's own per-target bindgen
+// args use the underscore name, so the hyphen name (which bindgen reads first) carries ours.
+def sttBuild(String abi, String triple, String clangTarget, String armArch) {
+    return tasks.register("sttBuild_${abi.replace('-', '_')}", Exec) {
+        workingDir "${projectDir}/src/main/cpp/stt"
+        environment "PATH", "${System.getProperty('user.home')}/.cargo/bin${File.pathSeparator}${System.getenv('PATH') ?: ''}"
+        def ndkHome = resolveNdkHome()
+        if (ndkHome != null) {
+            environment "ANDROID_NDK_HOME", ndkHome
+            environment "ANDROID_NDK_ROOT", ndkHome
+            def llvm = "${ndkHome}/toolchains/llvm/prebuilt/linux-x86_64"
+            environment "LIBCLANG_PATH", "${llvm}/lib"
+            environment "BINDGEN_EXTRA_CLANG_ARGS_${triple}", "--target=${clangTarget} --sysroot=${llvm}/sysroot"
+        }
+        environment.remove("RUSTFLAGS")
+        environment.remove("CARGO_ENCODED_RUSTFLAGS")
+        if (armArch != null) environment "GGML_CPU_ARM_ARCH", armArch
+        def home = System.getProperty('user.home')
+        def remap = "--remap-path-prefix=${home}=/build --remap-path-prefix=${rootDir.parentFile.absolutePath}=/src"
+        environment "CARGO_TARGET_${triple.toUpperCase().replace('-', '_')}_RUSTFLAGS",
+            abi == 'arm64-v8a' ? "${remap} -C link-arg=-Wl,-z,max-page-size=16384" : remap
+        commandLine resolveCargoExecutable(), 'ndk', '-t', abi, '--link-libcxx-shared',
+            '-o', "${projectDir}/src/main/jniLibs", 'build', '--release', '--locked'
+        // cargo-ndk copies the NDK's libc++_shared.so with its debug info (9 MB, 1.4 MB stripped).
+        doLast {
+            def strip = "${resolveNdkHome()}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+            project.exec { commandLine strip, '--strip-unneeded', "${projectDir}/src/main/jniLibs/${abi}/libc++_shared.so" }
+        }
+    }
+}
+def sttArm64 = sttBuild('arm64-v8a', 'aarch64-linux-android', 'aarch64-linux-android29', 'armv8.2-a+dotprod+fp16')
+def sttArm7 = sttBuild('armeabi-v7a', 'armv7-linux-androideabi', 'armv7a-linux-androideabi29', null)
+
+preBuild.dependsOn cargoNdkBuild, sttArm64, sttArm7
 // The .so must be written before the native libs are merged; preBuild alone left a stale .so in one APK.
-tasks.matching { it.name ==~ /merge.*(JniLibFolders|NativeLibs)/ }.configureEach { dependsOn cargoNdkBuild }
+tasks.matching { it.name ==~ /merge.*(JniLibFolders|NativeLibs)/ }.configureEach { dependsOn cargoNdkBuild, sttArm64, sttArm7 }

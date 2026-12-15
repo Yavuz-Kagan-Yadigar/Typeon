@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui2_biometric_vault_closed">Введіть пароль, щоб відкрити сховище</string>
-    <string name="ui2_stt_no_ondevice">На цьому пристрої немає розпізнавання мовлення на пристрої. Для транскрипції потрібен пристрій із мовленнєвими службами на пристрої.</string>
     <string name="ui2_format_underline">Підкреслений</string>
     <string name="ui2_format_title">Форматування тексту</string>
 </resources>

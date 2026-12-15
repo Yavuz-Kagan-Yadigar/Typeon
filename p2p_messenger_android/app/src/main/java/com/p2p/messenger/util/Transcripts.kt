@@ -14,12 +14,8 @@ import java.io.File
  * (three lines: chat kind, chat id, chat name) so search results can open
  * the right chat. Internal storage only — never external, never synced.
  *
- * `SpeechRecognizer` cannot transcribe an audio file (see SpeechText.kt),
- * so this store is filled by whoever produces the text: a future native
- * on-device engine in the core batch calling [save], or a live re-listen
- * through [listenAndStore]. The bubble UI (SimpleChatAdapter, not owned
- * here) shows the text under the voice bubble and offers Transcribe /
- * Delete from its long-press menu — exact hook is in the agent report.
+ * Filled by [Transcriber] (offline whisper.cpp). The voice bubble
+ * (SimpleChatAdapter) shows the text and offers Transcribe.
  */
 object Transcripts {
 
@@ -102,30 +98,6 @@ object Transcripts {
             if (out.size >= limit) break
         }
         return out
-    }
-
-    /**
-     * Live re-listen: plays nothing — the user plays the voice message aloud
-     * near the microphone while this listens once (SpeechText), and the
-     * result is stored for [messageId]. This is the only transcription path
-     * the platform SpeechRecognizer offers; a file engine must replace it.
-     */
-    fun listenAndStore(
-        context: Context,
-        messageId: String,
-        chatKind: String = "",
-        chatId: String = "",
-        chatName: String = "",
-        onDone: (String) -> Unit = {},
-        onError: (Int) -> Unit = {},
-    ): SpeechText.Session? {
-        if (!SpeechText.isEnabled(context)) { onError(-1); return null }
-        return SpeechText.listenOnce(context.applicationContext,
-            onResult = { text ->
-                if (text.isNotBlank()) save(context, messageId, text, chatKind, chatId, chatName)
-                onDone(text)
-            },
-            onError = onError)
     }
 
     /** Transcript view dialog with a Delete button. Entry point for bubble/MediaViewer hooks. */

@@ -383,6 +383,39 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_checkUpdate<'local>(
     safe_new_jstring(&mut env, out)
 }
 
+/// Downloads a pinned speech model over Tor (see `update::download_model_blocking`).
+/// Blocks until done; `""` on success, `"Error: ..."` otherwise.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_downloadSpeechModel<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    url: JString<'local>,
+    sha256: JString<'local>,
+    size: jni::sys::jlong,
+    dest: JString<'local>,
+) -> jstring {
+    let (Some(url), Some(sha256), Some(dest)) = (jstr(&mut env, &url), jstr(&mut env, &sha256), jstr(&mut env, &dest)) else {
+        return safe_new_jstring(&mut env, "Error: bad arguments");
+    };
+    let size = size.max(0) as u64;
+    let out = match catch_panic(move || crate::update::download_model_blocking(&url, &sha256, size, &dest)) {
+        Ok(Ok(())) => String::new(),
+        Ok(Err(e)) | Err(e) => format!("Error: {e}"),
+    };
+    safe_new_jstring(&mut env, out)
+}
+
+/// Bytes of the running [`Java_com_p2p_messenger_P2PLib_downloadSpeechModel`] so far.
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_speechModelDownloaded(_env: JNIEnv, _class: JClass) -> jni::sys::jlong {
+    crate::update::model_download_progress() as jni::sys::jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_cancelSpeechModelDownload(_env: JNIEnv, _class: JClass) {
+    crate::update::cancel_model_download();
+}
+
 /// Release builds, at process start: the process is not dumpable. Another process of the same uid (an exploit that reached the app's
 /// uid) cannot ptrace it or read `/proc/<pid>/mem`, and no core dump holds its keys. Root is not stopped by this; see `tamper_signs`.
 #[no_mangle]

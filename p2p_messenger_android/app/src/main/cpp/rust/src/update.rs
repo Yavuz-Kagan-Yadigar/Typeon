@@ -263,12 +263,35 @@ async fn idle<T, E: std::error::Error>(what: &str, f: impl std::future::Future<O
 /// `from` > 0 asks for the bytes from that offset on (a resumed download); a server that ignores the range
 /// fails with `range ignored`.
 async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send)) -> Result<(), String> {
+    get_from(tor, url, max, from, None, github_host, sink).await
+}
+
+fn github_host(host: &str) -> bool {
+    host == "github.com" || host.ends_with(".github.com") || host.ends_with(".githubusercontent.com")
+}
+
+/// Hugging Face and its CDN (model files redirect to `*.hf.co`).
+fn huggingface_host(host: &str) -> bool {
+    host == "huggingface.co" || host.ends_with(".huggingface.co") || host == "hf.co" || host.ends_with(".hf.co")
+}
+
+/// [`get`] with the hosts it may connect to (the first URL and every redirect), and an optional
+/// last byte (inclusive) for a bounded range.
+async fn get_from(
+    tor: &Tor,
+    url: &str,
+    max: u64,
+    from: u64,
+    end: Option<u64>,
+    allowed: fn(&str) -> bool,
+    sink: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send),
+) -> Result<(), String> {
     let mut url = url.to_string();
     for _ in 0..5 {
         let rest = url.strip_prefix("https://").ok_or("only https")?;
         let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
         let host = host.to_string();
-        if !(host == "github.com" || host.ends_with(".github.com") || host.ends_with(".githubusercontent.com")) {
+        if !allowed(&host) {
             return Err(format!("redirect to foreign host {host}"));
         }
         // A fresh circuit per request: a retry must not land on the same dead exit again, and update
@@ -298,7 +321,12 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
             .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| e.to_string())?;
         let mut tls = idle(&format!("tls {host}"), futures_rustls::TlsConnector::from(Arc::new(config)).connect(name, stream)).await?;
-        let range = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+        let ranged = from > 0 || end.is_some();
+        let range = match end {
+            Some(end) => format!("Range: bytes={from}-{end}\r\n"),
+            None if from > 0 => format!("Range: bytes={from}-\r\n"),
+            None => String::new(),
+        };
         let request = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: typeon-updater\r\nAccept: */*\r\n{range}Connection: close\r\n\r\n"
         );
@@ -346,10 +374,10 @@ async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[
             url = if loc.starts_with('/') { format!("https://{host}{loc}") } else { loc };
             continue;
         }
-        if from > 0 && (status == 200 || (status == 206 && range_start != Some(from))) {
+        if ranged && (status == 200 || (status == 206 && range_start != Some(from))) {
             return Err("range ignored".into());
         }
-        if status != if from > 0 { 206 } else { 200 } {
+        if status != if ranged { 206 } else { 200 } {
             return Err(format!("HTTP {status} for {url}"));
         }
         if length.is_some_and(|l| l > max) {
@@ -656,6 +684,103 @@ fn update_skip_for_prefs(force: bool) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Set by [`cancel_model_download`]; checked between body chunks.
+static MODEL_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bytes of the running model download so far (finished parts plus parts in flight).
+static MODEL_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn cancel_model_download() {
+    MODEL_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn model_download_progress() -> u64 {
+    MODEL_DONE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Downloads a speech model from Hugging Face over Tor into `dest`, checked against the pinned
+/// `sha256` (lowercase hex). One Tor circuit is slow (a phone saw ~20 KB/s), so the file is
+/// fetched as 4 MB ranges by several workers, each on its own isolated circuit. A finished range
+/// is kept as `dest.partN`, so a stopped download resumes with the ranges still missing.
+/// Always over Tor: the app's direct path (Tor switch off) is its own Kotlin code.
+pub fn download_model_blocking(url: &str, sha256: &str, size: u64, dest: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    const CHUNK: u64 = 4 << 20;
+    const WORKERS: usize = 6;
+    MODEL_DONE.store(0, Ordering::Relaxed);
+    let url = url.to_string();
+    if !url.strip_prefix("https://").and_then(|r| r.split('/').next()).is_some_and(huggingface_host) {
+        return Err("not a Hugging Face URL".into());
+    }
+    let want = sha256.to_ascii_lowercase();
+    let target = PathBuf::from(dest);
+    if sha256_file(&target).as_deref() == Some(want.as_str()) {
+        return Ok(());
+    }
+    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))?.ok_or("Tor is not running")?;
+    MODEL_CANCEL.store(false, Ordering::Relaxed);
+    let parts = size.div_ceil(CHUNK);
+    let part = |i: u64| PathBuf::from(format!("{dest}.part{i}"));
+    let part_len = |i: u64| CHUNK.min(size - i * CHUNK);
+    let have = |i: u64| std::fs::metadata(part(i)).is_ok_and(|m| m.len() == part_len(i));
+    MODEL_DONE.store((0..parts).filter(|i| have(*i)).map(part_len).sum(), Ordering::Relaxed);
+    let queue = std::sync::Mutex::new((0..parts).filter(|i| !have(*i)).collect::<std::collections::VecDeque<u64>>());
+    let worker = || async {
+        loop {
+            let Some(i) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else { return Ok(()) };
+            let (from, len) = (i * CHUNK, part_len(i));
+            let mut tries = 0;
+            let body = loop {
+                let mut body = Vec::with_capacity(len as usize);
+                let got = tokio::time::timeout(
+                    Duration::from_secs(600),
+                    get_from(&tor, &url, len, from, Some(from + len - 1), huggingface_host, &mut |b| {
+                        if MODEL_CANCEL.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        MODEL_DONE.fetch_add(b.len() as u64, Ordering::Relaxed);
+                        body.extend_from_slice(b);
+                        Ok(())
+                    }),
+                )
+                .await
+                .unwrap_or_else(|_| Err("part timed out".into()));
+                match got {
+                    Ok(()) if body.len() as u64 == len => break body,
+                    Ok(()) => {}
+                    Err(e) if e == "cancelled" => return Err(e),
+                    Err(e) if tries >= 4 => return Err(e),
+                    Err(e) => log::warn!("model download: part {i}: {e}; retrying"),
+                }
+                MODEL_DONE.fetch_sub(body.len() as u64, Ordering::Relaxed);
+                tries += 1;
+            };
+            let tmp = PathBuf::from(format!("{dest}.part{i}.tmp"));
+            std::fs::write(&tmp, &body).and_then(|()| std::fs::rename(&tmp, part(i))).map_err(|e| e.to_string())?;
+        }
+    };
+    let results: Vec<Result<(), String>> = crate::RUNTIME.block_on(futures::future::join_all((0..WORKERS).map(|_| worker())));
+    results.into_iter().collect::<Result<Vec<()>, String>>()?;
+    // Every part is here: join them, check the whole file, and only then put it in place.
+    let joined = PathBuf::from(format!("{dest}.part"));
+    let mut hasher = Sha256::new();
+    {
+        let mut out = std::fs::File::create(&joined).map_err(|e| e.to_string())?;
+        for i in 0..parts {
+            let bytes = std::fs::read(part(i)).map_err(|e| e.to_string())?;
+            hasher.update(&bytes);
+            std::io::Write::write_all(&mut out, &bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    for i in 0..parts {
+        let _ = std::fs::remove_file(part(i));
+    }
+    if hex::encode(hasher.finalize()) != want {
+        let _ = std::fs::remove_file(&joined);
+        return Err("SHA-256 mismatch".into());
+    }
+    std::fs::rename(&joined, &target).map_err(|e| e.to_string())
 }
 
 /// Blocking form for the client apps (JNI, desktop): uses the core's running Tor client.

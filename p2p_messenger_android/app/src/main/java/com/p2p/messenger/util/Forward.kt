@@ -29,7 +29,16 @@ object Forward {
     fun mark(text: String) = MARK + strip(text)
 
     /** Either [text] or [file] (with its name, type and caption). */
-    class Pending(val text: String?, val file: File?, val fileName: String = "", val mimeType: String = "", val caption: String = "")
+    class Pending(val text: String?, val file: File?, val fileName: String = "", val mimeType: String = "", val caption: String = "",
+                  val durationMs: Int = 0) {
+        /** A voice message: sent again as one (with its duration), not as a plain audio file. */
+        val isVoice get() = file != null && mimeType.startsWith("audio/") && durationMs > 0
+
+        /** A copy of [file]: the voice send deletes the file it is given. */
+        fun voiceCopy(dir: File): File? = try {
+            File(File(dir, "outgoing").apply { mkdirs() }, java.util.UUID.randomUUID().toString() + ".m4a").also { file!!.copyTo(it) }
+        } catch (e: Exception) { null }
+    }
 
     /** Stickers are not offered: sent as a file they would lose the sticker look. */
     fun canForward(item: SimpleChatAdapter.Item) =
@@ -59,7 +68,7 @@ object Forward {
                     if (firstFailure == null) firstFailure = path
                     continue
                 }
-                pending.add(Pending(null, File(path), attachment.fileName, attachment.mimeType, mark(item.caption)))
+                pending.add(Pending(null, File(path), attachment.fileName, attachment.mimeType, mark(item.caption), attachment.durationMs ?: 0))
             }
             if (firstFailure != null) {
                 Toast.makeText(activity, coreErrorText(activity, firstFailure), Toast.LENGTH_SHORT).show()
