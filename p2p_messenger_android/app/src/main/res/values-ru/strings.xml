@@ -415,6 +415,8 @@
     <string name="title_attachment_caption">Добавить подпись</string>
     <string name="hint_attachment_caption">Подпись (необязательно)</string>
     <string name="attachment_hi_res">Без потерь</string>
+    <string name="attachment_editor">Редактор</string>
+    <string name="attachment_add_more">Добавить файлы</string>
     <string name="image_edit_revert">Оригинал</string>
     <string name="image_edit_undo">Отменить</string>
     <string name="image_edit_rotate_left">Повернуть влево</string>

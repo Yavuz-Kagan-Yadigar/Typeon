@@ -431,6 +431,8 @@
     <string name="title_attachment_caption">添加说明</string>
     <string name="hint_attachment_caption">说明（可选）</string>
     <string name="attachment_hi_res">无损</string>
+    <string name="attachment_editor">编辑器</string>
+    <string name="attachment_add_more">添加更多文件</string>
     <string name="image_edit_revert">原图</string>
     <string name="image_edit_undo">撤销</string>
     <string name="image_edit_rotate_left">向左旋转</string>

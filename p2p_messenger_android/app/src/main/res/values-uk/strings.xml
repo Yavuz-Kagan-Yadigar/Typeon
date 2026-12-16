@@ -481,6 +481,8 @@
     <string name="title_attachment_caption">Додати підпис</string>
     <string name="hint_attachment_caption">Підпис (необов’язково)</string>
     <string name="attachment_hi_res">Без втрат</string>
+    <string name="attachment_editor">Редактор</string>
+    <string name="attachment_add_more">Додати файли</string>
     <string name="image_edit_revert">Оригінал</string>
     <string name="image_edit_undo">Відмінити</string>
     <string name="image_edit_rotate_left">Повернути ліворуч</string>

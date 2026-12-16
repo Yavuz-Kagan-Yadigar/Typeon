@@ -440,6 +440,8 @@
     <string name="title_attachment_caption">إضافة تعليق</string>
     <string name="hint_attachment_caption">تعليق (اختياري)</string>
     <string name="attachment_hi_res">بدون ضغط</string>
+    <string name="attachment_editor">المحرر</string>
+    <string name="attachment_add_more">إضافة ملفات أخرى</string>
     <string name="image_edit_revert">الأصلية</string>
     <string name="image_edit_undo">تراجع</string>
     <string name="image_edit_rotate_left">تدوير لليسار</string>

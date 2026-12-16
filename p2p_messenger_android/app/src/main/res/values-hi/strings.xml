@@ -413,6 +413,8 @@
     <string name="title_attachment_caption">कैप्शन जोड़ें</string>
     <string name="hint_attachment_caption">कैप्शन (वैकल्पिक)</string>
     <string name="attachment_hi_res">बिना हानि के</string>
+    <string name="attachment_editor">एडिटर</string>
+    <string name="attachment_add_more">और फ़ाइलें जोड़ें</string>
     <string name="image_edit_revert">मूल</string>
     <string name="image_edit_undo">वापस लें</string>
     <string name="image_edit_rotate_left">बाएँ घुमाएँ</string>

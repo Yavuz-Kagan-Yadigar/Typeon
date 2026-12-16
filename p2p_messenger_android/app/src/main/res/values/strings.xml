@@ -485,6 +485,8 @@
     <string name="title_attachment_caption">Add a caption</string>
     <string name="hint_attachment_caption">Caption (optional)</string>
     <string name="attachment_hi_res">Lossless</string>
+    <string name="attachment_editor">Editor</string>
+    <string name="attachment_add_more">Add more files</string>
     <string name="image_edit_revert">Original</string>
     <string name="image_edit_undo">Revert</string>
     <string name="image_edit_rotate_left">Rotate left</string>

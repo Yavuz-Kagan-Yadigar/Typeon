@@ -277,7 +277,7 @@ class ChatActivity : AppCompatActivity() {
     private val pickFileLauncher = registerForActivityResult(
         com.p2p.messenger.util.OpenMultipleDocumentsAtHome()
     ) { uris -> if (uris.isNotEmpty()) promptAttachmentCaption(uris = uris) { caption, picked ->
-        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+        sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
     } }
 
     internal val stickerPicker = StickerPicker(this, { id, quote -> P2PLib.sendSticker(peerDeviceFingerprint, id, quote?.id ?: "", quote?.preview ?: "") }, ::takeQuote) { item ->
@@ -649,7 +649,7 @@ class ChatActivity : AppCompatActivity() {
         // An image or file pasted (or sent by the keyboard) goes the same way as a picked file.
         acceptPastedMedia(input) { uris ->
             if (ensureHandshakeReadyOrWarn()) promptAttachmentCaption(uris = uris) { caption, picked ->
-                sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+                sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
             }
         }
 

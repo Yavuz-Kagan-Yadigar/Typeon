@@ -472,6 +472,8 @@
     <string name="title_attachment_caption">Añadir un pie de foto</string>
     <string name="hint_attachment_caption">Pie de foto (opcional)</string>
     <string name="attachment_hi_res">Sin pérdida</string>
+    <string name="attachment_editor">Editor</string>
+    <string name="attachment_add_more">Añadir más archivos</string>
     <string name="image_edit_revert">Original</string>
     <string name="image_edit_undo">Revertir</string>
     <string name="image_edit_rotate_left">Girar a la izquierda</string>

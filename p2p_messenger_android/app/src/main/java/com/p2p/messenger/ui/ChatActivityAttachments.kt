@@ -135,7 +135,7 @@ internal fun ChatActivity.flushPendingShare() {
     // The same preview, editor and caption as picking in the chat. Its title names nothing, so the chat's name (picked with one tap in a
     // list that reorders itself) is in the toolbar behind it.
     promptAttachmentCaption(uris = uris) { caption, picked ->
-        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+        sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
     }
 }
 
@@ -468,8 +468,8 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
 
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
-internal fun ChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) =
-    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null, viewOnce = viewOnce).join() } }
+internal fun ChatActivity.sendPickedFiles(files: List<com.p2p.messenger.util.PickedAttachment>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
+    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce).join() } }
 
 /**
  * A file picked with SAF (`OpenDocument`) is first copied to the app's own cache, because a `content://` URI is not a path and the Rust side needs a real file path.

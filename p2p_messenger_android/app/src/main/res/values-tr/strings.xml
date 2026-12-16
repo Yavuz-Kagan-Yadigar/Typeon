@@ -450,6 +450,8 @@
     <string name="title_attachment_caption">Açıklama ekle</string>
     <string name="hint_attachment_caption">Açıklama (isteğe bağlı)</string>
     <string name="attachment_hi_res">Kayıpsız</string>
+    <string name="attachment_editor">Düzenleyici</string>
+    <string name="attachment_add_more">Daha fazla dosya ekle</string>
     <string name="image_edit_revert">Orijinal</string>
     <string name="image_edit_undo">Geri al</string>
     <string name="image_edit_rotate_left">Sola döndür</string>

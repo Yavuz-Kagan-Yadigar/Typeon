@@ -1,7 +1,5 @@
 package com.p2p.messenger.util
 
-import androidx.appcompat.app.AlertDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,10 +10,8 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -44,15 +40,17 @@ class PickedAttachment(val index: Int, val hiRes: Boolean, val uri: Uri?, val jp
 }
 
 /**
- * Caption dialog shown before an attachment goes out (shared by the 1:1 and
- * group chats). Any reply the screen holds travels with the attachment, so
- * the dialog only asks for the caption, which may stay empty.
+ * Full-screen send page shown before attachments go out (shared by the 1:1
+ * and group chats). Any reply the chat holds travels with them, so the page
+ * only asks for the caption, which may stay empty.
  *
- * Every file in `uris` (or the camera's `jpeg`) gets a tile above the
- * caption box: a thumbnail that opens the image editor (the viewer for a
- * JPEG XL; the file name when it is not an image), a remove button and, for
- * images, its own lossless switch.
- * Removing the last tile cancels the dialog.
+ * Every file in `uris` (or the camera's `jpeg`) is a page in a swipeable
+ * strip, its neighbours peeking in: a picture or video frame (the file name
+ * otherwise) that opens the viewer, a remove button, and tags for the
+ * file's Lossless and View once choices. Below: the Lossless and View once
+ * pills (per file), Editor (still images), "+" to pick more files, the
+ * caption box and Send.
+ * Removing the last page cancels.
  */
 fun AppCompatActivity.promptAttachmentCaption(
     onCancel: () -> Unit = {},
@@ -62,153 +60,351 @@ fun AppCompatActivity.promptAttachmentCaption(
     onConfirm: (caption: String, picked: List<PickedAttachment>) -> Unit,
 ) {
     val density = resources.displayMetrics.density
-    val count = if (jpeg != null) 1 else uris.size
-    val tileSize = ((if (count == 1) 200 else 120) * density).toInt()
-    val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    fun dp(v: Int) = (v * density).toInt()
+    if (jpeg == null && uris.isEmpty()) {
+        // No file (a voice message): the caption alone, in a small dialog.
+        val input = EditText(this).apply {
+            hint = getString(R.string.hint_attachment_caption)
+            setSingleLine(false)
+            maxLines = 4
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.title_attachment_caption)
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(10), dp(20), 0); addView(input) })
+            .setPositiveButton(R.string.btn_send) { _, _ -> onConfirm(input.text.toString(), emptyList()) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
+            .show()
+        return
+    }
+    val thumbSize = resources.displayMetrics.widthPixels
+    val previewDir = File(cacheDir, "attachment_preview")
+    // Edited picked files: still read by the send after the screen closes, so
+    // not in `previewDir`; the send deletes them (`release`), a cancel here.
+    // An edited camera shot stays in memory, like the shot itself.
+    val editDir = File(cacheDir, "attachment_edit")
+
+    /** One file on the page strip. `uri` is null only for the camera's shot. */
+    class Item(val uri: Uri?) {
+        var hiRes = false
+        var viewOnce = false
+        var edited: Any? = null // File (picked) or PNG ByteArray (camera)
+        var name: String? = null
+        var label: String? = null
+        var thumb: Bitmap? = null
+        var editedThumb: Bitmap? = null
+        var jxl = false
+        var video = false
+        var media = false // photo or video: view once applies
+        var mime: String? = null
+        var loaded = false
+    }
+    val items = if (jpeg != null) mutableListOf(Item(null)) else uris.map { Item(it) }.toMutableList()
+    val kept = items.toMutableList()
+    var sent = false
+
+    val dialog = android.app.Dialog(this, R.style.Theme_P2PMessenger)
+    val pager = androidx.viewpager2.widget.ViewPager2(this)
+    fun attr(id: Int) = android.util.TypedValue().also { theme.resolveAttribute(id, it, true) }.data
+    val primary = attr(androidx.appcompat.R.attr.colorPrimary)
+    val onPrimary = attr(com.google.android.material.R.attr.colorOnPrimary)
+    val pillGrey = 0xFF3A3A3A.toInt()
+    fun pill(text: Int, checkable: Boolean) = com.google.android.material.chip.Chip(this).apply {
+        setText(text)
+        textSize = 16f
+        chipMinHeight = dp(48).toFloat()
+        chipStrokeWidth = 0f
+        chipStartPadding = dp(12).toFloat()
+        chipEndPadding = dp(12).toFloat()
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(dp(24).toFloat())
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        chipBackgroundColor = android.content.res.ColorStateList(states, intArrayOf(primary, pillGrey))
+        setTextColor(android.content.res.ColorStateList(states, intArrayOf(onPrimary, Color.WHITE)))
+        chipIconTint = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        checkedIconTint = android.content.res.ColorStateList.valueOf(onPrimary)
+        isCheckable = checkable
+        if (checkable) {
+            setCheckedIconResource(R.drawable.ic_check)
+            isCheckedIconVisible = true
+        }
+    }
+    val lossless = pill(R.string.attachment_hi_res, true).apply { visibility = View.GONE }
+    val viewOnce = pill(R.string.view_once_option, true).apply { visibility = View.GONE }
+    val editor = pill(R.string.attachment_editor, false).apply {
+        setChipIconResource(R.drawable.ic_pen)
+        visibility = View.INVISIBLE
+    }
     val input = EditText(this).apply {
         hint = getString(R.string.hint_attachment_caption)
         setSingleLine(false)
         maxLines = 4
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(pillGrey)
+        }
+        setTextColor(Color.WHITE)
+        setHintTextColor(0x99FFFFFF.toInt())
+        setPadding(dp(18), dp(12), dp(18), dp(12))
     }
-    // View once (photos and videos): shown once a tile turns out to be one. The core ignores it for any other file in the batch.
-    val viewOnce = CheckBox(this).apply {
-        setText(R.string.view_once_option)
-        visibility = View.GONE
+    fun roundButton(icon: Int, bg: android.graphics.drawable.Drawable, tint: Int, desc: String) = ImageButton(this).apply {
+        background = bg
+        setImageResource(icon)
+        setColorFilter(tint)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        contentDescription = desc
     }
-    val container = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        val pad = (20 * density).toInt()
-        setPadding(pad, pad / 2, pad, 0)
-        if (count > 0) addView(HorizontalScrollView(this@promptAttachmentCaption).apply { addView(strip) })
-        addView(input)
-        addView(viewOnce)
-    }
-    val title = getString(R.string.title_attachment_caption)
-    fun titleFor(n: Int) = if (n > 1) "$title ($n)" else title
-    val hiRes = BooleanArray(count)
-    val kept = (0 until count).toMutableList()
-    val previewDir = File(cacheDir, "attachment_preview")
-    // Edited picked files: still read by the send after the dialog closes, so
-    // not in `previewDir`; the send deletes them (`release`), a cancel here.
-    // An edited camera shot stays in memory, like the shot itself.
-    val editDir = File(cacheDir, "attachment_edit")
-    val edited = arrayOfNulls<Any>(count) // File (picked) or PNG ByteArray (camera)
-    val names = arrayOfNulls<String>(count)
-    val thumbs = arrayOfNulls<Bitmap>(count)
-    var sent = false
-    fun picked(i: Int): PickedAttachment {
-        val once = viewOnce.visibility == View.VISIBLE && viewOnce.isChecked
-        return when (val e = edited[i]) {
-            is ByteArray -> PickedAttachment(i, hiRes[i], null, e, viewOnce = once)
-            is File -> PickedAttachment(i, hiRes[i], FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once)
-            else -> PickedAttachment(i, hiRes[i], uris.getOrNull(i), jpeg, viewOnce = once)
+    val send = roundButton(R.drawable.ic_send_cloud, getDrawable(R.drawable.send_button_background)!!, onPrimary, getString(R.string.btn_send))
+    val more = roundButton(
+        R.drawable.ic_add,
+        android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(pillGrey) },
+        Color.WHITE, getString(R.string.attachment_add_more),
+    )
+
+    fun current(): Item? = kept.getOrNull(pager.currentItem)
+    fun picked(item: Item): PickedAttachment {
+        val i = items.indexOf(item)
+        val once = item.media && item.viewOnce
+        return when (val e = item.edited) {
+            is ByteArray -> PickedAttachment(i, item.hiRes, null, e, viewOnce = once)
+            is File -> PickedAttachment(i, item.hiRes, FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once)
+            else -> PickedAttachment(i, item.hiRes, item.uri, jpeg, viewOnce = once)
         }
     }
-    val dialog = MaterialAlertDialogBuilder(this)
-        .setTitle(titleFor(count))
-        .setView(container)
-        .setPositiveButton(R.string.btn_send) { _, _ -> sent = true; onConfirm(input.text.toString(), kept.map { picked(it) }) }
-        .setNegativeButton(android.R.string.cancel) { _, _ -> onCancel() }
-        .setOnCancelListener { onCancel() }
-        .create()
+    lateinit var adapter: androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>
+    fun refresh(item: Item) {
+        kept.indexOf(item).takeIf { it >= 0 }?.let { adapter.notifyItemChanged(it) }
+    }
+    // The pills follow the page on screen. Lossless and Editor: still images only; a JPEG XL goes as it is and has no Android decoder to edit with.
+    fun syncControls() {
+        val item = current() ?: return
+        val image = item.loaded && item.thumb != null && !item.jxl && !item.video
+        lossless.setOnCheckedChangeListener(null)
+        viewOnce.setOnCheckedChangeListener(null)
+        lossless.isChecked = item.hiRes
+        viewOnce.isChecked = item.viewOnce
+        lossless.setOnCheckedChangeListener { _, checked -> current()?.let { it.hiRes = checked; refresh(it) } }
+        viewOnce.setOnCheckedChangeListener { _, checked -> current()?.let { it.viewOnce = checked; refresh(it) } }
+        lossless.visibility = if (image) View.VISIBLE else View.GONE
+        viewOnce.visibility = if (item.media) View.VISIBLE else View.GONE
+        editor.visibility = if (image) View.VISIBLE else View.INVISIBLE
+    }
+
+    fun edit(item: Item) {
+        if (!item.loaded || item.thumb == null || item.jxl || item.video) return
+        val box = arrayOf(item.edited)
+        val names = arrayOf(item.name)
+        editTile(0, item.uri, jpeg, names, box, editDir, onRetake?.let { retake -> { dialog.dismiss(); retake() } }) { result ->
+            item.edited = result
+            if (result == null) {
+                item.editedThumb = null
+                return@editTile refresh(item)
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val t = when (result) {
+                    is ByteArray -> ImagePreview.decodeBytes(result, thumbSize)
+                    else -> decodeBitmapThumb(Uri.fromFile(result as File), thumbSize)
+                }
+                withContext(Dispatchers.Main) {
+                    if (item.edited === result && t != null) {
+                        item.editedThumb = t
+                        refresh(item)
+                    }
+                }
+            }
+        }
+    }
+    // Tap: the full-screen viewer, of the edit when there is one.
+    fun view(item: Item) {
+        if (!item.loaded) return
+        when (val e = item.edited) {
+            is ByteArray -> openPreview(null, e, false, previewDir, "image/png")
+            is File -> openPreview(FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, false, previewDir, "image/png")
+            else -> openPreview(item.uri, jpeg, item.jxl, previewDir, item.mime)
+        }
+    }
+
+    adapter = object : androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>() {
+        override fun getItemCount() = kept.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): androidx.recyclerview.widget.RecyclerView.ViewHolder {
+            fun tag(text: Int) = TextView(parent.context).apply {
+                setText(text)
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(0xFF000000.toInt())
+                }
+                alpha = 0.75f
+            }
+            val card = com.google.android.material.card.MaterialCardView(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
+                radius = dp(24).toFloat()
+                cardElevation = 0f
+                strokeWidth = 0
+                setCardBackgroundColor(0xFF2A2A2A.toInt())
+                addView(TextView(context).apply {
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(16), dp(16), dp(16), dp(16))
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                    maxLines = 4
+                }, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_play)
+                    setColorFilter(Color.WHITE)
+                    background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x99000000.toInt()) }
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                }, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER))
+                addView(ImageButton(context).apply {
+                    setImageResource(R.drawable.ic_close)
+                    setColorFilter(Color.WHITE)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(0x99000000.toInt())
+                    }
+                    contentDescription = getString(R.string.action_delete_message)
+                }, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END).apply { setMargins(dp(10), dp(10), dp(10), dp(10)) })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(tag(R.string.attachment_hi_res))
+                    addView(tag(R.string.view_once_option), LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(6) })
+                }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) })
+            }
+            return object : androidx.recyclerview.widget.RecyclerView.ViewHolder(card) {}
+        }
+        override fun onBindViewHolder(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder, position: Int) {
+            val item = kept[position]
+            val card = holder.itemView as ViewGroup
+            (card.getChildAt(0) as TextView).text = if (item.loaded && item.thumb == null) item.label ?: "?" else ""
+            (card.getChildAt(1) as ImageView).apply {
+                setImageBitmap(item.editedThumb ?: item.thumb)
+                setOnClickListener { view(item) }
+            }
+            card.getChildAt(2).visibility = if (item.video && item.thumb != null) View.VISIBLE else View.GONE
+            card.getChildAt(3).setOnClickListener {
+                val pos = kept.indexOf(item)
+                if (pos < 0) return@setOnClickListener
+                kept.removeAt(pos)
+                if (kept.isEmpty()) return@setOnClickListener dialog.cancel()
+                notifyItemRemoved(pos)
+                pager.post { syncControls() }
+            }
+            val tags = card.getChildAt(4) as ViewGroup
+            tags.getChildAt(0).visibility = if (item.hiRes && !item.jxl && !item.video) View.VISIBLE else View.GONE
+            tags.getChildAt(1).visibility = if (item.viewOnce && item.media) View.VISIBLE else View.GONE
+        }
+    }
+    pager.adapter = adapter
+    pager.offscreenPageLimit = 1
+    // Neighbours peek in at both sides.
+    pager.setPadding(dp(40), 0, dp(40), 0)
+    pager.clipToPadding = false
+    pager.clipChildren = false
+    (pager.getChildAt(0) as? androidx.recyclerview.widget.RecyclerView)?.clipToPadding = false
+    pager.setPageTransformer(androidx.viewpager2.widget.MarginPageTransformer(dp(12)))
+    pager.registerOnPageChangeCallback(object : androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+        override fun onPageSelected(position: Int) = syncControls()
+    })
+    editor.setOnClickListener { current()?.let { edit(it) } }
+    send.setOnClickListener {
+        sent = true
+        dialog.dismiss()
+        onConfirm(input.text.toString(), kept.map { picked(it) })
+    }
+
+    fun load(batch: List<Item>) = lifecycleScope.launch(Dispatchers.IO) {
+        for (item in batch) {
+            // Provider reads are IPC to another app: off the main thread.
+            val uri = item.uri
+            val mime = if (uri != null) contentResolver.getType(uri) else "image/jpeg"
+            val video = mime?.startsWith("video/") == true
+            val isJxl = uri != null && !video && isJxl(uri)
+            val thumb = when {
+                jpeg != null -> ImagePreview.decodeBytes(jpeg, thumbSize)
+                video -> decodeVideoThumb(uri!!, thumbSize)
+                isJxl -> decodeJxlThumb(uri!!, thumbSize)
+                else -> decodeBitmapThumb(uri!!, thumbSize)
+            }
+            val label = if (uri != null) queryName(uri) else null
+            val media = (thumb != null && !isJxl) || isJxl || com.p2p.messenger.ui.Disappear.viewOnceKind(mime ?: "")
+            withContext(Dispatchers.Main) {
+                item.mime = mime
+                item.video = video
+                item.jxl = isJxl
+                item.label = label
+                item.name = label
+                item.thumb = thumb
+                item.media = media
+                item.loaded = true
+                refresh(item)
+                syncControls()
+                // The in-app camera's shot opens straight in the editor; OK lands on this screen.
+                if (jpeg != null && thumb != null && dialog.isShowing && item in kept) edit(item)
+            }
+        }
+    }
+
+    // More files, appended after the current ones. Not for the camera's single shot.
+    val addMore = if (jpeg != null) null else activityResultRegistry.register("attachment-more-${UUID.randomUUID()}", OpenMultipleDocumentsAtHome()) { picked ->
+        if (picked.isNullOrEmpty() || !dialog.isShowing) return@register
+        val added = picked.map { Item(it) }
+        items.addAll(added)
+        val start = kept.size
+        kept.addAll(added)
+        adapter.notifyItemRangeInserted(start, added.size)
+        pager.setCurrentItem(start, true)
+        load(added)
+    }
+    more.setOnClickListener { addMore?.launch(arrayOf("*/*")) }
+    if (addMore == null) more.visibility = View.GONE
+
+    val gap = dp(12)
+    val root = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(0xF0121212.toInt())
+        setPadding(0, dp(24), 0, dp(16))
+        addView(pager, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            addView(lossless, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = gap / 2; marginEnd = gap / 2 })
+            addView(viewOnce, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = gap / 2; marginEnd = gap / 2 })
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
+        addView(editor, LinearLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = gap / 2 })
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), gap, dp(16), 0)
+            addView(more, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = gap })
+            addView(input, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = gap })
+            addView(send, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = gap / 2 })
+    }
+    dialog.setContentView(root)
+    dialog.window?.apply {
+        setLayout(MATCH, MATCH)
+        setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+    dialog.setOnCancelListener { onCancel() }
     dialog.setOnDismissListener {
+        addMore?.unregister()
         // Age sweep only: a preview file handed to MediaViewerActivity may still be
-        // on screen when this dialog goes, and an in-flight write can recreate files.
+        // on screen when this screen goes, and an in-flight write can recreate files.
         // Files older than an hour are nobody's viewer anymore.
         val stale = System.currentTimeMillis() - 3_600_000
         previewDir.listFiles()?.forEach { if (it.lastModified() < stale) it.delete() }
-        // Unsent, or removed from the strip before sending: nobody will read these.
-        edited.forEachIndexed { i, e -> if (!sent || i !in kept) (e as? File)?.parentFile?.deleteRecursively() }
-    }
-
-    val gap = (4 * density).toInt()
-    val tiles = (0 until count).map { i ->
-        val image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        val name = TextView(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(gap * 2, gap * 2, gap * 2, gap * 2)
-            ellipsize = TextUtils.TruncateAt.MIDDLE
-            maxLines = 4
-        }
-        val lossless = CheckBox(this).apply {
-            setText(R.string.attachment_hi_res)
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0x99000000.toInt())
-            visibility = View.GONE
-            setOnCheckedChangeListener { _, checked -> hiRes[i] = checked }
-        }
-        val tile = FrameLayout(this).apply {
-            setBackgroundColor(0x33808080)
-            addView(name, FrameLayout.LayoutParams(MATCH, MATCH))
-            addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-            addView(lossless, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
-        }
-        val remove = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_close)
-            setColorFilter(Color.WHITE)
-            setBackgroundColor(0x99000000.toInt())
-            contentDescription = getString(R.string.action_delete_message)
-            setOnClickListener {
-                kept.remove(i)
-                strip.removeView(tile)
-                if (kept.isEmpty()) dialog.cancel() else dialog.setTitle(titleFor(kept.size))
-            }
-        }
-        tile.addView(remove, FrameLayout.LayoutParams((32 * density).toInt(), (32 * density).toInt(), Gravity.TOP or Gravity.END))
-        strip.addView(tile, LinearLayout.LayoutParams(tileSize, tileSize).apply { marginEnd = gap })
-        Triple(image, name, lossless)
+        // Unsent, or removed before sending: nobody will read these.
+        items.forEach { if (!sent || it !in kept) (it.edited as? File)?.parentFile?.deleteRecursively() }
     }
     dialog.show()
 
-    if (count == 0) return
     lifecycleScope.launch(Dispatchers.IO) {
         // Left over by a send the process did not live to finish.
         val stale = System.currentTimeMillis() - 3_600_000
         editDir.listFiles()?.forEach { if (it.lastModified() < stale) it.deleteRecursively() }
-        for (i in 0 until count) {
-            // Provider reads are IPC to another app: off the main thread.
-            val uri = uris.getOrNull(i)
-            val jxl = uri != null && isJxl(uri)
-            val thumb = when {
-                jpeg != null -> ImagePreview.decodeBytes(jpeg, tileSize)
-                jxl -> decodeJxlThumb(uri!!, tileSize)
-                else -> decodeBitmapThumb(uri!!, tileSize)
-            }
-            val label = if (uri != null) queryName(uri) else null
-            val media = thumb != null || (uri != null && com.p2p.messenger.ui.Disappear.viewOnceKind(contentResolver.getType(uri) ?: ""))
-            withContext(Dispatchers.Main) {
-                if (media) viewOnce.visibility = View.VISIBLE
-                val (image, name, lossless) = tiles[i]
-                if (thumb == null) {
-                    name.text = label ?: "?"
-                    return@withContext
-                }
-                names[i] = label
-                thumbs[i] = thumb
-                image.setImageBitmap(thumb)
-                // A JPEG XL goes as it is: the switch would change nothing.
-                if (!jxl) lossless.visibility = View.VISIBLE
-                image.setOnClickListener {
-                    // JPEG XL: no Android decoder to edit with, the viewer only.
-                    if (jxl) openPreview(uri, jpeg, jxl, previewDir) else editTile(i, uri, jpeg, names, edited, editDir, onRetake?.let { retake -> { dialog.dismiss(); retake() } }) { result ->
-                        if (result == null) image.setImageBitmap(thumbs[i])
-                        else lifecycleScope.launch(Dispatchers.IO) {
-                            val t = when (result) {
-                                is ByteArray -> ImagePreview.decodeBytes(result, tileSize)
-                                else -> decodeBitmapThumb(Uri.fromFile(result as File), tileSize)
-                            }
-                            withContext(Dispatchers.Main) { if (edited[i] === result) image.setImageBitmap(t) }
-                        }
-                    }
-                }
-                // The in-app camera's shot opens straight in the editor; OK lands on this dialog.
-                // Only if the tile was not already removed (its click would edit a
-                // discarded picture whose file the dismiss then deletes anyway).
-                if (jpeg != null && dialog.isShowing && i in kept) image.performClick()
-            }
-        }
     }
+    load(items.toList())
 }
 
 /** Opens tile [i] in the editor: from its last edit if any, Original goes
@@ -262,11 +458,11 @@ private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 /** Full-screen look at a tile. The viewer reads a picked `content://` URI
  *  directly; the camera's bytes and a JPEG XL (no Android decoder: its
  *  first frames as GIF) go through a temp file the dialog deletes. */
-private fun AppCompatActivity.openPreview(uri: Uri?, jpeg: ByteArray?, jxl: Boolean, dir: File) {
+private fun AppCompatActivity.openPreview(uri: Uri?, jpeg: ByteArray?, jxl: Boolean, dir: File, mime: String? = null) {
     lifecycleScope.launch(Dispatchers.IO) {
         val (viewUri, mime) = try {
             when {
-                jpeg != null -> shareable(dir, "jpg") { it.writeBytes(jpeg) } to "image/jpeg"
+                jpeg != null -> shareable(dir, if (mime == "image/png") "png" else "jpg") { it.writeBytes(jpeg) } to (mime ?: "image/jpeg")
                 jxl -> shareable(dir, "gif") { out ->
                     val src = File(dir.apply { mkdirs() }, "src-${UUID.randomUUID()}")
                     try {
@@ -278,7 +474,7 @@ private fun AppCompatActivity.openPreview(uri: Uri?, jpeg: ByteArray?, jxl: Bool
                         src.delete()
                     }
                 } to "image/gif"
-                else -> uri!! to (contentResolver.getType(uri) ?: "image/*")
+                else -> uri!! to (mime ?: contentResolver.getType(uri) ?: "image/*")
             }
         } catch (e: Exception) {
             return@launch
@@ -327,6 +523,19 @@ private fun AppCompatActivity.decodeJxlThumb(uri: Uri, maxDimension: Int): Bitma
         null
     } finally {
         tmp.delete()
+    }
+}
+
+/** A video's first frame, scaled to fit [maxDimension]. */
+private fun AppCompatActivity.decodeVideoThumb(uri: Uri, maxDimension: Int): Bitmap? {
+    val r = android.media.MediaMetadataRetriever()
+    return try {
+        r.setDataSource(this, uri)
+        r.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDimension, maxDimension)
+    } catch (e: Throwable) {
+        null
+    } finally {
+        try { r.release() } catch (e: Throwable) {}
     }
 }
 

@@ -125,7 +125,7 @@ internal fun GroupChatActivity.consumeShare(intent: Intent) {
     if (uris.isEmpty()) return
     // The same preview, editor and caption as picking in the chat (see the 1:1 twin).
     promptAttachmentCaption(uris = uris) { caption, picked ->
-        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+        sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
     }
 }
 
@@ -203,8 +203,8 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
 
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
-internal fun GroupChatActivity.sendPickedFiles(files: List<Pair<Uri, Boolean>>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false) =
-    lifecycleScope.launch { files.forEachIndexed { i, (u, hiRes) -> val last = i == files.lastIndex; onGroupFilePicked(u, if (last) caption else "", hiRes, quote = if (last) quote else null, viewOnce = viewOnce).join() } }
+internal fun GroupChatActivity.sendPickedFiles(files: List<com.p2p.messenger.util.PickedAttachment>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
+    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onGroupFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce).join() } }
 
 /**
  * Same pattern as ChatActivity.onFilePicked: the file picked with SAF is first copied to the cache,

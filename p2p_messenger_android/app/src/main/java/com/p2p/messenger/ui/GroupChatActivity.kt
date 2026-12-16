@@ -322,7 +322,7 @@ class GroupChatActivity : AppCompatActivity() {
     /** Same note as ChatActivity `pickFileLauncher` (group attachments). */
     private val pickGroupFileLauncher = registerForActivityResult(com.p2p.messenger.util.OpenMultipleDocumentsAtHome()) { uris ->
         if (uris.isNotEmpty()) promptAttachmentCaption(uris = uris) { caption, picked ->
-        sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+        sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
     }
     }
 
@@ -669,7 +669,7 @@ class GroupChatActivity : AppCompatActivity() {
         // An image or file pasted (or sent by the keyboard) goes the same way as a picked file.
         acceptPastedMedia(input) { uris ->
             promptAttachmentCaption(uris = uris) { caption, picked ->
-                sendPickedFiles(picked.map { it.uri!! to it.hiRes }, caption, takeQuote(), picked.any { it.viewOnce }).invokeOnCompletion { picked.forEach { it.release() } }
+                sendPickedFiles(picked, caption, takeQuote()).invokeOnCompletion { picked.forEach { it.release() } }
             }
         }
 
