@@ -290,6 +290,11 @@ impl ChatView {
                 Box::new(|view, _| view.pick_attachment()),
             ),
             (
+                "view-reveal-symbolic",
+                t("Photo or video, view once"),
+                Box::new(|view, _| view.pick_view_once()),
+            ),
+            (
                 super::disappear::burn_icon(anchor),
                 disappear_label,
                 Box::new(|view, anchor| view.toggle_disappear(anchor)),
@@ -755,6 +760,7 @@ impl ChatView {
                                             caption,
                                             reply_id,
                                             reply_preview,
+                                            false,
                                         )
                                         .map(|receipt| receipt.message_id)
                                     }
@@ -770,6 +776,7 @@ impl ChatView {
                                             reply_id,
                                             reply_preview,
                                             reply_sender,
+                                            false,
                                         )
                                     }
                                 };
@@ -871,6 +878,36 @@ impl ChatView {
             let Ok(file) = result else { return };
             let Some(path) = file.path() else { return };
             view.send_files(vec![path]);
+        });
+    }
+
+    /// "+" > View once: one photo or video the receiver can open a single time.
+    pub(super) fn pick_view_once(self: &Rc<Self>) {
+        let Some(window) = self.app().window() else {
+            return;
+        };
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some(t("Photos and videos")));
+        filter.add_mime_type("image/*");
+        filter.add_mime_type("video/*");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder()
+            .modal(false)
+            .title(t("Send a photo or video, view once"))
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        let view = self.clone();
+        dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
+            let Ok(file) = result else { return };
+            let Some(path) = file.path() else { return };
+            let mime = util::guess_mime(&path.to_string_lossy());
+            if !util::is_image(&mime) && !util::is_video(&mime) {
+                view.app().toast(t("Only a photo or a video can be sent view once."));
+                return;
+            }
+            view.send_attachment_then(&path, String::new(), false, true, None);
         });
     }
 
@@ -1016,7 +1053,7 @@ impl ChatView {
         caption: String,
         hi_res: bool,
     ) {
-        self.send_attachment_then(path, caption, hi_res, None);
+        self.send_attachment_then(path, caption, hi_res, false, None);
     }
 
     /// Sends queued batch attachments one at a time (see `send_files`):
@@ -1034,6 +1071,7 @@ impl ChatView {
             &path,
             String::new(),
             false,
+            false,
             Some(Box::new(move || view.send_attachment_queue(next))),
         );
     }
@@ -1043,6 +1081,7 @@ impl ChatView {
         path: &std::path::Path,
         caption: String,
         hi_res: bool,
+        view_once: bool,
         on_done: Option<Box<dyn FnOnce()>>,
     ) {
         let done = std::rc::Rc::new(std::cell::RefCell::new(on_done));
@@ -1103,6 +1142,7 @@ impl ChatView {
                                         caption,
                                         reply_id,
                                         reply_preview,
+                                        view_once,
                                     )
                                     .map(|receipt| receipt.message_id)
                                 }
@@ -1118,6 +1158,7 @@ impl ChatView {
                                         reply_id,
                                         reply_preview,
                                         reply_sender,
+                                        view_once,
                                     )
                                 }
                             };

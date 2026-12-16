@@ -118,6 +118,9 @@ pub struct App {
     /// Time of the last input event in the main window (see
     /// `ui::window::idle_lock`). Read receipts wait while it is stale.
     pub last_input: Cell<u64>,
+    /// Engages the idle lock at once (main menu "Lock now"). Set by
+    /// `ui::window::idle_lock`; returns false when there is no passphrase.
+    pub lock_now: RefCell<Option<Rc<dyn Fn() -> bool>>>,
 
     pub window: RefCell<Option<adw::ApplicationWindow>>,
     pub toasts: RefCell<Option<adw::ToastOverlay>>,
@@ -160,6 +163,7 @@ impl App {
             active_conversation: RefCell::new(None),
             locked: Cell::new(false),
             last_input: Cell::new(util::now_ms()),
+            lock_now: RefCell::new(None),
             window: RefCell::new(None),
             toasts: RefCell::new(None),
             contacts: RefCell::new(Vec::new()),

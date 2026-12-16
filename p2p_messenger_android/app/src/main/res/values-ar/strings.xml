@@ -9,6 +9,8 @@
     <string name="btn_send">إرسال</string>
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">الانتقال إلى الأسفل</string>
+    <string name="action_jump_to_unread">الانتقال إلى أول رسالة غير مقروءة</string>
+    <string name="lbl_new_messages">رسائل جديدة</string>
     <string name="lbl_language">اللغة</string>
     <string name="lbl_identity_code">رمز الهوية</string>
     <string name="lbl_device_fingerprint">بصمة الجهاز</string>

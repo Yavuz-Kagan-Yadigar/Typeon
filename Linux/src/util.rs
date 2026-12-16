@@ -466,8 +466,57 @@ pub fn quote_markup(text: &str) -> String {
                 glib::markup_escape_text(&unquote_preview(quote)),
             )
         },
-        |plain| glib::markup_escape_text(plain).to_string(),
+        |plain| link_markup(plain),
     )
+}
+
+/// Escapes `plain` for Pango and turns `http://`, `https://` and `www.` runs
+/// into links. A trailing `.,;:!?)` stays outside the link, as in prose.
+pub fn link_markup(plain: &str) -> String {
+    let mut out = String::new();
+    let mut rest = plain;
+    loop {
+        let start = ["https://", "http://", "www."]
+            .iter()
+            .filter_map(|p| {
+                rest.match_indices(p).find(|(i, _)| {
+                    // Only at a word start: "xwww." is not a link.
+                    rest[..*i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| c.is_whitespace() || "([<\"'".contains(c))
+                })
+            })
+            .map(|(i, _)| i)
+            .min();
+        let Some(start) = start else { break };
+        let tail = &rest[start..];
+        let mut end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        while end > 0 && tail[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', '"', '\'']) {
+            end -= 1;
+        }
+        let url = &tail[..end];
+        // A bare scheme or "www." alone is not a link.
+        if url.len() <= "https://".len() || !url.contains('.') {
+            out.push_str(&glib::markup_escape_text(&rest[..start + end.max(1)]));
+            rest = &rest[start + end.max(1)..];
+            continue;
+        }
+        out.push_str(&glib::markup_escape_text(&rest[..start]));
+        let href = if url.starts_with("www.") {
+            format!("https://{url}")
+        } else {
+            url.to_string()
+        };
+        out.push_str(&format!(
+            "<a href=\"{}\">{}</a>",
+            glib::markup_escape_text(&href),
+            glib::markup_escape_text(url)
+        ));
+        rest = &tail[end..];
+    }
+    out.push_str(&glib::markup_escape_text(rest));
+    out
 }
 
 /// Preview on one line, without the "> " of a quote it was itself quoting
@@ -536,6 +585,24 @@ fn quote_render(
     }
     out.push_str(&plain(rest));
     out
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn links() {
+        assert_eq!(super::link_markup("no link"), "no link");
+        assert_eq!(
+            super::link_markup("see https://a.org/x?y=1&z, ok"),
+            "see <a href=\"https://a.org/x?y=1&amp;z\">https://a.org/x?y=1&amp;z</a>, ok"
+        );
+        assert_eq!(
+            super::link_markup("(www.b.com)."),
+            "(<a href=\"https://www.b.com\">www.b.com</a>)."
+        );
+        assert_eq!(super::link_markup("https:// x"), "https:// x");
+        assert_eq!(super::link_markup("xwww.a.b <i>"), "xwww.a.b &lt;i&gt;");
+    }
 }
 
 #[cfg(test)]

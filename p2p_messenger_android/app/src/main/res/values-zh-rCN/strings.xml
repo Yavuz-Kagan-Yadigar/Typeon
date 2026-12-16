@@ -9,6 +9,8 @@
     <string name="btn_send">发送</string>
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">滚动到底部</string>
+    <string name="action_jump_to_unread">跳到第一条未读消息</string>
+    <string name="lbl_new_messages">新消息</string>
     <string name="lbl_language">语言</string>
     <string name="lbl_identity_code">身份码</string>
     <string name="lbl_device_fingerprint">设备指纹</string>

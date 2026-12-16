@@ -219,6 +219,8 @@ class ChatActivity : AppCompatActivity() {
     private val stopTypingRunnable = Runnable { sendTypingState(false) }
 
     internal lateinit var fabScrollToBottom: FloatingActionButton
+    /** "New messages" divider and the button that jumps to it (see UnreadMarker). */
+    internal lateinit var unreadMarker: UnreadMarker
 
     internal lateinit var swipeHelper: ItemTouchHelper
     internal val replyHighlightHandler = Handler(Looper.getMainLooper())
@@ -549,6 +551,8 @@ class ChatActivity : AppCompatActivity() {
         recycler.itemAnimator = MessageItemAnimator()
         // The single outer outline of merged bubbles. See MergedBubbleDecoration for why each bubble's own background is not enough.
         recycler.addItemDecoration(MergedBubbleDecoration(adapter))
+        unreadMarker = UnreadMarker(recycler, adapter, localMessages, findViewById(R.id.fabJumpUnread))
+        recycler.addItemDecoration(unreadMarker)
         setupSwipeToReply()
 
         // Infinite scroll: when the top of the list is reached, the next 'older' page is requested (see `loadOlderHistory`).
@@ -560,7 +564,13 @@ class ChatActivity : AppCompatActivity() {
                 if (newerGap && chatLayoutManager.findLastVisibleItemPosition() >= localMessages.size - LOAD_OLDER_HISTORY_THRESHOLD) {
                     loadNewerHistory()
                 }
-                updateScrollToBottomFabVisibility()
+                // (0, 0) comes from a layout pass, where a button shown now is not laid out.
+                if (dx == 0 && dy == 0) {
+                    rv.post { updateScrollToBottomFabVisibility(); unreadMarker.update() }
+                } else {
+                    updateScrollToBottomFabVisibility()
+                    unreadMarker.update()
+                }
                 fetchHistoryButton.update()
             }
         })
@@ -734,6 +744,8 @@ class ChatActivity : AppCompatActivity() {
             input.text.clear()
         }
         peerDeviceFingerprint = newPeer
+        // Before the first page loads and before onResume marks the chat read.
+        unreadMarker.arm(com.p2p.messenger.util.ReadStatePrefs.lastReadAt(this, newPeer))
         newerGap = false
         // A jump or downward load of the previous chat may still be running: its early return leaves these set.
         jumpPending = false

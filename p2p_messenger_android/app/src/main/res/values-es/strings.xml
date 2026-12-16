@@ -10,6 +10,8 @@
     <!-- Texto visible del botón Enviar; btn_send se mantiene como contentDescription para accesibilidad. -->
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">Ir al final</string>
+    <string name="action_jump_to_unread">Ir al primer mensaje no leído</string>
+    <string name="lbl_new_messages">Mensajes nuevos</string>
     <string name="lbl_language">Idioma</string>
     <string name="lbl_identity_code">Código de identidad</string>
     <string name="lbl_device_fingerprint">Huella del dispositivo</string>

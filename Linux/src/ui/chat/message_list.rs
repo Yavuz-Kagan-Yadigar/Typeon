@@ -58,13 +58,21 @@ impl ChatView {
                 crate::app::run_in_background(
                     move || {
                         core::list_outbox(&peer, &group)
-                            .iter()
-                            .any(|i| i["id"].as_str() == Some(id.as_str()))
+                            .into_iter()
+                            .find(|i| i["id"].as_str() == Some(id.as_str()))
+                            .map(|i| i["text"].as_str().map(str::to_string))
                     },
-                    move |still_queued| {
-                        if still_queued && !view.cancelled_scheduled.borrow().contains(&entry.id) {
-                            view.insert_entry(entry, false);
+                    move |queued| {
+                        let Some(text) = queued else { return };
+                        if view.cancelled_scheduled.borrow().contains(&entry.id) {
+                            return;
                         }
+                        // Edited in the outbox meanwhile: show the current text.
+                        let mut entry = entry;
+                        if let Some(text) = text.filter(|_| entry.attachment.is_none()) {
+                            entry.text = text;
+                        }
+                        view.insert_entry(entry, false);
                     },
                 );
             });
@@ -222,6 +230,7 @@ impl ChatView {
         // waits for `flush_deferred_reads`.
         if !entry.mine
             && entry.attachment.is_none()
+            && !self.paging_older.get()
             && !entry.id.starts_with("legacy:")
             && self.seen_sent.borrow_mut().insert(entry.id.clone())
         {
@@ -435,12 +444,32 @@ impl ChatView {
         {
             let view = Rc::downgrade(self);
             text.connect_activate_link(move |_, uri| {
-                let Some(target) = uri.strip_prefix(crate::util::QUOTE_LINK) else {
-                    return glib::Propagation::Proceed;
+                let Some(view) = view.upgrade() else {
+                    return glib::Propagation::Stop;
                 };
-                if let Some(view) = view.upgrade() {
+                if let Some(target) = uri.strip_prefix(crate::util::QUOTE_LINK) {
                     view.scroll_to_message(target);
+                    return glib::Propagation::Stop;
                 }
+                // A web link: the user sees the full address before the browser opens it.
+                let uri = uri.to_string();
+                let app = view.app().clone();
+                let parent = app.window();
+                let body = uri.clone();
+                crate::ui::dialogs::confirm(
+                    &app,
+                    t("Open this link?"),
+                    &body,
+                    t("Open"),
+                    false,
+                    move || {
+                        gtk::UriLauncher::new(&uri).launch(
+                            parent.as_ref(),
+                            gtk::gio::Cancellable::NONE,
+                            |_| {},
+                        );
+                    },
+                );
                 glib::Propagation::Stop
             });
         }
@@ -532,6 +561,23 @@ impl ChatView {
         // Measured on the overlay, so the Clamp's upper limit is already applied (not the raw `skin`).
         let content_width = overlay.measure(gtk::Orientation::Horizontal, -1).1;
         let root: gtk::Widget = overlay.clone().upcast();
+
+        // Selection mode (`select.rs`): a click toggles the bubble and goes no further.
+        {
+            let select = gtk::GestureClick::new();
+            select.set_button(1);
+            select.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let view = Rc::downgrade(self);
+            let id = entry.id.clone();
+            select.connect_pressed(move |gesture, _, _, _| {
+                let Some(view) = view.upgrade() else { return };
+                if view.selecting() {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    view.toggle_selected(&id);
+                }
+            });
+            column.add_controller(select);
+        }
 
         // Right-click for reply / edit / delete / copy. The menu is built from
         // the bubble's current entry (edits, deletes, reactions that arrived
@@ -798,6 +844,16 @@ pub(super) fn seam_radius(delta: i32, height: i32) -> i32 {
 pub(super) fn display_text(entry: &Entry) -> String {
     if entry.deleted {
         glib::markup_escape_text(t("Message deleted")).to_string()
+    } else if let Some(attachment) = entry.attachment.as_ref().filter(|a| a.view_once) {
+        // The desktop shows no disappearing content; a view-once file is opened on the phone.
+        let text = if attachment.view_once_opened {
+            t("View-once photo or video · Opened")
+        } else if entry.mine {
+            t("View-once photo or video")
+        } else {
+            t("View-once photo or video, open it on your phone")
+        };
+        format!("<i>{}</i>", glib::markup_escape_text(text))
     } else if entry.expire.is_some() {
         format!(
             "<i>{}</i>",

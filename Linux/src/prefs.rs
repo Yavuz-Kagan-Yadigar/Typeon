@@ -102,6 +102,8 @@ pub struct Prefs {
     pub stt_auto_lang: bool,
     /// Last language picked ("auto" or a Whisper code).
     pub stt_lang: String,
+    /// Minutes without input before the idle lock engages; 0 = never.
+    pub idle_lock_minutes: u32,
 
     #[serde(skip)]
     path: PathBuf,
@@ -148,6 +150,7 @@ impl Default for Prefs {
             stt_over_tor: true,
             stt_auto_lang: false,
             stt_lang: "auto".into(),
+            idle_lock_minutes: 10,
             path: PathBuf::new(),
             dirty: false,
         }

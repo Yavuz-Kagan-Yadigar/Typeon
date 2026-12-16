@@ -231,9 +231,7 @@ impl ChatView {
         duration_label.add_css_class("caption");
         duration_label.add_css_class("dim-label");
 
-        // ±15 s seek, under the slider (the same seek calls
-        // `ui/media.rs`'s transport bar uses). No speed cycle:
-        // `GtkMediaStream` has no playback-rate API (see `ui/media.rs`).
+        // ±15 s seek and the speed cycle, under the slider.
         let controls = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(2)
@@ -244,8 +242,12 @@ impl ChatView {
         let forward_button = gtk::Button::with_label("+15s");
         forward_button.set_tooltip_text(Some(t("Forward 15 seconds")));
         forward_button.add_css_class("flat");
+        let speed_button = gtk::Button::with_label(&speed_label(VOICE_RATE.with(Cell::get)));
+        speed_button.set_tooltip_text(Some(t("Playback speed")));
+        speed_button.add_css_class("flat");
         controls.append(&back_button);
         controls.append(&forward_button);
+        controls.append(&speed_button);
 
         column.append(&slider);
         column.append(&controls);
@@ -273,6 +275,7 @@ impl ChatView {
                 slider: slider.clone(),
                 duration_label,
                 media: RefCell::new(None),
+                speed_button: speed_button.clone(),
                 duration_ms: Cell::new(attachment.duration_ms.unwrap_or(0)),
             }),
             sticker: None,
@@ -303,6 +306,29 @@ impl ChatView {
             forward_button.connect_clicked(move |_| {
                 if let Some(view) = view.upgrade() {
                     view.voice_skip(&state, 15_000_000);
+                }
+            });
+        }
+        {
+            let view = Rc::downgrade(self);
+            speed_button.connect_clicked(move |_| {
+                // One speed for every voice message, like the phone's.
+                let next = match VOICE_RATE.with(Cell::get) {
+                    r if r < 1.25 => 1.5,
+                    r if r < 1.75 => 2.0,
+                    _ => 1.0,
+                };
+                VOICE_RATE.with(|r| r.set(next));
+                let Some(view) = view.upgrade() else { return };
+                for bubble in view.bubbles.borrow().values() {
+                    let Some(voice) = bubble.attachment.as_ref().and_then(|a| a.voice.as_ref())
+                    else {
+                        continue;
+                    };
+                    voice.speed_button.set_label(&speed_label(next));
+                    if let Some(media) = voice.media.borrow().as_ref() {
+                        media.set_rate(next);
+                    }
                 }
             });
         }
@@ -468,9 +494,8 @@ impl ChatView {
         }
     }
 
-    /// Creates the `GtkMediaFile` for a just-decrypted voice message and wires
-    /// its notify signals to the slider/label/play-button, the same pattern
-    /// the in-app video/audio viewer's transport bar uses.
+    /// Creates the player for a just-decrypted voice message and keeps the
+    /// slider, label and play button in step with it on a short timer.
     pub(super) fn start_voice_playback(self: &Rc<Self>, state: &Rc<AttachmentState>, path: &str) {
         let Some(voice) = &state.voice else { return };
         if !crate::ui::media::playable_media(path) {
@@ -478,45 +503,63 @@ impl ChatView {
                 .toast(t("This voice message is not a playable audio file"));
             return;
         }
-        let media = gtk::MediaFile::for_filename(path);
-
-        {
-            let button = voice.play_button.clone();
-            media.connect_playing_notify(move |media| {
-                button.set_icon_name(if media.is_playing() {
-                    "media-playback-pause-symbolic"
-                } else {
-                    "media-playback-start-symbolic"
-                });
-            });
+        let Some(media) = voice_media::VoiceMedia::new(path) else {
+            self.app().toast(t("Could not play the voice message."));
+            return;
+        };
+        let media = Rc::new(media);
+        let rate = VOICE_RATE.with(Cell::get);
+        if rate != 1.0 {
+            media.set_rate(rate);
         }
-        {
-            let slider = voice.slider.clone();
-            media.connect_duration_notify(move |media| {
-                slider.set_range(0.0, (media.duration().max(0) as f64).max(1.0));
-            });
-        }
-        {
-            let slider = voice.slider.clone();
-            let label = voice.duration_label.clone();
-            media.connect_timestamp_notify(move |media| {
-                let timestamp = media.timestamp().max(0);
-                slider.set_value(timestamp as f64);
-                let duration = media.duration().max(0);
-                label.set_label(&util::format_duration_us((duration - timestamp).max(0)));
-            });
-        }
-        {
-            let app = self.app().clone();
-            media.connect_error_notify(move |media| {
-                if media.error().is_some() {
-                    app.toast(t("Could not play the voice message."));
-                }
-            });
-        }
-
         media.set_playing(true);
-        *voice.media.borrow_mut() = Some(media);
+        *voice.media.borrow_mut() = Some(media.clone());
+
+        let weak_media = Rc::downgrade(&media);
+        drop(media);
+        let state = Rc::downgrade(state);
+        let app = self.app().clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let (Some(media), Some(state)) = (weak_media.upgrade(), state.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            let Some(voice) = &state.voice else {
+                return glib::ControlFlow::Break;
+            };
+            if media.take_failed() {
+                app.toast(t("Could not play the voice message."));
+            }
+            media.take_ended();
+            media.apply_rate();
+            voice.play_button.set_icon_name(if media.is_playing() {
+                "media-playback-pause-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            });
+            let duration = media.duration().max(0);
+            if duration > 0 {
+                voice.slider.set_range(0.0, (duration as f64).max(1.0));
+                let timestamp = media.timestamp().clamp(0, duration);
+                voice.slider.set_value(timestamp as f64);
+                voice
+                    .duration_label
+                    .set_label(&util::format_duration_us(duration - timestamp));
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
+thread_local! {
+    /// Voice playback speed for this session (1.0, 1.5, 2.0).
+    static VOICE_RATE: Cell<f64> = const { Cell::new(1.0) };
+}
+
+fn speed_label(rate: f64) -> String {
+    if rate == 1.0 {
+        "1×".into()
+    } else {
+        format!("{rate}×")
     }
 }
 
@@ -638,6 +681,7 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
     };
     let conversation = view.conversation.clone();
     let window = window.clone();
+    let app = view.app().clone();
 
     // The attachment listing is a core query — off the GTK thread, like every
     // core call here. The window itself is built when the rows come back.
@@ -675,12 +719,92 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
                     },
                     util::format_list_time(attachment.created_at)
                 );
-                group.add(
-                    &adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&attachment.file_name).as_str())
-                        .subtitle(subtitle.as_str())
-                        .build(),
-                );
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&attachment.file_name).as_str())
+                    .subtitle(subtitle.as_str())
+                    .activatable(true)
+                    .build();
+                let thumb = attachment
+                    .preview_hex
+                    .as_deref()
+                    .and_then(util::texture_from_hex);
+                let prefix = match thumb {
+                    Some(texture) => {
+                        let picture = gtk::Picture::for_paintable(&texture);
+                        picture.set_content_fit(gtk::ContentFit::Cover);
+                        picture.set_size_request(40, 40);
+                        picture.set_can_shrink(true);
+                        picture.upcast::<gtk::Widget>()
+                    }
+                    None => gtk::Image::from_icon_name(if util::is_video(&attachment.mime_type) {
+                        "video-x-generic-symbolic"
+                    } else if attachment.mime_type.starts_with("image/") {
+                        "image-x-generic-symbolic"
+                    } else if attachment.mime_type.starts_with("audio/") {
+                        "audio-x-generic-symbolic"
+                    } else {
+                        "text-x-generic-symbolic"
+                    })
+                    .upcast(),
+                };
+                prefix.set_valign(gtk::Align::Center);
+                row.add_prefix(&prefix);
+                let complete = attachment.status == "complete";
+                if complete {
+                    let save = gtk::Button::builder()
+                        .icon_name("document-save-symbolic")
+                        .tooltip_text(t("Save a copy"))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    save.add_css_class("flat");
+                    let (app, file_id, name) =
+                        (app.clone(), attachment.file_id.clone(), attachment.file_name.clone());
+                    save.connect_clicked(move |_| {
+                        let (app, file_id, name) = (app.clone(), file_id.clone(), name.clone());
+                        app::run_in_background(
+                            move || core::attachment_plaintext_path(&file_id),
+                            move |result| match result {
+                                Ok(path) => crate::ui::media::save_copy(&app, &path, &name),
+                                Err(error) => app.toast(&tf!("Could not open the file: {}", error)),
+                            },
+                        );
+                    });
+                    row.add_suffix(&save);
+                }
+                // Click: open a file that is here, fetch one that is not.
+                {
+                    let app = app.clone();
+                    let file_id = attachment.file_id.clone();
+                    let source = attachment.peer_device_fingerprint.clone();
+                    let mime = attachment.mime_type.clone();
+                    let name = attachment.file_name.clone();
+                    let status = attachment.status.clone();
+                    row.connect_activated(move |_| {
+                        let (app, file_id, mime, name) =
+                            (app.clone(), file_id.clone(), mime.clone(), name.clone());
+                        if complete {
+                            app::run_in_background(
+                                move || core::attachment_plaintext_path(&file_id),
+                                move |result| match result {
+                                    Ok(path) => crate::ui::media::open(&app, &path, &mime, &name),
+                                    Err(error) => {
+                                        app.toast(&tf!("Could not open the file: {}", error))
+                                    }
+                                },
+                            );
+                        } else if status != "downloading" {
+                            let source = source.clone();
+                            app::run_in_background(
+                                move || core::download_file(&file_id, &source),
+                                move |result| match result {
+                                    Ok(()) => app.toast(t("Downloading…")),
+                                    Err(error) => app.toast(&tf!("Download failed: {}", error)),
+                                },
+                            );
+                        }
+                    });
+                }
+                group.add(&row);
             }
 
             let page = adw::PreferencesPage::new();
@@ -692,6 +816,7 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
             adw::Window::builder()
                 .modal(true)
                 .transient_for(&window)
+                .application(&app.application)
                 .title(t("Attachments"))
                 .default_width(480)
                 .default_height(480)
@@ -738,6 +863,10 @@ pub(super) fn render_voice_state(state: &AttachmentState) {
     let status = state.status.borrow().clone();
     if status == "complete" {
         voice.slider.set_sensitive(true);
+        // Playing already: the player's timer owns the slider and icon.
+        if voice.media.borrow().is_some() {
+            return;
+        }
         // Slider unit is microseconds, like `GtkMediaFile` timestamps/seek.
         let duration = voice.duration_ms.get().max(1) as f64 * 1000.0;
         voice.slider.set_range(0.0, duration);

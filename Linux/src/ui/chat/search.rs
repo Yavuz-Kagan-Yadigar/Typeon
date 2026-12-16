@@ -7,12 +7,57 @@ impl ChatView {
     pub(super) fn run_search(self: &Rc<Self>, needle: &str, count: &gtk::Label) {
         self.clear_search_highlight();
         let needle = needle.trim().to_lowercase();
+        *self.search_query.borrow_mut() = needle.clone();
         if needle.is_empty() {
             self.search_matches.borrow_mut().clear();
             count.set_label("");
             return;
         }
+        let matches = self.collect_matches(&needle);
 
+        let found = matches.len();
+        // Start at the most recent match: in a conversation the interesting hit
+        // is almost always the latest one, not the oldest.
+        self.search_index.set(found.saturating_sub(1));
+        *self.search_matches.borrow_mut() = matches;
+
+        if found == 0 {
+            count.set_label(t("No matches"));
+        } else {
+            self.focus_search_match(count);
+        }
+    }
+
+    /// After the timeline was rebuilt (`show_page`): the same query over the
+    /// new bubbles, keeping the current match when it is still there. No scroll.
+    pub(super) fn refresh_search(&self) {
+        let needle = self.search_query.borrow().clone();
+        if needle.is_empty() {
+            return;
+        }
+        let current = self
+            .search_matches
+            .borrow()
+            .get(self.search_index.get())
+            .cloned();
+        let matches = self.collect_matches(&needle);
+        let index = current
+            .and_then(|id| matches.iter().position(|m| *m == id))
+            .unwrap_or(matches.len().saturating_sub(1));
+        self.search_index.set(index);
+        if matches.is_empty() {
+            self.search_count.set_label(t("No matches"));
+        } else {
+            self.search_count
+                .set_label(&tf!("{} of {}", index + 1, matches.len()));
+            if let Some(bubble) = self.bubbles.borrow().get(&matches[index]) {
+                bubble.root.add_css_class("bubble-match");
+            }
+        }
+        *self.search_matches.borrow_mut() = matches;
+    }
+
+    fn collect_matches(&self, needle: &str) -> Vec<String> {
         let bubbles = self.bubbles.borrow();
         let mut cache = self.search_lower.borrow_mut();
         let matches: Vec<String> = self
@@ -26,24 +71,11 @@ impl ChatView {
                 cache
                     .entry(id.clone())
                     .or_insert_with(|| bubble.text.text().to_lowercase())
-                    .contains(&needle)
+                    .contains(needle)
             })
             .map(|(_, id)| id.clone())
             .collect();
-        drop(cache);
-        drop(bubbles);
-
-        let found = matches.len();
-        // Start at the most recent match: in a conversation the interesting hit
-        // is almost always the latest one, not the oldest.
-        self.search_index.set(found.saturating_sub(1));
-        *self.search_matches.borrow_mut() = matches;
-
-        if found == 0 {
-            count.set_label(t("No matches"));
-        } else {
-            self.focus_search_match(count);
-        }
+        matches
     }
 
     /// Moves through the match set, wrapping at both ends.
@@ -215,17 +247,34 @@ pub(super) fn build_search_bar(view: &Rc<ChatView>) -> (gtk::Revealer, gtk::Sear
         });
     }
     {
+        // Enter steps to the next older match.
+        let view = Rc::downgrade(view);
+        let count = count.clone();
+        entry.connect_activate(move |_| {
+            if let Some(view) = view.upgrade() {
+                view.step_search(-1, &count);
+            }
+        });
+    }
+    let close_bar = {
         let view = Rc::downgrade(view);
         let bar = bar.clone();
         let entry = entry.clone();
-        close.connect_clicked(move |_| {
+        move || {
             entry.set_text("");
             if let Some(view) = view.upgrade() {
+                view.search_query.borrow_mut().clear();
                 view.clear_search_highlight();
             }
             bar.set_reveal_child(false);
-        });
+        }
+    };
+    {
+        let close_bar = close_bar.clone();
+        close.connect_clicked(move |_| close_bar());
     }
+    // Escape closes the bar.
+    entry.connect_stop_search(move |_| close_bar());
 
     (bar, entry)
 }

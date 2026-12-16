@@ -9,6 +9,8 @@
     <string name="btn_send">Gönder</string>
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">En alta kaydır</string>
+    <string name="action_jump_to_unread">İlk okunmamış mesaja git</string>
+    <string name="lbl_new_messages">Yeni mesajlar</string>
     <string name="lbl_language">Dil</string>
     <string name="lbl_identity_code">Kimlik Kodu</string>
     <string name="lbl_device_fingerprint">Cihaz Parmak İzi</string>

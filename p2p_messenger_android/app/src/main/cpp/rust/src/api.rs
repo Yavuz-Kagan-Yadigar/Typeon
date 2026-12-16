@@ -1001,6 +1001,11 @@ pub fn list_outbox(peer_device_fingerprint: &str, group_id: &str) -> String {
     json_list(catch_panic(move || crate::core_lock_read().list_outbox(&p, &g).to_string()))
 }
 
+/// Every chat's call history, newest first (`call_history_all_json`).
+pub fn call_history_all() -> String {
+    json_list(catch_panic(|| crate::core_lock_read().call_history_all_json()))
+}
+
 pub fn request_history_sync(peer_device_fingerprint: &str, limit: u32) {
     let fp = peer_device_fingerprint.to_string();
     let _ = catch_panic(move || {

@@ -269,54 +269,67 @@ pub fn chat_context_menu(
         ));
     }
 
+    // Clearing a group's history goes through the same core call (it dispatches on the id).
+    let clear_key = match conversation {
+        Conversation::Direct { contact_id, .. } => contact_id.clone(),
+        Conversation::Group { group_id, .. } => group_id.clone(),
+    };
+    {
+        let main = main.clone();
+        let contact_id = clear_key.clone();
+        let body = match conversation {
+            Conversation::Direct { name, .. } => tf!(
+                "Deletes the local messages and attachments for {}. You stay \
+                 paired and can keep messaging.",
+                name
+            ),
+            Conversation::Group { name, .. } => tf!(
+                "Deletes the local messages and attachments of {} on this computer. You stay in the group.",
+                name
+            ),
+        };
+        let conversation = conversation.clone();
+        entries.push((
+            "user-trash-symbolic",
+            t("Clear chat history").to_string(),
+            true,
+            Box::new(move || {
+                let main = main.clone();
+                let contact_id = contact_id.clone();
+                let conversation = conversation.clone();
+                let body = body.clone();
+                confirm(
+                    &main.app.clone(),
+                    t("Clear this chat?"),
+                    &body,
+                    t("Clear"),
+                    true,
+                    move || {
+                        let main = main.clone();
+                        let contact_id = contact_id.clone();
+                        let conversation = conversation.clone();
+                        // Core calls take the shared core lock the poll
+                        // thread can hold for seconds — off the GTK thread.
+                        crate::app::run_in_background(
+                            move || core::clear_chat_history(&contact_id),
+                            move |result| match result {
+                                Ok(()) => {
+                                    main.reload_if_open(&conversation);
+                                    main.app.toast(t("Chat history cleared."));
+                                }
+                                Err(error) => main.app.toast(&error),
+                            },
+                        );
+                    },
+                );
+            }),
+        ));
+    }
+
     match conversation {
         Conversation::Direct {
             contact_id, name, ..
         } => {
-            {
-                let main = main.clone();
-                let contact_id = contact_id.clone();
-                let name = name.clone();
-                let conversation = conversation.clone();
-                entries.push((
-                    "user-trash-symbolic",
-                    t("Clear chat history").to_string(),
-                    true,
-                    Box::new(move || {
-                        let main = main.clone();
-                        let contact_id = contact_id.clone();
-                        let conversation = conversation.clone();
-                        confirm(
-                            &main.app.clone(),
-                            t("Clear this chat?"),
-                            &tf!(
-                                "Deletes the local messages and attachments for {}. You stay \
-                                 paired and can keep messaging.",
-                                name
-                            ),
-                            t("Clear"),
-                            true,
-                            move || {
-                                let main = main.clone();
-                                let contact_id = contact_id.clone();
-                                let conversation = conversation.clone();
-                                // Core calls take the shared core lock the poll
-                                // thread can hold for seconds — off the GTK thread.
-                                crate::app::run_in_background(
-                                    move || core::clear_chat_history(&contact_id),
-                                    move |result| match result {
-                                        Ok(()) => {
-                                            main.reload_if_open(&conversation);
-                                            main.app.toast(t("Chat history cleared."));
-                                        }
-                                        Err(error) => main.app.toast(&error),
-                                    },
-                                );
-                            },
-                        );
-                    }),
-                ));
-            }
             {
                 let main = main.clone();
                 let contact_id = contact_id.clone();
@@ -486,6 +499,7 @@ pub fn show_own_code(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("My contact code"))
         .default_width(420)
         .default_height(620)
@@ -624,6 +638,7 @@ pub fn linked_devices(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("Linked devices"))
         .default_width(480)
         .default_height(420)
@@ -780,6 +795,7 @@ pub fn connection_doctor(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("Connection doctor"))
         .default_width(480)
         .default_height(360)
@@ -820,6 +836,121 @@ pub fn connection_doctor(app: &Rc<App>) {
     }
 
     dialog.present();
+}
+
+/// Every recorded call, newest first (core `call_history_all`): the desktop
+/// side of the phone's Calls tab. A row of a chat that still exists opens it.
+pub fn call_history(main: &Rc<MainUi>) {
+    let app = main.app.clone();
+    let Some(window) = app.window() else { return };
+    let group = adw::PreferencesGroup::new();
+    let page = adw::PreferencesPage::new();
+    page.add(&group);
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&page));
+    let dialog = adw::Window::builder()
+        .modal(true)
+        .transient_for(&window)
+        .application(&app.application)
+        .title(t("Call history"))
+        .default_width(480)
+        .default_height(560)
+        .content(&toolbar)
+        .build();
+    dialog.present();
+
+    let main = main.clone();
+    let dialog_weak = dialog.downgrade();
+    crate::app::run_in_background(core::call_history_all, move |calls| {
+        if calls.is_empty() {
+            group.add(&adw::ActionRow::builder().title(t("No calls yet.")).build());
+            return;
+        }
+        for call in calls {
+            let text = |key: &str| call[key].as_str().unwrap_or_default().to_string();
+            let (chat_key, kind) = (text("chat_key"), text("kind"));
+            let (group_id, identity_id) = (text("group_id"), text("identity_id"));
+            let outgoing = call["outgoing"].as_bool().unwrap_or(false);
+            let video = call["video"].as_bool().unwrap_or(false);
+            let at = call["at_ms"].as_u64().unwrap_or(0);
+            let duration = call["duration_ms"].as_i64().unwrap_or(0);
+
+            let conversation = if !group_id.is_empty() {
+                main.app
+                    .groups
+                    .borrow()
+                    .iter()
+                    .find(|g| g.group_id == group_id)
+                    .map(|g| Conversation::Group {
+                        group_id: g.group_id.clone(),
+                        name: g.name.clone(),
+                    })
+            } else if !identity_id.is_empty() {
+                main.app
+                    .contacts
+                    .borrow()
+                    .iter()
+                    .find(|c| c.identity_id == identity_id)
+                    .and_then(|c| {
+                        Some(Conversation::Direct {
+                            fingerprint: c.active_device_fingerprint.clone()?,
+                            contact_id: c.contact_id.clone(),
+                            identity_id: c.identity_id.clone(),
+                            name: c.display_name.clone(),
+                        })
+                    })
+            } else {
+                None
+            };
+            let name = match &conversation {
+                Some(conversation) => conversation.title(),
+                None if chat_key.starts_with("callgroup:") => {
+                    let named = text("group_name");
+                    if named.is_empty() {
+                        t("Group call").to_string()
+                    } else {
+                        named
+                    }
+                }
+                None => t("Unknown").to_string(),
+            };
+            let what = match kind.as_str() {
+                "missed" => t("Missed"),
+                "declined" => t("Declined"),
+                "no_answer" => t("No answer"),
+                _ if outgoing => t("Outgoing"),
+                _ => t("Incoming"),
+            };
+            let mut subtitle = format!("{} · {}", what, util::format_list_time(at));
+            if duration > 0 {
+                subtitle.push_str(&format!(" · {}", util::format_duration_ms(duration)));
+            }
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&name).as_str())
+                .subtitle(subtitle.as_str())
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name(if video {
+                "camera-video-symbolic"
+            } else {
+                "call-start-symbolic"
+            }));
+            if kind == "missed" {
+                row.add_css_class("error");
+            }
+            if let Some(conversation) = conversation {
+                row.set_activatable(true);
+                let (main, dialog_weak) = (main.clone(), dialog_weak.clone());
+                row.connect_activated(move |_| {
+                    if let Some(dialog) = dialog_weak.upgrade() {
+                        dialog.close();
+                    }
+                    main.open_conversation(conversation.clone());
+                });
+            }
+            group.add(&row);
+        }
+    });
 }
 
 /// The shortcuts that are actually wired up in this client (the chat
@@ -863,6 +994,7 @@ pub fn keyboard_shortcuts(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("Keyboard shortcuts"))
         .default_width(480)
         .default_height(360)
@@ -898,6 +1030,7 @@ pub fn pending_messages(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("Pending messages"))
         .default_width(560)
         .default_height(480)
@@ -1238,6 +1371,7 @@ pub fn storage(app: &Rc<App>) {
     let dialog = adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .title(t("Storage"))
         .default_width(520)
         .default_height(620)

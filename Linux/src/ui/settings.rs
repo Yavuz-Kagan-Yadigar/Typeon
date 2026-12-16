@@ -48,6 +48,7 @@ pub fn present_page(app: &Rc<App>, page: Option<&str>) {
     let preferences = adw::PreferencesWindow::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&app.application)
         .search_enabled(false)
         .default_width(600)
         .default_height(760)
@@ -1596,6 +1597,44 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     vault.add(&passphrase);
 
+    // Idle lock timeout. Only a passphrase-sealed vault can lock; the row
+    // says so instead of hiding, the passphrase row above can change it.
+    const LOCK_MINUTES: [u32; 6] = [1, 5, 10, 30, 60, 0];
+    let lock_after = adw::ComboRow::builder()
+        .title(t("Lock after"))
+        .subtitle(t("Without input. Needs the extra passphrase."))
+        .build();
+    let lock_names: Vec<String> = LOCK_MINUTES
+        .iter()
+        .map(|minutes| match minutes {
+            0 => t("Never").to_string(),
+            1 => t("1 minute").to_string(),
+            60 => t("1 hour").to_string(),
+            n => tf!("{} minutes", n),
+        })
+        .collect();
+    let lock_refs: Vec<&str> = lock_names.iter().map(String::as_str).collect();
+    lock_after.set_model(Some(&gtk::StringList::new(&lock_refs)));
+    let current = app.prefs.borrow().idle_lock_minutes;
+    lock_after.set_selected(
+        LOCK_MINUTES
+            .iter()
+            .position(|m| *m == current)
+            .unwrap_or(2) as u32,
+    );
+    {
+        let app = app.clone();
+        lock_after.connect_selected_notify(move |row| {
+            let Some(minutes) = LOCK_MINUTES.get(row.selected() as usize) else {
+                return;
+            };
+            let mut prefs = app.prefs.borrow_mut();
+            prefs.idle_lock_minutes = *minutes;
+            prefs.save();
+        });
+    }
+    vault.add(&lock_after);
+
     let recovery = adw::ActionRow::builder()
         .title(t("Export a recovery file"))
         .subtitle(t(
@@ -1630,6 +1669,16 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
         privacy.add(&adw::ActionRow::builder().title(text).build());
     }
     page.add(&privacy);
+
+    let about = adw::PreferencesGroup::builder().title(t("About")).build();
+    about.add(
+        &adw::ActionRow::builder()
+            .title(t("Version"))
+            .subtitle(env!("CARGO_PKG_VERSION"))
+            .subtitle_selectable(true)
+            .build(),
+    );
+    page.add(&about);
 
     let danger = adw::PreferencesGroup::builder()
         .title(t("Account"))

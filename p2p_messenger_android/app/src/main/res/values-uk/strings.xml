@@ -10,6 +10,8 @@
     <!-- Текст кнопки надсилання; btn_send лишається як contentDescription для доступності. -->
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">Донизу</string>
+    <string name="action_jump_to_unread">До першого непрочитаного</string>
+    <string name="lbl_new_messages">Нові повідомлення</string>
     <string name="lbl_language">Мова</string>
     <string name="lbl_identity_code">Код ідентичності</string>
     <string name="lbl_device_fingerprint">Відбиток пристрою</string>

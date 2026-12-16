@@ -153,6 +153,8 @@ impl ChatView {
             view.show_seen_by(&id, viewers);
         }
         view.refresh_day_separators();
+        view.refresh_search();
+        view.reapply_selection();
     }
 
     /// The "Fetch older history" button. The rows arrive later with a
@@ -301,9 +303,11 @@ impl ChatView {
                     .and_then(|row| row.compute_bounds(&view.messages))
                     .map(|bounds| adjustment.value() - bounds.y() as f64);
                 let seen = newest_seen(&older);
+                view.paging_older.set(true);
                 for entry in older {
                     view.insert_entry(entry, false);
                 }
+                view.paging_older.set(false);
                 // Above the cap, drop the newest bubbles (far below the
                 // reader), so the view settles at ~MAX_BUBBLES while the page
                 // just loaded stays.
@@ -602,6 +606,8 @@ pub(super) fn attachment_entry(
             bytes_done: attachment.bytes_transferred,
             duration_ms: attachment.duration_ms,
             sticker: attachment.sticker,
+            view_once: attachment.view_once,
+            view_once_opened: attachment.view_once_opened,
         }),
         seen_by: Vec::new(),
         reactions: String::new(),

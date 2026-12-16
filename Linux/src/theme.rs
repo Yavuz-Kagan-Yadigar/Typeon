@@ -762,6 +762,7 @@ avatar {{ border-radius: 9999px; }}
 .sticker {{ border-radius: 8px; }}
 /* Current in-chat search hit. */
 .bubble-match {{ outline: 2px solid @m3_primary; outline-offset: 2px; }}
+.bubble-selected {{ outline: 3px solid @m3_primary; outline-offset: 1px; }}
 /* A quote inside the text is a link to the quoted message: drawn as text. */
 .bubble label link {{ color: inherit; }}
 /* Day of the top visible message, over the timeline while it scrolls. */

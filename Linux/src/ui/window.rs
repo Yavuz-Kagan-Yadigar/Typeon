@@ -300,16 +300,12 @@ pub fn build_main(app: &Rc<App>, host: &adw::ToastOverlay) {
 
 // --- M172: idle re-lock ---
 
-/// Ten minutes of no user input re-locks the window. A constant, not a
-/// setting: the owner decision was "a setting only if trivial".
-const IDLE_LOCK_MS: u64 = crate::app::IDLE_LOCK_MS;
-
 /// How often the idle watcher looks. Cheap: a timestamp comparison, plus a
 /// nine-byte read of the vault header.
 const IDLE_TICK_SECONDS: u32 = 15;
 
 /// Puts a lock page over the main UI when the vault is passphrase-sealed and
-/// the user has been idle for `IDLE_LOCK_MS`.
+/// the user has been idle for `Prefs::idle_lock_minutes` (0 = never).
 ///
 /// The content is not torn down: a `GtkStack` above the live UI swaps in the
 /// lock page. Detaching the conversation tree instead would make every
@@ -355,8 +351,7 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
         .icon_name("system-lock-screen-symbolic")
         .title(t("Typeon is locked"))
         .description(t(
-            "Ten minutes without input. Messages keep arriving — enter your \
-             passphrase to continue.",
+            "Messages keep arriving — enter your passphrase to continue.",
         ))
         .child(&adw::Clamp::builder().maximum_size(420).child(&form).build())
         .build();
@@ -530,8 +525,8 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
         quit.connect_clicked(move |_| app.application.quit());
     }
 
-    // --- the watcher ---
-    let watcher = {
+    // --- locking ---
+    let do_lock: Rc<dyn Fn() -> bool> = {
         let app = app.clone();
         let activity = activity.clone();
         let locked = locked.clone();
@@ -540,31 +535,15 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
         let entry = entry.clone();
         let hidden = hidden.clone();
         let main = main.clone();
-        move || {
+        Rc::new(move || {
             if locked.get() {
-                return glib::ControlFlow::Continue;
-            }
-            let now = util::now_ms();
-            if now.saturating_sub(activity.get()) < IDLE_LOCK_MS {
-                return glib::ControlFlow::Continue;
-            }
-            // A focused call window is not idle time.
-            if app
-                .application
-                .windows()
-                .iter()
-                .any(|other| other.is_active() && crate::ui::call::is_call_window(other))
-            {
-                activity.set(now);
-                return glib::ControlFlow::Continue;
+                return true;
             }
             // A wallet-only vault has no second factor: there is nothing to
-            // re-verify, so there is no gate either. The passphrase can be
-            // added or removed in Settings at any time, so this is checked
-            // here and not once at startup.
+            // re-verify, so there is no gate either.
             if !crate::secrets::is_passphrase_protected(&app.data_dir) {
-                activity.set(now);
-                return glib::ControlFlow::Continue;
+                activity.set(util::now_ms());
+                return false;
             }
             // Everything but the main window goes away: a modal Settings
             // window on top of the lock page would be a dead end. A live
@@ -592,6 +571,39 @@ fn idle_lock(app: &Rc<App>, host: &adw::ToastOverlay) {
             // Decrypted attachment copies must not sit on disk behind the
             // lock page, as Android's AppLock empties them too.
             crate::app::run_in_background(|| dialogs::clear_decrypted_cache(), |()| {});
+            true
+        })
+    };
+    *app.lock_now.borrow_mut() = Some(do_lock.clone());
+
+    // --- the watcher ---
+    let watcher = {
+        let app = app.clone();
+        let activity = activity.clone();
+        let locked = locked.clone();
+        move || {
+            if locked.get() {
+                return glib::ControlFlow::Continue;
+            }
+            let minutes = app.prefs.borrow().idle_lock_minutes;
+            if minutes == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            let now = util::now_ms();
+            if now.saturating_sub(activity.get()) < u64::from(minutes) * 60_000 {
+                return glib::ControlFlow::Continue;
+            }
+            // A focused call window is not idle time.
+            if app
+                .application
+                .windows()
+                .iter()
+                .any(|other| other.is_active() && crate::ui::call::is_call_window(other))
+            {
+                activity.set(now);
+                return glib::ControlFlow::Continue;
+            }
+            do_lock();
             glib::ControlFlow::Continue
         }
     };
@@ -775,6 +787,11 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
             Box::new(|main: &Rc<MainUi>| dialogs::linked_devices(&main.app)),
         ),
         (
+            "call-start-symbolic",
+            t("Call history"),
+            Box::new(|main: &Rc<MainUi>| dialogs::call_history(main)),
+        ),
+        (
             "document-send-symbolic",
             t("Pending messages"),
             Box::new(|main: &Rc<MainUi>| dialogs::pending_messages(&main.app)),
@@ -797,6 +814,18 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
     ];
     // Closing the window only hides it (Windows: to the tray; Linux: in the
     // background), so Quit lives here.
+    entries.push((
+        "system-lock-screen-symbolic",
+        t("Lock now"),
+        Box::new(|main: &Rc<MainUi>| {
+            let lock = main.app.lock_now.borrow().clone();
+            if !lock.is_some_and(|lock| lock()) {
+                main.app.toast(t(
+                    "Add a passphrase in Settings → Security to lock Typeon.",
+                ));
+            }
+        }),
+    ));
     entries.push((
         "application-exit-symbolic",
         t("Quit"),

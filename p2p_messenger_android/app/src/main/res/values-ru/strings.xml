@@ -9,6 +9,8 @@
     <string name="btn_send">Отправить</string>
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">Прокрутить вниз</string>
+    <string name="action_jump_to_unread">К первому непрочитанному</string>
+    <string name="lbl_new_messages">Новые сообщения</string>
     <string name="lbl_language">Язык</string>
     <string name="lbl_identity_code">Код личности</string>
     <string name="lbl_device_fingerprint">Отпечаток устройства</string>

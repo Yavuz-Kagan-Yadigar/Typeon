@@ -246,6 +246,8 @@ impl ChatView {
                         .ok()
                         .filter(|ms| *ms > 0),
                     sticker: event.flag("sticker"),
+                    view_once: event.flag("view_once"),
+                    view_once_opened: event.flag("view_once_opened"),
                 });
                 self.insert_entry(
                     Entry {

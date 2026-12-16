@@ -119,6 +119,7 @@ internal fun ChatActivity.loadHistoryIfAvailable(targetPeer: String) {
             recycler.scrollToPosition(localMessages.size - 1)
             scrollToLastSettled()
         }
+        unreadMarker.place()
         if (syncAfterLoad) { syncAfterLoad = false; syncMissedMessages() }
         refreshIntroCards()
         // The 'seen' state is read from the archive too, not only from live events, so a message seen while the chat was closed still shows as seen after a reopen

@@ -154,6 +154,7 @@ internal fun GroupChatActivity.loadGroupHistoryIfAvailable() {
             recycler.scrollToPosition(localMessages.size - 1)
             scrollToLastSettled()
         }
+        unreadMarker.place()
         if (syncAfterLoad) { syncAfterLoad = false; syncMissedGroupMessages() }
         // See `seenViewersFromHistoryJson`. The replay runs AFTER all messages are added to the adapter. `applySeen` returns -1 from `indexOfMessageId` for a row
         // not added yet, and only ONE pending entry (`pendingSeenMessageId`) can be held, so earlier calls would be overwritten.

@@ -122,6 +122,7 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
 
     let window = adw::Window::builder()
         .transient_for(&parent)
+        .application(&app.application)
         .title(title)
         .default_width(900)
         .default_height(640)

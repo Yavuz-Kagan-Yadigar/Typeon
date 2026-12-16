@@ -72,6 +72,17 @@ impl ChatView {
         // Disappearing: nothing that copies it out (copy, reply quote, forward, save, add sticker).
         let locked = entry.expire.is_some();
 
+        {
+            let view = self.clone();
+            let id = entry.id.clone();
+            actions.push((
+                "object-select-symbolic",
+                t("Select").to_string(),
+                false,
+                Box::new(move || view.start_selection(&id)),
+            ));
+        }
+
         let saved = self.conversation.is_saved();
         if !saved && !entry.deleted && !entry.id.starts_with("legacy:") {
             let view = self.clone();
@@ -417,17 +428,22 @@ impl ChatView {
     /// Sends a copy of `entry` (text, or the file with its caption) to a chat
     /// picked from a list, marked "Forwarded" like Android does.
     pub(super) fn forward(self: &Rc<Self>, entry: &Entry) {
+        self.forward_many(vec![entry.clone()]);
+    }
+
+    /// Forwards `entries` (oldest first) to one picked chat.
+    pub(super) fn forward_many(self: &Rc<Self>, entries: Vec<Entry>) {
         // The lists take the core lock: read off the GTK thread.
-        let (view, entry) = (self.clone(), entry.clone());
+        let view = self.clone();
         app::run_in_background(
             || (core::list_contacts(), core::list_groups()),
-            move |(contacts, groups)| view.forward_to(&entry, contacts, groups),
+            move |(contacts, groups)| view.forward_to(entries, contacts, groups),
         );
     }
 
     fn forward_to(
         self: &Rc<Self>,
-        entry: &Entry,
+        entries: Vec<Entry>,
         contacts: Vec<core::ContactSummary>,
         groups: Vec<core::GroupSummary>,
     ) {
@@ -486,13 +502,14 @@ impl ChatView {
         dialog.add_response("cancel", t("Cancel"));
         dialog.set_close_response("cancel");
 
-        let (entry, dialog_ref, view) = (entry.clone(), dialog.clone(), self.clone());
+        let (dialog_ref, view) = (dialog.clone(), self.clone());
         list.connect_row_activated(move |_, row| {
             dialog_ref.close();
             let Some((_, target)) = targets.get(row.index() as usize).cloned() else {
                 return;
             };
-            view.forward_send(&entry, target, t("Forwarded"));
+            // One after another, so they arrive in their original order.
+            view.forward_chain(entries.clone().into(), target);
         });
         dialog.present();
     }
@@ -500,11 +517,38 @@ impl ChatView {
     /// Sends a "Forwarded"-marked copy of `entry` to `target`; `done` is the toast on success.
     /// Attachments go through the same metadata scrub and unscrubbed-confirm
     /// as a fresh send (`composer::prepare_outgoing_checked`), never raw.
+    fn forward_chain(
+        self: &Rc<Self>,
+        mut queue: std::collections::VecDeque<Entry>,
+        target: Conversation,
+    ) {
+        let Some(entry) = queue.pop_front() else { return };
+        let last = queue.is_empty();
+        let (view, next_target) = (self.clone(), target.clone());
+        self.forward_send_then(
+            &entry,
+            target,
+            if last { Some(t("Forwarded")) } else { None },
+            Box::new(move || view.forward_chain(queue, next_target)),
+        );
+    }
+
     pub(super) fn forward_send(
         self: &Rc<Self>,
         entry: &Entry,
         target: Conversation,
         done: &'static str,
+    ) {
+        self.forward_send_then(entry, target, Some(done), Box::new(|| {}));
+    }
+
+    /// `then` runs after a successful send only: a failure stops a forward chain.
+    fn forward_send_then(
+        self: &Rc<Self>,
+        entry: &Entry,
+        target: Conversation,
+        done: Option<&'static str>,
+        then: Box<dyn FnOnce()>,
     ) {
         let (app, entry, view) = (self.app().clone(), entry.clone(), self.clone());
         let target_key = target.key();
@@ -534,11 +578,14 @@ impl ChatView {
                 },
                 move |result| match result {
                     Ok(()) => {
-                        app.toast(done);
+                        if let Some(done) = done {
+                            app.toast(done);
+                        }
                         if target_key == view.conversation.key() {
                             view.reload();
                         }
                         view.main.refresh_chats();
+                        then();
                     }
                     Err(error) => app.toast(&tf!("Could not forward: {}", error)),
                 },
@@ -597,13 +644,14 @@ impl ChatView {
                                         caption,
                                         None,
                                         None,
+                                        false,
                                     )
                                     .map(|_| ())
                                 }
                                 Conversation::Group { group_id, .. } => {
                                     core::prepare_and_send_group_file(
                                         group_id, &sent_path, &file_name, &mime, preview, duration,
-                                        caption, None, None, None,
+                                        caption, None, None, None, false,
                                     )
                                     .map(|_| ())
                                 }
@@ -615,11 +663,14 @@ impl ChatView {
                         },
                         move |result| match result {
                             Ok(()) => {
-                                app.toast(done);
+                                if let Some(done) = done {
+                                    app.toast(done);
+                                }
                                 if target_key == view.conversation.key() {
                                     view.reload();
                                 }
                                 view.main.refresh_chats();
+                                then();
                             }
                             Err(error) => app.toast(&tf!("Could not forward: {}", error)),
                         },

@@ -605,6 +605,11 @@ pub fn refresh_chat_from_siblings(chat_key: &str, is_group: bool) {
     api::refresh_chat_from_siblings(chat_key, is_group);
 }
 
+/// Every chat's call history, newest first (see the core's `call_history_all_json`).
+pub fn call_history_all() -> Vec<serde_json::Value> {
+    parse_list(api::call_history_all())
+}
+
 pub fn request_history_sync(fingerprint: &str, limit: u32) {
     api::request_history_sync(fingerprint, limit);
 }
@@ -712,6 +717,7 @@ pub fn prepare_and_send_file(
     caption: String,
     reply_to_message_id: Option<String>,
     reply_to_preview: Option<String>,
+    view_once: bool,
 ) -> Result<SendReceipt, String> {
     parse_receipt(api::prepare_and_send_file(
         target,
@@ -723,8 +729,7 @@ pub fn prepare_and_send_file(
         caption,
         reply_to_message_id,
         reply_to_preview,
-        // The desktop never sends view once: it cannot show one either.
-        false,
+        view_once,
     ))
 }
 
@@ -750,6 +755,7 @@ pub fn prepare_and_send_group_file(
     reply_to_message_id: Option<String>,
     reply_to_preview: Option<String>,
     reply_to_sender_identity_id: Option<String>,
+    view_once: bool,
 ) -> Result<String, String> {
     parse(api::prepare_and_send_group_file(
         group_id,
@@ -762,7 +768,7 @@ pub fn prepare_and_send_group_file(
         reply_to_message_id,
         reply_to_preview,
         reply_to_sender_identity_id,
-        false,
+        view_once,
     ))
 }
 

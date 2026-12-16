@@ -10,6 +10,8 @@
     <!-- Send button's visible text; btn_send stays as its contentDescription for a11y. -->
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">Scroll to bottom</string>
+    <string name="action_jump_to_unread">Jump to first unread message</string>
+    <string name="lbl_new_messages">New messages</string>
     <string name="lbl_language">Language</string>
     <string name="lbl_identity_code">Identity Code</string>
     <string name="lbl_device_fingerprint">Device Fingerprint</string>

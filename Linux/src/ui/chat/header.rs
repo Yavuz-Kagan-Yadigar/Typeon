@@ -30,6 +30,7 @@ pub(super) fn build_header(
         entries.push((t("Members"), Box::new(group_members)));
         entries.push((t("Invite a contact"), Box::new(group_invite)));
         entries.push((t("Set group picture"), Box::new(group_picture)));
+        entries.push((t("Remove group picture"), Box::new(remove_group_picture)));
     }
     entries.push((
         t("Attachments"),
@@ -45,6 +46,9 @@ pub(super) fn build_header(
                 bar.set_reveal_child(opening);
                 if opening {
                     entry.grab_focus();
+                } else {
+                    // Clears the query and the highlight (`run_search("")`).
+                    entry.set_text("");
                 }
             }),
         ));

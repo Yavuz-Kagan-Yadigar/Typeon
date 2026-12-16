@@ -588,6 +588,20 @@
         app:layout_constraintBottom_toTopOf="@id/barrierAboveInput"
         app:layout_constraintEnd_toEndOf="parent" />
 
+    <!-- Jumps to the first unread message (ui.UnreadMarker), above the scroll-to-bottom button. -->
+    <com.google.android.material.floatingactionbutton.FloatingActionButton
+        android:id="@+id/fabJumpUnread"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:src="@android:drawable/arrow_up_float"
+        android:contentDescription="@string/action_jump_to_unread"
+        android:visibility="gone"
+        app:fabSize="mini"
+        app:layout_constraintBottom_toTopOf="@id/fabScrollToBottom"
+        app:layout_constraintEnd_toEndOf="parent" />
+
     <!-- The scroll-down button sits above the input bar. -->
     <androidx.constraintlayout.widget.Barrier
         android:id="@+id/barrierAboveInput"

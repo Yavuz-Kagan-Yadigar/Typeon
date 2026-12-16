@@ -9,6 +9,8 @@
     <string name="btn_send">भेजें</string>
     <string name="lbl_send_symbol">»</string>
     <string name="action_scroll_to_bottom">नीचे जाएँ</string>
+    <string name="action_jump_to_unread">पहले अपठित संदेश पर जाएँ</string>
+    <string name="lbl_new_messages">नए संदेश</string>
     <string name="lbl_language">भाषा</string>
     <string name="lbl_identity_code">पहचान कोड</string>
     <string name="lbl_device_fingerprint">डिवाइस फ़िंगरप्रिंट</string>

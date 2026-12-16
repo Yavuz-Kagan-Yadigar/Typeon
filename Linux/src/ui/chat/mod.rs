@@ -33,6 +33,8 @@ mod composer;
 mod disappear;
 mod events;
 mod group;
+mod voice_media;
+mod select;
 mod header;
 mod history;
 mod message_list;
@@ -47,6 +49,7 @@ use group::*;
 use header::*;
 use message_list::*;
 use search::*;
+use select::*;
 
 /// How many messages (texts and files together) a page of history holds,
 /// matching the Android chat.
@@ -115,6 +118,9 @@ struct Attachment {
     duration_ms: Option<u32>,
     /// A sticker: shown without a bubble frame.
     sticker: bool,
+    /// A view-once photo or video (`FileOffer.view_once`); `view_once_opened`: already opened.
+    view_once: bool,
+    view_once_opened: bool,
 }
 
 #[derive(Clone)]
@@ -237,15 +243,16 @@ struct AttachmentState {
 /// voice bubble instead of showing a generic file card for an audio MIME type.
 struct VoicePlayer {
     play_button: gtk::Button,
-    /// ±15 s seek buttons next to the slider. No speed cycle:
-    /// `GtkMediaStream` has no playback-rate API (see `ui/media.rs`).
+    /// ±15 s seek buttons next to the slider, and the speed cycle.
     back_button: gtk::Button,
     forward_button: gtk::Button,
     slider: gtk::Scale,
     duration_label: gtk::Label,
     /// Created lazily on first play — decrypting the attachment happens off
     /// the main thread, so there is nothing to play until that finishes.
-    media: RefCell<Option<gtk::MediaFile>>,
+    media: RefCell<Option<Rc<voice_media::VoiceMedia>>>,
+    /// 1× / 1.5× / 2× cycle.
+    speed_button: gtk::Button,
     /// The offer's known duration, shown before playback has ever started
     /// (and so before there is a `GtkMediaFile` to ask instead).
     duration_ms: Cell<u32>,
@@ -283,6 +290,8 @@ struct ChatView {
     /// mark) wait for `flush_deferred_reads`.
     seen_deferred: RefCell<Vec<Entry>>,
     read_deferred: Cell<bool>,
+    /// An older history page is being inserted: no read receipts for it.
+    paging_older: Cell<bool>,
     /// A shading pass is already scheduled (see `schedule_shading`).
     shade_pending: Cell<bool>,
     /// See `send_seen`. Whether a debounced read boundary is pending.
@@ -353,6 +362,11 @@ struct ChatView {
     /// loaded rather than firing a network request — scrolling up loads more.
     search_matches: RefCell<Vec<String>>,
     search_index: Cell<usize>,
+    /// Lower-cased query of the open search bar, empty when closed.
+    search_query: RefCell<String>,
+    /// Multi-select (see `select.rs`): selected message ids and the bar.
+    selected: RefCell<Vec<String>>,
+    select_bar: SelectBar,
     /// The search bar's "N of M" label.
     search_count: gtk::Label,
     /// Group read receipts waiting for the 700 ms flush (sender identity, message id).
@@ -586,6 +600,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         load_gen: Cell::new(0),
         live_serial: Cell::new(0),
         loading_older: Cell::new(false),
+        paging_older: Cell::new(false),
         exhausted_locally: Cell::new(false),
         trimmed_bottom: Cell::new(false),
         last_typing_sent: Cell::new(0),
@@ -595,7 +610,10 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         recording_gen: Cell::new(0),
         search_matches: RefCell::new(Vec::new()),
         search_index: Cell::new(0),
+        search_query: RefCell::new(String::new()),
         search_count: gtk::Label::new(None),
+        selected: RefCell::new(Vec::new()),
+        select_bar: build_select_bar(),
         search_lower: RefCell::new(HashMap::new()),
         seen_batch: RefCell::new(Vec::new()),
         seen_shown: RefCell::new(None),
@@ -671,11 +689,13 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     }
 
     let (search_bar, search_entry) = build_search_bar(&view);
+    connect_select_bar(&view);
 
     let page_content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
     page_content.append(&search_bar);
+    page_content.append(&view.select_bar.bar);
     page_content.append(&scroller_overlay);
     page_content.append(&typing_indicator);
     page_content.append(&outbox::outbox_tab(&view));

@@ -85,6 +85,8 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
         }
         // Only the founder can remove people, and never themselves.
         if summary.is_founder && *identity != summary.founder_identity_id {
+            let (crown_view, crown_group, crown_identity) =
+                (view.clone(), group_id.clone(), identity.clone());
             let remove = gtk::Button::builder()
                 .icon_name("list-remove-symbolic")
                 .valign(gtk::Align::Center)
@@ -134,6 +136,48 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
                 let _ = (group_id, identity, view, list, row);
             });
             row.add_suffix(&remove);
+
+            let crown = gtk::Button::builder()
+                .icon_name("starred-symbolic")
+                .valign(gtk::Align::Center)
+                .tooltip_text(t("Make founder"))
+                .build();
+            crown.add_css_class("flat");
+            let (view, group_id, identity) = (crown_view, crown_group, crown_identity);
+            let member_name = display_name.clone();
+            crown.connect_clicked(move |button| {
+                let (group_id, identity, view) = (group_id.clone(), identity.clone(), view.clone());
+                let window = button.root().and_downcast::<gtk::Window>();
+                dialogs::confirm(
+                    &view.app().clone(),
+                    t("Make this member the founder?"),
+                    &tf!(
+                        "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.",
+                        member_name
+                    ),
+                    t("Make founder"),
+                    true,
+                    move || {
+                        let (group_id, identity, view) = (group_id.clone(), identity.clone(), view.clone());
+                        let window = window.clone();
+                        crate::app::run_in_background(
+                            move || core::transfer_group_founder(&group_id, &identity),
+                            move |result| match result {
+                                Ok(()) => {
+                                    view.app().toast(t("Founder role handed over."));
+                                    view.app().refresh_caches();
+                                    // The list still shows the old roles.
+                                    if let Some(window) = &window {
+                                        window.close();
+                                    }
+                                }
+                                Err(error) => view.app().toast(&error),
+                            },
+                        );
+                    },
+                );
+            });
+            row.add_suffix(&crown);
         }
         list.add(&row);
     }
@@ -248,6 +292,7 @@ fn show_group_members(view: &Rc<ChatView>, online: HashSet<String>) {
     adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&view.app().application)
         .title(name.as_str())
         .default_width(420)
         .default_height(480)
@@ -263,6 +308,7 @@ pub(super) fn group_invite(view: &Rc<ChatView>) {
     let Some(window) = view.app().window() else {
         return;
     };
+    let application = view.app().application.clone();
 
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -338,6 +384,7 @@ pub(super) fn group_invite(view: &Rc<ChatView>) {
     adw::Window::builder()
         .modal(true)
         .transient_for(&window)
+        .application(&application)
         .title(t("Invite to group"))
         .default_width(400)
         .default_height(480)
@@ -381,4 +428,32 @@ pub(super) fn group_picture(view: &Rc<ChatView>) {
             },
         );
     });
+}
+
+pub(super) fn remove_group_picture(view: &Rc<ChatView>) {
+    let Conversation::Group { group_id, .. } = &view.conversation else {
+        return;
+    };
+    let view = view.clone();
+    let group_id = group_id.clone();
+    dialogs::confirm(
+        &view.app().clone(),
+        t("Remove the group picture?"),
+        t("Every member sees the group without a picture."),
+        t("Remove"),
+        true,
+        move || {
+            let (view, group_id) = (view.clone(), group_id.clone());
+            app::run_in_background(
+                move || core::set_group_profile_picture(&group_id, None),
+                move |result| match result {
+                    Ok(()) => {
+                        view.app().toast(t("Group picture removed."));
+                        view.app().refresh_caches();
+                    }
+                    Err(error) => view.app().toast(&error),
+                },
+            );
+        },
+    );
 }

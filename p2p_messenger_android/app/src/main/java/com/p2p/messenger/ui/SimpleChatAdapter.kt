@@ -609,6 +609,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (position <= 0) return false
         val prev = items[position - 1]
         val cur = items[position]
+        // The "new messages" divider (UnreadMarker) sits above this row.
+        if (cur.messageId == unreadDividerId) return false
         if (prev.isDeleted || cur.isDeleted) return false
         if (scheduledAt(prev) != null || scheduledAt(cur) != null) return false
         // A frameless sticker never joins a group with its neighbours.
@@ -629,6 +631,20 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     fun isGroupedWithNextPublic(position: Int): Boolean = isGroupedWithNext(position)
 
     fun isMineAt(position: Int): Boolean = items.getOrNull(position)?.isMine ?: false
+
+    /** First unread message: the "new messages" divider is drawn above it (UnreadMarker), so it starts a new group. */
+    var unreadDividerId: String? = null
+        set(value) {
+            val old = field
+            field = value
+            // Corners of the rows on both sides of the old and the new divider.
+            for (id in listOfNotNull(old, value)) {
+                val i = indexOfMessageId(id)
+                if (i >= 0) notifyItemRangeChanged(maxOf(0, i - 1), if (i > 0) 2 else 1)
+            }
+        }
+
+    fun messageIdAt(position: Int): String? = items.getOrNull(position)?.messageId
 
     /** The message whose long-press menu is open; drawn as selected (see MergedBubbleDecoration). */
     private var menuMessageId: String? = null
@@ -683,6 +699,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (position >= items.size - 1) return false
         val cur = items[position]
         val next = items[position + 1]
+        if (next.messageId == unreadDividerId) return false
         if (cur.isDeleted || next.isDeleted) return false
         if (scheduledAt(cur) != null || scheduledAt(next) != null) return false
         if (isSticker(cur) || isSticker(next)) return false

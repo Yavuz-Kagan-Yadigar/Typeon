@@ -55,7 +55,7 @@ done
 PLUGINS="coreelements app audioconvert audioresample audiomixer audiotestsrc audiorate
 volume opus ogg videoconvertscale videorate videofilter videotestsrc wasapi wasapi2
 mediafoundation d3d11 d3d12 libav openh264 webrtcdsp videoparsersbad audioparsers isomp4
-matroska playback typefindfunctions autodetect pbtypes gio id3demux"
+matroska playback typefindfunctions autodetect pbtypes gio id3demux audiofx"
 for p in $PLUGINS; do
     [ -f "$SYS/lib/gstreamer-1.0/libgst$p.dll" ] || { echo "error: gstreamer plugin libgst$p.dll missing from $SYS/lib/gstreamer-1.0/" >&2; exit 1; }
     cp "$SYS/lib/gstreamer-1.0/libgst$p.dll" "$OUT/lib/gstreamer-1.0/"
