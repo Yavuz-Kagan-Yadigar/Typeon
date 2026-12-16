@@ -1481,15 +1481,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             }
         )
 
-        // The text colour is always set from the theme (for my own bubbles, from the accent colour in
-        // Settings, see ThemePrefs.applyAccentColor). There is no separate text colour setting.
-        // Material's dynamic colour engine computes the `colorOn*` roles correctly from the background.
-        val onColorAttr = if (item.isMine) {
-            com.google.android.material.R.attr.colorOnPrimaryContainer
-        } else {
-            com.google.android.material.R.attr.colorOnSurfaceVariant
-        }
-        val onColor = MaterialColors.getColor(holder.textView, onColorAttr)
+        // The Text colour setting when set, else the theme's on-colour for the bubble (see bubbleTextColor).
+        val onColor = bubbleTextColor(holder.textView, item.isMine)
         holder.textView.setTextColor(onColor)
         holder.txtAttachmentName.setTextColor(onColor)
         holder.txtAttachmentCaption.setTextColor(onColor)
@@ -1860,12 +1853,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             INTRO_CARD_EXPIRED -> R.string.feature_intro_card_expired
             else -> R.string.feature_intro_card_pending
         })
-        val onColorAttr = if (item.isMine) {
-            com.google.android.material.R.attr.colorOnPrimaryContainer
-        } else {
-            com.google.android.material.R.attr.colorOnSurfaceVariant
-        }
-        val onColor = com.google.android.material.color.MaterialColors.getColor(holder.txtIntroCardName, onColorAttr)
+        val onColor = bubbleTextColor(holder.txtIntroCardName, item.isMine)
         holder.txtIntroCardName.setTextColor(onColor)
         holder.txtIntroCardSub.setTextColor(
             androidx.core.graphics.ColorUtils.setAlphaComponent(onColor, 0xB3)
@@ -2050,6 +2038,20 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
     }
 
+    /**
+     * Text colour inside a bubble. The Text colour setting wins (outside high contrast): the theme moves it
+     * only to the on-surface roles, so my bubbles (colorOnPrimaryContainer) kept an accent-derived tint.
+     */
+    private fun bubbleTextColor(view: View, mine: Boolean): Int {
+        val ctx = view.context
+        if (!com.p2p.messenger.util.ThemePrefs.isHighContrast(ctx)) {
+            com.p2p.messenger.util.ThemePrefs.getTextColor(ctx)?.let { return it }
+        }
+        return MaterialColors.getColor(view,
+            if (mine) com.google.android.material.R.attr.colorOnPrimaryContainer
+            else com.google.android.material.R.attr.colorOnSurfaceVariant)
+    }
+
     /** Transcript key for a voice item (see Transcripts.save/read). */
     private fun transcriptKey(item: Item, attachment: AttachmentInfo): String =
         item.messageId.ifEmpty { attachment.fileId }
@@ -2068,9 +2070,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val transcript = try { Transcripts.read(ctx, key) } catch (e: Throwable) { null }
         // Same colour as the bubble's own text: colorOnSurfaceVariant / colorPrimary equal the
         // accent under high contrast and vanished on my accent bubble. The button sits on a pill.
-        val onColor = MaterialColors.getColor(holder.txtTranscript,
-            if (item.isMine) com.google.android.material.R.attr.colorOnPrimaryContainer
-            else com.google.android.material.R.attr.colorOnSurfaceVariant)
+        val onColor = bubbleTextColor(holder.txtTranscript, item.isMine)
         holder.txtTranscript.setTextColor(onColor)
         holder.btnTranscribe.setTextColor(onColor)
         holder.btnTranscribe.background = android.graphics.drawable.GradientDrawable().apply {
