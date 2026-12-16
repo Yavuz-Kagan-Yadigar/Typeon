@@ -38,9 +38,9 @@ cd "$(dirname "$0")/../.."
 # must run for this target. It needs a libclang: $LIBCLANG_PATH, else the PyPI `libclang` wheel
 # unpacked under ~/tools/libclang-wheel/x (python3 -I -m zipfile -e libclang-*.whl x).
 if [ -z "${LIBCLANG_PATH:-}" ]; then
-    LIBCLANG_PATH=$(dirname "$(find "$HOME/tools/libclang-wheel/x" -name 'libclang.so*' 2>/dev/null | head -n1)" 2>/dev/null || true)
-    [ -n "$LIBCLANG_PATH" ] && [ -d "$LIBCLANG_PATH" ] || { echo "no libclang: set LIBCLANG_PATH (see build.sh)" >&2; exit 1; }
-    export LIBCLANG_PATH
+    LIB=$(find "$HOME/tools/libclang-wheel/x" -name 'libclang.so*' 2>/dev/null | head -n1 || true)
+    [ -n "$LIB" ] || { echo "no libclang: set LIBCLANG_PATH (see build.sh)" >&2; exit 1; }
+    export LIBCLANG_PATH=$(dirname "$LIB")
 fi
 export BINDGEN_EXTRA_CLANG_ARGS_$TV="--target=x86_64-w64-mingw32 -isystem $LLVM/generic-w64-mingw32/include -isystem $LLVM/x86_64-w64-mingw32/include"
 # whisper-rs-sys links "stdc++" on every *-gnu* target; llvm-mingw has libc++ instead (the
@@ -52,9 +52,11 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-L $SYS/clang64/lib -L 
 # ggml drops the "lib" prefix on WIN32 (ggml.a), which rustc does not look for. Build the crate
 # once (its cmake step runs; the rustc step then fails on the name), alias the archives
 # into $ALIAS, then build for real. Later runs find the aliases and pass at once.
-if ! cargo build --target $T -p whisper-rs-sys "$@"; then
-    PROFILE=debug
-    for a in "$@"; do [ "$a" = --release ] && PROFILE=release; done
+# Only the profile flag here: `-p whisper-rs-sys --features console` is refused (not a workspace package).
+PROFILE=debug
+for a in "$@"; do [ "$a" = --release ] && PROFILE=release; done
+PFLAG=; [ $PROFILE = release ] && PFLAG=--release
+if ! cargo build --target $T -p whisper-rs-sys $PFLAG; then
     OUTLIB=$(ls -td target/$T/$PROFILE/build/whisper-rs-sys-*/out/lib | head -n1)
     for l in ggml ggml-base ggml-cpu; do cp "$OUTLIB/$l.a" "$ALIAS/lib$l.a"; done
 fi

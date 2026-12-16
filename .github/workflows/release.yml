@@ -67,7 +67,9 @@ jobs:
         with: { workspaces: Linux }
       - run: |
           sudo apt-get update
-          sudo apt-get install -y zstd p7zip-full libglib2.0-bin
+          sudo apt-get install -y zstd p7zip-full libglib2.0-bin libclang-dev
+          # whisper-rs-sys runs bindgen for the Windows target (build.sh).
+          echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib/llvm-*/lib -name 'libclang.so*' | head -n1)")" >> "$GITHUB_ENV"
           rustup target add x86_64-pc-windows-gnullvm
           mkdir -p ~/tools
           curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/llvm-mingw-$LLVM_MINGW-ucrt-ubuntu-22.04-x86_64.tar.xz"
@@ -92,6 +94,7 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.gnome.Platform//49 org.gnome.Sdk//49 org.freedesktop.Sdk.Extension.rust-stable//25.08
       - run: tools/fetch-pt-binaries.sh   # lyrebird (Tor bridges): gitignored, so CI must fetch it
+      - run: Linux/packaging/stage-sources.sh   # the manifest builds from <repo>/typeon-stage
       - run: |
           cd Linux/packaging
           flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=repo build-dir com.p2p.messenger.Typeon.yml
@@ -109,6 +112,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { workspaces: p2p_messenger_android/app/src/main/cpp/rust }
       - run: |
+          # whisper-rs-sys bindgen fallback when the runner's NDK ships no libclang (build.gradle sttBuild).
+          sudo apt-get update && sudo apt-get install -y libclang-dev
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked --version 4.1.2
       - run: tools/fetch-pt-binaries.sh   # lyrebird (Tor bridges): gitignored, so CI must fetch it

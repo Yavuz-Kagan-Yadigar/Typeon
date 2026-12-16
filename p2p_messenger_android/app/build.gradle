@@ -250,7 +250,11 @@ def sttBuild(String abi, String triple, String clangTarget, String armArch) {
             environment "ANDROID_NDK_HOME", ndkHome
             environment "ANDROID_NDK_ROOT", ndkHome
             def llvm = "${ndkHome}/toolchains/llvm/prebuilt/linux-x86_64"
-            environment "LIBCLANG_PATH", "${llvm}/lib"
+            // NDK layouts differ (lib or lib64). With none, bindgen falls back to the system libclang.
+            def clangDir = ["${llvm}/lib", "${llvm}/lib64"].find { d ->
+                new File(d).listFiles()?.any { it.name.startsWith("libclang.so") || it.name.startsWith("libclang-") }
+            }
+            if (clangDir != null) environment "LIBCLANG_PATH", clangDir
             environment "BINDGEN_EXTRA_CLANG_ARGS_${triple}", "--target=${clangTarget} --sysroot=${llvm}/sysroot"
         }
         environment.remove("RUSTFLAGS")
