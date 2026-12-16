@@ -422,7 +422,7 @@ class GroupChatActivity : AppCompatActivity() {
                     adapter.applyAttachmentUpdate(obj.optString("file_id"), SimpleChatAdapter.AttachmentStatus.FAILED)
                 }
                 // The file was deleted locally: the bubble must not keep showing 'completed', and it should become downloadable again.
-                type == "file_evicted" -> runOnUiThread {
+                type == "file_evicted" || type == "file_cancelled" -> runOnUiThread {
                     adapter.applyAttachmentUpdate(obj.optString("file_id"), SimpleChatAdapter.AttachmentStatus.OFFERED)
                 }
                 // A member leaving the group: refresh the member list and subtitle here too (`group_updated` above already covers it).

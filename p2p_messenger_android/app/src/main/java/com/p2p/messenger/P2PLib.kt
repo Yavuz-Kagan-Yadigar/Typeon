@@ -335,6 +335,8 @@ object P2PLib {
      *  On failure it returns "Error: ...", and in that case NO pollNetwork event will come (the download never started). The caller MUST check this return value,
      *  or the UI stays stuck on 'Downloading' forever. */
     external fun downloadFile(fileId: String, peerDeviceFingerprint: String): String
+    /** Stops a download and deletes the partial file; a "file_cancelled" event then sets the bubble back to offered. */
+    external fun cancelDownload(fileId: String): String
     /** JSON-encoded List<AttachmentSummary>, in creation order. */
     external fun listAttachments(peerDeviceFingerprint: String): String
 

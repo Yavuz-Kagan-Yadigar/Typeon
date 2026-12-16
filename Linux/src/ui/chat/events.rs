@@ -290,7 +290,7 @@ impl ChatView {
             }
             // The file was deleted locally (eviction from the storage limit, or the message was deleted).
             // Without this arm the bubble kept looking "complete".
-            (_, "file_evicted") => {
+            (_, "file_evicted") | (_, "file_cancelled") => {
                 self.apply_attachment_state(&event.string("file_id"), "offered", None);
             }
 

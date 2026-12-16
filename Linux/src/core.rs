@@ -779,6 +779,11 @@ pub fn download_file(file_id: &str, peer_fingerprint: &str) -> Result<(), String
     parse_unit(api::download_file(file_id, peer_fingerprint))
 }
 
+/// Stops a download and deletes the partial file.
+pub fn cancel_download(file_id: &str) -> Result<(), String> {
+    parse_unit(api::cancel_download(file_id))
+}
+
 pub fn list_attachments(peer_fingerprint: &str) -> Vec<AttachmentSummary> {
     parse_list(api::list_attachments(peer_fingerprint))
 }

@@ -1974,17 +1974,25 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.progressAttachment.visibility = View.GONE
             holder.txtAttachmentEta.visibility = View.GONE
         }
-        holder.btnAttachmentDownload.setText(
-            if (attachment.status == AttachmentStatus.FAILED && attachment.bytesDone > 0) R.string.action_resume_download else R.string.lbl_download
-        )
-        holder.btnAttachmentDownload.visibility = if (attachment.status == AttachmentStatus.OFFERED || attachment.status == AttachmentStatus.FAILED) View.VISIBLE else View.GONE
+        holder.btnAttachmentDownload.setText(when {
+            attachment.status == AttachmentStatus.DOWNLOADING -> android.R.string.cancel
+            attachment.status == AttachmentStatus.FAILED && attachment.bytesDone > 0 -> R.string.action_resume_download
+            else -> R.string.lbl_download
+        })
+        holder.btnAttachmentDownload.visibility = if (attachment.status != AttachmentStatus.COMPLETE) View.VISIBLE else View.GONE
 
         val clickListener = View.OnClickListener {
             if (attachment.status != AttachmentStatus.DOWNLOADING) {
                 onAttachmentClick?.invoke(item)
             }
         }
-        holder.btnAttachmentDownload.setOnClickListener(clickListener)
+        // While downloading the button stops the download and deletes the partial file.
+        holder.btnAttachmentDownload.setOnClickListener { v ->
+            if (attachment.status == AttachmentStatus.DOWNLOADING) {
+                val fileId = attachment.fileId
+                Thread { com.p2p.messenger.P2PLib.cancelDownload(fileId) }.start()
+            } else clickListener.onClick(v)
+        }
         holder.layoutAttachment.setOnClickListener(clickListener)
         val longClick = View.OnLongClickListener {
             // Before the download the menu holds only what needs no file.

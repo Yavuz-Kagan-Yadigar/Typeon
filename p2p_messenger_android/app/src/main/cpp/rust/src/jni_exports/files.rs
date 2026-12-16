@@ -173,3 +173,11 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_getAttachmentOriginalPath<'
         Ok(Err(e)) | Err(e) => safe_new_jstring(&mut env, format!("Error: {}", e)),
     }
 }
+
+/// Stops a received file's download and deletes the partial file. "OK" or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_cancelDownload<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, file_id: JString<'local>) -> jstring {
+    let id: String = jstr(&mut env, &file_id).unwrap_or_default();
+    let out = crate::api::cancel_download(&id);
+    safe_new_jstring(&mut env, out)
+}

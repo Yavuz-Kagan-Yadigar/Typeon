@@ -1088,6 +1088,14 @@ pub fn download_file(file_id: &str, peer_device_fingerprint: &str) -> String {
     }))
 }
 
+pub fn cancel_download(file_id: &str) -> String {
+    let id = file_id.to_string();
+    ok_result(catch_panic(move || {
+        let _guard = RUNTIME.enter();
+        core_lock().cancel_download(&id)
+    }))
+}
+
 pub fn list_attachments(peer_device_fingerprint: &str) -> String {
     let fp = peer_device_fingerprint.to_string();
     json_list(catch_panic(move || {

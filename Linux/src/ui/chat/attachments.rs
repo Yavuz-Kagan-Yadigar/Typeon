@@ -153,7 +153,6 @@ impl ChatView {
             .label(action_label(&attachment.status, attachment.bytes_done).as_str())
             .halign(gtk::Align::Start)
             .build();
-        action.set_visible(attachment.status != "downloading");
         block.append(&action);
 
         let state = Rc::new(AttachmentState {
@@ -358,6 +357,12 @@ impl ChatView {
             self.open_attachment(state);
             return;
         }
+        // The core answers with a `file_cancelled` event, which resets the card.
+        if *state.status.borrow() == "downloading" {
+            let file_id = state.file_id.clone();
+            app::run_in_background(move || core::cancel_download(&file_id), |_| {});
+            return;
+        }
         self.start_download(state, Some(button.clone()));
     }
 
@@ -384,7 +389,7 @@ impl ChatView {
     /// Starts a download from the core. `core::download_file` takes the global core mutex, which the poll thread can hold for
     /// seconds. An inline call would freeze the whole window (and every voice player with it) whenever the poller was in
     /// the middle of a round. The work closure carries only Send data. The widget state is touched only in `then`, which
-    /// `run_in_background` runs back on the GTK thread. `hide_on_start` (the generic card's "Download" button) is hidden only on
+    /// `run_in_background` runs back on the GTK thread. `hide_on_start` (the generic card's "Download" button) turns into "Cancel" only on
     /// a confirmed start. A failed start leaves the button visible, so there is still a way to retry.
     pub(super) fn start_download(
         self: &Rc<Self>,
@@ -405,7 +410,7 @@ impl ChatView {
                         return;
                     }
                     if let Some(button) = &hide_on_start {
-                        button.set_visible(false);
+                        button.set_label(t("Cancel"));
                     }
                     *state.status.borrow_mut() = "downloading".to_string();
                     if let Some(status) = &state.status_label {
@@ -612,7 +617,7 @@ impl ChatView {
             }
         }
         if let Some(action) = &state.action {
-            action.set_visible(false);
+            action.set_label(t("Cancel"));
         }
     }
 
@@ -849,6 +854,7 @@ pub(super) fn action_label(status: &str, bytes_done: u64) -> String {
         "complete" => t("Open").to_string(),
         "failed" if bytes_done > 0 => t("Resume").to_string(),
         "failed" => t("Retry").to_string(),
+        "downloading" => t("Cancel").to_string(),
         _ => t("Download").to_string(),
     }
 }

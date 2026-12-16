@@ -650,8 +650,14 @@ impl P2PCore {
                     let set = scan_resumable(&enc_path, &chunk_hashes, per_hash, total_chunks, chunk_size);
                     let _guard = crate::RUNTIME.enter();
                     let mut core = crate::core_lock();
-                    if let Ok(mut scans) = RESUME_SCANS.lock() {
+                    // `cancel_download` takes the id off the list: the scan result is then dropped.
+                    let wanted = RESUME_SCANS.lock().map_or(true, |mut scans| {
+                        let had = scans.contains(&file_id);
                         scans.retain(|f| f != &file_id);
+                        had
+                    });
+                    if !wanted {
+                        return;
                     }
                     if let Err(e) = core.download_file_with(file_id.clone(), peer_device_fingerprint, Some(set)) {
                         warn!("download_file {}: {}", file_id, e);
@@ -1045,6 +1051,31 @@ impl P2PCore {
         }
         error!("File download failed ({}): {}", file_id, reason);
         self.attachment_events.push(serde_json::json!({"type": "file_failed", "peer": peer_fp, "file_id": file_id, "error": reason}).to_string());
+    }
+
+    /// The user stopped a received file's download: the transfer ends, the partial `.enc` is deleted and the row goes back to 'offered'.
+    pub(crate) fn cancel_download(&mut self, file_id: &str) -> Result<(), String> {
+        let conn = self.db.as_ref().ok_or("DB not open")?;
+        let status: String = conn.query_row("SELECT status FROM files WHERE file_id = ?1", params![file_id], |r| r.get(0))
+            .map_err(|_| "Unknown file_id".to_string())?;
+        if status != "downloading" && status != "failed" {
+            return Ok(());
+        }
+        let peer_fp = self.peer_for_file(file_id);
+        if let Ok(mut scans) = RESUME_SCANS.lock() {
+            scans.retain(|f| f != file_id);
+        }
+        self.active_downloads.remove(file_id);
+        self.download_request_ids.retain(|_, (fid, _)| fid != file_id);
+        if let Ok(p) = self.enc_path_for(file_id) {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(conn) = &self.db {
+            let _ = conn.execute("UPDATE files SET status = 'offered', bytes_transferred = 0 WHERE file_id = ?1", params![file_id]);
+        }
+        info!("Download cancelled: {}", file_id);
+        self.attachment_events.push(serde_json::json!({"type": "file_cancelled", "peer": peer_fp, "file_id": file_id}).to_string());
+        Ok(())
     }
 
     /// Called from `poll_events` every turn. See the `DOWNLOAD_STALL_TIMEOUT_MS` docs. If a download exceeds this time without any progress or failure
