@@ -783,4 +783,10 @@
     <string name="calls_declined">مرفوضة</string>
     <string name="calls_call_back_confirm">الاتصال بـ %1$s؟</string>
     <string name="calls_new_call">مكالمة جديدة</string>
+    <string name="notif_fg_call">مكالمة جارية · اضغط للعودة</string>
+    <string name="call_pick_camera">الكاميرا</string>
+    <string name="call_camera_front">الكاميرا الأمامية</string>
+    <string name="call_camera_back">الكاميرا الخلفية</string>
+    <string name="call_camera_external">كاميرا خارجية</string>
+    <string name="call_hangup_confirm">هل تريد إنهاء المكالمة؟</string>
 </resources>

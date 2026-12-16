@@ -779,4 +779,10 @@
     <string name="calls_declined">Reddedildi</string>
     <string name="calls_call_back_confirm">%1$s aransın mı?</string>
     <string name="calls_new_call">Yeni arama</string>
+    <string name="notif_fg_call">Arama sürüyor · dönmek için dokunun</string>
+    <string name="call_pick_camera">Kamera</string>
+    <string name="call_camera_front">Ön kamera</string>
+    <string name="call_camera_back">Arka kamera</string>
+    <string name="call_camera_external">Harici kamera</string>
+    <string name="call_hangup_confirm">Arama sonlandırılsın mı?</string>
 </resources>

@@ -815,4 +815,10 @@
     <string name="calls_declined">Declined</string>
     <string name="calls_call_back_confirm">Call %1$s?</string>
     <string name="calls_new_call">New call</string>
+    <string name="notif_fg_call">Call in progress · tap to return</string>
+    <string name="call_pick_camera">Camera</string>
+    <string name="call_camera_front">Front camera</string>
+    <string name="call_camera_back">Back camera</string>
+    <string name="call_camera_external">External camera</string>
+    <string name="call_hangup_confirm">End the call?</string>
 </resources>

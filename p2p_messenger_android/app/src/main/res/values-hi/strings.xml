@@ -740,4 +740,10 @@
     <string name="calls_declined">अस्वीकार किया</string>
     <string name="calls_call_back_confirm">%1$s को कॉल करें?</string>
     <string name="calls_new_call">नई कॉल</string>
+    <string name="notif_fg_call">कॉल चल रही है · वापस जाने के लिए टैप करें</string>
+    <string name="call_pick_camera">कैमरा</string>
+    <string name="call_camera_front">सामने का कैमरा</string>
+    <string name="call_camera_back">पीछे का कैमरा</string>
+    <string name="call_camera_external">बाहरी कैमरा</string>
+    <string name="call_hangup_confirm">कॉल समाप्त करें?</string>
 </resources>

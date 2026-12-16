@@ -750,4 +750,10 @@
     <string name="calls_declined">Отклонён</string>
     <string name="calls_call_back_confirm">Позвонить %1$s?</string>
     <string name="calls_new_call">Новый звонок</string>
+    <string name="notif_fg_call">Идёт звонок · нажмите, чтобы вернуться</string>
+    <string name="call_pick_camera">Камера</string>
+    <string name="call_camera_front">Фронтальная камера</string>
+    <string name="call_camera_back">Основная камера</string>
+    <string name="call_camera_external">Внешняя камера</string>
+    <string name="call_hangup_confirm">Завершить звонок?</string>
 </resources>

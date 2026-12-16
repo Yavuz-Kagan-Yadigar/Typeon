@@ -759,4 +759,10 @@
     <string name="calls_declined">已拒绝</string>
     <string name="calls_call_back_confirm">呼叫 %1$s？</string>
     <string name="calls_new_call">新通话</string>
+    <string name="notif_fg_call">通话进行中 · 点按返回</string>
+    <string name="call_pick_camera">摄像头</string>
+    <string name="call_camera_front">前置摄像头</string>
+    <string name="call_camera_back">后置摄像头</string>
+    <string name="call_camera_external">外接摄像头</string>
+    <string name="call_hangup_confirm">要结束通话吗？</string>
 </resources>

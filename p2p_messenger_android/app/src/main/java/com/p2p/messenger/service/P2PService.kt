@@ -766,12 +766,21 @@ class P2PService : Service() {
         else -> getString(R.string.lbl_last_file)
     }
 
+    /** During a call the ongoing notification leads back to the call screen
+     *  (it runs in its own task, so the launcher icon opens the chat list). */
     private fun foregroundNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
         .setContentTitle(getString(R.string.app_name))
-        .setContentText(text)
+        .setContentText(if (callActive) getString(R.string.notif_fg_call) else text)
         .setSmallIcon(R.drawable.ic_notification)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
+        .apply {
+            if (callActive) setContentIntent(android.app.PendingIntent.getActivity(
+                this@P2PService, 7401,
+                Intent(this@P2PService, com.p2p.messenger.ui.CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            ))
+        }
         .build()
 
     /** Last connection text shown in the ongoing notification; null = not checked yet. */

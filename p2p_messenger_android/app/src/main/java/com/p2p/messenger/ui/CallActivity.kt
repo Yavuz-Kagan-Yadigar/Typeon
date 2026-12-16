@@ -71,6 +71,8 @@ import java.util.concurrent.Executors
 class CallActivity : AppCompatActivity() {
 
     companion object {
+        /** Corner radius of a participant tile and of its speaking frame. */
+        private const val TILE_RADIUS_DP = 16f
         /** Microphones worth offering (not FM tuner, telephony, remote submix...). */
         private val MIC_TYPES = setOf(
             AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
@@ -179,7 +181,12 @@ class CallActivity : AppCompatActivity() {
     private lateinit var micState: TextView
     private lateinit var spkName: TextView
     private lateinit var spkState: TextView
-    private lateinit var btnCamera: Button
+    private lateinit var camIcon: ImageView
+    private lateinit var camName: TextView
+    private lateinit var camState: TextView
+    /** Camera picked on the call screen; front camera until the user picks another. */
+    private var cameraSelector: CameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
+    private var cameraLabel = ""
     private lateinit var btnPip: Button
     private lateinit var btnScreenShare: Button
     private lateinit var btnMuteAll: Button
@@ -391,7 +398,7 @@ class CallActivity : AppCompatActivity() {
         selfView.visibility = View.GONE
         if (enc != null && !enc.enabled) {
             enc.enabled = true
-            if (::btnCamera.isInitialized) btnCamera.setText(R.string.call_camera_off)
+            if (::camIcon.isInitialized) refreshCamera()
         }
         screenSharingUi = true
         CallMedia.screenSharing = true
@@ -428,6 +435,7 @@ class CallActivity : AppCompatActivity() {
         io.execute { try { P2PLib.callSetScreenShare(false) } catch (e: Throwable) { } }
         if (::btnScreenShare.isInitialized) btnScreenShare.setText(R.string.feature_share_screen)
         if (restoreCamera && mediaRunning && video && hasPermissions(true)) startCamera()
+        if (::camIcon.isInitialized) refreshCamera()
     }
 
     private val pipMuteReceiver = object : android.content.BroadcastReceiver() {
@@ -578,7 +586,7 @@ class CallActivity : AppCompatActivity() {
         val inCall = newState == "active"
         (micIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         (spkIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
-        btnCamera.visibility = if (inCall && video) View.VISIBLE else View.GONE
+        (camIcon.parent as View).visibility = if (inCall && video) View.VISIBLE else View.GONE
         btnPip.visibility = if (inCall || newState == "outgoing") View.VISIBLE else View.GONE
         btnScreenShare.visibility = if (inCall && video) View.VISIBLE else View.GONE
         // Mute-all is a host control (call_state host_is_me); the label follows muted_all.
@@ -586,7 +594,7 @@ class CallActivity : AppCompatActivity() {
             btnMuteAll.visibility = if (inCall && !s.optString("group_id").isNullOrEmpty() && s.optBoolean("host_is_me", false)) View.VISIBLE else View.GONE
             btnMuteAll.setText(if (mutedAllActive) R.string.feature_unmute_all else R.string.feature_mute_all)
         }
-        if (inCall && participants != null) { syncTiles(participants); frameTiles() }
+        if (inCall && participants != null) { syncTiles(participants); applyFocus(); frameTiles() }
     }
 
     private fun keyguardLocked(): Boolean =
@@ -778,7 +786,7 @@ class CallActivity : AppCompatActivity() {
             }
             try {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
+                provider.bindToLifecycle(this, cameraSelector, preview, analysis)
                 cameraProvider = provider
             } catch (e: Exception) {
                 Log.w(TAG, "Camera bind failed", e)
@@ -840,8 +848,15 @@ class CallActivity : AppCompatActivity() {
 
     private fun newTile(slot: Int): Tile {
         val root = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            setBackgroundColor(Color.rgb(24, 24, 28))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                val m = (3 * resources.displayMetrics.density).toInt()
+                setMargins(m, m, m, m)
+            }
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = TILE_RADIUS_DP * resources.displayMetrics.density
+                setColor(Color.rgb(24, 24, 28))
+            }
+            clipToOutline = true
         }
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -865,6 +880,7 @@ class CallActivity : AppCompatActivity() {
                     override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                 }
             }
+            roundCorners(texture!!)
             root.addView(texture)
         }
         val size = (112 * resources.displayMetrics.density).toInt()
@@ -882,8 +898,10 @@ class CallActivity : AppCompatActivity() {
         // Spotlight: tapping a participant tile brings it to the top of the grid.
         root.contentDescription = getString(R.string.feature_spotlight_hint)
         root.isClickable = true
+        // Spotlight: tapping a participant shows only them; tapping again shows everyone.
         root.setOnClickListener {
-            if (tiles.size > 1) { grid.removeView(root); grid.addView(root, 0) }
+            focusedSlot = if (focusedSlot == slot || tiles.size < 2) null else slot
+            applyFocus()
         }
         // The tile is resized when the call enters or leaves picture-in-picture.
         root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
@@ -923,6 +941,21 @@ class CallActivity : AppCompatActivity() {
         }
     }
 
+    /** Slot shown alone (spotlight), or null for the whole grid. */
+    private var focusedSlot: Int? = null
+
+    /** Other tiles collapse to zero height, not GONE: a hidden TextureView
+     *  would destroy its surface and drop that participant's slot. */
+    private fun applyFocus() {
+        if (focusedSlot != null && focusedSlot !in tiles) focusedSlot = null
+        for ((slot, t) in tiles) {
+            val lp = t.root.layoutParams as LinearLayout.LayoutParams
+            val shown = focusedSlot == null || focusedSlot == slot
+            val w = if (shown) 1f else 0f
+            if (lp.weight != w) { lp.weight = w; t.root.layoutParams = lp }
+        }
+    }
+
     /** Accent frame around a tile while its participant speaks. */
     private fun frameTiles() {
         for ((slot, t) in tiles) {
@@ -930,6 +963,7 @@ class CallActivity : AppCompatActivity() {
             if (on == t.framed) continue
             t.framed = on
             t.root.foreground = if (!on) null else android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = TILE_RADIUS_DP * resources.displayMetrics.density
                 setStroke((3 * resources.displayMetrics.density).toInt(),
                     com.p2p.messenger.util.ThemePrefs.getAccentColor(this@CallActivity)
                         ?: com.google.android.material.color.MaterialColors.getColor(t.root, androidx.appcompat.R.attr.colorPrimary))
@@ -971,6 +1005,51 @@ class CallActivity : AppCompatActivity() {
             shape = android.graphics.drawable.GradientDrawable.OVAL
             setColor(if (off) Color.rgb(90, 90, 98) else accent)
         }
+    }
+
+    private fun refreshCamera() {
+        val on = CallMedia.videoEncoder?.enabled == true && !screenSharingUi
+        styleCircle(camIcon, !on)
+        camIcon.contentDescription = getString(if (on) R.string.call_camera_off else R.string.call_camera_on)
+        camName.text = cameraLabel.ifEmpty { getString(R.string.call_camera_front) }
+        camState.setText(if (on) R.string.call_state_on else R.string.call_state_off)
+    }
+
+    /** Every camera CameraX can open; picking one rebinds the call camera. */
+    private fun pickCamera(anchor: View) {
+        val provider = cameraProvider ?: try { ProcessCameraProvider.getInstance(this).get() } catch (e: Exception) { return }
+        val infos = provider.availableCameraInfos
+        val popup = android.widget.PopupMenu(this, anchor)
+        var front = 0; var back = 0; var ext = 0
+        val labels = infos.map { info ->
+            when (info.lensFacing) {
+                CameraSelector.LENS_FACING_FRONT -> getString(R.string.call_camera_front) + if (++front > 1) " $front" else ""
+                CameraSelector.LENS_FACING_BACK -> getString(R.string.call_camera_back) + if (++back > 1) " $back" else ""
+                else -> getString(R.string.call_camera_external) + if (++ext > 1) " $ext" else ""
+            }
+        }
+        labels.forEachIndexed { i, l -> popup.menu.add(0, i, i, l).isChecked = l == camName.text.toString() }
+        popup.menu.setGroupCheckable(0, true, true)
+        popup.setOnMenuItemClickListener { item ->
+            cameraSelector = infos[item.itemId].cameraSelector
+            cameraLabel = labels[item.itemId]
+            if (screenSharingUi) stopScreenShare(restoreCamera = false)
+            CallMedia.videoEncoder?.let { it.enabled = true; startCamera() }
+            refreshCamera()
+            true
+        }
+        popup.show()
+    }
+
+    /** Rounded corners for camera views (own preview and remote video). */
+    private fun roundCorners(v: View) {
+        val r = TILE_RADIUS_DP * resources.displayMetrics.density
+        v.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, r)
+            }
+        }
+        v.clipToOutline = true
     }
 
     private fun pickMic(anchor: View) {
@@ -1047,6 +1126,20 @@ class CallActivity : AppCompatActivity() {
         selfView = PreviewView(this).apply {
             visibility = View.GONE
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+        roundCorners(selfView)
+        // Drag the own preview anywhere inside the call screen.
+        var downX = 0f; var downY = 0f
+        selfView.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX - v.translationX; downY = e.rawY - v.translationY }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val parent = v.parent as View
+                    v.translationX = (e.rawX - downX).coerceIn(-v.left.toFloat(), (parent.width - v.right).toFloat())
+                    v.translationY = (e.rawY - downY).coerceIn(-v.top.toFloat(), (parent.height - v.bottom).toFloat())
+                }
+            }
+            true
         }
         root.addView(selfView, FrameLayout.LayoutParams((110 * dp).toInt(), (147 * dp).toInt(), Gravity.TOP or Gravity.END).apply {
             topMargin = (100 * dp).toInt(); rightMargin = (12 * dp).toInt()
@@ -1126,18 +1219,20 @@ class CallActivity : AppCompatActivity() {
         // Off unbinds the camera; on binds it again — which is also how the
         // user recovers after unblocking the system camera privacy switch
         // (CameraX gives up on a disabled camera and never retries).
-        btnCamera = button(R.string.call_camera_off, grey) {
+        pill(R.drawable.ic_camera, R.string.call_camera_off, R.string.call_pick_camera, {
             // While sharing, the camera button first ends the share (without
             // restarting the camera); the toggle below then applies as usual.
             if (screenSharingUi) stopScreenShare(restoreCamera = false)
-            val enc = CallMedia.videoEncoder ?: return@button
-            enc.enabled = !enc.enabled
-            if (enc.enabled) startCamera() else {
-                cameraProvider?.unbindAll()
-                selfView.visibility = View.GONE
+            CallMedia.videoEncoder?.let { enc ->
+                enc.enabled = !enc.enabled
+                if (enc.enabled) startCamera() else {
+                    cameraProvider?.unbindAll()
+                    selfView.visibility = View.GONE
+                }
+                refreshCamera()
             }
-            btnCamera.setText(if (enc.enabled) R.string.call_camera_off else R.string.call_camera_on)
-        }
+        }, { pickCamera(it) }).let { (i, n, t) -> camIcon = i; camName = n; camState = t }
+        refreshCamera()
         // PiP lives in the header's top-left corner, not in the bottom bar (same styling as the
         // bar buttons, wrap-content width; inserted at index 0 so it precedes the name column).
         btnPip = Button(this).apply {
@@ -1173,10 +1268,16 @@ class CallActivity : AppCompatActivity() {
             io.execute { callMuteAllJni(callId) }
         }
         btnAccept = button(R.string.call_accept, Color.rgb(46, 160, 67)) { accept() }
-        btnHangup = button(R.string.call_hangup, Color.rgb(211, 47, 47)) { hangup() }
+        btnHangup = button(R.string.call_hangup, Color.rgb(211, 47, 47)) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.call_hangup_confirm)
+                .setPositiveButton(R.string.call_hangup) { _, _ -> hangup() }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
         (micIcon.parent as View).visibility = View.GONE
         (spkIcon.parent as View).visibility = View.GONE
-        btnCamera.visibility = View.GONE
+        (camIcon.parent as View).visibility = View.GONE
         btnPip.visibility = View.GONE
         btnScreenShare.visibility = View.GONE
         btnMuteAll.visibility = View.GONE
