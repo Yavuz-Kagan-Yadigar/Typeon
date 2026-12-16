@@ -38,7 +38,7 @@ import kotlin.math.hypot
 
 /**
  * Panic clock: a home screen widget that looks like a plain clock (named "Clock" in the widget picker, no app branding).
- * A single tap opens the phone's clock app (via [PanicActivity]); three quick taps show a Z-shaped slider.
+ * A single tap opens the phone's clock app (via [PanicActivity]); three or more quick taps show a Z-shaped slider.
  * Dragging it to the end wipes this device at once (no password, no confirmation): see [PanicActivity.panic].
  */
 
@@ -200,7 +200,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
 
 /**
  * Opened by a tap on the clock; its invisible full-screen window then catches the next taps. No further tap within
- * [GAP_MS]: opens the phone's clock app. Three taps in a row: shows the Z slider; back or a tap outside it dismisses it.
+ * [GAP_MS]: opens the phone's clock app. Three or more taps in a row: show the Z slider; back or a tap outside it dismisses it.
  */
 class PanicActivity : Activity(), OutsideApp {
 
@@ -216,20 +216,22 @@ class PanicActivity : Activity(), OutsideApp {
 
     private var wiping = false
     private var slider = false
+    /** Uptime of the last tap in the burst that opened the slider; taps that keep that burst going do not dismiss it. */
+    private var lastTap = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val single = Runnable { openClock(); close() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(View(this).apply {
-            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN && !slider) tap(e.eventTime); true }
+            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) tap(e.eventTime); true }
         }, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         tap(android.os.SystemClock.uptimeMillis())
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        if (!slider) tap(android.os.SystemClock.uptimeMillis())
+        tap(android.os.SystemClock.uptimeMillis())
     }
 
     override fun onDestroy() {
@@ -239,16 +241,24 @@ class PanicActivity : Activity(), OutsideApp {
 
     /** `at`: uptime of the tap (a touch's event time, else when the widget's intent arrived). */
     private fun tap(at: Long) {
+        if (slider) { lastTap = at; return }
         handler.removeCallbacks(single)
         tapTimes.addLast(at)
         while (tapTimes.isNotEmpty() && at - tapTimes.first() > WINDOW_MS) tapTimes.removeFirst()
         if (tapTimes.size < TAPS) { handler.postDelayed(single, GAP_MS); return }
         tapTimes.clear()
         slider = true
+        lastTap = at
         val size = (minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 0.8f).toInt()
         val root = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())
-            setOnClickListener { if (!wiping) finish() }
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    // A 4th, 5th... tap of the opening burst keeps the slider; a later tap outside it dismisses it.
+                    if (e.eventTime - lastTap <= GAP_MS) lastTap = e.eventTime else if (!wiping) finish()
+                }
+                true
+            }
             addView(ZSliderView(context) { panic() }, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         }
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
