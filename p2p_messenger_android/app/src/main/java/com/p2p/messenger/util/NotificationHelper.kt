@@ -472,7 +472,8 @@ object NotificationHelper {
             if (countAsNew) lastPostAt[groupKey] = System.currentTimeMillis()
             manager.cancel(notificationId)
             manager.cancel(summaryId(groupKey))
-            refreshGlobalSummary(context, pendingIntent, channel, alert = alert && countAsNew)
+            // Sound/vibration only for a chat's first unread message; later ones just update the count.
+            refreshGlobalSummary(context, pendingIntent, channel, alert = alert && countAsNew && groupCount == 1)
             return
         }
         val publicVersion = NotificationCompat.Builder(context, channel)
