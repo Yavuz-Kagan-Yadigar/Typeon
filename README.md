@@ -22,7 +22,8 @@ extra devices.
   Android. Call several contacts at once from the Calls tab.
 - **Offline voice transcription** with Whisper, on your own device.
 - **Message requests and introductions.** New contacts wait in an inbox. Share
-  a contact to introduce two people you know.
+  a contact to introduce two people you know. Give contacts a private callsign
+  that only you see.
 - **Groups** with their own encryption, and a shared whiteboard.
 - **Disappearing messages** per chat, and **view once** photos and videos.
 - **Scheduled messages.** Pick a time and the message is delivered then, even
@@ -34,6 +35,12 @@ extra devices.
   pasting images and files from the clipboard (drag and drop on desktop).
 - **Delivery info** for each message: who has it, who has read it, and a resend
   button for anyone it has not reached.
+- **Private notifications.** A notification never shows a name or message text,
+  only a count such as "3 new messages from 2 chats".
+- **Auto-download control** per network and file kind, with a size limit. By
+  default nothing downloads by itself on mobile data, and the limit is 50 MB.
+- **Connection doctor** in Settings checks Tor, your servers and your own
+  devices, and says what to fix.
 - **Several devices.** Link a tablet or a desktop to your phone with a QR code,
   or with a text code when there is no camera. History, contacts and groups
   stay in sync.
