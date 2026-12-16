@@ -839,5 +839,8 @@
   "View once": "Tek seferlik görüntüleme",
   "Add more files": "Daha fazla dosya ekle",
   "End the call?": "Arama sonlandırılsın mı?",
-  "Compressing video…": "Video sıkıştırılıyor…"
+  "Compressing video…": "Video sıkıştırılıyor…",
+  "Video quality": "Video kalitesi",
+  "Total ≈ {}": "Toplam ≈ {}",
+  "{} → ≈ {} at {} Mbps": "{} → ≈ {}, {} Mbps"
 }

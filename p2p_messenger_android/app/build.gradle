@@ -127,6 +127,13 @@ dependencies {
         // much more battery-friendly than a custom AlarmManager or wakelock loop.
     implementation 'androidx.work:work-runtime-ktx:2.9.0'
 
+    // Video attachments: re-encoded to HEVC (hardware encoder, H.264 fallback),
+    // short side capped at 1080. 1.5.x is the last line that builds with compileSdk 35.
+    def media3_version = "1.5.1"
+    implementation "androidx.media3:media3-transformer:$media3_version"
+    implementation "androidx.media3:media3-effect:$media3_version"
+    implementation "androidx.media3:media3-common:$media3_version"
+
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'

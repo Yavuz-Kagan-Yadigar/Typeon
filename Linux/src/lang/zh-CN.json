@@ -839,5 +839,8 @@
   "View once": "仅查看一次",
   "Add more files": "添加更多文件",
   "End the call?": "要结束通话吗？",
-  "Compressing video…": "正在压缩视频…"
+  "Compressing video…": "正在压缩视频…",
+  "Video quality": "视频质量",
+  "Total ≈ {}": "总计 ≈ {}",
+  "{} → ≈ {} at {} Mbps": "{} → ≈ {}（{} Mbps）"
 }

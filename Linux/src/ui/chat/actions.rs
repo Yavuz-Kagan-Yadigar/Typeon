@@ -649,7 +649,7 @@ impl ChatView {
                     let source = std::path::PathBuf::from(&path);
                     let tmp_dir = crate::data_directory().join("attachments/plain_cache");
                     let (sent, name, mime, unscrubbed) =
-                        super::composer::prepare_outgoing_checked(&source, &name, &mime, false, &tmp_dir);
+                        super::composer::prepare_outgoing_checked(&source, &name, &mime, false, &tmp_dir, None);
                     Ok((sent, source, name, mime, preview, duration, caption, unscrubbed))
                 }
             },

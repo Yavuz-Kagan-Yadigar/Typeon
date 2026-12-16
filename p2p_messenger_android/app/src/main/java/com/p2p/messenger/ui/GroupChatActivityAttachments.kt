@@ -204,13 +204,13 @@ internal fun GroupChatActivity.onGroupPhotoCaptured(jpeg: ByteArray, caption: St
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
 internal fun GroupChatActivity.sendPickedFiles(files: List<com.p2p.messenger.util.PickedAttachment>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
-    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onGroupFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce).join() } }
+    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onGroupFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce, videoLevel = p.videoLevel).join() } }
 
 /**
  * Same pattern as ChatActivity.onFilePicked: the file picked with SAF is first copied to the cache,
  * then offered to ALL members with `prepareAndSendGroupFile`.
  */
-internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false): kotlinx.coroutines.Job {
+internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false, videoLevel: Int = OutgoingMedia.DEFAULT_VIDEO_LEVEL): kotlinx.coroutines.Job {
     // The group is captured BEFORE the coroutine starts (same note as `onGroupPhotoCaptured`).
     val targetGroupId = groupId
     return lifecycleScope.launch(Dispatchers.IO) {
@@ -255,7 +255,7 @@ internal fun GroupChatActivity.onGroupFilePicked(uri: Uri, caption: String = "",
                 null
             }
 
-            val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes) { OutgoingMedia.askSendUnscrubbed(this@onGroupFilePicked) }
+            val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes, this@onGroupFilePicked, videoLevel) { OutgoingMedia.askSendUnscrubbed(this@onGroupFilePicked) }
             sent = prepared.file
             val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendGroupFile(

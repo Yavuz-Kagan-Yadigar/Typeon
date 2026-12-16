@@ -839,5 +839,8 @@
   "View once": "Ver una vez",
   "Add more files": "Añadir más archivos",
   "End the call?": "¿Terminar la llamada?",
-  "Compressing video…": "Comprimiendo el vídeo…"
+  "Compressing video…": "Comprimiendo el vídeo…",
+  "Video quality": "Calidad del vídeo",
+  "Total ≈ {}": "Total ≈ {}",
+  "{} → ≈ {} at {} Mbps": "{} → ≈ {} a {} Mbps"
 }

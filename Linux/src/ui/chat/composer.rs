@@ -903,7 +903,15 @@ impl ChatView {
                     .toast(t("Only a photo or a video can be sent view once."));
                 return;
             }
-            view.send_attachment_then(&path, String::new(), false, true, true, None);
+            view.send_attachment_then(
+                &path,
+                String::new(),
+                false,
+                true,
+                util::DEFAULT_VIDEO_LEVEL,
+                true,
+                None,
+            );
         });
     }
 
@@ -926,6 +934,21 @@ impl ChatView {
             path: std::path::PathBuf,
             hi_res: Cell<bool>,
             view_once: Cell<bool>,
+            size: u64,
+            /// Set once `ffmpeg -i` answered; only then is the video re-encoded at `video_level`.
+            video: Cell<Option<util::VideoInfo>>,
+            video_level: Cell<usize>,
+        }
+        impl Pick {
+            /// Bytes this file goes out as, about.
+            fn estimate(&self) -> u64 {
+                match self.video.get() {
+                    Some(info) if !self.hi_res.get() => {
+                        util::estimate_video_bytes(&info, self.video_level.get(), self.size)
+                    }
+                    _ => self.size,
+                }
+            }
         }
         let picks: Rc<RefCell<Vec<Rc<Pick>>>> = Rc::default();
         let list = gtk::ListBox::builder()
@@ -965,6 +988,15 @@ impl ChatView {
             move || {
                 let n = picks.borrow().len();
                 dialog.set_heading(Some(&tn!("Send {} file?", "Send {} files?", n)));
+                // The total only matters once a video is re-encoded: otherwise it is the sum shown in the rows.
+                let picks = picks.borrow();
+                let video = picks.iter().any(|p| p.video.get().is_some() && !p.hi_res.get());
+                let total: u64 = picks.iter().map(|p| p.estimate()).sum();
+                dialog.set_body(&if video {
+                    tf!("Total ≈ {}", util::human_size(total))
+                } else {
+                    String::new()
+                });
                 dialog.set_response_enabled("send", n > 0);
             }
         };
@@ -977,12 +1009,15 @@ impl ChatView {
                         .map(|name| name.to_string_lossy().to_string())
                         .unwrap_or_else(|| path.to_string_lossy().to_string());
                     let mime = util::guess_mime(&name);
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let pick = Rc::new(Pick {
                         path: path.clone(),
                         hi_res: Cell::new(false),
                         view_once: Cell::new(false),
+                        size,
+                        video: Cell::new(None),
+                        video_level: Cell::new(util::DEFAULT_VIDEO_LEVEL),
                     });
-                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let row = adw::ActionRow::builder()
                         .title(glib::markup_escape_text(&name).as_str())
                         .subtitle(util::human_size(size).as_str())
@@ -1017,13 +1052,79 @@ impl ChatView {
                             },
                         );
                     }
+                    // A video gets a coarse quality slider; the row's subtitle shows its estimated size.
+                    let quality = util::is_video(&mime).then(|| {
+                        let scale = gtk::Scale::with_range(
+                            gtk::Orientation::Horizontal,
+                            0.0,
+                            (util::VIDEO_LEVELS.len() - 1) as f64,
+                            1.0,
+                        );
+                        scale.set_value(util::DEFAULT_VIDEO_LEVEL as f64);
+                        scale.set_round_digits(0);
+                        scale.set_draw_value(false);
+                        scale.set_width_request(110);
+                        scale.set_valign(gtk::Align::Center);
+                        scale.set_sensitive(false);
+                        scale.set_tooltip_text(Some(t("Video quality")));
+                        for i in 0..util::VIDEO_LEVELS.len() {
+                            scale.add_mark(i as f64, gtk::PositionType::Bottom, None);
+                        }
+                        scale
+                    });
+                    let refresh: Rc<dyn Fn()> = Rc::new({
+                        let (row, pick, quality, recount) =
+                            (row.clone(), pick.clone(), quality.clone(), recount.clone());
+                        move || {
+                            let video = pick.video.get().filter(|_| !pick.hi_res.get());
+                            if let Some(scale) = &quality {
+                                // Lossless keeps the slider in place, just off.
+                                scale.set_sensitive(video.is_some());
+                            }
+                            let subtitle = match video {
+                                Some(info) => {
+                                    let bps = util::video_target(&info, pick.video_level.get())
+                                        .unwrap_or(info.kbps * 1000);
+                                    tf!(
+                                        "{} → ≈ {} at {} Mbps",
+                                        util::human_size(pick.size),
+                                        util::human_size(pick.estimate()),
+                                        format!("{:.1}", bps as f64 / 1e6)
+                                    )
+                                }
+                                None => util::human_size(pick.size),
+                            };
+                            row.set_subtitle(&subtitle);
+                            recount();
+                        }
+                    });
+                    if let Some(scale) = &quality {
+                        {
+                            let (pick, refresh) = (pick.clone(), refresh.clone());
+                            scale.connect_value_changed(move |scale| {
+                                let level = scale.value().round() as usize;
+                                if level != pick.video_level.get() {
+                                    pick.video_level.set(level);
+                                    refresh();
+                                }
+                            });
+                        }
+                        let (pick, refresh, source) = (pick.clone(), refresh.clone(), path.clone());
+                        app::run_in_background(
+                            move || util::probe_video_file(&source),
+                            move |info| {
+                                pick.video.set(info);
+                                refresh();
+                            },
+                        );
+                    }
                     let toggle = |label: &str, lossless: bool| {
                         let button = gtk::ToggleButton::builder()
                             .label(label)
                             .valign(gtk::Align::Center)
                             .build();
                         button.add_css_class("caption");
-                        let pick = pick.clone();
+                        let (pick, refresh) = (pick.clone(), refresh.clone());
                         button.connect_toggled(move |b| {
                             let cell = if lossless {
                                 &pick.hi_res
@@ -1031,9 +1132,13 @@ impl ChatView {
                                 &pick.view_once
                             };
                             cell.set(b.is_active());
+                            refresh();
                         });
                         row.add_suffix(&button);
                     };
+                    if let Some(scale) = &quality {
+                        row.add_suffix(scale);
+                    }
                     // A lossless video is not re-encoded, only stripped of metadata.
                     if util::is_image(&mime) || util::is_video(&mime) {
                         toggle(t("Lossless"), true);
@@ -1110,6 +1215,7 @@ impl ChatView {
                     },
                     hi_res: p.hi_res.get(),
                     view_once: p.view_once.get(),
+                    video_level: p.video_level.get(),
                     quote: i == last,
                 })
                 .collect();
@@ -1192,6 +1298,7 @@ impl ChatView {
             file.caption,
             file.hi_res,
             file.view_once,
+            file.video_level,
             file.quote,
             Some(Box::new(move || view.send_attachment_queue(next))),
         );
@@ -1235,6 +1342,7 @@ impl ChatView {
         caption: String,
         hi_res: bool,
         view_once: bool,
+        video_level: usize,
         quote: bool,
         on_done: Option<Box<dyn FnOnce()>>,
     ) {
@@ -1268,7 +1376,7 @@ impl ChatView {
         app.toast(&tf!("Encrypting {}…", file_name));
         // A video is re-encoded first (unless lossless): that takes a while, so a
         // progress dialog with Cancel shows until it is done.
-        let job = (util::is_video(&mime) && !hi_res).then(|| std::sync::Arc::new(util::VideoJob::default()));
+        let job = (util::is_video(&mime) && !hi_res).then(|| std::sync::Arc::new(util::VideoJob::new(video_level)));
         let progress = job.as_ref().and_then(|job| self.video_progress_dialog(job.clone()));
         let job_for_prep = job.clone();
         // Encryption rewrites the whole file; on a 4 GB attachment this is very
@@ -2282,6 +2390,8 @@ struct QueuedFile {
     caption: String,
     hi_res: bool,
     view_once: bool,
+    /// Index into `util::VIDEO_LEVELS`; used only for a re-encoded video.
+    video_level: usize,
     /// The active reply goes with the last file, like the caption.
     quote: bool,
 }

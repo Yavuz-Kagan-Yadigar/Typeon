@@ -748,4 +748,8 @@
     <string name="call_camera_back">पीछे का कैमरा</string>
     <string name="call_camera_external">बाहरी कैमरा</string>
     <string name="call_hangup_confirm">कॉल समाप्त करें?</string>
+    <string name="video_compressing">वीडियो छोटा किया जा रहा है…</string>
+    <string name="video_quality">वीडियो गुणवत्ता</string>
+    <string name="video_estimate">%1$s Mbps · ≈ %2$s</string>
+    <string name="video_estimate_total">%1$s Mbps · ≈ %2$s · कुल ≈ %3$s</string>
 </resources>

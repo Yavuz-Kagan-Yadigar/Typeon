@@ -469,13 +469,13 @@ internal fun ChatActivity.onPhotoCaptured(jpeg: ByteArray, caption: String = "",
 /** One send at a time so the files arrive in the order they were
  *  picked; the caption goes with the last one, under the batch. */
 internal fun ChatActivity.sendPickedFiles(files: List<com.p2p.messenger.util.PickedAttachment>, caption: String = "", quote: com.p2p.messenger.util.Quote.Ref? = null) =
-    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce).join() } }
+    lifecycleScope.launch { files.forEachIndexed { i, p -> val last = i == files.lastIndex; onFilePicked(p.uri!!, if (last) caption else "", p.hiRes, quote = if (last) quote else null, viewOnce = p.viewOnce, videoLevel = p.videoLevel).join() } }
 
 /**
  * A file picked with SAF (`OpenDocument`) is first copied to the app's own cache, because a `content://` URI is not a path and the Rust side needs a real file path.
  * Then it is encrypted and offered with `prepareAndSendFile`.
  */
-internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false): kotlinx.coroutines.Job {
+internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Boolean = false, name: String? = null, mime: String? = null, quote: com.p2p.messenger.util.Quote.Ref? = null, viewOnce: Boolean = false, videoLevel: Int = OutgoingMedia.DEFAULT_VIDEO_LEVEL): kotlinx.coroutines.Job {
     val targetPeer = peerDeviceFingerprint
     return lifecycleScope.launch(Dispatchers.IO) {
         // Provider queries are IPC to another app: not on the main thread.
@@ -519,7 +519,7 @@ internal fun ChatActivity.onFilePicked(uri: Uri, caption: String = "", hiRes: Bo
                 null
             }
 
-            val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes) { OutgoingMedia.askSendUnscrubbed(this@onFilePicked) }
+            val prepared = OutgoingMedia.prepare(tempFile, fileName, mimeType, hiRes, this@onFilePicked, videoLevel) { OutgoingMedia.askSendUnscrubbed(this@onFilePicked) }
             sent = prepared.file
             val once = viewOnce && Disappear.viewOnceKind(prepared.mimeType)
             val result = P2PLib.prepareAndSendFile(

@@ -27,8 +27,13 @@ import kotlinx.coroutines.launch
  * - Image, "hi-res": a JPEG goes as it is (the core strips its EXIF); any
  *   other format becomes lossless JPEG XL.
  * - A JPEG XL file goes as it is (the core strips its Exif/xml/jumb boxes).
- * - Video: MP4, 3GP and WebM are copied into a new container without
- *   metadata (location, device, dates); nothing is re-encoded.
+ * - Video, default: re-encoded to HEVC (H.264 where the phone has no HEVC
+ *   encoder), short side at most 1080, at the send page's quality level
+ *   ([VIDEO_LEVELS], default about 2 bits per pixel per second);
+ *   a progress dialog shows on [prepare]'s host. A video already at or under
+ *   that size and bitrate, or one the encoder fails on, is remuxed instead.
+ * - Video, "hi-res" (Lossless): MP4, 3GP and WebM are copied into a new
+ *   container without metadata (location, device, dates); nothing is re-encoded.
  *
  * A JPEG/PNG/JPEG XL that cannot be decoded fails the send (the core strips one that
  * goes as it is). Any other image left as it is (HEIC that cannot be decoded,
@@ -42,6 +47,60 @@ object OutgoingMedia {
      *  hi-res image becomes JPEG, the receiver could not open the JPEG XL. */
     private const val MAX_JXL_PIXELS = 24_000_000L
     private const val MAX_ANIM_FRAMES = 300
+    private const val MAX_VIDEO_SHORT_SIDE = 1080
+    /** The send page's coarse quality slider: bits per pixel per second. The
+     *  default (2) puts 1080p near 4 Mbps; a phone camera writes 15-20. */
+    val VIDEO_LEVELS = floatArrayOf(0.75f, 1.25f, 2f, 3f)
+    const val DEFAULT_VIDEO_LEVEL = 2
+    /** Audio in the size estimate: AAC is passed through, usually 96-256 kb/s. */
+    private const val ESTIMATE_AUDIO_BPS = 128_000L
+
+    /** A video as it plays: upright size, total bitrate (0 if unknown), duration. */
+    class VideoInfo(val width: Long, val height: Long, val bitrate: Long, val durationMs: Long)
+
+    /** The re-encode's upright output size and video bitrate. */
+    class VideoTarget(val width: Int, val height: Int, val bitrate: Int)
+
+    /** Reads [VideoInfo] after [open] sets the retriever's source; null if it is not a readable video. */
+    fun probeVideo(open: (android.media.MediaMetadataRetriever) -> Unit): VideoInfo? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            open(r)
+            fun key(k: Int) = r.extractMetadata(k)?.toLongOrNull() ?: 0L
+            val rot = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            val cw = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val ch = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val upright = rot % 180 == 0L
+            VideoInfo(
+                if (upright) cw else ch, if (upright) ch else cw,
+                key(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE),
+                key(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION),
+            ).takeIf { it.width > 0 && it.height > 0 }
+        } catch (e: Exception) {
+            null
+        } finally {
+            try { r.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** What [level] re-encodes [info] to: short side at most 1080, even sides.
+     *  Null when it is not worth it (already that small): the video is remuxed. */
+    fun videoTarget(info: VideoInfo, level: Int): VideoTarget? {
+        val bpp = VIDEO_LEVELS[level.coerceIn(VIDEO_LEVELS.indices)]
+        val scale = minOf(1.0, MAX_VIDEO_SHORT_SIDE.toDouble() / minOf(info.width, info.height))
+        val tw = ((info.width * scale).toInt() / 2) * 2
+        val th = ((info.height * scale).toInt() / 2) * 2
+        val bitrate = (tw.toLong() * th * bpp).toLong().coerceIn(300_000, 12_000_000).toInt()
+        // Small already: a second lossy pass would only cost quality.
+        if (scale >= 1.0 && info.bitrate in 1..(bitrate * 5L / 4)) return null
+        return VideoTarget(tw, th, bitrate)
+    }
+
+    /** About how many bytes [info] goes out as at [level]; [fileSize] when it is not re-encoded. */
+    fun estimateVideoBytes(info: VideoInfo, level: Int, fileSize: Long): Long {
+        val target = videoTarget(info, level) ?: return fileSize
+        return (target.bitrate + ESTIMATE_AUDIO_BPS) * info.durationMs / 8000
+    }
 
     class Prepared(val file: File, val fileName: String, val mimeType: String)
 
@@ -56,6 +115,8 @@ object OutgoingMedia {
     /** The returned file is either [src] or a new file next to it; the caller deletes both. */
     suspend fun prepare(
         src: File, fileName: String, mimeType: String, hiRes: Boolean,
+        host: android.app.Activity? = null,
+        videoLevel: Int = DEFAULT_VIDEO_LEVEL,
         confirmUnscrubbed: suspend () -> Boolean,
     ): Prepared {
         val unchanged = Prepared(src, fileName, mimeType)
@@ -67,7 +128,8 @@ object OutgoingMedia {
                 // The core strips only JPEG/PNG/JPEG XL metadata: anything else left as it is asks first.
                 mimeType.startsWith("image/") -> prepareImage(src, fileName, hiRes)?.let { neutralName(it, "image") }
                     ?: if (coreScrubs(src) || confirmUnscrubbed()) unchanged else throw java.util.concurrent.CancellationException("send cancelled")
-                mimeType.startsWith("video/") -> remuxVideo(src, fileName, mimeType)?.let { neutralName(it, "video") }
+                mimeType.startsWith("video/") -> ((if (host != null && !hiRes) transcodeVideo(host, src, fileName, videoLevel) else null)
+                    ?: remuxVideo(src, fileName, mimeType))?.let { neutralName(it, "video") }
                     ?: if (confirmUnscrubbed()) unchanged else throw java.util.concurrent.CancellationException("send cancelled")
                 // m4a/ISO-BMFF audio can carry location atoms: remux without them, else ask. Other audio is untouched.
                 mimeType.startsWith("audio/") ->
@@ -362,6 +424,91 @@ object OutgoingMedia {
             }
             walk(0, f.length())
         }
+    }
+
+    /**
+     * HEVC re-encode (H.264 fallback: Transformer picks what the encoder has),
+     * upright short side capped at [MAX_VIDEO_SHORT_SIDE]. Null when it is not
+     * worth it (already that small) or it failed: the caller remuxes instead.
+     * The Cancel button on the progress dialog cancels the send.
+     */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private suspend fun transcodeVideo(host: android.app.Activity, src: File, fileName: String, level: Int): Prepared? {
+        val info = probeVideo { it.setDataSource(src.absolutePath) } ?: return null
+        val target = videoTarget(info, level) ?: return null
+        val (tw, th, bitrate) = Triple(target.width, target.height, target.bitrate)
+        val resize = tw.toLong() < info.width || th.toLong() < info.height
+        val out = File(src.parentFile, UUID.randomUUID().toString() + ".mp4")
+        val ok = try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            val bar = com.google.android.material.progressindicator.LinearProgressIndicator(host).apply { isIndeterminate = true; max = 100 }
+            val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val effects = if (resize) {
+                androidx.media3.transformer.Effects(
+                    emptyList(),
+                    listOf(androidx.media3.effect.Presentation.createForWidthAndHeight(tw, th, androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT)),
+                )
+            } else androidx.media3.transformer.Effects.EMPTY
+            val item = androidx.media3.transformer.EditedMediaItem.Builder(androidx.media3.common.MediaItem.fromUri(android.net.Uri.fromFile(src)))
+                .setEffects(effects)
+                .build()
+            // A requested bitrate also forces the re-encode of a video already in HEVC.
+            val encoders = androidx.media3.transformer.DefaultEncoderFactory.Builder(host.applicationContext)
+                .setRequestedVideoEncoderSettings(androidx.media3.transformer.VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                .build()
+            val transformer = androidx.media3.transformer.Transformer.Builder(host.applicationContext)
+                .setVideoMimeType(androidx.media3.common.MimeTypes.VIDEO_H265)
+                .setAudioMimeType(androidx.media3.common.MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoders)
+                .addListener(object : androidx.media3.transformer.Transformer.Listener {
+                    override fun onCompleted(composition: androidx.media3.transformer.Composition, result: androidx.media3.transformer.ExportResult) {
+                        done.complete(true)
+                    }
+                    override fun onError(
+                        composition: androidx.media3.transformer.Composition,
+                        result: androidx.media3.transformer.ExportResult,
+                        exception: androidx.media3.transformer.ExportException,
+                    ) {
+                        Log.w(TAG, "video re-encode failed: ${exception.message}")
+                        done.complete(false)
+                    }
+                })
+                .build()
+            val dialog = MaterialAlertDialogBuilder(host)
+                .setTitle(com.p2p.messenger.R.string.video_compressing)
+                .setView(android.widget.FrameLayout(host).apply {
+                    val pad = (24 * host.resources.displayMetrics.density).toInt()
+                    setPadding(pad, pad / 2, pad, 0)
+                    addView(bar)
+                })
+                .setNegativeButton(android.R.string.cancel) { _, _ -> done.cancel() }
+                .setCancelable(false)
+                .show()
+            try {
+                transformer.start(item, out.absolutePath)
+                val holder = androidx.media3.transformer.ProgressHolder()
+                while (!done.isCompleted) {
+                    if (transformer.getProgress(holder) == androidx.media3.transformer.Transformer.PROGRESS_STATE_AVAILABLE) {
+                        if (bar.isIndeterminate) bar.isIndeterminate = false
+                        bar.setProgressCompat(holder.progress, true)
+                    }
+                    kotlinx.coroutines.delay(200)
+                }
+                done.await() // throws CancellationException after Cancel
+            } finally {
+                if (!done.isCompleted || done.isCancelled) transformer.cancel()
+                runCatching { dialog.dismiss() }
+            }
+        } } catch (e: java.util.concurrent.CancellationException) {
+            out.delete()
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "video re-encode failed: ${e.message}")
+            false
+        }
+        if (!ok) return null.also { out.delete() }
+        // The muxer copies the source's location into `udta`, and stamps times.
+        scrubMp4(out)
+        return Prepared(out, fileName.substringBeforeLast('.', fileName) + ".mp4", "video/mp4")
     }
 
     /** A copy of the audio and video tracks in a new container: no metadata, same bytes of media. */

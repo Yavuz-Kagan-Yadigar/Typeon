@@ -828,4 +828,8 @@
     <string name="call_camera_back">Основна камера</string>
     <string name="call_camera_external">Зовнішня камера</string>
     <string name="call_hangup_confirm">Завершити дзвінок?</string>
+    <string name="video_compressing">Стиснення відео…</string>
+    <string name="video_quality">Якість відео</string>
+    <string name="video_estimate">%1$s Мбіт/с · ≈ %2$s</string>
+    <string name="video_estimate_total">%1$s Мбіт/с · ≈ %2$s · усього ≈ %3$s</string>
 </resources>

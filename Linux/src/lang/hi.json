@@ -839,5 +839,8 @@
   "View once": "एक बार देखें",
   "Add more files": "और फ़ाइलें जोड़ें",
   "End the call?": "कॉल समाप्त करें?",
-  "Compressing video…": "वीडियो छोटा किया जा रहा है…"
+  "Compressing video…": "वीडियो छोटा किया जा रहा है…",
+  "Video quality": "वीडियो गुणवत्ता",
+  "Total ≈ {}": "कुल ≈ {}",
+  "{} → ≈ {} at {} Mbps": "{} → ≈ {}, {} Mbps पर"
 }

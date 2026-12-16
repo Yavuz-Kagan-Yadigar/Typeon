@@ -839,5 +839,8 @@
   "View once": "Одноразовий перегляд",
   "Add more files": "Додати файли",
   "End the call?": "Завершити дзвінок?",
-  "Compressing video…": "Стиснення відео…"
+  "Compressing video…": "Стиснення відео…",
+  "Video quality": "Якість відео",
+  "Total ≈ {}": "Усього ≈ {}",
+  "{} → ≈ {} at {} Mbps": "{} → ≈ {} при {} Мбіт/с"
 }

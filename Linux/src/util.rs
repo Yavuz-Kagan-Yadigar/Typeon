@@ -655,11 +655,185 @@ pub fn short_fingerprint(fingerprint: &str) -> String {
     fingerprint.chars().take(12).collect()
 }
 
+/// One video re-encode, shared with the GTK side: `level` (an index into
+/// [`VIDEO_LEVELS`]) from the send page, `percent` 0..=100 (0 until ffmpeg
+/// reports), `cancel` set by the dialog's Cancel button.
+pub struct VideoJob {
+    pub level: usize,
+    pub percent: std::sync::atomic::AtomicU32,
+    pub cancel: std::sync::atomic::AtomicBool,
+}
+
+impl VideoJob {
+    pub fn new(level: usize) -> Self {
+        Self { level, percent: Default::default(), cancel: Default::default() }
+    }
+}
+
+/// ffmpeg without a console window popping up on Windows.
+fn ffmpeg_command() -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Short side cap of a re-encoded video; same as Android's `OutgoingMedia`.
+const MAX_VIDEO_SHORT_SIDE: u64 = 1080;
+/// The send page's coarse quality slider, bits per pixel per second (Android's
+/// `VIDEO_LEVELS`). The default (2) puts 1080p near 4 Mbps.
+pub const VIDEO_LEVELS: [f64; 4] = [0.75, 1.25, 2.0, 3.0];
+pub const DEFAULT_VIDEO_LEVEL: usize = 2;
+/// Audio in the size estimate: re-encoded AAC at 96 kb/s.
+const ESTIMATE_AUDIO_BPS: u64 = 96_000;
+
+/// A video as `ffmpeg -i` describes it; width and height as stored (the
+/// short side is the same either way).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideoInfo {
+    pub duration_us: u64,
+    pub kbps: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+/// Runs `ffmpeg -i` on `path` (blocking, local file only). None when ffmpeg is
+/// missing or it is not a video.
+pub fn probe_video_file(path: &std::path::Path) -> Option<VideoInfo> {
+    let probe = ffmpeg_command()
+        .args(["-hide_banner", "-protocol_whitelist", "file", "-i"])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let (duration_us, kbps, width, height) = probe_video(&String::from_utf8_lossy(&probe.stderr));
+    (width > 0 && height > 0).then_some(VideoInfo { duration_us, kbps, width, height })
+}
+
+/// The video bitrate `level` re-encodes `info` to; None when it is not worth it
+/// (already that small and no downscale): the video is remuxed instead.
+pub fn video_target(info: &VideoInfo, level: usize) -> Option<u64> {
+    let bpp = VIDEO_LEVELS[level.min(VIDEO_LEVELS.len() - 1)];
+    let short = info.width.min(info.height);
+    let scale = (MAX_VIDEO_SHORT_SIDE as f64 / short as f64).min(1.0);
+    let pixels = (info.width as f64 * scale) as u64 * (info.height as f64 * scale) as u64;
+    let target = ((pixels as f64 * bpp) as u64).clamp(300_000, 12_000_000);
+    // Small already: a second lossy pass would only cost quality.
+    if short <= MAX_VIDEO_SHORT_SIDE && info.kbps > 0 && info.kbps * 1000 <= target * 5 / 4 {
+        return None;
+    }
+    Some(target)
+}
+
+/// About how many bytes `info` goes out as at `level`; `file_size` when it is not re-encoded.
+pub fn estimate_video_bytes(info: &VideoInfo, level: usize, file_size: u64) -> u64 {
+    match video_target(info, level) {
+        Some(bps) => (bps + ESTIMATE_AUDIO_BPS) * info.duration_us / 8_000_000,
+        None => file_size,
+    }
+}
+
+/// What `ffmpeg -i` prints about a file: (duration µs, total kb/s, width, height).
+/// Width and height are as stored; the short side is the same either way.
+fn probe_video(text: &str) -> (u64, u64, u64, u64) {
+    let mut duration = 0;
+    let mut kbps = 0;
+    let mut size = (0, 0);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Duration: ") {
+            let clock = rest.split(',').next().unwrap_or("");
+            let parts: Vec<f64> = clock.split(':').filter_map(|p| p.trim().parse().ok()).collect();
+            if parts.len() == 3 {
+                duration = ((parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]) * 1e6) as u64;
+            }
+            if let Some(b) = rest.split("bitrate: ").nth(1) {
+                kbps = b.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            }
+        } else if size == (0, 0) && line.starts_with("Stream #") && line.contains("Video:") {
+            size = line
+                .split(|c: char| c == ' ' || c == ',')
+                .filter_map(|word| {
+                    let (w, h) = word.split_once('x')?;
+                    Some((w.parse::<u64>().ok()?, h.parse::<u64>().ok()?))
+                })
+                .find(|&(w, h)| w >= 16 && h >= 16)
+                .unwrap_or((0, 0));
+        }
+    }
+    (duration, kbps, size.0, size.1)
+}
+
+/// Re-encodes `source` to HEVC MP4 at `out`: short side at most 1080, the
+/// bitrate of `job.level` ([`video_target`]), AAC 96 kb/s, no metadata. False when it is not worth it
+/// (already that small), ffmpeg/libx265 fails, or `job.cancel` is set: the
+/// caller then remuxes, or drops the send on cancel.
+fn transcode_video(source: &std::path::Path, out: &std::path::Path, job: &VideoJob) -> bool {
+    use std::io::BufRead;
+    use std::sync::atomic::Ordering;
+    let Some(info) = probe_video_file(source) else {
+        return false;
+    };
+    let Some(target) = video_target(&info, job.level) else {
+        return false;
+    };
+    let duration = info.duration_us;
+    let side = MAX_VIDEO_SHORT_SIDE;
+    // After autorotation: the short side capped, both sides even.
+    let filter = format!(
+        "scale=w='if(lte(iw,ih),trunc(min(iw,{side})/2)*2,-2)':h='if(lte(iw,ih),-2,trunc(min(ih,{side})/2)*2)'"
+    );
+    let Ok(mut child) = ffmpeg_command()
+        .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-protocol_whitelist", "file", "-i"])
+        .arg(source)
+        .args(["-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1"])
+        .args(["-vf", &filter, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "fast"])
+        .args(["-b:v", &target.to_string(), "-x265-params", "log-level=error", "-tag:v", "hvc1"])
+        .args(["-c:a", "aac", "-b:a", "96k"])
+        .args(["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"])
+        .args(["-movflags", "+faststart", "-progress", "pipe:1", "-f", "mp4"])
+        .arg(out)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(stdout) = child.stdout.take() {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if job.cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                break;
+            }
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok()) {
+                if duration > 0 {
+                    job.percent.store((us * 100 / duration).min(100) as u32, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let ok = child.wait().map(|status| status.success()).unwrap_or(false);
+    if !ok && !job.cancel.load(Ordering::Relaxed) {
+        log::warn!("ffmpeg HEVC re-encode failed: the video is remuxed instead");
+    }
+    ok && !job.cancel.load(Ordering::Relaxed)
+}
+
 /// What an outgoing file becomes before it is encrypted, same rules as the
 /// Android `util.OutgoingMedia`: an image becomes JPEG quality 90 (hi-res: a
 /// JPEG goes as it is, anything else becomes lossless JPEG XL), upright and
 /// without metadata; GIF, animated WebP and images with transparent pixels go
-/// as they are. A video is copied into a new container without metadata.
+/// as they are. A video (with `job`, not hi-res) is re-encoded to HEVC, short
+/// side at most 1080 (`transcode_video`); otherwise, or when that fails, it is
+/// copied into a new container without metadata.
 /// Anything that fails goes out unchanged. Returns (path, name, mime); the
 /// path is `source` or a new file in `tmp_dir` that the caller deletes.
 pub fn prepare_outgoing(
@@ -668,16 +842,34 @@ pub fn prepare_outgoing(
     mime: &str,
     hi_res: bool,
     tmp_dir: &std::path::Path,
+    job: Option<&VideoJob>,
 ) -> (std::path::PathBuf, String, String) {
     let out = tmp_dir.join(format!("out-{}", glib::uuid_string_random()));
+    let mp4 = out.with_extension("mp4");
+    let reencoded = match job {
+        Some(job) if is_video(mime) && !hi_res && media_magic(source) => {
+            let ok = transcode_video(source, &mp4, job);
+            if !ok {
+                let _ = std::fs::remove_file(&mp4);
+            }
+            ok
+        }
+        _ => false,
+    };
     // A vector image would be rasterized: it goes as it is, as on Android.
     let converted = if is_image(mime) && mime != "image/svg+xml" {
         image_for_sending(source, name, hi_res, &out)
+    } else if reencoded {
+        let base = name.rsplit_once('.').map(|(base, _)| base).unwrap_or(name);
+        Some((mp4, format!("{base}.mp4"), "video/mp4".to_string()))
+    } else if job.is_some_and(|job| job.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
+        // Cancelled re-encode: the caller drops the send.
+        None
     } else if is_video(mime) && media_magic(source) {
         let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("mp4");
         let out = out.with_extension(ext);
         // Local file only: a playlist named .mp4 must not make ffmpeg fetch anything.
-        let ok = std::process::Command::new("ffmpeg")
+        let ok = ffmpeg_command()
             .args([
                 "-hide_banner",
                 "-loglevel",
@@ -905,6 +1097,30 @@ fn is_animated_png(head: &[u8], source: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_reads_ffmpeg_info() {
+        let text = "  Duration: 00:01:02.50, start: 0.000000, bitrate: 17012 kb/s\n  Stream #0:0[0x1](eng): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 1920x1080, 16800 kb/s, 30 fps\n  Stream #0:1[0x2](eng): Audio: aac (LC), 48000 Hz, stereo, fltp, 256 kb/s\n";
+        assert_eq!(probe_video(text), (62_500_000, 17012, 1920, 1080));
+        assert_eq!(probe_video(""), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn video_target_caps_and_skips() {
+        let phone = VideoInfo { duration_us: 10_000_000, kbps: 17_000, width: 1920, height: 1080 };
+        // Default level: about 4.1 Mbps at 1080p, estimate = (video + audio) * 10 s.
+        assert_eq!(video_target(&phone, DEFAULT_VIDEO_LEVEL), Some(4_147_200));
+        assert_eq!(estimate_video_bytes(&phone, DEFAULT_VIDEO_LEVEL, 1), (4_147_200 + 96_000) * 10 / 8);
+        // 4K is scaled to 1080 first: same target as 1080p.
+        let uhd = VideoInfo { width: 3840, height: 2160, kbps: 50_000, ..phone };
+        assert_eq!(video_target(&uhd, DEFAULT_VIDEO_LEVEL), Some(4_147_200));
+        // Already small: not re-encoded, the estimate is the file itself.
+        let small = VideoInfo { kbps: 1_000, ..phone };
+        assert_eq!(video_target(&small, DEFAULT_VIDEO_LEVEL), None);
+        assert_eq!(estimate_video_bytes(&small, DEFAULT_VIDEO_LEVEL, 777), 777);
+        // Levels rise.
+        assert!(video_target(&phone, 0) < video_target(&phone, 3));
+    }
 
     #[test]
     fn magic_is_by_content() {

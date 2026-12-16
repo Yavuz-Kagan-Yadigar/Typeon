@@ -33,7 +33,10 @@ import java.util.UUID
  *  to send — the picked [uri] or camera [jpeg], or the editor's PNG in their
  *  place (as our own FileProvider URI, or its bytes for the camera). Call
  *  [release] once the send has copied it: an edited file is then deleted. */
-class PickedAttachment(val index: Int, val hiRes: Boolean, val uri: Uri?, val jpeg: ByteArray?, private val editedFile: File? = null, val viewOnce: Boolean = false) {
+class PickedAttachment(
+    val index: Int, val hiRes: Boolean, val uri: Uri?, val jpeg: ByteArray?, private val editedFile: File? = null, val viewOnce: Boolean = false,
+    val videoLevel: Int = OutgoingMedia.DEFAULT_VIDEO_LEVEL,
+) {
     fun release() {
         editedFile?.parentFile?.deleteRecursively()
     }
@@ -98,6 +101,9 @@ fun AppCompatActivity.promptAttachmentCaption(
         var media = false // photo or video: view once applies
         var mime: String? = null
         var loaded = false
+        var size = 0L // bytes, 0 if the provider does not say
+        var videoInfo: OutgoingMedia.VideoInfo? = null
+        var videoLevel = OutgoingMedia.DEFAULT_VIDEO_LEVEL
     }
     val items = if (jpeg != null) mutableListOf(Item(null)) else uris.map { Item(it) }.toMutableList()
     val kept = items.toMutableList()
@@ -130,6 +136,27 @@ fun AppCompatActivity.promptAttachmentCaption(
     }
     val lossless = pill(R.string.attachment_hi_res, true).apply { visibility = View.GONE }
     val viewOnce = pill(R.string.view_once_option, true).apply { visibility = View.GONE }
+    // Video quality (not lossless): a coarse slider and the estimated size of this file and of the whole send.
+    val quality = com.google.android.material.slider.Slider(this).apply {
+        valueFrom = 0f
+        valueTo = (OutgoingMedia.VIDEO_LEVELS.size - 1).toFloat()
+        stepSize = 1f
+        value = OutgoingMedia.DEFAULT_VIDEO_LEVEL.toFloat()
+        labelBehavior = com.google.android.material.slider.LabelFormatter.LABEL_GONE
+        contentDescription = getString(R.string.video_quality)
+    }
+    val estimate = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        textSize = 14f
+        gravity = Gravity.CENTER
+    }
+    val videoBox = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding(dp(24), dp(8), dp(24), 0)
+        addView(quality, LinearLayout.LayoutParams(MATCH, WRAP))
+        addView(estimate, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
     val editor = pill(R.string.attachment_editor, false).apply {
         setChipIconResource(R.drawable.ic_pen)
         visibility = View.INVISIBLE
@@ -168,24 +195,47 @@ fun AppCompatActivity.promptAttachmentCaption(
         return when (val e = item.edited) {
             is ByteArray -> PickedAttachment(i, item.hiRes, null, e, viewOnce = once)
             is File -> PickedAttachment(i, item.hiRes, FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once)
-            else -> PickedAttachment(i, item.hiRes, item.uri, jpeg, viewOnce = once)
+            else -> PickedAttachment(i, item.hiRes, item.uri, jpeg, viewOnce = once, videoLevel = item.videoLevel)
         }
     }
     lateinit var adapter: androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>
     fun refresh(item: Item) {
         kept.indexOf(item).takeIf { it >= 0 }?.let { adapter.notifyItemChanged(it) }
     }
-    // The pills follow the page on screen. Lossless and Editor: still images only; a JPEG XL goes as it is and has no Android decoder to edit with.
+    // The pills follow the page on screen. Lossless: still images and videos (a lossless video is not re-encoded).
+    // Editor: still images only; a JPEG XL goes as it is and has no Android decoder to edit with.
+    fun reencodes(item: Item) = item.video && !item.hiRes && item.videoInfo != null
+    fun updateEstimate(item: Item) {
+        val info = item.videoInfo ?: return
+        val mine = OutgoingMedia.estimateVideoBytes(info, item.videoLevel, item.size)
+        val bps = OutgoingMedia.videoTarget(info, item.videoLevel)?.bitrate?.toLong() ?: info.bitrate
+        val mbps = String.format(java.util.Locale.getDefault(), "%.1f", bps / 1_000_000.0)
+        val size = android.text.format.Formatter.formatShortFileSize(this, mine)
+        estimate.text = if (kept.size > 1) {
+            val total = kept.sumOf { if (reencodes(it)) OutgoingMedia.estimateVideoBytes(it.videoInfo!!, it.videoLevel, it.size) else it.size }
+            getString(R.string.video_estimate_total, mbps, size, android.text.format.Formatter.formatShortFileSize(this, total))
+        } else {
+            getString(R.string.video_estimate, mbps, size)
+        }
+    }
     fun syncControls() {
         val item = current() ?: return
+        // A lossless video keeps the space, so the pills do not jump under the finger.
+        videoBox.visibility = when {
+            item.loaded && reencodes(item) -> View.VISIBLE
+            item.video && item.videoInfo != null -> View.INVISIBLE
+            else -> View.GONE
+        }
+        quality.value = item.videoLevel.toFloat()
+        updateEstimate(item)
         val image = item.loaded && item.thumb != null && !item.jxl && !item.video
         lossless.setOnCheckedChangeListener(null)
         viewOnce.setOnCheckedChangeListener(null)
         lossless.isChecked = item.hiRes
         viewOnce.isChecked = item.viewOnce
-        lossless.setOnCheckedChangeListener { _, checked -> current()?.let { it.hiRes = checked; refresh(it) } }
+        lossless.setOnCheckedChangeListener { _, checked -> current()?.let { it.hiRes = checked; refresh(it); syncControls() } }
         viewOnce.setOnCheckedChangeListener { _, checked -> current()?.let { it.viewOnce = checked; refresh(it) } }
-        lossless.visibility = if (image) View.VISIBLE else View.GONE
+        lossless.visibility = if (image || (item.loaded && item.video)) View.VISIBLE else View.GONE
         viewOnce.visibility = if (item.media) View.VISIBLE else View.GONE
         editor.visibility = if (image) View.VISIBLE else View.INVISIBLE
     }
@@ -251,7 +301,7 @@ fun AppCompatActivity.promptAttachmentCaption(
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                     maxLines = 4
                 }, FrameLayout.LayoutParams(MATCH, MATCH))
-                addView(ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, FrameLayout.LayoutParams(MATCH, MATCH))
                 addView(ImageView(context).apply {
                     setImageResource(R.drawable.ic_play)
                     setColorFilter(Color.WHITE)
@@ -293,7 +343,7 @@ fun AppCompatActivity.promptAttachmentCaption(
                 pager.post { syncControls() }
             }
             val tags = card.getChildAt(4) as ViewGroup
-            tags.getChildAt(0).visibility = if (item.hiRes && !item.jxl && !item.video) View.VISIBLE else View.GONE
+            tags.getChildAt(0).visibility = if (item.hiRes && !item.jxl) View.VISIBLE else View.GONE
             tags.getChildAt(1).visibility = if (item.viewOnce && item.media) View.VISIBLE else View.GONE
         }
     }
@@ -309,6 +359,9 @@ fun AppCompatActivity.promptAttachmentCaption(
         override fun onPageSelected(position: Int) = syncControls()
     })
     editor.setOnClickListener { current()?.let { edit(it) } }
+    quality.addOnChangeListener { _, value, fromUser ->
+        if (fromUser) current()?.let { it.videoLevel = value.toInt(); updateEstimate(it) }
+    }
     send.setOnClickListener {
         sent = true
         dialog.dismiss()
@@ -329,6 +382,8 @@ fun AppCompatActivity.promptAttachmentCaption(
                 else -> decodeBitmapThumb(uri!!, thumbSize)
             }
             val label = if (uri != null) queryName(uri) else null
+            val size = if (uri != null) querySize(uri) else jpeg?.size?.toLong() ?: 0L
+            val info = if (video) OutgoingMedia.probeVideo { it.setDataSource(this@promptAttachmentCaption, uri!!) } else null
             val media = (thumb != null && !isJxl) || isJxl || com.p2p.messenger.ui.Disappear.viewOnceKind(mime ?: "")
             withContext(Dispatchers.Main) {
                 item.mime = mime
@@ -338,6 +393,8 @@ fun AppCompatActivity.promptAttachmentCaption(
                 item.name = label
                 item.thumb = thumb
                 item.media = media
+                item.size = size
+                item.videoInfo = info
                 item.loaded = true
                 refresh(item)
                 syncControls()
@@ -372,6 +429,7 @@ fun AppCompatActivity.promptAttachmentCaption(
             addView(lossless, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = gap / 2; marginEnd = gap / 2 })
             addView(viewOnce, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = gap / 2; marginEnd = gap / 2 })
         }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) })
+        addView(videoBox, LinearLayout.LayoutParams(MATCH, WRAP))
         addView(editor, LinearLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = gap / 2 })
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -500,6 +558,14 @@ private fun AppCompatActivity.isJxl(uri: Uri): Boolean = try {
     ImagePreview.isJxl(head.copyOf(maxOf(n, 0)))
 } catch (e: Exception) {
     false
+}
+
+private fun AppCompatActivity.querySize(uri: Uri): Long = try {
+    contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+    } ?: 0L
+} catch (e: Exception) {
+    0L
 }
 
 private fun AppCompatActivity.queryName(uri: Uri): String? = try {
