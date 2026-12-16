@@ -67,6 +67,9 @@ object NotificationHelper {
         return id
     }
 
+    /** When each conversation last counted a message (`clearIfReadUpTo`: chat messages have no own notification). */
+    private val lastPostAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     /** Unread-seen count per conversation for the summary notification (reset when the chat's notifications clear). */
     private val groupCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
@@ -79,7 +82,7 @@ object NotificationHelper {
      * Posts/updates (or cancels, when nothing is counted) the global count summary from [groupCounts]:
      * total unread-seen messages and the number of distinct chats. Never alerts on update.
      */
-    private fun refreshGlobalSummary(context: Context, pendingIntent: PendingIntent? = null, channel: String = MESSAGE_CHANNEL_ID) {
+    private fun refreshGlobalSummary(context: Context, pendingIntent: PendingIntent? = null, channel: String = MESSAGE_CHANNEL_ID, alert: Boolean = false) {
         @Suppress("NAME_SHADOWING") val context = LanguagePicker.localized(context)
         val manager = context.getSystemService(NotificationManager::class.java)
         val total = groupCounts.values.sum()
@@ -94,7 +97,9 @@ object NotificationHelper {
                 ?: Intent(context, com.p2p.messenger.MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val summaryText = context.resources.getQuantityString(R.plurals.notif_summary_from_chats, total, total, chats)
+        // One chat: "N new messages" (the plural follows N, so "from 1 chats" could not be avoided).
+        val summaryText = if (chats == 1) context.resources.getQuantityString(R.plurals.notif_count_messages, total, total)
+            else context.resources.getQuantityString(R.plurals.notif_summary_from_chats, total, total, chats)
         val publicVersion = NotificationCompat.Builder(context, channel)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notif_new_message))
@@ -106,8 +111,10 @@ object NotificationHelper {
             .setContentText(Quote.plain(summaryText))
             .setSmallIcon(R.drawable.ic_notification)
             .setAutoCancel(true)
-            // Silent: the chat's own notification already alerted; a first post would ring again.
-            .setSilent(true)
+            // This is the only message notification, so it alerts for a new message (the chat's channel
+            // sound) and stays silent on count refreshes.
+            .setSilent(!alert)
+            .setOnlyAlertOnce(!alert)
             .setContentIntent(intent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -359,8 +366,11 @@ object NotificationHelper {
                 cleared = true
             }
         }
+        val posted = lastPostAt[conversationId]
+        if (posted != null && posted <= readAt) cleared = true
         if (cleared) {
             groupCounts.remove(conversationId)
+            lastPostAt.remove(conversationId)
             refreshGlobalSummary(context)
         }
     }
@@ -455,6 +465,16 @@ object NotificationHelper {
             if (groupCount > 0) context.resources.getQuantityString(R.plurals.notif_count_messages, groupCount, groupCount)
             else context.getString(R.string.notif_new_message)
         } else text
+        val manager = context.getSystemService(NotificationManager::class.java)
+        // Owner decision: chat messages show ONE notification, the global count summary
+        // ("N new messages from M chats"). No per-chat notification beside it.
+        if (groupKey != null && countText) {
+            if (countAsNew) lastPostAt[groupKey] = System.currentTimeMillis()
+            manager.cancel(notificationId)
+            manager.cancel(summaryId(groupKey))
+            refreshGlobalSummary(context, pendingIntent, channel, alert = alert && countAsNew)
+            return
+        }
         val publicVersion = NotificationCompat.Builder(context, channel)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notif_new_message))
@@ -479,7 +499,6 @@ object NotificationHelper {
                 if (groupKey != null) setGroup(groupKey).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             }
             .build()
-        val manager = context.getSystemService(NotificationManager::class.java)
         manager.notify(notificationId, notification)
         // Per-chat summary once more than one message is grouped there, plus the ONE global count
         // summary. Children alert (above); both summaries never alert, so a burst still rings once

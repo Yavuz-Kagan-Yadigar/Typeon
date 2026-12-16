@@ -647,7 +647,7 @@ archive; no client can *prove* a server deleted anything. Archive rows expire
   timer fires.
 - **Drafts** are kept per chat in the encrypted database on this device only;
   they are never synced.
-- **Biometric unlock** (optional, strong biometrics only) unlocks the app lock
+- **Biometric unlock** (on by default, can be turned off; strong biometrics only) unlocks the app lock
   only while the vault is already open in the running process. After a reboot
   or process kill the password is always needed.
 - **Panic wipe.** The optional home-screen clock widget is a working clock; three

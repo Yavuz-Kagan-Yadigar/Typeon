@@ -432,6 +432,22 @@ chain already spreads Identity verification to the devices).
 
 ---
 
+### 2.4 Message requests and introductions
+
+- A first contact that the other side started is held as a **message request** until the
+  user accepts, blocks or ignores it (`list_message_requests`, `accept_message_request`,
+  `block_message_request`, `ignore_message_request`). First-contact packets carry the
+  sender's photo for the request list.
+- **Introduction**: A introduces contact B to contact C. A sends C a signed request; C
+  consents; A delivers the consent to B; B accepts or declines. Signatures are hybrid
+  (Ed25519 + ML-DSA-87). B's reach (device addresses) is filled from A's records.
+  If there is no direct path, the consent goes through a server drop-box keyed by a
+  pairing secret, so A cannot forge B's proof.
+- Each introducer may send at most 3 introductions a day (`INTRO_MAX_PER_DAY`), counted
+  separately for requests and for introductions delivered. Consent and decline need an
+  open introduction record. A decline is kept as a tombstone.
+- All introduction state is synced to the user's own devices (`SyncPayload.intro_meta`).
+
 ## 3. Message Encryption and Forward Secrecy
 
 ### 3.1 Session setup (hybrid KEM)
@@ -723,6 +739,7 @@ GroupUpdate {
   change: Add(identity_id) | Remove(identity_id) | Rename(string) | AvatarUpdate(bytes?)
           | Delete | TransferFounder(identity_id),
   group_name, members,                 // the state after the change
+  hidden: bool,                        // call-only group (section 5.7), covered by the signature
   member_devices, member_device_proofs, // device keys of members, vouched by the founder (delta)
   signed_by: string,                   // must be founder_identity_id
   signed_by_device: string,            // which founder device signed it
@@ -784,6 +801,19 @@ When a member is removed from the group:
   own data and keep whatever marker they had.
 
 ---
+
+### 5.7 Call-only groups
+
+- A call with several contacts runs through a hidden group (`hidden = true`). It is left
+  out of the group list. Receivers create it on the founder's `Add` with no acceptance step.
+- In a hidden group only calls and membership changes are kept. Every other packet is
+  acked and dropped.
+- The founder deletes the group after its call. A member still in the call defers the
+  delete. A member drops the group itself one hour later if the delete never comes.
+- Contacts that only the call group brought in (`app_meta` key `cgc:<group_id>`) are
+  deleted with it, unless another group still holds them.
+- The founder's vouch carries each member's inbound servers and signed prekey, so
+  members who are strangers to each other can make first contact.
 
 ## 6. Open Decisions
 

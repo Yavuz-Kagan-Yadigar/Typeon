@@ -69,7 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zstd p7zip-full libglib2.0-bin libclang-dev
           # whisper-rs-sys runs bindgen for the Windows target (build.sh).
-          echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib/llvm-*/lib -name 'libclang.so*' | head -n1)")" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(dirname "$(find /usr/lib/llvm-*/lib -name 'libclang.so*' | sort -V | tail -n1)")" >> "$GITHUB_ENV"
           rustup target add x86_64-pc-windows-gnullvm
           mkdir -p ~/tools
           curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/llvm-mingw-$LLVM_MINGW-ucrt-ubuntu-22.04-x86_64.tar.xz"

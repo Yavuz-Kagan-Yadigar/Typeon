@@ -18,7 +18,11 @@ extra devices.
 
 - **Text, photos, files, voice messages and stickers.** Reply to a message by
   swiping it, react with a double tap, edit or delete what you sent.
-- **Voice and video calls**, one to one or in a group.
+- **Voice and video calls**, one to one or in a group, with screen sharing on
+  Android. Call several contacts at once from the Calls tab.
+- **Offline voice transcription** with Whisper, on your own device.
+- **Message requests and introductions.** New contacts wait in an inbox. Share
+  a contact to introduce two people you know.
 - **Groups** with their own encryption, and a shared whiteboard.
 - **Disappearing messages** per chat, and **view once** photos and videos.
 - **Scheduled messages.** Pick a time and the message is delivered then, even

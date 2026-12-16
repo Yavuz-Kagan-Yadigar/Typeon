@@ -57,7 +57,12 @@ PROFILE=debug
 for a in "$@"; do [ "$a" = --release ] && PROFILE=release; done
 PFLAG=; [ $PROFILE = release ] && PFLAG=--release
 if ! cargo build --target $T -p whisper-rs-sys $PFLAG; then
-    OUTLIB=$(ls -td target/$T/$PROFILE/build/whisper-rs-sys-*/out/lib | head -n1)
-    for l in ggml ggml-base ggml-cpu; do cp "$OUTLIB/$l.a" "$ALIAS/lib$l.a"; done
+    # The cmake install dir differs between hosts (out/lib locally, elsewhere on CI): search the whole out dir.
+    OUTDIR=$(ls -td target/$T/$PROFILE/build/whisper-rs-sys-*/out | head -n1)
+    for l in ggml ggml-base ggml-cpu; do
+        A=$(find "$OUTDIR" -name "$l.a" | head -n1)
+        [ -n "$A" ] || { echo "build.sh: $l.a not found under $OUTDIR" >&2; find "$OUTDIR" -name '*.a' >&2; exit 1; }
+        cp "$A" "$ALIAS/lib$l.a"
+    done
 fi
 exec cargo build --target $T "$@"
