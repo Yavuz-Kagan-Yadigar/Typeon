@@ -485,26 +485,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (idx >= 0) notifyItemChanged(idx)
     }
 
-    /** Multi-select (see [MessageSelection]): selected message ids. One [Kind] at a time,
-     *  set by the first pick, because the actions differ per kind. While anything is selected,
-     *  tap and long press toggle the row instead of acting. */
-    enum class Kind { TEXT, IMAGE, VIDEO, VOICE, STICKER, FILE }
+    /** Multi-select (see [MessageSelection]): selected message ids, any mix of types.
+     *  While anything is selected, tap and long press toggle the row instead of acting. */
     val selectedIds = LinkedHashSet<String>()
-    private var selectedKind: Kind? = null
     var onSelectionChanged: (() -> Unit)? = null
     val selecting get() = selectedIds.isNotEmpty()
     private var recyclerView: RecyclerView? = null
-
-    fun kindOf(item: Item): Kind {
-        val a = item.attachment ?: return Kind.TEXT
-        return when {
-            a.isSticker -> Kind.STICKER
-            a.mimeType.startsWith("audio/") && (a.durationMs ?: 0) > 0 -> Kind.VOICE
-            a.mimeType.startsWith("image/") -> Kind.IMAGE
-            a.mimeType.startsWith("video/") -> Kind.VIDEO
-            else -> Kind.FILE
-        }
-    }
 
     /** Selected items, in chat order. */
     fun selectedItems(): List<Item> = items.filter { it.messageId in selectedIds && !it.isDeleted }
@@ -513,16 +499,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // A disappearing message is never picked: selection copies and forwards.
         // A share-contact card is a local marker row: never part of a bulk copy/forward/delete.
         if (item.isDeleted || Disappear.locked(item) || item.introCardIntroId != null) return
-        if (!selectedIds.remove(item.messageId)) {
-            val kind = kindOf(item)
-            if (selectedKind != null && selectedKind != kind) {
-                recyclerView?.let { android.widget.Toast.makeText(it.context, R.string.msg_select_same_kind, android.widget.Toast.LENGTH_SHORT).show() }
-                return
-            }
-            selectedKind = kind
-            selectedIds.add(item.messageId)
-        }
-        if (selectedIds.isEmpty()) selectedKind = null
+        if (!selectedIds.remove(item.messageId)) selectedIds.add(item.messageId)
         val i = indexOfMessageId(item.messageId)
         if (i >= 0) notifyItemChanged(i)
         onSelectionChanged?.invoke()
@@ -532,7 +509,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (selectedIds.isEmpty()) return
         val was = selectedIds.toList()
         selectedIds.clear()
-        selectedKind = null
         was.forEach { id -> indexOfMessageId(id).takeIf { it >= 0 }?.let { notifyItemChanged(it) } }
         onSelectionChanged?.invoke()
     }
@@ -1277,10 +1253,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         notifyItemChanged(idx)
         // A selected row that is deleted leaves the selection.
-        if (selectedIds.remove(targetMessageId)) {
-            if (selectedIds.isEmpty()) selectedKind = null
-            onSelectionChanged?.invoke()
-        }
+        if (selectedIds.remove(targetMessageId)) onSelectionChanged?.invoke()
         // A deleted message no longer groups with its neighbours. Rebind them too, so they
         // un-merge (spacing, timestamp and sender row are restored).
         if (idx > 0) notifyItemChanged(idx - 1)

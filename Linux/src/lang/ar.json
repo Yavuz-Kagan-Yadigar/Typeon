@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "عند عدم وجود إدخال. يتطلب عبارة المرور الإضافية.",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "يصبح {} المؤسس. تبقى عضوًا، لكن لم يعد بإمكانك إزالة الأشخاص أو نقل الدور.",
   "{} minutes": "{} دقيقة",
-  "{} selected": "تم تحديد {}"
+  "{} selected": "تم تحديد {}",
+  "Copy caption": "نسخ التعليق",
+  "Copy attachment": "نسخ المرفق",
+  "Could not copy the attachment": "تعذّر نسخ المرفق"
 }

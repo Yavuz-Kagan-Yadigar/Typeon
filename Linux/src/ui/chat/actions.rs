@@ -164,6 +164,44 @@ impl ChatView {
             }
         }
 
+        // An attachment's own copy entries: the file (an image as a picture) and, when it has one, the caption.
+        if let Some(attachment) = entry
+            .attachment
+            .as_ref()
+            .filter(|a| !locked && !entry.deleted && a.status == "complete")
+        {
+            let (app, file_id, clip) = (self.app().clone(), attachment.file_id.clone(), anchor.clone());
+            let image = util::is_image(&attachment.mime);
+            actions.push((
+                "edit-copy-symbolic",
+                if image { t("Copy image") } else { t("Copy attachment") }.to_string(),
+                false,
+                Box::new(move || {
+                    let (app, file_id, clipboard) = (app.clone(), file_id.clone(), clip.clipboard());
+                    app::run_in_background(
+                        move || core::attachment_plaintext_path(&file_id),
+                        move |result| match result {
+                            Ok(path) if image => crate::ui::media::copy_image(&app, &path, clipboard),
+                            Ok(path) => crate::ui::media::copy_file(&app, &path, clipboard),
+                            Err(_) => app.toast(t("Could not copy the attachment")),
+                        },
+                    );
+                }),
+            ));
+        }
+        if !locked && !entry.deleted && entry.attachment.is_some() && !entry.text.trim().is_empty() {
+            let (text, clip, app) = (util::quote_plain(&entry.text), anchor.clone(), self.app().clone());
+            actions.push((
+                "edit-copy-symbolic",
+                t("Copy caption").to_string(),
+                false,
+                Box::new(move || {
+                    clip.clipboard().set_text(&text);
+                    app.toast(t("Copied"));
+                }),
+            ));
+        }
+
         // Who got my message, with Resend for those who did not (Android: DeliveryInfo.kt).
         if !saved && entry.mine && !entry.deleted && !entry.id.starts_with("legacy:") {
             let view = self.clone();

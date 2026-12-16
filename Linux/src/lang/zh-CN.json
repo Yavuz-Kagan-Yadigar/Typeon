@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "无操作时。需要额外口令。",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "{} 将成为创建者。你仍是成员，但不能再移除他人或移交此身份。",
   "{} minutes": "{} 分钟",
-  "{} selected": "已选择 {}"
+  "{} selected": "已选择 {}",
+  "Copy caption": "复制说明文字",
+  "Copy attachment": "复制附件",
+  "Could not copy the attachment": "无法复制附件"
 }

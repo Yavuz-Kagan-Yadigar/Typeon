@@ -302,6 +302,8 @@
     <string name="action_save_to_downloads">Зберегти в «Завантаження»</string>
     <string name="action_save_as_jxl">Зберегти як JPEG XL</string>
     <string name="action_copy_image">Копіювати зображення</string>
+    <string name="action_copy_caption">Копіювати підпис</string>
+    <string name="action_copy_attachment">Копіювати вкладення</string>
     <string name="msg_saved_to_downloads">Збережено в Downloads/P2P</string>
     <string name="action_open_with">Відкрити за допомогою…</string>
     <string name="lbl_open_with_chooser">Відкрити за допомогою</string>
@@ -675,7 +677,6 @@
     <string name="msg_forward_pick_chat">Виберіть розмову для пересилання</string>
     <string name="confirm_forward">Переслати %1$s?</string>
     <string name="action_select">Вибрати</string>
-    <string name="msg_select_same_kind">Разом можна вибрати лише повідомлення одного типу</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">Видалити це повідомлення?</item>
         <item quantity="few">Видалити ці %d повідомлення?</item>

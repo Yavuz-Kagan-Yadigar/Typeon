@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "Без активности. Нужен дополнительный пароль.",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "{} становится основателем. Вы остаётесь участником, но больше не сможете удалять людей или передавать роль.",
   "{} minutes": "{} мин",
-  "{} selected": "Выбрано: {}"
+  "{} selected": "Выбрано: {}",
+  "Copy caption": "Копировать подпись",
+  "Copy attachment": "Копировать вложение",
+  "Could not copy the attachment": "Не удалось скопировать вложение"
 }

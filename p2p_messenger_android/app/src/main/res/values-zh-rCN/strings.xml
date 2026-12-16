@@ -273,6 +273,8 @@
     <string name="action_save_to_downloads">保存到下载</string>
     <string name="action_save_as_jxl">保存为 JPEG XL</string>
     <string name="action_copy_image">复制图片</string>
+    <string name="action_copy_caption">复制说明文字</string>
+    <string name="action_copy_attachment">复制附件</string>
     <string name="msg_saved_to_downloads">已保存到 Downloads/P2P</string>
     <string name="action_open_with">用其他应用打开…</string>
     <string name="lbl_open_with_chooser">用其他应用打开</string>
@@ -619,7 +621,6 @@
     <string name="msg_forward_pick_chat">选择要转发到的聊天</string>
     <string name="confirm_forward">转发给 %1$s？</string>
     <string name="action_select">选择</string>
-    <string name="msg_select_same_kind">只能同时选择相同类型的消息</string>
     <plurals name="confirm_delete_messages">
         <item quantity="other">删除这 %d 条消息？</item>
     </plurals>

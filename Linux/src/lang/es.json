@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "Sin actividad. Requiere la contraseña adicional.",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "{} pasa a ser el fundador. Sigues siendo miembro, pero ya no puedes expulsar a nadie ni ceder el rol.",
   "{} minutes": "{} minutos",
-  "{} selected": "{} seleccionados"
+  "{} selected": "{} seleccionados",
+  "Copy caption": "Copiar descripción",
+  "Copy attachment": "Copiar archivo adjunto",
+  "Could not copy the attachment": "No se pudo copiar el archivo adjunto"
 }

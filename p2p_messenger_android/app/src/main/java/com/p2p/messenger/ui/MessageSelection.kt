@@ -16,8 +16,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * Multi-message selection for ChatActivity and GroupChatActivity: the
- * adapter keeps the selected ids (one kind at a time, see
- * [SimpleChatAdapter.Kind]), this shows the action bar over the toolbar.
+ * adapter keeps the selected ids (any mix of message types), this shows the
+ * action bar over the toolbar. Copy, Forward and Save act on the selected
+ * messages they apply to; Delete needs every selected message to be mine.
  * Back or the bar's close button ends the selection.
  */
 class MessageSelection(
@@ -53,11 +54,9 @@ class MessageSelection(
 
     override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
         val items = adapter.selectedItems()
-        val text = items.all { it.attachment == null }
-        menu.findItem(R.string.lbl_copy).isVisible = text
-        menu.findItem(R.string.action_forward).isVisible = items.all(Forward::canForward)
-        menu.findItem(R.string.action_save_to_downloads).isVisible =
-            !text && items.all { it.attachment?.status == SimpleChatAdapter.AttachmentStatus.COMPLETE }
+        menu.findItem(R.string.lbl_copy).isVisible = items.any { copyText(it) != null }
+        menu.findItem(R.string.action_forward).isVisible = items.any(Forward::canForward)
+        menu.findItem(R.string.action_save_to_downloads).isVisible = items.any { saveable(it) != null }
         menu.findItem(R.string.action_delete_message).isVisible = items.all { it.isMine }
         return true
     }
@@ -70,11 +69,11 @@ class MessageSelection(
         }
         when (menuItem.itemId) {
             R.string.lbl_copy -> {
-                com.p2p.messenger.util.copySensitive(activity, "message", items.joinToString("\n") { com.p2p.messenger.util.Quote.plain(Forward.strip(it.text)) })
+                com.p2p.messenger.util.copySensitive(activity, "message", items.mapNotNull(::copyText).joinToString("\n"))
                 Toast.makeText(activity, R.string.lbl_copied, Toast.LENGTH_SHORT).show()
             }
-            R.string.action_forward -> Forward.start(activity, items)
-            R.string.action_save_to_downloads -> items.forEach { item -> item.attachment?.let(save) }
+            R.string.action_forward -> Forward.start(activity, items.filter(Forward::canForward))
+            R.string.action_save_to_downloads -> items.forEach { item -> saveable(item)?.let(save) }
             R.string.action_delete_message -> {
                 confirmDelete(items)
                 return true // the selection stays until the dialog is answered
@@ -84,6 +83,14 @@ class MessageSelection(
         mode.finish()
         return true
     }
+
+    /** Text a message adds to Copy: a text message's body or an attachment's caption. */
+    private fun copyText(item: SimpleChatAdapter.Item): String? =
+        (if (item.attachment == null) item.text else item.caption)
+            .let { com.p2p.messenger.util.Quote.plain(Forward.strip(it)) }.takeIf { it.isNotBlank() }
+
+    private fun saveable(item: SimpleChatAdapter.Item) =
+        item.attachment?.takeIf { it.status == SimpleChatAdapter.AttachmentStatus.COMPLETE }
 
     override fun onDestroyActionMode(mode: ActionMode) {
         this.mode = null

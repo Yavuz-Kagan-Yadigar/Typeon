@@ -305,6 +305,8 @@
     <string name="action_save_to_downloads">Save to Downloads</string>
     <string name="action_save_as_jxl">Save as JPEG XL</string>
     <string name="action_copy_image">Copy image</string>
+    <string name="action_copy_caption">Copy caption</string>
+    <string name="action_copy_attachment">Copy attachment</string>
     <string name="msg_saved_to_downloads">Saved to Downloads/P2P</string>
     <string name="action_open_with">Open with…</string>
     <string name="lbl_open_with_chooser">Open with</string>
@@ -675,7 +677,6 @@
     <string name="msg_forward_pick_chat">Choose a chat to forward to</string>
     <string name="confirm_forward">Forward to %1$s?</string>
     <string name="action_select">Select</string>
-    <string name="msg_select_same_kind">Only messages of the same type can be selected together</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">Delete this message?</item>
         <item quantity="other">Delete these %d messages?</item>

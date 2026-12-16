@@ -1,5 +1,5 @@
 //! Multi-select: bubble menu "Select", then a click toggles bubbles; the bar
-//! copies, forwards or deletes them together.
+//! copies, forwards or deletes them together, any mix of message types.
 
 use super::*;
 
@@ -68,6 +68,20 @@ pub(super) fn connect_select_bar(view: &Rc<ChatView>) {
     bar.forward.connect_clicked(with(|v| v.forward_selected()));
     bar.delete.connect_clicked(with(|v| v.delete_selected()));
     bar.cancel.connect_clicked(with(|v| v.end_selection()));
+}
+
+fn usable(e: &Entry) -> bool {
+    e.expire.is_none() && !e.deleted && !e.id.starts_with("legacy:")
+}
+
+/// Text a message adds to Copy: a text message's body or an attachment's caption.
+fn copyable(e: &Entry) -> bool {
+    usable(e) && !e.text.trim().is_empty()
+}
+
+/// Stickers are not forwarded: sent as a file they would lose the sticker look.
+fn forwardable(e: &Entry) -> bool {
+    usable(e) && !e.attachment.as_ref().is_some_and(|a| a.sticker)
 }
 
 impl ChatView {
@@ -139,18 +153,10 @@ impl ChatView {
         }
         let bar = &self.select_bar;
         bar.count.set_label(&tf!("{} selected", entries.len()));
-        // Same rules as the single-message menu (`push_bubble_actions`).
-        let usable = |e: &Entry| e.expire.is_none() && !e.deleted && !e.id.starts_with("legacy:");
-        bar.copy.set_sensitive(
-            entries
-                .iter()
-                .all(|e| usable(e) && e.attachment.is_none()),
-        );
-        bar.forward.set_sensitive(
-            entries
-                .iter()
-                .all(|e| usable(e) && !e.attachment.as_ref().is_some_and(|a| a.sticker)),
-        );
+        // Any mix of message types: Copy and Forward act on the selected messages they apply to
+        // (same rules as the single-message menu, `push_bubble_actions`); Delete needs all to be mine.
+        bar.copy.set_sensitive(entries.iter().any(copyable));
+        bar.forward.set_sensitive(entries.iter().any(forwardable));
         bar.delete.set_sensitive(
             entries
                 .iter()
@@ -162,6 +168,7 @@ impl ChatView {
         let text = self
             .selected_entries()
             .iter()
+            .filter(|e| copyable(e))
             .map(|e| util::quote_plain(&e.text))
             .collect::<Vec<_>>()
             .join("\n\n");
@@ -171,7 +178,8 @@ impl ChatView {
     }
 
     fn forward_selected(self: &Rc<Self>) {
-        let entries = self.selected_entries();
+        let mut entries = self.selected_entries();
+        entries.retain(forwardable);
         self.end_selection();
         if !entries.is_empty() {
             self.forward_many(entries);

@@ -269,6 +269,8 @@
     <string name="action_save_to_downloads">डाउनलोड में सहेजें</string>
     <string name="action_save_as_jxl">JPEG XL के रूप में सहेजें</string>
     <string name="action_copy_image">चित्र कॉपी करें</string>
+    <string name="action_copy_caption">कैप्शन कॉपी करें</string>
+    <string name="action_copy_attachment">अटैचमेंट कॉपी करें</string>
     <string name="msg_saved_to_downloads">Downloads/P2P में सहेजा गया</string>
     <string name="action_open_with">इससे खोलें…</string>
     <string name="lbl_open_with_chooser">इससे खोलें</string>
@@ -600,7 +602,6 @@
     <string name="msg_forward_pick_chat">आगे भेजने के लिए एक चैट चुनें</string>
     <string name="confirm_forward">%1$s को आगे भेजें?</string>
     <string name="action_select">चुनें</string>
-    <string name="msg_select_same_kind">एक साथ केवल एक ही प्रकार के संदेश चुने जा सकते हैं</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">क्या यह संदेश हटाना है?</item>
         <item quantity="other">क्या ये %d संदेश हटाने हैं?</item>

@@ -207,8 +207,12 @@ internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, 
         add(R.drawable.ic_expand_more, R.string.action_save_to_downloads) { saveAttachmentToDownloads(attachment) }
         // Save to Downloads hands out a JPEG XL as PNG/GIF; this keeps the original.
         if (attachment.fileName.endsWith(".jxl", true) || attachment.mimeType == "image/jxl") add(R.drawable.ic_expand_more, R.string.action_save_as_jxl) { saveAttachmentToDownloads(attachment, original = true) }
-        if (attachment.mimeType.startsWith("image/")) add(R.drawable.ic_menu_copy, R.string.action_copy_image) { OutgoingMedia.copyImage(this, attachment.fileId) }
+        add(R.drawable.ic_menu_copy, if (attachment.mimeType.startsWith("image/")) R.string.action_copy_image else R.string.action_copy_attachment) { OutgoingMedia.copyAttachment(this, attachment.fileId) }
         if (attachment.isSticker && !item.isMine) add(R.drawable.ic_sticker, R.string.action_add_to_my_stickers) { stickerPicker.saveReceived(attachment.fileId) }
+    }
+    if (!locked && item.caption.isNotBlank()) add(R.drawable.ic_menu_copy, R.string.action_copy_caption) {
+        com.p2p.messenger.util.copySensitive(this, "message", com.p2p.messenger.util.Quote.plain(com.p2p.messenger.util.Forward.strip(item.caption)))
+        Toast.makeText(this, R.string.lbl_copied, Toast.LENGTH_SHORT).show()
     }
     if (ready && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_menu_forward, R.string.action_forward) { com.p2p.messenger.util.Forward.start(this, item) }
     if (ready && !isSaved && com.p2p.messenger.util.Forward.canForward(item)) add(R.drawable.ic_bookmark, R.string.action_save_message) { com.p2p.messenger.util.Forward.save(this, item) }

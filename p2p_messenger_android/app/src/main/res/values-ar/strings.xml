@@ -282,6 +282,8 @@
     <string name="action_save_to_downloads">حفظ في التنزيلات</string>
     <string name="action_save_as_jxl">حفظ كملف JPEG XL</string>
     <string name="action_copy_image">نسخ الصورة</string>
+    <string name="action_copy_caption">نسخ التعليق</string>
+    <string name="action_copy_attachment">نسخ المرفق</string>
     <string name="msg_saved_to_downloads">تم الحفظ في مجلد Downloads/P2P</string>
     <string name="action_open_with">فتح بواسطة…</string>
     <string name="lbl_open_with_chooser">فتح بواسطة</string>
@@ -635,7 +637,6 @@
     <string name="msg_forward_pick_chat">اختر محادثة لإعادة التوجيه إليها</string>
     <string name="confirm_forward">هل تريد إعادة التوجيه إلى %1$s؟</string>
     <string name="action_select">تحديد</string>
-    <string name="msg_select_same_kind">لا يمكن تحديد إلا رسائل من النوع نفسه معًا</string>
     <plurals name="confirm_delete_messages">
         <item quantity="zero">هل تريد حذف %d رسالة؟</item>
         <item quantity="one">هل تريد حذف هذه الرسالة؟</item>

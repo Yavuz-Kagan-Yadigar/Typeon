@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "कोई इनपुट न होने पर। अतिरिक्त पासफ़्रेज़ आवश्यक है।",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "{} संस्थापक बन जाता है। आप सदस्य बने रहते हैं, लेकिन अब किसी को हटा या भूमिका आगे नहीं सौंप सकते।",
   "{} minutes": "{} मिनट",
-  "{} selected": "{} चुने गए"
+  "{} selected": "{} चुने गए",
+  "Copy caption": "कैप्शन कॉपी करें",
+  "Copy attachment": "अटैचमेंट कॉपी करें",
+  "Could not copy the attachment": "अटैचमेंट कॉपी नहीं हो सका"
 }

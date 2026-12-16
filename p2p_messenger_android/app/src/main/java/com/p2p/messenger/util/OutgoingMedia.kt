@@ -121,9 +121,9 @@ object OutgoingMedia {
             fileName to mimeType
         }
 
-    /** A received image on the clipboard: its decrypted copy. A JPEG XL is already a PNG there (see `savedAs`). The AppLock purge of `plain_cache` makes a later
-     *  paste fail. */
-    fun copyImage(activity: androidx.appcompat.app.AppCompatActivity, fileId: String) {
+    /** An attachment (any type) on the clipboard: its decrypted copy. A JPEG XL is already a PNG there (see `savedAs`). The AppLock purge of `plain_cache`
+     *  makes a later paste fail. */
+    fun copyAttachment(activity: androidx.appcompat.app.AppCompatActivity, fileId: String) {
         activity.lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val path = try {
                 P2PLib.getAttachmentPlaintextPath(fileId)
@@ -136,7 +136,7 @@ object OutgoingMedia {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 // Sensitive (no keyboard or overlay preview) and cleared after 60 s, like text copies.
                 val copied = uri != null && runCatching {
-                    copySensitiveClip(activity, android.content.ClipData.newUri(activity.contentResolver, "image", uri))
+                    copySensitiveClip(activity, android.content.ClipData.newUri(activity.contentResolver, "attachment", uri))
                 }.isSuccess
                 // Android 13+ shows its own confirmation.
                 if (!copied || Build.VERSION.SDK_INT < 33) {

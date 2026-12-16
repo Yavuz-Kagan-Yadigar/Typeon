@@ -295,6 +295,8 @@
     <string name="action_save_to_downloads">Guardar en Descargas</string>
     <string name="action_save_as_jxl">Guardar como JPEG XL</string>
     <string name="action_copy_image">Copiar imagen</string>
+    <string name="action_copy_caption">Copiar descripción</string>
+    <string name="action_copy_attachment">Copiar archivo adjunto</string>
     <string name="msg_saved_to_downloads">Guardado en Descargas/P2P</string>
     <string name="action_open_with">Abrir con…</string>
     <string name="lbl_open_with_chooser">Abrir con</string>
@@ -666,7 +668,6 @@
     <string name="msg_forward_pick_chat">Elige un chat al que reenviar</string>
     <string name="confirm_forward">¿Reenviar a %1$s?</string>
     <string name="action_select">Seleccionar</string>
-    <string name="msg_select_same_kind">Solo se pueden seleccionar juntos mensajes del mismo tipo</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">¿Eliminar este mensaje?</item>
         <item quantity="many">¿Eliminar estos %d mensajes?</item>

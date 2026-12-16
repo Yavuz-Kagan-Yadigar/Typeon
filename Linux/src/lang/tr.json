@@ -830,5 +830,8 @@
   "Without input. Needs the extra passphrase.": "İşlem yapılmadığında. Ek parola gerekir.",
   "{} becomes the founder. You stay a member, but you can no longer remove people or hand the role on.": "{} kurucu olur. Üye olarak kalırsınız, ancak artık kimseyi çıkaramaz ve rolü devredemezsiniz.",
   "{} minutes": "{} dakika",
-  "{} selected": "{} seçildi"
+  "{} selected": "{} seçildi",
+  "Copy caption": "Açıklamayı kopyala",
+  "Copy attachment": "Eki kopyala",
+  "Could not copy the attachment": "Ek kopyalanamadı"
 }

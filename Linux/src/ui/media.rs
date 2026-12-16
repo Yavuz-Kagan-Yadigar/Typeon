@@ -91,21 +91,7 @@ pub fn open(app: &Rc<App>, path: &str, mime: &str, title: &str) {
             .build();
         let app = app.clone();
         let path = path.to_string();
-        copy.connect_clicked(move |button| {
-            let (app, path, clipboard) = (app.clone(), path.clone(), button.clipboard());
-            crate::app::run_in_background(
-                // Decoded with gdk-pixbuf on the worker (pure decoding is
-                // thread-safe); the GdkTexture is built on the main thread.
-                move || decode_rgba(&path).ok_or_else(|| "cannot decode this image".to_string()),
-                move |result| match result {
-                    Ok(rgba) => {
-                        clipboard.set_texture(&rgba_texture(&rgba));
-                        app.toast(t("Image copied"));
-                    }
-                    Err(error) => app.toast(&tf!("Could not copy the image: {}", error)),
-                },
-            );
-        });
+        copy.connect_clicked(move |button| copy_image(&app, &path, button.clipboard()));
         header.pack_end(&copy);
     }
 
@@ -602,6 +588,30 @@ fn launch_externally(app: &Rc<App>, path: &str) {
             }
         },
     );
+}
+
+/// Puts a decoded image on the clipboard as a texture. Decoded with gdk-pixbuf on the
+/// worker (pure decoding is thread-safe); the GdkTexture is built on the main thread.
+pub fn copy_image(app: &Rc<App>, path: &str, clipboard: gtk::gdk::Clipboard) {
+    let (app, path) = (app.clone(), path.to_string());
+    crate::app::run_in_background(
+        move || decode_rgba(&path).ok_or_else(|| "cannot decode this image".to_string()),
+        move |result| match result {
+            Ok(rgba) => {
+                clipboard.set_texture(&rgba_texture(&rgba));
+                app.toast(t("Image copied"));
+            }
+            Err(error) => app.toast(&tf!("Could not copy the image: {}", error)),
+        },
+    );
+}
+
+/// Puts a file on the clipboard (a file list: a file manager pastes the file itself).
+/// It is the decrypted cache copy, so a later lock purge makes the paste fail.
+pub fn copy_file(app: &Rc<App>, path: &str, clipboard: gtk::gdk::Clipboard) {
+    let list = gtk::gdk::FileList::from_array(&[gio::File::for_path(path)]);
+    clipboard.set_content(Some(&gtk::gdk::ContentProvider::for_value(&list.to_value())))
+        .map_or_else(|_| app.toast(t("Could not copy the attachment")), |_| app.toast(t("Copied")));
 }
 
 /// Copies the decrypted attachment somewhere the user chooses. The plaintext

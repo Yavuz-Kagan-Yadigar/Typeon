@@ -271,6 +271,8 @@
     <string name="action_save_to_downloads">Сохранить в «Загрузки»</string>
     <string name="action_save_as_jxl">Сохранить как JPEG XL</string>
     <string name="action_copy_image">Копировать изображение</string>
+    <string name="action_copy_caption">Копировать подпись</string>
+    <string name="action_copy_attachment">Копировать вложение</string>
     <string name="msg_saved_to_downloads">Сохранено в Downloads/P2P</string>
     <string name="action_open_with">Открыть в…</string>
     <string name="lbl_open_with_chooser">Открыть в</string>
@@ -606,7 +608,6 @@
     <string name="msg_forward_pick_chat">Выберите чат для пересылки</string>
     <string name="confirm_forward">Переслать в чат «%1$s»?</string>
     <string name="action_select">Выбрать</string>
-    <string name="msg_select_same_kind">Вместе можно выбирать только сообщения одного типа</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">Удалить это сообщение?</item>
         <item quantity="few">Удалить эти %d сообщения?</item>

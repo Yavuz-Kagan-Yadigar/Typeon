@@ -285,6 +285,8 @@
     <string name="action_save_to_downloads">İndirilenler\'e kaydet</string>
     <string name="action_save_as_jxl">JPEG XL olarak kaydet</string>
     <string name="action_copy_image">Resmi kopyala</string>
+    <string name="action_copy_caption">Açıklamayı kopyala</string>
+    <string name="action_copy_attachment">Eki kopyala</string>
     <string name="msg_saved_to_downloads">İndirilenler/P2P klasörüne kaydedildi</string>
     <string name="action_open_with">Birlikte aç…</string>
     <string name="lbl_open_with_chooser">Birlikte aç</string>
@@ -638,7 +640,6 @@
     <string name="msg_forward_pick_chat">İletmek için bir sohbet seçin</string>
     <string name="confirm_forward">%1$s sohbetine iletilsin mi?</string>
     <string name="action_select">Seç</string>
-    <string name="msg_select_same_kind">Yalnızca aynı türdeki mesajlar birlikte seçilebilir</string>
     <plurals name="confirm_delete_messages">
         <item quantity="one">Bu mesaj silinsin mi?</item>
         <item quantity="other">Bu %d mesaj silinsin mi?</item>
