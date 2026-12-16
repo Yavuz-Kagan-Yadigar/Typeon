@@ -587,6 +587,8 @@ class CallActivity : AppCompatActivity() {
         (micIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         (spkIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         (camIcon.parent as View).visibility = if (inCall && video) View.VISIBLE else View.GONE
+        // The encoder is created by the call start, after the pill was built.
+        if (inCall && video) refreshCamera()
         btnPip.visibility = if (inCall || newState == "outgoing") View.VISIBLE else View.GONE
         btnScreenShare.visibility = if (inCall && video) View.VISIBLE else View.GONE
         // Mute-all is a host control (call_state host_is_me); the label follows muted_all.
