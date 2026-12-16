@@ -3,7 +3,7 @@
      pill. The radius is kept larger than half the height of one line, so the edges stay round
      even when several lines are typed (Android shortens the radius automatically). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="?attr/colorSurfaceVariant" />
+    <solid android:color="?attr/colorSecondaryContainer" />
     <corners android:radius="999dp" />
     <!-- Border only in high contrast (hcStrokeWidth is 0dp otherwise). -->
     <stroke
