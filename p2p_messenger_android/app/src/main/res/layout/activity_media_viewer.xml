@@ -63,6 +63,15 @@
         android:layout_gravity="center"
         android:indeterminateTint="@android:color/white" />
 
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnViewerDownload"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="12dp"
+        android:text="@string/lbl_download"
+        android:visibility="gone" />
+
     <ImageButton
         android:id="@+id/btnViewerClose"
         android:layout_width="wrap_content"

@@ -186,8 +186,8 @@
              in one component, and centerCrop behaviour is kept as it was. -->
         <com.google.android.material.imageview.ShapeableImageView
             android:id="@+id/imgAttachmentThumbnail"
-            android:layout_width="220dp"
-            android:layout_height="220dp"
+            android:layout_width="385dp"
+            android:layout_height="385dp"
             android:layout_marginBottom="6dp"
             android:scaleType="centerCrop"
             android:visibility="gone"

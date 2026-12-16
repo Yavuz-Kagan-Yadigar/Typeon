@@ -770,7 +770,12 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val timestamp: TextView = itemView.findViewById(R.id.txtTimestamp)
         val status: ImageView = itemView.findViewById(R.id.imgStatus)
         val layoutAttachment: LinearLayout = itemView.findViewById(R.id.layoutAttachment)
-        val imgAttachmentThumbnail: ImageView = itemView.findViewById(R.id.imgAttachmentThumbnail)
+        val imgAttachmentThumbnail: ImageView = itemView.findViewById<ImageView>(R.id.imgAttachmentThumbnail).apply {
+            // 385 dp in the layout; a narrow phone gets what fits beside the bubble margins.
+            val m = resources.displayMetrics
+            val side = minOf(layoutParams.width, m.widthPixels - (64 * m.density).toInt())
+            layoutParams = layoutParams.apply { width = side; height = side }
+        }
         val imgSticker: ImageView = itemView.findViewById(R.id.imgSticker)
         val rowGenericAttachment: View = itemView.findViewById(R.id.rowGenericAttachment)
         val txtAttachmentName: TextView = itemView.findViewById(R.id.txtAttachmentName)
@@ -1917,6 +1922,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         holder.rowGenericAttachment.visibility = View.VISIBLE
         holder.txtAttachmentName.text = attachment.fileName
+        // The picture says what it is: no file name under a preview (view-once keeps its label).
+        holder.txtAttachmentName.visibility = if (attachment.previewJpeg != null && !item.viewOnce) View.GONE else View.VISIBLE
         val context = holder.itemView.context
         if (item.viewOnce) {
             holder.txtAttachmentName.text = context.getString(if (attachment.mimeType.startsWith("video/")) R.string.view_once_video else R.string.view_once_photo)
@@ -2006,11 +2013,23 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         holder.btnAttachmentDownload.setOnClickListener(clickListener)
         holder.layoutAttachment.setOnClickListener(clickListener)
-        holder.layoutAttachment.setOnLongClickListener {
+        val longClick = View.OnLongClickListener {
             // Before the download the menu holds only what needs no file.
             longPress(item) { onAttachmentLongClick?.invoke(it, holder.bubble) }
             true
         }
+        holder.layoutAttachment.setOnLongClickListener(longClick)
+        thumb.setOnLongClickListener(longClick)
+        // Not downloaded yet: the preview opens zoomable, with a Download button on top.
+        thumb.setOnClickListener(if (preview == null || attachment.status == AttachmentStatus.COMPLETE) clickListener else View.OnClickListener { v ->
+            val offered = attachment.status == AttachmentStatus.OFFERED || attachment.status == AttachmentStatus.FAILED
+            MediaViewerActivity.onPreviewDownload = if (offered) ({ onAttachmentClick?.invoke(item) }) else null
+            v.context.startActivity(android.content.Intent(v.context, MediaViewerActivity::class.java).apply {
+                putExtra(MediaViewerActivity.EXTRA_PREVIEW_JPEG, preview)
+                putExtra(MediaViewerActivity.EXTRA_PREVIEW_DOWNLOAD, offered)
+                putExtra(MediaViewerActivity.EXTRA_PROTECTED, item.expireSecs > 0)
+            })
+        })
     }
 
     /** A sticker: the picture fitted into 160 dp, no frame (MergedBubbleDecoration skips it), no name row. */

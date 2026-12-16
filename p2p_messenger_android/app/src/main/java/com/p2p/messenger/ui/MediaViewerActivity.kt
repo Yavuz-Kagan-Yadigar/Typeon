@@ -48,6 +48,12 @@ class MediaViewerActivity : AppCompatActivity() {
         const val EXTRA_PROTECTED = "protected"
         /** A received view-once photo or video (its file id): it goes when this screen closes or leaves the foreground. */
         const val EXTRA_VIEW_ONCE = "view_once_file_id"
+        /** A not-yet-downloaded attachment's preview JPEG, shown in place of [EXTRA_URI]. */
+        const val EXTRA_PREVIEW_JPEG = "preview_jpeg"
+        /** With [EXTRA_PREVIEW_JPEG]: show the Download button, which runs [onPreviewDownload]. */
+        const val EXTRA_PREVIEW_DOWNLOAD = "preview_download"
+        // ponytail: static hook, lost if the process dies under the viewer (the button then only closes).
+        var onPreviewDownload: (() -> Unit)? = null
         private const val MIN_SCALE = 1f
         /** Longest bitmap edge decoded; a canvas refuses to draw much more. */
         private const val MAX_BITMAP_EDGE = 4096
@@ -123,11 +129,25 @@ class MediaViewerActivity : AppCompatActivity() {
         // A rotation recreates the screen: keep the video position and speed.
         resumePositionMs = savedInstanceState?.getInt("pos") ?: 0
         videoSpeed = savedInstanceState?.getFloat("speed", 1f) ?: 1f
-        val uri = intent.getParcelableExtra<Uri>(EXTRA_URI) ?: run { finish(); return }
-        val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE) ?: ""
-
         findViewById<View>(R.id.btnViewerClose).setOnClickListener { finish() }
         val progress = findViewById<ProgressBar>(R.id.progressViewer)
+        intent.getByteArrayExtra(EXTRA_PREVIEW_JPEG)?.let { jpeg ->
+            if (intent.getBooleanExtra(EXTRA_PREVIEW_DOWNLOAD, false)) {
+                findViewById<View>(R.id.btnViewerDownload).apply {
+                    visibility = View.VISIBLE
+                    setOnClickListener { onPreviewDownload?.invoke(); finish() }
+                }
+            }
+            progress.visibility = View.GONE
+            // Sender-controlled bytes: bounded decode, like the bubble.
+            val bitmap = com.p2p.messenger.util.ImagePreview.decodeBytes(jpeg, MAX_BITMAP_EDGE) ?: run { finish(); return }
+            val imageView = findViewById<ImageView>(R.id.imgViewerImage)
+            imageView.visibility = View.VISIBLE
+            setupZoomableImage(imageView, bitmap)
+            return
+        }
+        val uri = intent.getParcelableExtra<Uri>(EXTRA_URI) ?: run { finish(); return }
+        val mimeType = intent.getStringExtra(EXTRA_MIME_TYPE) ?: ""
 
         if (mimeType.startsWith("video/")) {
             progress.visibility = View.GONE
@@ -520,6 +540,7 @@ class MediaViewerActivity : AppCompatActivity() {
         // (a rotation recreate must not ack: the new instance is still viewing).
         if (!isChangingConfigurations) sendViewOnceClosedOnce()
         if (isFinishing) {
+            if (intent.hasExtra(EXTRA_PREVIEW_JPEG)) onPreviewDownload = null
             intent.getParcelableExtra<Uri>(EXTRA_URI)
                 ?.takeIf { it.authority == "$packageName.fileprovider" && it.pathSegments.firstOrNull() == "avatar_view" }
                 ?.lastPathSegment
