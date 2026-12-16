@@ -17,7 +17,10 @@ extra devices.
 ## What it does
 
 - **Text, photos, files, voice messages and stickers.** Reply to a message by
-  swiping it, react with a double tap, edit or delete what you sent.
+  swiping it, react with a double tap, edit or delete what you sent. Select
+  any mix of messages to copy, forward or delete them; open a photo in a
+  zoomable preview. An unread divider and a jump button bring you back to
+  where you left off.
 - **Voice and video calls**, one to one or in a group, with screen sharing on
   Android. Call several contacts at once from the Calls tab.
 - **Offline voice transcription** with Whisper, on your own device.
