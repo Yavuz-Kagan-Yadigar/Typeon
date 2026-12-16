@@ -284,6 +284,7 @@
     <string name="confirm_delete_contact_step2">Это действие НЕЛЬЗЯ ОТМЕНИТЬ — чтобы снова переписываться, одному из вас придётся отсканировать QR-код другого или ввести его код. Всё равно удалить?</string>
     <string name="msg_chat_history_cleared">История чата очищена</string>
     <string name="msg_contact_deleted">Контакт удалён</string>
+    <string name="msg_contact_kept_group">Чат удалён. Контакт остаётся участником группы, пока у вас есть общая группа.</string>
     <string name="action_revoke_device">Отозвать это устройство</string>
     <string name="msg_device_revoked">Устройство отозвано — сообщения от этого контакта больше не будут приниматься</string>
     <string name="content_desc_record_voice">Записать голосовое сообщение</string>

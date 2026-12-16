@@ -76,6 +76,8 @@ pub(crate) const HANDSHAKE_REDO_MIN_INTERVAL_MS: u64 = 10 * 60 * 1000;
 // It only stops over-probing a connection that is already proven and quiet.
 /// How long a revoked own device keeps its connection, so the revoke notice sent to it is delivered first (`revoke_own_linked_device`).
 pub(crate) const REVOKE_DISCONNECT_DELAY_MS: u64 = 30_000;
+/// See `sweep_unknown_inbound`: time for the "I do not know you" keepalive to go out before the close.
+pub(crate) const UNKNOWN_NOTICE_CLOSE_DELAY_MS: u64 = 5_000;
 pub(crate) const KEEPALIVE_FAILURES_BEFORE_DISCONNECT: u32 = 4;
 /// See `server_rpc_timeouts`. Any answered request resets the count, so a busy
 /// but alive connection (parallel blob chunks) is not dropped.

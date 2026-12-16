@@ -296,6 +296,7 @@
     <string name="confirm_delete_contact_step2">لا يمكن التراجع عن هذا الإجراء — لتتراسلا مجددًا، على أحدكما مسح رمز QR الخاص بالآخر أو إدخال رمزه. هل تريد الحذف على أي حال؟</string>
     <string name="msg_chat_history_cleared">تم مسح سجل المحادثة</string>
     <string name="msg_contact_deleted">تم حذف جهة الاتصال</string>
+    <string name="msg_contact_kept_group">حُذفت المحادثة. تبقى جهة الاتصال عضوًا في المجموعة ما دمتما في مجموعة مشتركة.</string>
     <string name="action_revoke_device">إلغاء هذا الجهاز</string>
     <string name="msg_device_revoked">تم إلغاء الجهاز — لن تُقبل الرسائل من جهة الاتصال هذه بعد الآن</string>
 

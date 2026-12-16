@@ -127,24 +127,29 @@ const RESTART_ENV: &str = "TYPEON_RESTARTED";
 pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Starts Typeon again with the same arguments once this run has ended (see `RESTART`). In a Flatpak the new instance
-/// is started from the host, since everything inside the sandbox dies with this process.
+/// is a new sandbox from the Flatpak portal (`flatpak-spawn` without `--host`, no extra permission), since everything
+/// inside this sandbox dies with this process.
 fn restart() {
     if !RESTART.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let spawned = match std::env::var("FLATPAK_ID") {
-        Ok(id) => std::process::Command::new("flatpak-spawn")
-            .args([
-                "--host",
-                &format!("--env={RESTART_ENV}=1"),
-                "flatpak",
-                "run",
-                &id,
-            ])
-            .args(&args)
-            .spawn(),
-        Err(_) => std::env::current_exe().and_then(|exe| {
+    let spawned = match std::env::var_os("FLATPAK_ID") {
+        Some(_) => std::env::current_exe().and_then(|exe| {
+            // A second profile (`XDG_DATA_HOME`, see `main`) must come back as the same profile. The new sandbox
+            // sets its own XDG_DATA_HOME over any `--env=`, so `env` sets it again inside.
+            let data_home = std::env::var_os("XDG_DATA_HOME")
+                .map(|d| ["env".to_string(), format!("XDG_DATA_HOME={}", d.to_string_lossy())])
+                .into_iter()
+                .flatten();
+            std::process::Command::new("flatpak-spawn")
+                .arg(format!("--env={RESTART_ENV}=1"))
+                .args(data_home)
+                .arg(exe)
+                .args(&args)
+                .spawn()
+        }),
+        None => std::env::current_exe().and_then(|exe| {
             std::process::Command::new(exe)
                 .args(&args)
                 .env(RESTART_ENV, "1")

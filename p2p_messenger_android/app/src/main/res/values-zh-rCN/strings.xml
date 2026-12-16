@@ -287,6 +287,7 @@
     <string name="confirm_delete_contact_step2">此操作无法撤销 — 要再次发消息，你们中的一方需要扫描对方的二维码或输入对方的代码。仍要删除吗？</string>
     <string name="msg_chat_history_cleared">聊天记录已清空</string>
     <string name="msg_contact_deleted">联系人已删除</string>
+    <string name="msg_contact_kept_group">聊天已删除。只要你们同在一个群组，该联系人仍作为群组成员保留。</string>
     <string name="action_revoke_device">撤销此设备</string>
     <string name="msg_device_revoked">设备已撤销 — 来自此联系人的消息将不再被接收</string>
 

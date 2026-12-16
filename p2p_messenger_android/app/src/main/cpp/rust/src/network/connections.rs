@@ -339,9 +339,16 @@ impl P2PCore {
         for cid in done.iter().chain(&close) {
             self.unknown_inbound.remove(cid);
         }
-        if let Some(swarm) = self.swarm.as_mut() {
-            for cid in close {
-                warn!("Closing an inbound connection of an unknown peer (slot cap or 2 min without pairing)");
+        let mut told: std::collections::HashSet<PeerId> = std::collections::HashSet::new();
+        for cid in close {
+            let Some(peer) = self.peer_conns.iter().find(|(_, v)| v.contains(&cid)).map(|(p, _)| *p) else { continue };
+            let Some(swarm) = self.swarm.as_mut() else { return };
+            warn!("Closing an inbound connection of an unknown peer (slot cap or 2 min without pairing)");
+            // Tell it first that we do not know it, and close a few seconds later, once the notice is out.
+            if told.insert(peer) {
+                swarm.behaviour_mut().keepalive.send_request(&peer, KeepAliveRequest { unknown: true, ..Default::default() });
+                self.revoked_disconnects.push((peer, mono_ms() + UNKNOWN_NOTICE_CLOSE_DELAY_MS));
+            } else {
                 swarm.close_connection(cid);
             }
         }

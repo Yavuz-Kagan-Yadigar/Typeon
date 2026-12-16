@@ -311,6 +311,7 @@
   "Delete this contact?": "यह संपर्क हटाएँ?",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "{} को पूरी तरह हटा देता है, रैचेट सत्र सहित। उन्हें फिर से संदेश भेजने के लिए नया QR या हाथ से जोड़ी चाहिए होगी।",
   "Contact deleted.": "संपर्क हटाया गया।",
+  "Chat deleted. The contact stays as a group member while you share a group.": "चैट हटा दी गई। जब तक आप एक ही ग्रुप में हैं, संपर्क ग्रुप सदस्य के रूप में बना रहेगा।",
   "Add a contact": "संपर्क जोड़ें",
   "Paste the code from the other person's \"My contact code\" screen.": "दूसरे व्यक्ति की \"मेरा संपर्क कोड\" स्क्रीन से कोड चिपकाएँ।",
   "Add": "जोड़ें",

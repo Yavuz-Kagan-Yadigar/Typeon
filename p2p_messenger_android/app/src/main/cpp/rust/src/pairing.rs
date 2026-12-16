@@ -1470,7 +1470,10 @@ impl P2PCore {
     /// died right after, or the device was away). Its session is gone, so
     /// the revoke goes back in our IdentityExchange, which needs none; the
     /// device wipes itself on it. At most once per 10 min per device.
-    pub(crate) fn answer_revoked_sibling(&mut self, fp: &str) {
+    /// `source`: the connection the packet came in on. The revoke dropped the device's address and PeerId,
+    /// so without it the answer had no route: the device kept dialing us forever and never learned it was
+    /// revoked (each connection closed after 2 min as an unknown peer).
+    pub(crate) fn answer_revoked_sibling(&mut self, fp: &str, source: Option<PeerId>) {
         let now = current_time_ms();
         // Its own key: the plain one is set by any IdentityExchange reply,
         // the one of the link a few minutes earlier too.
@@ -1482,6 +1485,11 @@ impl P2PCore {
             return;
         }
         info!("Revoked sibling device still sending, forwarding revocation again: {}", crate::log_id(fp));
+        // Reply route only (`direct_peer_for`, IdentityExchange): nothing binds the PeerId to the device. The header is
+        // unproven, but the reply is our public IdentityExchange and its signed revokes, nothing a stranger can use.
+        if let Some(pid) = source.filter(|p| !self.is_server_peer(p) && self.swarm.as_ref().map_or(false, |s| s.is_connected(p))) {
+            self.pairing_reply_peer.insert(fp.to_string(), pid);
+        }
         match self.send_identity_exchange_fresh(fp) {
             Ok(()) => { self.last_identity_exchange_reply.insert(key, now); }
             Err(e) => warn!("Could not forward revocation: {}", e),

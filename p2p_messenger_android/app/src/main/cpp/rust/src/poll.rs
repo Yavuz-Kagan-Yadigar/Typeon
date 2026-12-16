@@ -103,6 +103,8 @@ impl P2PCore {
         let mut connections_established: Vec<PeerId> = Vec::new();
         // Peers that sent a keepalive with `bye` (shutting down): parked below.
         let mut bye_peers: Vec<PeerId> = Vec::new();
+        // Peers that said they do not know us (`KeepAliveRequest.unknown`): handled below.
+        let mut forgot_us: Vec<PeerId> = Vec::new();
         // LAN-only mode: peers mDNS found (see `on_lan_peer_found`).
         let mut lan_found: Vec<PeerId> = Vec::new();
         // See `keepalive_state`. The keepalive arm cannot access all of `self` while the swarm borrow is active, so the map is moved out
@@ -402,6 +404,9 @@ impl P2PCore {
                                     if request.bye {
                                         bye_peers.push(peer);
                                     }
+                                    if request.unknown {
+                                        forgot_us.push(peer);
+                                    }
                                     let capable = keepalive_state.get(&peer).is_some_and(|s| s.quiet_capable);
                                     // A stranger does not learn when our radio is up.
                                     let quiet_ms = (saver && capable && known_peers.contains(&peer)).then_some(window_ms);
@@ -524,6 +529,33 @@ impl P2PCore {
                 info!("Device {} is going offline: dialed once per 10 min until it connects", crate::log_id(&peer));
                 self.meta_put(&format!("parked:{}", fp), &current_time_ms().to_string());
                 self.reconnect_backoff.remove(&fp);
+            }
+        }
+        // A device we dial dropped us. The source PeerId is noise-authenticated and bound to the device, so only the
+        // device itself can say so. A stranger a group brought, in none of our groups now, goes (it was left over
+        // when the call-only group's cleanup missed it); anyone else is parked, as after a `bye`.
+        for peer in forgot_us {
+            let fps: Vec<String> = self.device_to_peer_id.iter()
+                .filter(|(_, p)| **p == peer)
+                .map(|(fp, _)| fp.clone())
+                .collect();
+            for fp in fps {
+                let cid = self.known_remote_devices.get(&fp).and_then(|d| self.identity_to_contact.get(&d.identity_id)).cloned();
+                let stray = cid.as_ref().and_then(|c| self.contacts.get(c)).is_some_and(|c| {
+                    c.added_via_group && !self.groups.values().any(|g| g.is_member(&c.trusted_identity_id))
+                });
+                if let (true, Some(cid)) = (stray, cid) {
+                    info!("Group-met device {} no longer knows us: contact removed", crate::log_id(&fp));
+                    match self.delete_contact_local(&cid, current_time_ms()) {
+                        Ok(true) => self.attachment_events.push(serde_json::json!({"type": "contacts_changed"}).to_string()),
+                        Ok(false) => {}
+                        Err(e) => warn!("Contact not removed: {}", e),
+                    }
+                } else {
+                    info!("Device {} no longer knows us: dialed once per 10 min until it connects", crate::log_id(&fp));
+                    self.meta_put(&format!("parked:{}", fp), &current_time_ms().to_string());
+                    self.reconnect_backoff.remove(&fp);
+                }
             }
         }
         // Second+ outbound connections that are not bulk-transfer dials: reconnect

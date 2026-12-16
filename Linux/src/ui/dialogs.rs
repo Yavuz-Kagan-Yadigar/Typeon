@@ -360,10 +360,14 @@ pub fn chat_context_menu(
                                 crate::app::run_in_background(
                                     move || core::delete_contact(&contact_id),
                                     move |result| match result {
-                                        Ok(()) => {
+                                        Ok(deleted) => {
                                             main.close_if_open(&conversation);
                                             main.refresh_chats();
-                                            main.app.toast(t("Contact deleted."));
+                                            main.app.toast(if deleted {
+                                                t("Contact deleted.")
+                                            } else {
+                                                t("Chat deleted. The contact stays as a group member while you share a group.")
+                                            });
                                         }
                                         Err(error) => main.app.toast(&error),
                                     },

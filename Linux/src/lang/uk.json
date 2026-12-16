@@ -311,6 +311,7 @@
   "Delete this contact?": "Видалити цей контакт?",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "Повністю видаляє {}, разом із сесією Ratchet. Щоб знову писати цій людині, знадобиться новий QR-код або ручне сполучення.",
   "Contact deleted.": "Контакт видалено.",
+  "Chat deleted. The contact stays as a group member while you share a group.": "Чат видалено. Контакт залишається учасником групи, доки у вас є спільна група.",
   "Add a contact": "Додати контакт",
   "Paste the code from the other person's \"My contact code\" screen.": "Вставте код з екрана «Мій код контакту» в іншої людини.",
   "Add": "Додати",

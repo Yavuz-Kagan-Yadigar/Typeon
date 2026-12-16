@@ -317,6 +317,7 @@
     <string name="confirm_delete_contact_step2">Цю дію НЕ МОЖНА СКАСУВАТИ — щоб знову листуватися, комусь із вас доведеться відсканувати QR-код іншого або ввести його код. Видалити все одно?</string>
     <string name="msg_chat_history_cleared">Історію розмови очищено</string>
     <string name="msg_contact_deleted">Контакт видалено</string>
+    <string name="msg_contact_kept_group">Чат видалено. Контакт залишається учасником групи, доки у вас є спільна група.</string>
     <!-- Виправлення після аудиту безпеки: видалення пристрою лише позначає його як недовірений, не видаляючи контакт
          (див. Rust revoke_contact_device). -->
     <string name="action_revoke_device">Відкликати цей пристрій</string>

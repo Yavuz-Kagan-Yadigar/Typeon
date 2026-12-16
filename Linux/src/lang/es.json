@@ -310,6 +310,7 @@
   "Delete this contact?": "¿Eliminar este contacto?",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "Elimina por completo a {}, incluida la sesión del ratchet. Necesitarás un QR nuevo o emparejamiento manual para volver a escribirle.",
   "Contact deleted.": "Contacto eliminado.",
+  "Chat deleted. The contact stays as a group member while you share a group.": "Chat eliminado. El contacto se mantiene como miembro de grupo mientras compartáis un grupo.",
   "Add a contact": "Añadir un contacto",
   "Paste the code from the other person's \"My contact code\" screen.": "Pega el código de la pantalla \"Mi código de contacto\" de la otra persona.",
   "Add": "Añadir",

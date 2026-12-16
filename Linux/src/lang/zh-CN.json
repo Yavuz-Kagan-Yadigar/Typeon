@@ -311,6 +311,7 @@
   "Delete this contact?": "删除此联系人？",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "彻底移除 {}，包括棘轮会话。若要再次发消息，需要重新扫码或手动配对。",
   "Contact deleted.": "联系人已删除。",
+  "Chat deleted. The contact stays as a group member while you share a group.": "聊天已删除。只要你们同在一个群组，该联系人仍作为群组成员保留。",
   "Add a contact": "添加联系人",
   "Paste the code from the other person's \"My contact code\" screen.": "请粘贴对方「我的联系码」页面上的代码。",
   "Add": "添加",

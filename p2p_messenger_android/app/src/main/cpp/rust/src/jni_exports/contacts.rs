@@ -38,7 +38,9 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_deleteContact<'local>(mut e
         core.delete_contact(&contact_id_str, true)
     });
     let out = match result {
-        Ok(Ok(())) => "OK".to_string(),
+        Ok(Ok(true)) => "OK".to_string(),
+        // Still in a group with us: kept as a group member, only the chat went.
+        Ok(Ok(false)) => "KEPT".to_string(),
         Ok(Err(e)) => { error!("delete_contact failed: {}", e); format!("Error: {}", e) }
         Err(e) => { error!("delete_contact panicked: {}", e); format!("Error: {}", e) }
     };

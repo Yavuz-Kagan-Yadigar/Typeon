@@ -311,6 +311,7 @@
   "Delete this contact?": "حذف جهة الاتصال هذه؟",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "يزيل {} بالكامل، بما في ذلك جلسة Ratchet. ستحتاج إلى رمز QR جديد أو اقتران يدوي لمراسلتهم مرة أخرى.",
   "Contact deleted.": "تم حذف جهة الاتصال.",
+  "Chat deleted. The contact stays as a group member while you share a group.": "حُذفت المحادثة. تبقى جهة الاتصال عضوًا في المجموعة ما دمتما في مجموعة مشتركة.",
   "Add a contact": "إضافة جهة اتصال",
   "Paste the code from the other person's \"My contact code\" screen.": "الصق الرمز من شاشة \"رمز جهة الاتصال الخاص بي\" لدى الشخص الآخر.",
   "Add": "إضافة",

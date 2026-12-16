@@ -7,10 +7,15 @@ use super::*;
 /// which `#[derive(Serialize, Deserialize)]` provides.
 /// `bye`: "I am shutting down, do not dial me until I connect again" (desktop Quit). The receiver parks the device (`parked:{fp}` meta), and
 /// `try_reconnect_device` skips it until a new connection from it arrives.
+/// `unknown`: "I do not know you" (sent just before an unknown inbound connection is closed, see
+/// `sweep_unknown_inbound`). The device that dialed us still holds us as a contact, or as a stranger met in a
+/// call-only group, while we dropped it. Without this it redialed us every few minutes, forever.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeepAliveRequest {
     #[serde(default)]
     pub bye: bool,
+    #[serde(default)]
+    pub unknown: bool,
 }
 /// `quiet_ms`: "I am saving radio (metered network, screen off) — do not
 /// probe me again for this long". Without it a phone on mobile data could

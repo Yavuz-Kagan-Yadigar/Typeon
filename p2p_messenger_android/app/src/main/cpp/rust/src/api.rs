@@ -1458,7 +1458,11 @@ pub fn clear_chat_history(contact_id: &str) -> String {
 
 pub fn delete_contact(contact_id: &str) -> String {
     let id = contact_id.to_string();
-    ok_result(catch_panic(move || core_lock().delete_contact(&id, true)))
+    // "KEPT": still in a group with us, kept as a group member (only the chat went).
+    match catch_panic(move || core_lock().delete_contact(&id, true)) {
+        Ok(Ok(false)) => "KEPT".to_string(),
+        r => ok_result(r.map(|d| d.map(|_| ()))),
+    }
 }
 
 pub fn revoke_contact_device(contact_id: &str, device_fingerprint: &str) -> String {

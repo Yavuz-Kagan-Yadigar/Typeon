@@ -39,7 +39,7 @@ impl P2PCore {
             .ok_or_else(|| format!("Unknown sender device {}", crate::log_id(&packet.header.sender_device_fingerprint)))?;
         // Same sender-identity check as in `process_handshake_init`.
         if !sender.is_active {
-            self.answer_revoked_sibling(&sender.device_fingerprint);
+            self.answer_revoked_sibling(&sender.device_fingerprint, source);
             return Err("Sender device has been revoked".to_string());
         }
 

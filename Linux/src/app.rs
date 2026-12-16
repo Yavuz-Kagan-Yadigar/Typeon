@@ -384,6 +384,11 @@ impl App {
                                     "typeon: could not erase data dir after remote unlink: {error}"
                                 );
                             }
+                            // Unlinked, not wiped in panic: start again on the link screen, like a log out.
+                            // The core cannot be restarted in this process (see `erase_profile_and_quit`).
+                            if !purge_servers {
+                                crate::RESTART.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                             app_quit.quit();
                         },
                     );

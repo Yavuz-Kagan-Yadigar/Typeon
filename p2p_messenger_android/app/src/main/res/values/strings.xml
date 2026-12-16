@@ -320,6 +320,7 @@
     <string name="confirm_delete_contact_step2">This action CANNOT BE UNDONE — to message them again, one of you has to scan the other\'s QR code or enter their code. Delete anyway?</string>
     <string name="msg_chat_history_cleared">Chat history cleared</string>
     <string name="msg_contact_deleted">Contact deleted</string>
+    <string name="msg_contact_kept_group">Chat deleted. The contact stays as a group member while you share a group.</string>
         <!-- Security-audit fix: removing a device only marks that device as untrusted, without
          deleting the contact (see Rust revoke_contact_device). -->
     <string name="action_revoke_device">Revoke this device</string>

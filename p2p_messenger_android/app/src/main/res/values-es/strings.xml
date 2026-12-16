@@ -310,6 +310,7 @@
     <string name="confirm_delete_contact_step2">Esta acción NO SE PUEDE DESHACER: para volver a escribiros, uno de los dos tendrá que escanear el código QR del otro o introducir su código. ¿Eliminar de todos modos?</string>
     <string name="msg_chat_history_cleared">Historial del chat vaciado</string>
     <string name="msg_contact_deleted">Contacto eliminado</string>
+    <string name="msg_contact_kept_group">Chat eliminado. El contacto se mantiene como miembro de grupo mientras compartáis un grupo.</string>
     <!-- Corrección de auditoría de seguridad: quitar un dispositivo solo lo marca como no confiable, sin borrar el contacto (ver revoke_contact_device en Rust). -->
     <string name="action_revoke_device">Revocar este dispositivo</string>
     <string name="msg_device_revoked">Dispositivo revocado — ya no se aceptarán mensajes de este contacto</string>

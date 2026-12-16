@@ -282,6 +282,7 @@
     <string name="confirm_delete_contact_step2">यह काम वापस नहीं हो सकता — फिर से संदेश भेजने के लिए आप में से किसी एक को दूसरे का QR कोड स्कैन करना होगा या उनका कोड डालना होगा। फिर भी हटाएँ?</string>
     <string name="msg_chat_history_cleared">चैट इतिहास साफ़ हो गया</string>
     <string name="msg_contact_deleted">संपर्क हटाया गया</string>
+    <string name="msg_contact_kept_group">चैट हटा दी गई। जब तक आप एक ही ग्रुप में हैं, संपर्क ग्रुप सदस्य के रूप में बना रहेगा।</string>
     <string name="action_revoke_device">यह डिवाइस रद्द करें</string>
     <string name="msg_device_revoked">डिवाइस रद्द किया गया — इस संपर्क के संदेश अब स्वीकार नहीं होंगे</string>
     <string name="content_desc_record_voice">वॉइस संदेश रिकॉर्ड करें</string>

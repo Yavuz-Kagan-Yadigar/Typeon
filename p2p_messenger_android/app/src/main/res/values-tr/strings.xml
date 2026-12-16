@@ -299,6 +299,7 @@
     <string name="confirm_delete_contact_step2">Bu işlem GERİ ALINAMAZ — tekrar mesajlaşmak için birinizin diğerinin QR kodunu taraması ya da kodunu girmesi gerekir. Yine de silinsin mi?</string>
     <string name="msg_chat_history_cleared">Sohbet geçmişi temizlendi</string>
     <string name="msg_contact_deleted">Kişi silindi</string>
+    <string name="msg_contact_kept_group">Sohbet silindi. Ortak bir grubunuz olduğu sürece kişi grup üyesi olarak kalır.</string>
     <string name="action_revoke_device">Bu cihazı iptal et</string>
     <string name="msg_device_revoked">Cihaz iptal edildi — bu kişiden gelen mesajlar artık kabul edilmeyecek</string>
 

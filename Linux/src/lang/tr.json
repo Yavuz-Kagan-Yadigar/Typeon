@@ -310,6 +310,7 @@
   "Delete this contact?": "Bu kişi silinsin mi?",
   "Removes {} completely, including the ratchet session. You will need a fresh QR or manual pairing to message them again.": "{} kişisini, ratchet oturumu dahil, tamamen kaldırır. Yeniden mesajlaşmak için yeni bir QR ya da elle eşleşme gerekir.",
   "Contact deleted.": "Kişi silindi.",
+  "Chat deleted. The contact stays as a group member while you share a group.": "Sohbet silindi. Ortak bir grubunuz olduğu sürece kişi grup üyesi olarak kalır.",
   "Add a contact": "Bir kişi ekle",
   "Paste the code from the other person's \"My contact code\" screen.": "Karşı tarafın \"Kişi kodum\" ekranındaki kodu yapıştırın.",
   "Add": "Ekle",

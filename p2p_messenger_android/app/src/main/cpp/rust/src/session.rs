@@ -173,7 +173,7 @@ impl P2PCore {
         let mut wait = BYE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
         wait.clear();
         for p in &peers {
-            wait.push(swarm.behaviour_mut().keepalive.send_request(p, KeepAliveRequest { bye: true }));
+            wait.push(swarm.behaviour_mut().keepalive.send_request(p, KeepAliveRequest { bye: true, ..Default::default() }));
         }
         peers.len()
     }
@@ -620,7 +620,7 @@ impl P2PCore {
             .ok_or_else(|| format!("Unknown sender device {}; cannot verify signatures", crate::log_id(&handshake.sender_device_fingerprint)))?;
         // `revoke_contact_device` sets `is_active` to `false`, and it is enforced here: a handshake from a revoked device is rejected.
         if !sender.is_active {
-            self.answer_revoked_sibling(&sender.device_fingerprint);
+            self.answer_revoked_sibling(&sender.device_fingerprint, source);
             return Err("Sender device has been revoked".to_string());
         }
 

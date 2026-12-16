@@ -408,8 +408,9 @@ pub fn clear_chat_history(contact_id: &str) -> Result<(), String> {
     parse_unit(api::clear_chat_history(contact_id))
 }
 
-pub fn delete_contact(contact_id: &str) -> Result<(), String> {
-    parse_unit(api::delete_contact(contact_id))
+/// `Ok(false)`: still in a group with us, kept as a group member (only the chat went).
+pub fn delete_contact(contact_id: &str) -> Result<bool, String> {
+    parse(api::delete_contact(contact_id)).map(|v| v != "KEPT")
 }
 
 /// Blocks the contact permanently. `revoke` shuts down a single device, and the person can come back with a new device. A block targets

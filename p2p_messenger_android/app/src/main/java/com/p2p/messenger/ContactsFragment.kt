@@ -661,7 +661,7 @@ class ContactsFragment : Fragment() {
                     } else {
                         com.p2p.messenger.util.ReadStatePrefs.forget(requireContext(), message.identityId, message.contactId, "contact:${message.realContactId}")
                         com.p2p.messenger.util.ChatListPrefs.forget(requireContext(), message.identityId)
-                        Toast.makeText(requireContext(), R.string.msg_contact_deleted, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(requireContext(), if (result == "KEPT") R.string.msg_contact_kept_group else R.string.msg_contact_deleted, Toast.LENGTH_LONG).show()
                         refreshList()
                     }
                 }

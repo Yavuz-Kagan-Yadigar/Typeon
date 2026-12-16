@@ -1255,7 +1255,8 @@ impl P2PCore {
     /// Delete contact (the hard option requested by the user, with a double confirmation in the UI): deletes EVERYTHING, including the pairing and ratchet session.
     /// Chatting again requires a fresh QR or manual pairing. See `clear_chat_history` (the soft option, which only deletes history).
     /// `sync`: also delete it on my other devices (`SiblingEchoBody::ContactRemoved`).
-    pub(crate) fn delete_contact(&mut self, contact_id: &str, sync: bool) -> Result<(), String> {
+    /// `false`: kept as a group member (see `delete_contact_local`); only the 1:1 chat went.
+    pub(crate) fn delete_contact(&mut self, contact_id: &str, sync: bool) -> Result<bool, String> {
         let identity_id = self.contacts.get(contact_id).ok_or("Contact not found")?.trusted_identity_id.clone();
         // A generation, not a time (`contact_next_gen`).
         let removed_at_ms = self.contact_next_gen(&identity_id);
@@ -1263,7 +1264,7 @@ impl P2PCore {
         if sync && deleted {
             self.send_to_siblings(SiblingEchoBody::ContactRemoved { identity_id, removed_at_ms });
         }
-        Ok(())
+        Ok(deleted)
     }
 
     /// `removed_at`: the removal generation (`contact_next_gen`), made here or on the sibling that sent the delete.
