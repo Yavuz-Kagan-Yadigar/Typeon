@@ -1,6 +1,6 @@
 [package]
 name = "p2p_messenger_core"
-version = "9.2.4"
+version = "9.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -126,7 +126,7 @@ rusqlite = { version = "0.42", features = ["bundled-sqlcipher-vendored-openssl"]
 # this project already cross-compiles. onion-service-service = host a service;
 # onion-service-client + keymgr = a persistent .onion address. pt-client (implies
 # bridge-client) = Tor bridges over obfs4 (lyrebird) / Snowflake, see tor.rs `set_transport`.
-arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "compression", "keymgr", "pt-client"] }
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "compression", "keymgr", "pt-client", "experimental-api"] }
 tor-hsservice = "0.49"
 tor-cell = "0.49"
 # Inbound BEGIN port check (`IncomingStreamRequest`). Same version arti pulls in.

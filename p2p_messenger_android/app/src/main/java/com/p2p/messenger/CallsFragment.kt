@@ -325,7 +325,9 @@ class CallsFragment : Fragment() {
             row.addView(ImageView(ctx), LinearLayout.LayoutParams(px(48), px(48)).apply { marginEnd = px(12) })
             row.addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(TextView(ctx).apply { textSize = 16f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                // Wrap width: the call-type icon (end drawable) then sits right after the name, not at the row's far edge.
+                addView(TextView(ctx).apply { textSize = 16f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 addView(TextView(ctx).apply { textSize = 13f; alpha = 0.7f })
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             for ((icon, label) in listOf(R.drawable.voicecall to R.string.action_voice_call, R.drawable.videocall to R.string.action_video_call)) {

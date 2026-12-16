@@ -1,6 +1,6 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/builder.rs vendor/tor-chanmgr/src/builder.rs
---- upstream/tor-chanmgr/src/builder.rs	2026-12-15 09:04:43.389318512 +0300
-+++ vendor/tor-chanmgr/src/builder.rs	2026-12-15 09:04:43.393222941 +0300
+--- upstream/tor-chanmgr/src/builder.rs	2026-12-16 08:16:26.821095696 +0300
++++ vendor/tor-chanmgr/src/builder.rs	2026-12-10 16:59:59.595089521 +0300
 @@ -243,7 +243,10 @@
          let delay = if target.chan_method().is_direct() {
              std::time::Duration::new(5, 0)
@@ -14,8 +14,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
          self.runtime
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/event.rs vendor/tor-chanmgr/src/event.rs
---- upstream/tor-chanmgr/src/event.rs	2026-12-15 09:04:43.389318512 +0300
-+++ vendor/tor-chanmgr/src/event.rs	2026-12-15 09:04:43.393222941 +0300
+--- upstream/tor-chanmgr/src/event.rs	2026-12-16 08:16:26.821103490 +0300
++++ vendor/tor-chanmgr/src/event.rs	2026-12-13 01:17:24.847994997 +0300
 @@ -217,6 +217,9 @@
      /// If we get to this point, we can successfully talk to something that
      /// holds the private key that it's supposed to.
@@ -121,8 +121,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
          let s1 = ConnStatus::default();
          assert_eq!(s1.to_string(), "connecting to the internet");
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-chanmgr/src/mgr.rs vendor/tor-chanmgr/src/mgr.rs
---- upstream/tor-chanmgr/src/mgr.rs	2026-12-15 09:04:43.389844888 +0300
-+++ vendor/tor-chanmgr/src/mgr.rs	2026-12-15 09:04:43.393222941 +0300
+--- upstream/tor-chanmgr/src/mgr.rs	2026-12-16 08:16:26.823103476 +0300
++++ vendor/tor-chanmgr/src/mgr.rs	2026-12-13 01:17:30.411957390 +0300
 @@ -636,6 +636,14 @@
                  // Easy case: we have an error or a channel to return.
                  Some(Action::Return(v)) => {
@@ -151,9 +151,28 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                              launch.note_result(outcome.clone().map(|_| ()));
                          }
                      }
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-circmgr/src/lib.rs vendor/tor-circmgr/src/lib.rs
+--- upstream/tor-circmgr/src/lib.rs	2026-12-16 08:16:26.833103409 +0300
++++ vendor/tor-circmgr/src/lib.rs	2026-12-16 08:16:06.411241190 +0300
+@@ -358,6 +358,15 @@
+         self.0.reconfigure(new_config, how)
+     }
+ 
++    /// Typeon: mark every guard retriable now, whatever its retry schedule.
++    ///
++    /// A guard's retry delay grows ×3 per failure with no cap, so a phone that
++    /// was offline for a while can have every guard "down" for days. Call this
++    /// when the network comes back.
++    pub fn mark_all_guards_retriable(&self) {
++        self.0.mgr.peek_builder().guardmgr().mark_all_guards_retriable();
++    }
++
+     /// Return an estimate-based delay for how long a given
+     /// [`Action`](timeouts::Action) should be allowed to complete.
+     ///
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-circmgr/src/timeouts/pareto.rs vendor/tor-circmgr/src/timeouts/pareto.rs
---- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-15 09:04:43.407615895 +0300
-+++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-15 09:04:43.411926009 +0300
+--- upstream/tor-circmgr/src/timeouts/pareto.rs	2026-12-16 08:16:26.837103381 +0300
++++ vendor/tor-circmgr/src/timeouts/pareto.rs	2026-12-10 16:59:59.615163561 +0300
 @@ -561,6 +561,12 @@
          self.p = parameters;
          let new_success_len = self.p.success_history_len;
@@ -168,8 +187,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  
      fn note_hop_completed(&mut self, hop: u8, delay: Duration, is_last: bool) {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/anon_level.rs vendor/tor-hsservice/src/anon_level.rs
---- upstream/tor-hsservice/src/anon_level.rs	2026-12-15 09:04:43.425615771 +0300
-+++ vendor/tor-hsservice/src/anon_level.rs	2026-12-15 09:04:43.432615723 +0300
+--- upstream/tor-hsservice/src/anon_level.rs	2026-12-16 08:16:26.843519706 +0300
++++ vendor/tor-hsservice/src/anon_level.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -16,7 +16,7 @@
      ///
      /// (This is implemented using our "single onion service" design.)
@@ -180,8 +199,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      DangerouslyNonAnonymous,
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_mgr.rs vendor/tor-hsservice/src/ipt_mgr.rs
---- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-15 09:04:43.427002638 +0300
-+++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-15 09:04:43.432615723 +0300
+--- upstream/tor-hsservice/src/ipt_mgr.rs	2026-12-16 08:16:26.847392155 +0300
++++ vendor/tor-hsservice/src/ipt_mgr.rs	2026-12-13 01:17:13.077074558 +0300
 @@ -28,6 +28,17 @@
  /// Expiry time to put on a final descriptor (IPT publication set Certain
  const IPT_PUBLISH_CERTAIN: Duration = IPT_PUBLISH_UNCERTAIN;
@@ -277,8 +296,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
              ISS::Establishing => TS::Establishing {
                  started: started.unwrap_or_else(|()| now()),
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/ipt_set.rs vendor/tor-hsservice/src/ipt_set.rs
---- upstream/tor-hsservice/src/ipt_set.rs	2026-12-15 09:04:43.427002638 +0300
-+++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-15 09:04:43.432615723 +0300
+--- upstream/tor-hsservice/src/ipt_set.rs	2026-12-16 08:16:26.847392155 +0300
++++ vendor/tor-hsservice/src/ipt_set.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -235,7 +235,7 @@
  /// Lock the shared state and obtain a lock guard
  ///
@@ -289,8 +308,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      // the other one cannot survive.
      shared.lock().expect("IPT set shared state poisoned")
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/keys.rs vendor/tor-hsservice/src/keys.rs
---- upstream/tor-hsservice/src/keys.rs	2026-12-15 09:04:43.427002638 +0300
-+++ vendor/tor-hsservice/src/keys.rs	2026-12-15 09:04:43.432615723 +0300
+--- upstream/tor-hsservice/src/keys.rs	2026-12-16 08:16:26.847392155 +0300
++++ vendor/tor-hsservice/src/keys.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -129,7 +129,7 @@
  pub(crate) enum IptKeyRole {
      /// `k_hss_ntor`
@@ -301,8 +320,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  }
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/publish/reactor.rs vendor/tor-hsservice/src/publish/reactor.rs
---- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-15 09:04:43.427615758 +0300
-+++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-15 09:04:43.432033475 +0300
+--- upstream/tor-hsservice/src/publish/reactor.rs	2026-12-16 08:16:26.849145521 +0300
++++ vendor/tor-hsservice/src/publish/reactor.rs	2026-12-10 16:59:59.635627575 +0300
 @@ -145,6 +145,9 @@
      inner: Arc<Mutex<Inner>>,
      /// A channel for receiving IPT change notifications.
@@ -368,8 +387,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
                  debug!(nickname=%self.imm.nickname, "the introduction points have changed");
  
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-hsservice/src/timeout_track.rs vendor/tor-hsservice/src/timeout_track.rs
---- upstream/tor-hsservice/src/timeout_track.rs	2026-12-15 09:04:43.428615751 +0300
-+++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-15 09:04:43.432615723 +0300
+--- upstream/tor-hsservice/src/timeout_track.rs	2026-12-16 08:16:26.852103280 +0300
++++ vendor/tor-hsservice/src/timeout_track.rs	2026-12-10 16:59:59.636193700 +0300
 @@ -582,7 +582,7 @@
      /// also,
      /// when working with checked time arithmetic,
@@ -389,8 +408,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      }
  }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-netdir/src/params.rs vendor/tor-netdir/src/params.rs
---- upstream/tor-netdir/src/params.rs	2026-12-15 09:04:43.443615647 +0300
-+++ vendor/tor-netdir/src/params.rs	2026-12-15 09:04:43.447206572 +0300
+--- upstream/tor-netdir/src/params.rs	2026-12-16 08:16:26.858103240 +0300
++++ vendor/tor-netdir/src/params.rs	2026-12-10 16:59:59.654386531 +0300
 @@ -33,7 +33,8 @@
  ///   <https://gitlab.torproject.org/tpo/core/arti/-/merge_requests/586#note_2813638>
  /// pending an update to the specifications
@@ -402,8 +421,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
  /// An object that can be constructed from an i32, with saturating semantics.
  pub trait FromInt32Saturating {
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/ipc.rs vendor/tor-ptmgr/src/ipc.rs
---- upstream/tor-ptmgr/src/ipc.rs	2026-12-15 09:04:43.459615537 +0300
-+++ vendor/tor-ptmgr/src/ipc.rs	2026-12-15 09:04:43.462987976 +0300
+--- upstream/tor-ptmgr/src/ipc.rs	2026-12-16 08:16:26.865103192 +0300
++++ vendor/tor-ptmgr/src/ipc.rs	2026-12-13 23:10:13.740404079 +0300
 @@ -16,9 +16,9 @@
  use std::io::{BufRead, BufReader};
  use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -574,8 +593,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x '
      ///
      /// Will return an error if the launch fails, one of the transports fail, not all transports
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.toml.orig -x target -x 'LICENSE-*' -x semver.md -x Cargo.lock upstream/tor-ptmgr/src/managed.rs vendor/tor-ptmgr/src/managed.rs
---- upstream/tor-ptmgr/src/managed.rs	2026-12-15 09:04:43.459615537 +0300
-+++ vendor/tor-ptmgr/src/managed.rs	2026-12-15 09:04:43.462987976 +0300
+--- upstream/tor-ptmgr/src/managed.rs	2026-12-16 08:16:26.865103192 +0300
++++ vendor/tor-ptmgr/src/managed.rs	2026-12-15 09:04:38.976408955 +0300
 @@ -140,13 +140,22 @@
  
      /// Called to remove a pluggable transport from the shared state.

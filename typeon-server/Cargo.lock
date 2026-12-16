@@ -4184,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "p2p_messenger_core"
-version = "9.2.4"
+version = "9.3.0"
 dependencies = [
  "android_logger",
  "argon2",
@@ -7258,7 +7258,7 @@ dependencies = [
 
 [[package]]
 name = "typeon-server"
-version = "9.2.4"
+version = "9.3.0"
 dependencies = [
  "android_logger",
  "ciborium",

@@ -312,6 +312,12 @@ async fn get_from(
                     // shared ones worked. One more try on the shared circuit before giving up.
                     Err(e) => {
                         log::warn!("update: {e}; retrying on a shared circuit");
+                        // Guards left "down" by an offline spell (see TorHandle::mark_guards_retriable).
+                        if e.contains("No usable guards") {
+                            if let Ok(c) = tor.circmgr() {
+                                c.mark_all_guards_retriable();
+                            }
+                        }
                         idle(&what, tor.connect((host.as_str(), 443))).await?
                     }
                 })

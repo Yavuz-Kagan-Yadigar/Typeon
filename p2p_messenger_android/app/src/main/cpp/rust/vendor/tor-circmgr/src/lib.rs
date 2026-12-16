@@ -358,6 +358,15 @@ impl<R: Runtime> CircMgr<R> {
         self.0.reconfigure(new_config, how)
     }
 
+    /// Typeon: mark every guard retriable now, whatever its retry schedule.
+    ///
+    /// A guard's retry delay grows ×3 per failure with no cap, so a phone that
+    /// was offline for a while can have every guard "down" for days. Call this
+    /// when the network comes back.
+    pub fn mark_all_guards_retriable(&self) {
+        self.0.mgr.peek_builder().guardmgr().mark_all_guards_retriable();
+    }
+
     /// Return an estimate-based delay for how long a given
     /// [`Action`](timeouts::Action) should be allowed to complete.
     ///

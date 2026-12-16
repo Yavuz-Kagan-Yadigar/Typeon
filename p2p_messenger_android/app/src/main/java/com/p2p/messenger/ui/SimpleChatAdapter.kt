@@ -826,14 +826,14 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             visibility = View.GONE
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, (6 * itemView.resources.displayMetrics.density).toInt(), 0, (6 * itemView.resources.displayMetrics.density).toInt())
-            val tv = android.util.TypedValue()
-            if (itemView.context.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
-                setBackgroundResource(tv.resourceId)
-            }
+            val d = itemView.resources.displayMetrics.density
+            setPadding((12 * d).toInt(), (5 * d).toInt(), (12 * d).toInt(), (5 * d).toInt())
+            // Pill background is set in bindTranscript (colour follows the bubble).
             isClickable = true
             isFocusable = true
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (6 * d).toInt()
+            }
         }
 
         init {
@@ -2066,12 +2066,19 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         val key = transcriptKey(item, attachment)
         val transcript = try { Transcripts.read(ctx, key) } catch (e: Throwable) { null }
-        holder.txtTranscript.setTextColor(
-            MaterialColors.getColor(holder.txtTranscript, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        )
-        holder.btnTranscribe.setTextColor(
-            MaterialColors.getColor(holder.btnTranscribe, com.google.android.material.R.attr.colorPrimary)
-        )
+        // Same colour as the bubble's own text: colorOnSurfaceVariant / colorPrimary equal the
+        // accent under high contrast and vanished on my accent bubble. The button sits on a pill.
+        val onColor = MaterialColors.getColor(holder.txtTranscript,
+            if (item.isMine) com.google.android.material.R.attr.colorOnPrimaryContainer
+            else com.google.android.material.R.attr.colorOnSurfaceVariant)
+        holder.txtTranscript.setTextColor(onColor)
+        holder.btnTranscribe.setTextColor(onColor)
+        holder.btnTranscribe.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 100f * ctx.resources.displayMetrics.density
+            setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(onColor, 0x26))
+            val stroke = com.p2p.messenger.util.ThemePrefs.hcStrokePx(ctx).toInt()
+            if (stroke > 0) setStroke(stroke, onColor)
+        }
         if (transcript != null) {
             holder.txtTranscript.text = transcript
             holder.txtTranscript.visibility = View.VISIBLE

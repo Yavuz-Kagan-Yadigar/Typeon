@@ -76,16 +76,26 @@ object ChatListPrefs {
     }
 
     // --- Auto-download gates (keys shared with the Settings switches) ---
-    // Defaults preserve the previous behaviour (the core auto-downloads): everything is allowed
-    // until Settings turns a switch off. `autodl_max_mb` 0 = no size limit.
+    // Defaults: Wi-Fi allows every kind, mobile data allows none, size limit 50 MB.
+    // `autodl_max_mb` 0 = no size limit.
 
-    fun autoDlEnabled(context: Context, key: String): Boolean = prefs(context).getBoolean(key, true)
+    fun autoDlEnabled(context: Context, key: String): Boolean =
+        prefs(context).getBoolean(key, !key.startsWith("autodl_data_"))
 
     fun setAutoDlEnabled(context: Context, key: String, enabled: Boolean) {
         prefs(context).edit().putBoolean(key, enabled).apply()
     }
 
-    fun autoDlMaxMb(context: Context): Int = prefs(context).getInt(KEY_AUTODL_MAX_MB, 0)
+    fun autoDlMaxMb(context: Context): Int = prefs(context).getInt(KEY_AUTODL_MAX_MB, 50)
+
+    /** Mirrors these prefs into the core, which gates automatic downloads (unset core keys allow all). */
+    fun pushAutoDlToCore(context: Context) {
+        com.p2p.messenger.P2PLib.setAutodownloadPrefs(
+            autoDlEnabled(context, "autodl_wifi_media"), autoDlEnabled(context, "autodl_wifi_voice"),
+            autoDlEnabled(context, "autodl_wifi_file"), autoDlEnabled(context, "autodl_data_media"),
+            autoDlEnabled(context, "autodl_data_voice"), autoDlEnabled(context, "autodl_data_file"),
+            autoDlMaxMb(context))
+    }
 
     fun setAutoDlMaxMb(context: Context, maxMb: Int) {
         prefs(context).edit().putInt(KEY_AUTODL_MAX_MB, maxMb).apply()

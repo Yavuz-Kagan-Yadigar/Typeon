@@ -616,23 +616,14 @@ internal fun SettingsFragment.setupAutoDownloadRows(view: View) {
         Triple("autodl_wifi_media", R.string.feature_autodl_wifi_media, true),
         Triple("autodl_wifi_voice", R.string.feature_autodl_wifi_voice, true),
         Triple("autodl_wifi_file", R.string.feature_autodl_wifi_file, true),
-        Triple("autodl_data_media", R.string.feature_autodl_data_media, true),
-        Triple("autodl_data_voice", R.string.feature_autodl_data_voice, true),
-        Triple("autodl_data_file", R.string.feature_autodl_data_file, true),
+        Triple("autodl_data_media", R.string.feature_autodl_data_media, false),
+        Triple("autodl_data_voice", R.string.feature_autodl_data_voice, false),
+        Triple("autodl_data_file", R.string.feature_autodl_data_file, false),
     )
     // The core gates automatic downloads on its meta copies; prefs alone are inert.
     fun pushAutodownloadPrefs() {
-        val wifiMedia = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_media")
-        val wifiVoice = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_voice")
-        val wifiFile = ChatListPrefs.autoDlEnabled(ctx, "autodl_wifi_file")
-        val dataMedia = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_media")
-        val dataVoice = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_voice")
-        val dataFile = ChatListPrefs.autoDlEnabled(ctx, "autodl_data_file")
-        val maxMb = ChatListPrefs.autoDlMaxMb(ctx)
         lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                P2PLib.setAutodownloadPrefs(wifiMedia, wifiVoice, wifiFile, dataMedia, dataVoice, dataFile, maxMb)
-            } catch (e: Throwable) { }
+            try { ChatListPrefs.pushAutoDlToCore(ctx) } catch (e: Throwable) { }
         }
     }
     for ((key, labelRes, _) in rows) {

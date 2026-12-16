@@ -121,10 +121,24 @@ impl TorHandle {
         use arti_client::DormantMode;
         self.dormant.store(dormant, std::sync::atomic::Ordering::SeqCst);
         self.client.set_dormant(if dormant { DormantMode::Soft } else { DormantMode::Normal });
+        if !dormant {
+            self.mark_guards_retriable();
+        }
+    }
+
+    /// arti never resets guard retry delays by itself, and they grow ×3 per failure
+    /// with no cap: after a long offline spell every guard stayed "down" for days
+    /// ("No usable guards ... Retrying in 1day 22h"). Called whenever the network may be back.
+    pub fn mark_guards_retriable(&self) {
+        match self.client.circmgr() {
+            Ok(c) => c.mark_all_guards_retriable(),
+            Err(e) => log::debug!("Tor: guards not reset: {e}"),
+        }
     }
 
     pub fn notify_network_changed(&self) {
         use std::sync::atomic::Ordering;
+        self.mark_guards_retriable();
         // Only one notify loop at a time (the launch loop counts too). It
         // runs until the bootstrap holds.
         loop {

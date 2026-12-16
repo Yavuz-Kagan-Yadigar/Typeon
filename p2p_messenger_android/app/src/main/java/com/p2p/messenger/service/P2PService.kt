@@ -965,6 +965,8 @@ class P2PService : Service() {
                 retryStart { startNet() }
                 return
             }
+            // Auto-download gates (defaults: none on mobile data, 50 MB) before any offer arrives.
+            try { com.p2p.messenger.util.ChatListPrefs.pushAutoDlToCore(applicationContext) } catch (e: Throwable) { }
             // Tor is mandatory: the core refuses to start without it.
             if (P2PLib.startNetwork(nodeMode, true).startsWith("Error")) {
                 retryStart { startNet() }
