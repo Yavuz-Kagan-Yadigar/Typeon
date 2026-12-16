@@ -188,7 +188,7 @@ impl ChatView {
                 ));
             }
             {
-                let text = entry.text.clone();
+                let text = util::quote_plain(&entry.text);
                 let anchor = anchor.clone();
                 actions.push((
                     "edit-copy-symbolic",

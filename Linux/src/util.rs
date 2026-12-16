@@ -443,7 +443,7 @@ fn marker_ok(id: &str, preview: &str) -> bool {
 
 pub fn quote_plain(text: &str) -> String {
     quote_render(
-        text,
+        split_forwarded(text).1,
         |_, quote| format!("> {quote}"),
         |plain| plain.to_string(),
     )
@@ -615,6 +615,7 @@ mod quote_tests {
             "> Alıntı1\nCevap1"
         );
         assert_eq!(super::quote_plain("plain"), "plain");
+        assert_eq!(super::quote_plain(&super::forward_mark("fwd")), "fwd");
         // A broken marker before a good one: the good one still converts.
         let broken = "\u{2062}\u{2064}x";
         assert_eq!(

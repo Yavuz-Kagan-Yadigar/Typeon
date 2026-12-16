@@ -730,11 +730,10 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
                     .and_then(util::texture_from_hex);
                 let prefix = match thumb {
                     Some(texture) => {
-                        let picture = gtk::Picture::for_paintable(&texture);
-                        picture.set_content_fit(gtk::ContentFit::Cover);
-                        picture.set_size_request(40, 40);
-                        picture.set_can_shrink(true);
-                        picture.upcast::<gtk::Widget>()
+                        // A fixed square for every row, so the text lines up.
+                        let image = gtk::Image::from_paintable(Some(&texture));
+                        image.set_pixel_size(40);
+                        image.upcast::<gtk::Widget>()
                     }
                     None => gtk::Image::from_icon_name(if util::is_video(&attachment.mime_type) {
                         "video-x-generic-symbolic"
@@ -747,6 +746,7 @@ pub(super) fn attachments_overview(view: &Rc<ChatView>) {
                     })
                     .upcast(),
                 };
+                prefix.set_size_request(40, 40);
                 prefix.set_valign(gtk::Align::Center);
                 row.add_prefix(&prefix);
                 let complete = attachment.status == "complete";
