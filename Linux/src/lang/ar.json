@@ -834,5 +834,10 @@
   "{} selected": "تم تحديد {}",
   "Copy caption": "نسخ التعليق",
   "Copy attachment": "نسخ المرفق",
-  "Could not copy the attachment": "تعذّر نسخ المرفق"
+  "Could not copy the attachment": "تعذّر نسخ المرفق",
+  "Lossless": "بدون ضغط",
+  "View once": "عرض لمرة واحدة",
+  "Add more files": "إضافة ملفات أخرى",
+  "End the call?": "هل تريد إنهاء المكالمة؟",
+  "Compressing video…": "جارٍ ضغط الفيديو…"
 }

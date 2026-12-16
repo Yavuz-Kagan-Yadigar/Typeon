@@ -834,5 +834,10 @@
   "{} selected": "{} seçildi",
   "Copy caption": "Açıklamayı kopyala",
   "Copy attachment": "Eki kopyala",
-  "Could not copy the attachment": "Ek kopyalanamadı"
+  "Could not copy the attachment": "Ek kopyalanamadı",
+  "Lossless": "Kayıpsız",
+  "View once": "Tek seferlik görüntüleme",
+  "Add more files": "Daha fazla dosya ekle",
+  "End the call?": "Arama sonlandırılsın mı?",
+  "Compressing video…": "Video sıkıştırılıyor…"
 }

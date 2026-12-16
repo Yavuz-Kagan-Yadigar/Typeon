@@ -834,5 +834,10 @@
   "{} selected": "{} seleccionados",
   "Copy caption": "Copiar descripción",
   "Copy attachment": "Copiar archivo adjunto",
-  "Could not copy the attachment": "No se pudo copiar el archivo adjunto"
+  "Could not copy the attachment": "No se pudo copiar el archivo adjunto",
+  "Lossless": "Sin pérdida",
+  "View once": "Ver una vez",
+  "Add more files": "Añadir más archivos",
+  "End the call?": "¿Terminar la llamada?",
+  "Compressing video…": "Comprimiendo el vídeo…"
 }

@@ -76,6 +76,8 @@ struct CallUi {
     seen: Cell<bool>,
     closing: Cell<bool>,
     ring_beeps: Cell<u32>,
+    /// Clicked tile: only that participant is shown until clicked again.
+    spotlight: Cell<Option<u8>>,
 }
 
 /// From a chat header: ring the peer or every member of the group.
@@ -296,6 +298,7 @@ impl CallUi {
             seen: Cell::new(false),
             closing: Cell::new(false),
             ring_beeps: Cell::new(0),
+            spotlight: Cell::new(None),
         });
         CURRENT.with(|c| *c.borrow_mut() = Some(ui.clone()));
 
@@ -318,7 +321,7 @@ impl CallUi {
         let weak = Rc::downgrade(&ui);
         ui.hangup.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.hang_up();
+                ui.confirm_hang_up();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -612,7 +615,7 @@ impl CallUi {
     }
 
     /// One tile per joined participant, keyed by media slot.
-    fn sync_tiles(&self, s: &CallState) {
+    fn sync_tiles(self: &Rc<Self>, s: &CallState) {
         let live: HashMap<u8, &core::CallParticipant> = s
             .participants
             .iter()
@@ -643,6 +646,16 @@ impl CallUi {
             let tile = tiles.entry(slot).or_insert_with(|| {
                 let tile = new_tile(self.video.get());
                 self.grid.insert(&tile.root, -1);
+                let click = gtk::GestureClick::new();
+                let weak = Rc::downgrade(self);
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(ui) = weak.upgrade() {
+                        let next = (ui.spotlight.get() != Some(slot)).then_some(slot);
+                        ui.spotlight.set(next);
+                        ui.apply_spotlight(&ui.tiles.borrow());
+                    }
+                });
+                tile.root.add_controller(click);
                 tile
             });
             tile.name
@@ -689,9 +702,47 @@ impl CallUi {
                 }
             }
         }
-        // Two or more remote people: a 2-wide grid rather than a tall column.
+        self.apply_spotlight(&tiles);
+    }
+
+    /// Shows only the spotlighted tile, or everyone. Two or more remote
+    /// people: a 2-wide grid rather than a tall column.
+    fn apply_spotlight(&self, tiles: &HashMap<u8, Tile>) {
+        let spot = self.spotlight.get().filter(|slot| tiles.contains_key(slot));
+        self.spotlight.set(spot);
+        for (slot, tile) in tiles {
+            if let Some(child) = tile.root.parent() {
+                child.set_visible(spot.is_none_or(|s| s == *slot));
+            }
+        }
+        let shown = if spot.is_some() { 1 } else { tiles.len() };
         self.grid
-            .set_min_children_per_line(if tiles.len() >= 2 { 2 } else { 1 });
+            .set_min_children_per_line(if shown >= 2 { 2 } else { 1 });
+        self.grid
+            .set_max_children_per_line(if spot.is_some() { 1 } else { 3 });
+    }
+
+    /// Ending an answered call asks first; declining a ring does not.
+    fn confirm_hang_up(self: &Rc<Self>) {
+        if self.state.borrow().as_str() != "active" {
+            self.hang_up();
+            return;
+        }
+        let dialog = adw::MessageDialog::new(Some(&self.window), Some(t("End the call?")), None);
+        dialog.add_response("cancel", t("Cancel"));
+        dialog.add_response("end", t("Hang up"));
+        dialog.set_default_response(Some("end"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("end", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if response == "end" {
+                if let Some(ui) = weak.upgrade() {
+                    ui.hang_up();
+                }
+            }
+        });
+        dialog.present();
     }
 
     fn hang_up(self: &Rc<Self>) {

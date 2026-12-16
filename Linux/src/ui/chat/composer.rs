@@ -246,8 +246,10 @@ pub(super) fn prepare_outgoing_checked(
     mime: &str,
     hi_res: bool,
     tmp_dir: &std::path::Path,
+    job: Option<&util::VideoJob>,
 ) -> (std::path::PathBuf, String, String, bool) {
-    let (sent, file_name, mime) = util::prepare_outgoing(source, file_name, mime, hi_res, tmp_dir);
+    let (sent, file_name, mime) =
+        util::prepare_outgoing(source, file_name, mime, hi_res, tmp_dir, job);
     // Judged by content, not the extension: the core strips only
     // JPEG/PNG/JPEG XL/WebP; any other media left as it is asks first.
     let unscrubbed = sent == source
@@ -734,8 +736,7 @@ impl ChatView {
                 let send_view = view.clone();
                 let cancel_path = path.clone();
                 view.prompt_attachment_caption(
-                    false,
-                    move |caption, _| {
+                    move |caption| {
                         let view = send_view.clone();
                         let app = app.clone();
                         let conversation = conversation.clone();
@@ -806,14 +807,13 @@ impl ChatView {
         );
     }
 
-    /// Asks for an optional caption right before a file or voice message is sent (same design as Android
+    /// Asks for an optional caption right before a voice message is sent (same design as Android
     /// `ChatActivity.promptAttachmentCaption`). If the screen holds an active reply (see `reply_to`), the attachment is sent with it. This dialog asks only for the caption. "Skip" sends
     /// with an empty caption; "Cancel", Escape and closing the dialog do not send and run `on_cancel` (the caller
     /// deletes its temporary voice/paste file there).
     pub(super) fn prompt_attachment_caption(
         self: &Rc<Self>,
-        offer_hi_res: bool,
-        on_confirm: impl FnOnce(String, bool) + 'static,
+        on_confirm: impl FnOnce(String) + 'static,
         on_cancel: impl FnOnce() + 'static,
     ) {
         let Some(window) = self.app().window() else {
@@ -825,15 +825,7 @@ impl ChatView {
             .activates_default(true)
             .build();
         let dialog = adw::MessageDialog::new(Some(&window), Some(t("Add a caption?")), None);
-        let hi_res = gtk::CheckButton::with_label(t("Hi-res (lossless)"));
-        if offer_hi_res {
-            let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            column.append(&crate::ui::widgets::dialog_field(&field));
-            column.append(&hi_res);
-            dialog.set_extra_child(Some(&column));
-        } else {
-            dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&field)));
-        }
+        dialog.set_extra_child(Some(&crate::ui::widgets::dialog_field(&field)));
         dialog.add_response("cancel", t("Cancel"));
         dialog.add_response("skip", t("Skip"));
         dialog.add_response("send", t("Send"));
@@ -859,7 +851,7 @@ impl ChatView {
                 String::new()
             };
             if let Some(f) = on_confirm.borrow_mut().take() {
-                f(caption, hi_res.is_active());
+                f(caption);
             }
         });
         dialog.present();
@@ -907,29 +899,20 @@ impl ChatView {
             let Some(path) = file.path() else { return };
             let mime = util::guess_mime(&path.to_string_lossy());
             if !util::is_image(&mime) && !util::is_video(&mime) {
-                view.app().toast(t("Only a photo or a video can be sent view once."));
+                view.app()
+                    .toast(t("Only a photo or a video can be sent view once."));
                 return;
             }
-            view.send_attachment_then(&path, String::new(), false, true, None);
+            view.send_attachment_then(&path, String::new(), false, true, true, None);
         });
     }
 
-    /// Picked, pasted or dropped files: one asks for a caption first; several
-    /// are listed in a confirmation dialog before anything is sent.
+    /// Picked, pasted or dropped files: one send page lists them (same flow as
+    /// Android `promptAttachmentCaption`). Each file has its own Lossless
+    /// (pictures) and View once (photos, videos) choice and can be removed;
+    /// "Add more files" picks more. The caption goes with the last file.
     pub(super) fn send_files(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
         let paths: Vec<_> = paths.into_iter().filter(|path| path.is_file()).collect();
-        if let [path] = paths.as_slice() {
-            let (view, path, cancel_path) = (self.clone(), path.clone(), path.clone());
-            let offer_hi_res = path
-                .file_name()
-                .is_some_and(|name| util::is_image(&util::guess_mime(&name.to_string_lossy())));
-            self.prompt_attachment_caption(
-                offer_hi_res,
-                move |caption, hi_res| view.send_attachment(&path, caption, hi_res),
-                move || remove_plain_cache_temp(&cancel_path),
-            );
-            return;
-        }
         if paths.is_empty() {
             return;
         }
@@ -939,55 +922,198 @@ impl ChatView {
             }
             return;
         };
-        let names: Vec<String> = paths
-            .iter()
-            .map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.to_string_lossy().to_string())
-            })
-            .collect();
-        let body = format!(
-            "{}\n\n{}",
-            names.join("\n"),
-            t("These files will be sent now.")
-        );
-        let dialog = adw::MessageDialog::new(
-            Some(&window),
-            Some(&tn!("Send {} file?", "Send {} files?", paths.len())),
-            Some(&body),
-        );
+        struct Pick {
+            path: std::path::PathBuf,
+            hi_res: Cell<bool>,
+            view_once: Cell<bool>,
+        }
+        let picks: Rc<RefCell<Vec<Rc<Pick>>>> = Rc::default();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(360)
+            .min_content_width(420)
+            .child(&list)
+            .build();
+        let caption = gtk::Entry::builder()
+            .placeholder_text(t("Add a caption (optional)"))
+            .activates_default(true)
+            .build();
+        let add_more = gtk::Button::builder()
+            .label(t("Add more files"))
+            .halign(gtk::Align::Start)
+            .build();
+        add_more.add_css_class("flat");
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        column.append(&scroller);
+        column.append(&add_more);
+        column.append(&crate::ui::widgets::dialog_field(&caption));
+        let dialog = adw::MessageDialog::new(Some(&window), None, None);
+        dialog.set_extra_child(Some(&column));
         dialog.add_response("cancel", t("Cancel"));
         dialog.add_response("send", t("Send"));
-        dialog.set_default_response(Some("cancel"));
+        dialog.set_default_response(Some("send"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
-        let view = self.clone();
-        let paths = std::rc::Rc::new(paths);
-        let send_paths = paths.clone();
-        let on_send = std::cell::RefCell::new(Some(move || {
-            let queue = std::rc::Rc::new(std::cell::RefCell::new(
-                send_paths
-                    .iter()
-                    .cloned()
-                    .collect::<std::collections::VecDeque<_>>(),
-            ));
-            view.send_attachment_queue(queue);
-        }));
-        let on_cancel = std::cell::RefCell::new(Some(move || {
-            for path in paths.iter() {
-                remove_plain_cache_temp(path);
+
+        let recount = {
+            let (dialog, picks) = (dialog.clone(), picks.clone());
+            move || {
+                let n = picks.borrow().len();
+                dialog.set_heading(Some(&tn!("Send {} file?", "Send {} files?", n)));
+                dialog.set_response_enabled("send", n > 0);
             }
-        }));
-        dialog.connect_response(None, move |_, response| {
-            if response == "send" {
-                if let Some(f) = on_send.borrow_mut().take() {
-                    f();
+        };
+        let add: Rc<dyn Fn(Vec<std::path::PathBuf>)> = Rc::new({
+            let (list, picks, recount) = (list.clone(), picks.clone(), recount.clone());
+            move |paths| {
+                for path in paths.into_iter().filter(|path| path.is_file()) {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.to_string_lossy().to_string());
+                    let mime = util::guess_mime(&name);
+                    let pick = Rc::new(Pick {
+                        path: path.clone(),
+                        hi_res: Cell::new(false),
+                        view_once: Cell::new(false),
+                    });
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    let row = adw::ActionRow::builder()
+                        .title(glib::markup_escape_text(&name).as_str())
+                        .subtitle(util::human_size(size).as_str())
+                        .title_lines(1)
+                        .build();
+                    let icon = gtk::Image::from_icon_name(if util::is_video(&mime) {
+                        "video-x-generic-symbolic"
+                    } else if util::is_image(&mime) {
+                        "image-x-generic-symbolic"
+                    } else if util::is_audio(&mime) {
+                        "audio-x-generic-symbolic"
+                    } else {
+                        "text-x-generic-symbolic"
+                    });
+                    icon.set_pixel_size(48);
+                    icon.set_size_request(48, 48);
+                    icon.set_valign(gtk::Align::Center);
+                    row.add_prefix(&icon);
+                    if util::is_image(&mime) {
+                        // Decoding a large photo takes a while: off the GTK thread.
+                        let (icon, source) = (icon.clone(), path.to_string_lossy().to_string());
+                        app::run_in_background(
+                            move || util::scaled_jpeg(&source, 96, 80),
+                            move |jpeg| {
+                                let texture = jpeg.and_then(|bytes| {
+                                    gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
+                                        .ok()
+                                });
+                                if let Some(texture) = texture {
+                                    icon.set_paintable(Some(&texture));
+                                }
+                            },
+                        );
+                    }
+                    let toggle = |label: &str, lossless: bool| {
+                        let button = gtk::ToggleButton::builder()
+                            .label(label)
+                            .valign(gtk::Align::Center)
+                            .build();
+                        button.add_css_class("caption");
+                        let pick = pick.clone();
+                        button.connect_toggled(move |b| {
+                            let cell = if lossless {
+                                &pick.hi_res
+                            } else {
+                                &pick.view_once
+                            };
+                            cell.set(b.is_active());
+                        });
+                        row.add_suffix(&button);
+                    };
+                    // A lossless video is not re-encoded, only stripped of metadata.
+                    if util::is_image(&mime) || util::is_video(&mime) {
+                        toggle(t("Lossless"), true);
+                    }
+                    if util::is_image(&mime) || util::is_video(&mime) {
+                        toggle(t("View once"), false);
+                    }
+                    let remove = gtk::Button::builder()
+                        .icon_name("user-trash-symbolic")
+                        .tooltip_text(t("Remove"))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    remove.add_css_class("flat");
+                    {
+                        let (list, picks, recount, row, pick) = (
+                            list.clone(),
+                            picks.clone(),
+                            recount.clone(),
+                            row.clone(),
+                            pick.clone(),
+                        );
+                        remove.connect_clicked(move |_| {
+                            picks.borrow_mut().retain(|p| !Rc::ptr_eq(p, &pick));
+                            remove_plain_cache_temp(&pick.path);
+                            list.remove(&row);
+                            recount();
+                        });
+                    }
+                    row.add_suffix(&remove);
+                    list.append(&row);
+                    picks.borrow_mut().push(pick);
                 }
-                let _ = on_cancel.borrow_mut().take();
-            } else if let Some(f) = on_cancel.borrow_mut().take() {
-                f();
+                recount();
             }
+        });
+        add(paths);
+        {
+            let (add, window) = (add.clone(), window.clone());
+            add_more.connect_clicked(move |_| {
+                let add = add.clone();
+                gtk::FileDialog::builder()
+                    .modal(true)
+                    .title(t("Send a file"))
+                    .build()
+                    .open_multiple(Some(&window), gio::Cancellable::NONE, move |result| {
+                        let Ok(files) = result else { return };
+                        add(files
+                            .iter::<gio::File>()
+                            .filter_map(|file| file.ok()?.path())
+                            .collect());
+                    });
+            });
+        }
+        let view = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            let picked = std::mem::take(&mut *picks.borrow_mut());
+            if response != "send" {
+                for pick in &picked {
+                    remove_plain_cache_temp(&pick.path);
+                }
+                return;
+            }
+            let text = caption.text().trim().to_string();
+            let last = picked.len().saturating_sub(1);
+            let queue = picked
+                .iter()
+                .enumerate()
+                .map(|(i, p)| QueuedFile {
+                    path: p.path.clone(),
+                    caption: if i == last {
+                        text.clone()
+                    } else {
+                        String::new()
+                    },
+                    hi_res: p.hi_res.get(),
+                    view_once: p.view_once.get(),
+                    quote: i == last,
+                })
+                .collect();
+            view.send_attachment_queue(Rc::new(RefCell::new(queue)));
         });
         dialog.present();
     }
@@ -1050,33 +1176,57 @@ impl ChatView {
         );
     }
 
-    pub(super) fn send_attachment(
-        self: &Rc<Self>,
-        path: &std::path::Path,
-        caption: String,
-        hi_res: bool,
-    ) {
-        self.send_attachment_then(path, caption, hi_res, false, None);
-    }
-
-    /// Sends queued batch attachments one at a time (see `send_files`):
-    /// each file's prep/send finishes before the next starts, so a batch
-    /// neither encrypts everything at once nor stacks metadata dialogs.
+    /// Sends queued attachments one at a time (see `send_files`): each
+    /// file's prep/send finishes before the next starts, so a batch neither
+    /// encrypts everything at once nor stacks metadata dialogs.
     fn send_attachment_queue(
         self: &Rc<Self>,
-        queue: Rc<std::cell::RefCell<std::collections::VecDeque<std::path::PathBuf>>>,
+        queue: Rc<RefCell<std::collections::VecDeque<QueuedFile>>>,
     ) {
-        let Some(path) = queue.borrow_mut().pop_front() else {
+        let Some(file) = queue.borrow_mut().pop_front() else {
             return;
         };
         let (view, next) = (self.clone(), queue.clone());
         self.send_attachment_then(
-            &path,
-            String::new(),
-            false,
-            false,
+            &file.path,
+            file.caption,
+            file.hi_res,
+            file.view_once,
+            file.quote,
             Some(Box::new(move || view.send_attachment_queue(next))),
         );
+    }
+
+    /// "Compressing video…" with a progress bar fed by `job` and a Cancel
+    /// button that sets `job.cancel`. The caller closes it when the work ends.
+    fn video_progress_dialog(&self, job: std::sync::Arc<util::VideoJob>) -> Option<adw::MessageDialog> {
+        use std::sync::atomic::Ordering;
+        let window = self.app().window()?;
+        let dialog = adw::MessageDialog::new(Some(&window), Some(t("Compressing video…")), None);
+        let bar = gtk::ProgressBar::builder().width_request(320).show_text(true).build();
+        dialog.set_extra_child(Some(&bar));
+        dialog.add_response("cancel", t("Cancel"));
+        dialog.set_close_response("cancel");
+        {
+            let job = job.clone();
+            dialog.connect_response(None, move |_, _| job.cancel.store(true, Ordering::Relaxed));
+        }
+        let weak = dialog.downgrade();
+        glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            let Some(dialog) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !dialog.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            match job.percent.load(Ordering::Relaxed) {
+                0 => bar.pulse(),
+                p => bar.set_fraction(p as f64 / 100.0),
+            }
+            glib::ControlFlow::Continue
+        });
+        dialog.present();
+        Some(dialog)
     }
 
     fn send_attachment_then(
@@ -1085,6 +1235,7 @@ impl ChatView {
         caption: String,
         hi_res: bool,
         view_once: bool,
+        quote: bool,
         on_done: Option<Box<dyn FnOnce()>>,
     ) {
         let done = std::rc::Rc::new(std::cell::RefCell::new(on_done));
@@ -1102,7 +1253,11 @@ impl ChatView {
         let mime = util::guess_mime(&file_name);
         let source = path.to_path_buf();
         let want_preview = util::is_image(&mime);
-        let reply = self.reply_to.borrow().clone();
+        let reply = if quote {
+            self.reply_to.borrow().clone()
+        } else {
+            None
+        };
         let (reply_id, reply_preview, reply_sender) = match reply {
             Some((id, preview, sender)) => (Some(id), Some(preview), sender),
             None => (None, None, None),
@@ -1111,6 +1266,11 @@ impl ChatView {
         let view = self.clone();
         let app = self.app().clone();
         app.toast(&tf!("Encrypting {}…", file_name));
+        // A video is re-encoded first (unless lossless): that takes a while, so a
+        // progress dialog with Cancel shows until it is done.
+        let job = (util::is_video(&mime) && !hi_res).then(|| std::sync::Arc::new(util::VideoJob::default()));
+        let progress = job.as_ref().and_then(|job| self.video_progress_dialog(job.clone()));
+        let job_for_prep = job.clone();
         // Encryption rewrites the whole file; on a 4 GB attachment this is very
         // much not instant.
         app::run_in_background(
@@ -1121,11 +1281,32 @@ impl ChatView {
                     None
                 };
                 let tmp_dir = crate::data_directory().join("attachments/plain_cache");
-                let (sent, file_name, mime, unscrubbed) =
-                    prepare_outgoing_checked(&source, &file_name, &mime, hi_res, &tmp_dir);
+                let (sent, file_name, mime, unscrubbed) = prepare_outgoing_checked(
+                    &source,
+                    &file_name,
+                    &mime,
+                    hi_res,
+                    &tmp_dir,
+                    job_for_prep.as_deref(),
+                );
                 (preview, sent, source, file_name, mime, unscrubbed)
             },
             move |(preview, sent, source, file_name, mime, unscrubbed)| {
+                if let Some(dialog) = &progress {
+                    dialog.set_visible(false);
+                    dialog.destroy();
+                }
+                // Cancelled re-encode: nothing goes out.
+                if job.is_some_and(|job| job.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
+                    if sent != source {
+                        let _ = std::fs::remove_file(&sent);
+                    }
+                    remove_plain_cache_temp(&source);
+                    if let Some(f) = done.borrow_mut().take() {
+                        f();
+                    }
+                    return;
+                }
                 let app_for_send = app.clone();
                 let done_send = done.clone();
                 let (sent_keep, source_keep) = (sent.clone(), source.clone());
@@ -1182,7 +1363,9 @@ impl ChatView {
                                 // The bubble is built from the archive row, as a
                                 // restart would show it; no full reload.
                                 Ok(entry) => {
-                                    view.clear_reply();
+                                    if quote {
+                                        view.clear_reply();
+                                    }
                                     view.show_sent_attachment(entry);
                                 }
                                 Err(error) => {
@@ -1200,7 +1383,8 @@ impl ChatView {
                     // metadata without asking. Declining removes the prepared
                     // temp copy instead of leaving it in `plain_cache`.
                     let cleanup = {
-                        let (sent, source, done) = (sent_keep.clone(), source_keep.clone(), done.clone());
+                        let (sent, source, done) =
+                            (sent_keep.clone(), source_keep.clone(), done.clone());
                         move || {
                             if sent != source {
                                 let _ = std::fs::remove_file(&sent);
@@ -2090,4 +2274,14 @@ enum StickerLoad {
     Folders(Vec<core::StickerFolder>, Vec<Vec<(i32, i32, Vec<u8>)>>),
     Empty,
     Sticker(String, bool, Option<(i32, i32, Vec<u8>)>),
+}
+
+/// One file of a `send_files` batch with its own choices.
+struct QueuedFile {
+    path: std::path::PathBuf,
+    caption: String,
+    hi_res: bool,
+    view_once: bool,
+    /// The active reply goes with the last file, like the caption.
+    quote: bool,
 }

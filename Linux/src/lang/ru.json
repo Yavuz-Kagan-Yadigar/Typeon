@@ -834,5 +834,10 @@
   "{} selected": "Выбрано: {}",
   "Copy caption": "Копировать подпись",
   "Copy attachment": "Копировать вложение",
-  "Could not copy the attachment": "Не удалось скопировать вложение"
+  "Could not copy the attachment": "Не удалось скопировать вложение",
+  "Lossless": "Без потерь",
+  "View once": "Однократный просмотр",
+  "Add more files": "Добавить файлы",
+  "End the call?": "Завершить звонок?",
+  "Compressing video…": "Сжатие видео…"
 }

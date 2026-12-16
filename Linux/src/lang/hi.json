@@ -834,5 +834,10 @@
   "{} selected": "{} चुने गए",
   "Copy caption": "कैप्शन कॉपी करें",
   "Copy attachment": "अटैचमेंट कॉपी करें",
-  "Could not copy the attachment": "अटैचमेंट कॉपी नहीं हो सका"
+  "Could not copy the attachment": "अटैचमेंट कॉपी नहीं हो सका",
+  "Lossless": "बिना हानि के",
+  "View once": "एक बार देखें",
+  "Add more files": "और फ़ाइलें जोड़ें",
+  "End the call?": "कॉल समाप्त करें?",
+  "Compressing video…": "वीडियो छोटा किया जा रहा है…"
 }

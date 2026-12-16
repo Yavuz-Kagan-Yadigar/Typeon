@@ -834,5 +834,10 @@
   "{} selected": "已选择 {}",
   "Copy caption": "复制说明文字",
   "Copy attachment": "复制附件",
-  "Could not copy the attachment": "无法复制附件"
+  "Could not copy the attachment": "无法复制附件",
+  "Lossless": "无损",
+  "View once": "仅查看一次",
+  "Add more files": "添加更多文件",
+  "End the call?": "要结束通话吗？",
+  "Compressing video…": "正在压缩视频…"
 }
