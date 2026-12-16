@@ -73,6 +73,7 @@ object CallMedia {
     @Volatile private var running = false
     private var audioThread: Thread? = null
     private var recvThread: Thread? = null
+    private var mixThread: Thread? = null
     private val audioSinks = ConcurrentHashMap<Int, AudioSink>()
     private val videoSinks = ConcurrentHashMap<Int, VideoSink>()
     /** Decoder types that refused `KEY_LOW_LATENCY` once. */
@@ -111,6 +112,7 @@ object CallMedia {
         if (video) videoEncoder = VideoEncoder()
         audioThread = Thread({ captureLoop(gen) }, "call-audio-tx").apply { start() }
         recvThread = Thread({ receiveLoop(gen) }, "call-rx").apply { start() }
+        mixThread = Thread({ mixLoop(gen) }, "call-audio-mix").apply { start() }
     }
 
     /** Called on the UI thread: everything is detached here, the waiting
@@ -118,9 +120,10 @@ object CallMedia {
     fun stop() {
         if (!running) return
         running = false
-        val threads = listOfNotNull(audioThread, recvThread)
+        val threads = listOfNotNull(audioThread, recvThread, mixThread)
         audioThread = null
         recvThread = null
+        mixThread = null
         val oldLanes = lanes.values.toList()
         lanes.clear()
         oldLanes.forEach { it.alive = false }
@@ -487,6 +490,68 @@ object CallMedia {
         }
     }
 
+    /** Sample rate of the Opus decoders' output and of the one shared playback track. */
+    private const val MIX_RATE = 48000
+    private const val MIX_FRAME = MIX_RATE / 50 // 20 ms
+
+    /** Sums every participant's queued audio into one AudioTrack. The blocking
+     *  write paces the loop at the track's playback rate. */
+    private fun mixLoop(gen: Int) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val acc = IntArray(MIX_FRAME)
+        val out = ShortArray(MIX_FRAME)
+        var track: AudioTrack? = null
+        try {
+            while (running && generation == gen) {
+                val t = track ?: try {
+                    newMixTrack().also { track = it }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Mix track create failed", e)
+                    audioFailAt = android.os.SystemClock.elapsedRealtime()
+                    Thread.sleep(500)
+                    continue
+                }
+                acc.fill(0)
+                audioSinks.values.forEach { it.mixInto(acc) }
+                if (speakerMuted) out.fill(0)
+                else for (i in 0 until MIX_FRAME) out[i] = acc[i].coerceIn(-32768, 32767).toShort()
+                val n = t.write(out, 0, MIX_FRAME, AudioTrack.WRITE_BLOCKING)
+                if (n < 0) {
+                    Log.w(TAG, "Mix track write failed ($n), recreating")
+                    t.release()
+                    track = null
+                }
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            try { track?.stop() } catch (_: Exception) {}
+            track?.release()
+        }
+    }
+
+    private fun newMixTrack(): AudioTrack {
+        val min = AudioTrack.getMinBufferSize(MIX_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(MIX_RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            // ~100 ms: the jitter buffers sit in the sinks, this only rides out scheduling.
+            .setBufferSizeInBytes(maxOf(min, MIX_RATE * 2 / 10))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+            .also { it.play() }
+    }
+
     /** Largest |sample| of 16-bit little-endian PCM. */
     private fun peakOf(pcm: ByteArray, len: Int = pcm.size): Int {
         var p = 0
@@ -529,15 +594,15 @@ object CallMedia {
     private class AudioSink {
         private val dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
         private val info = MediaCodec.BufferInfo()
-        private var track: AudioTrack? = null
-        private var outRate = 48000
+        private var outRate = MIX_RATE
         private var outChannels = 1
-        private var written = 0L
-        /** Playback-head reading at the moment [written] was last zeroed. AudioTrack.flush()
-         *  does NOT reset the playback head, so subtracting the raw head after a flush made
-         *  `buffered` strongly negative (permanent underrun padding, overflow cap dead).
-         *  The difference is taken modulo 2^32, matching the head counter's own wrap. */
-        private var headBase = 0L
+        /** Decoded mono PCM waiting for the mixer ([mixLoop]); guarded by `this`.
+         *  One shared AudioTrack: a VoIP track per participant made Qualcomm HALs
+         *  (one voip output) tear the output down many times a second, killing both. */
+        private val fifo = ShortArray(MIX_RATE * 2)
+        private var fifoHead = 0
+        private var fifoSize = 0
+        private var started = false
         private var pts = 0L
         private var underruns = 0
         private var lastUnderrunAt = 0L
@@ -607,10 +672,7 @@ object CallMedia {
                     o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         outRate = dec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                         outChannels = dec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                        track?.release()
-                        track = null
-                        written = 0
-                        headBase = 0L
+                        if (outRate != MIX_RATE) Log.w(TAG, "Opus decoder rate $outRate, mixer plays $MIX_RATE")
                     }
                     o == MediaCodec.INFO_TRY_AGAIN_LATER -> return
                     o < 0 -> {}
@@ -626,109 +688,69 @@ object CallMedia {
             }
         }
 
-        /** Jitter buffer on top of AudioTrack's own buffer: after an underrun
-         *  pad with silence (more after each one), and drop output when a
-         *  network burst has queued more than [MAX_BUFFER_MS]. */
-        private fun play(pcm: ByteArray) {
-            // A lane still decoding after `release()` (its join timed out) must not open a new track.
-            if (released) return
-            val t = track ?: newTrack().also {
-                track = it
-                written = 0
-                headBase = it.playbackHeadPosition.toLong() and 0xffffffffL
+        /** Adds up to [acc].size queued samples into [acc] (mixer thread). */
+        fun mixInto(acc: IntArray) = synchronized(this) {
+            val n = minOf(acc.size, fifoSize)
+            for (i in 0 until n) acc[i] += fifo[(fifoHead + i) % fifo.size].toInt()
+            fifoHead = (fifoHead + n) % fifo.size
+            fifoSize -= n
+        }
+
+        private fun push(pcm: ShortArray) = synchronized(this) {
+            for (v in pcm) {
+                if (fifoSize == fifo.size) { fifoHead = (fifoHead + 1) % fifo.size; fifoSize-- }
+                fifo[(fifoHead + fifoSize) % fifo.size] = v
+                fifoSize++
             }
-            val frameBytes = 2 * outChannels
-            val head = t.playbackHeadPosition.toLong() and 0xffffffffL
-            val buffered = written - ((head - headBase) and 0xffffffffL)
+        }
+
+        /** Jitter buffer in front of the shared mixer: after an underrun
+         *  pad with silence (more after each one), and drop queued audio when a
+         *  network burst has queued more than [MAX_BUFFER_MS]. */
+        private fun play(bytes: ByteArray) {
+            if (released) return
+            val pcm = ShortArray(bytes.size / (2 * outChannels)) { i ->
+                val o = i * 2 * outChannels
+                ((bytes[o + 1].toInt() shl 8) or (bytes[o].toInt() and 0xff)).toShort()
+            }
+            val buffered = synchronized(this) { fifoSize.toLong() }
             statPackets++
-            trackLevel(pcm)
-            statPeak = maxOf(statPeak, peakOf(pcm))
+            trackLevel(bytes)
+            statPeak = maxOf(statPeak, peakOf(bytes))
             val now = System.currentTimeMillis()
             if (now - statAt >= 5000) {
-                Log.i(TAG, "audio rx: $statPackets pkts/5s, peak ${dbfs(statPeak)} dBFS, buffered ${buffered * 1000 / outRate} ms, " +
-                    "underruns $underruns, overflow drops $statOverflow, track state ${t.playState} rate $outRate ch $outChannels ")
+                Log.i(TAG, "audio rx: $statPackets pkts/5s, peak ${dbfs(statPeak)} dBFS, buffered ${buffered * 1000 / MIX_RATE} ms, " +
+                    "underruns $underruns, overflow drops $statOverflow")
                 statPackets = 0; statPeak = 0; statOverflow = 0; statAt = now
             }
             val nowMs = android.os.SystemClock.elapsedRealtime()
             // Sit on a low target: a standing buffer above it for
             // CATCHUP_AFTER_MS plays 25 % fast (every 4th packet skipped).
-            // Each recent underrun raises the target: catching up to 250 ms
-            // on a path whose jitter is 400+ ms drained the buffer just in
-            // time for the next spike (measured ~0.6 gaps/s over Tor).
+            // Each recent underrun raises the target.
             val target = CATCHUP_MS + CATCHUP_STEP_MS * minOf(underruns, 3)
-            if (buffered > outRate.toLong() * target / 1000) {
+            if (buffered > MIX_RATE.toLong() * target / 1000) {
                 if (overSince == 0L) overSince = nowMs
                 if (nowMs - overSince >= CATCHUP_AFTER_MS && ++catchupTick % 4 == 0) { statOverflow++; return }
             } else overSince = 0
             if (buffered <= 0) {
                 if (nowMs - lastUnderrunAt > UNDERRUN_FORGET_MS) underruns = 0
-                val padMs = (PAD_BASE_MS + PAD_STEP_MS * minOf(underruns, 3)) // <= 200 ms, under the cap
-                if (written > 0) { underruns++; lastUnderrunAt = nowMs }
-                val pad = ByteArray(outRate * padMs / 1000 * frameBytes)
-                written += t.write(pad, 0, pad.size, AudioTrack.WRITE_NON_BLOCKING).coerceAtLeast(0) / frameBytes
-            } else if (android.os.Build.VERSION.SDK_INT >= 31 && buffered > outRate.toLong() * MAX_BUFFER_MS / 1000) {
+                val padMs = (PAD_BASE_MS + PAD_STEP_MS * minOf(underruns, 3))
+                if (started) { underruns++; lastUnderrunAt = nowMs }
+                push(ShortArray(MIX_RATE * padMs / 1000))
+            } else if (buffered > MIX_RATE.toLong() * MAX_BUFFER_MS / 1000) {
                 // Skip ahead: drop what is queued (stale), keep this packet.
-                // Dropping the newest left the stale audio playing.
                 statOverflow++
-                try { t.pause(); t.flush(); t.play() } catch (_: Exception) {}
-                // flush() keeps the playback head where it was: rebase `written`
-                // on the current head reading, or `buffered` goes strongly
-                // negative and stays there (every packet padded as an underrun,
-                // the overflow cap above unreachable) for the rest of the call.
-                written = 0
-                headBase = t.playbackHeadPosition.toLong() and 0xffffffffL
+                synchronized(this) { fifoSize = 0 }
                 overSince = 0
             }
-            if (speakerMuted) pcm.fill(0)
-            val n = t.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
-            if (n < 0) {
-                // ERROR_DEAD_OBJECT and friends: the track is gone, the next
-                // packet builds a new one. Adding the code to `written` only
-                // skewed the jitter maths and left this participant silent.
-                Log.w(TAG, "AudioTrack write failed ($n), recreating")
-                t.release()
-                track = null
-                return
-            }
-            written += n / frameBytes
+            started = true
+            push(pcm)
         }
-
-        private fun newTrack(): AudioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(outRate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(if (outChannels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(
-                outRate * 2 * outChannels *
-                    (if (android.os.Build.VERSION.SDK_INT >= 31) BUFFER_MS else LEGACY_BUFFER_MS) / 1000
-            )
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-            .also {
-                // A stream track only starts once this much is queued, and
-                // the default is the WHOLE buffer — while the jitter cap
-                // above stops writing below that, so the track would never start and
-                // every packet would be dropped. Below API 31 the cap is off instead and a
-                // full buffer just makes the non-blocking write come up short.
-                if (android.os.Build.VERSION.SDK_INT >= 31) it.setStartThresholdInFrames(outRate * START_MS / 1000)
-                it.play()
-            }
 
         @Volatile private var released = false
 
         fun release() {
             released = true
-            try { track?.stop() } catch (_: Exception) {}
-            track?.release()
             try { dec.stop() } catch (_: Exception) {}
             dec.release()
         }
@@ -736,14 +758,6 @@ object CallMedia {
         companion object {
             const val PAD_BASE_MS = 80
             const val PAD_STEP_MS = 40
-            /** AudioTrack buffer, start threshold, and jitter cap (API 31+). */
-            const val BUFFER_MS = 1200
-            /** Below API 31 there is no start threshold: the track starts
-             *  when its WHOLE buffer is full, so the buffer size is the added
-             *  delay ([LEGACY_BUFFER_MS], 300 ms). Not measured on a device:
-             *  raise it if audio breaks up on LTE bursts there. */
-            const val LEGACY_BUFFER_MS = 300
-            const val START_MS = 60
             /** Above the highest catch-up target (550 ms): a flush there throws the whole buffer away. */
             const val MAX_BUFFER_MS = 900 // LTE+Tor delivers audio in ~1 s bursts
             const val CATCHUP_MS = 250
