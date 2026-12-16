@@ -874,10 +874,13 @@ impl ChatView {
             .title(t("Send a file"))
             .build();
         let view = self.clone();
-        dialog.open(Some(&window), gio::Cancellable::NONE, move |result| {
-            let Ok(file) = result else { return };
-            let Some(path) = file.path() else { return };
-            view.send_files(vec![path]);
+        dialog.open_multiple(Some(&window), gio::Cancellable::NONE, move |result| {
+            let Ok(files) = result else { return };
+            let paths = files
+                .iter::<gio::File>()
+                .filter_map(|file| file.ok()?.path())
+                .collect();
+            view.send_files(paths);
         });
     }
 
