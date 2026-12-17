@@ -52,3 +52,25 @@ Build inside the GNOME SDK (the host has no GStreamer -devel):
 (whisper-rs-sys: the SDK has no libclang, so Linux uses the crate's bundled bindings; Windows generates its own, see `build.sh`.)
 Release packaging is a Flatpak: see `Linux/packaging/README.md`.
 Tor bridges: the manifest installs `pt-bin/linux-x86_64/lyrebird` (obfs4 + snowflake) into `/app/bin` (from `tools/fetch-pt-binaries.sh`); Android gets `jniLibs/<abi>/liblyrebird.so` from the same script.
+
+## Working rules learned with Claude (Dec 2026 handover)
+Claude Code's memory notes are exported to `.claude/memory-export/` (gitignored, local only; passwords removed). Start with its `MEMORY.md` index: one line per note, newest at the bottom. `project_*` notes are history (what was done, commits, traps found); `feedback_*` notes are the owner's rules. Notes describe the state on the date they were written: check the code before you trust a file name or flag from them.
+
+How to work:
+- Read the code a change touches end to end before editing. Bug fix = root cause in the shared function, not a patch in one caller.
+- Back up a file to a temp directory before a scripted or multi-part rewrite. If a step fails, restore from that copy or fix forward. Never undo with git.
+- Most work stays uncommitted for days. Run `git status` first and treat modified files as the owner's work.
+- Verify by reading when no build is allowed, and list what you are unsure about. When the owner says "derle", cheap host checks are: `cargo check --all-targets` in `typeon-server/` and `Linux/`, `cargo test` in the core crate, `./gradlew --offline :app:compileDebugKotlin -x cargoNdkBuild` in `p2p_messenger_android/` (needs `JAVA_HOME` set to a JDK 21; java is not on PATH).
+- A debug APK must be re-signed with `./sign-release.sh` before it installs over a release build. Never ship debug builds: every tag, beta too, builds release in CI.
+- Release signing: after the tag is pushed, give the owner `tools/release-sign.sh vX.Y.Z` to run. It waits for CI, fills `dist/`, signs, refreshes `SHA256SUMS`. The update key stays offline; never move it into CI.
+- Small tasks (a few commands, one commit): do them yourself. Split only big passes across helpers, at most 2 at once, with disjoint files. Never delegate to models with a small context (DeepSeek, 128k).
+- When the owner is away ("uyuyorum", overnight run): ask nothing, pick the best option, list every choice and its reason at the end.
+- Reviews from other AIs were often wrong. Verify each finding in code before fixing it.
+- Do not touch `service/BatteryLog.kt` (external-storage diary is deliberate). Do not add LAN addresses to server records (onion-only is intended). The keyboard-insets code lives only in `util/KeyboardInsets.kt`; remove only that file and its two `attach` calls if the owner asks.
+- Protocol breaks are fine, but data already stored on the owner's devices (identity, ratchet, archive) must still load, or say clearly that it is lost.
+
+Devices and tests:
+- The Redmi Note 9S holds the owner's real account. Tests may add test contacts, groups and messages there, but never delete existing contacts or groups and never leave a network setting changed. Battery is judged from `dumpsys batterystats` after a normal day, not lab runs.
+- Other test phones (Tab A8, Note 8 Pro with the server app): creating groups and contacts is allowed. Never uninstall the server app: its onion address is lost.
+- Device serials and the test workflow are in `HANDOFF.local.md` and `.claude/skills/typeon-adb-debug/SKILL.md` (local only). Lock-screen and app passwords are never written down: ask the owner.
+- A single tick is not delivery. Report a message as delivered only after the receipt arrives.
