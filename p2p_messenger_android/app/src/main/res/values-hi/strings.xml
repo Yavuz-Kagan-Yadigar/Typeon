@@ -752,4 +752,7 @@
     <string name="video_quality">वीडियो गुणवत्ता</string>
     <string name="video_estimate">%1$s Mbps · ≈ %2$s</string>
     <string name="video_estimate_total">%1$s Mbps · ≈ %2$s · कुल ≈ %3$s</string>
+    <string name="call_slide_accept">जवाब देने के लिए स्लाइड करें</string>
+    <string name="call_slide_decline">अस्वीकार करने के लिए स्लाइड करें</string>
+    <string name="call_participant_in_call">%1$s (कॉल में)</string>
 </resources>

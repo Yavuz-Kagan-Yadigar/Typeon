@@ -39,6 +39,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -174,6 +175,9 @@ class CallActivity : AppCompatActivity() {
     private lateinit var selfView: PreviewView
     private lateinit var btnAccept: Button
     private lateinit var btnHangup: Button
+    /** Ringing in: answer/decline sliders and the invited participants. */
+    private lateinit var incomingPanel: View
+    private lateinit var incomingList: TextView
     /** Mute halves of the microphone / output pills (their parent is the pill). */
     private lateinit var micIcon: ImageView
     private lateinit var spkIcon: ImageView
@@ -581,8 +585,18 @@ class CallActivity : AppCompatActivity() {
                 txtStatus.text = String.format("%02d:%02d · %s", secs / 60, secs % 60, path) + audio
             }
         }
-        btnAccept.visibility = if (newState == "incoming") View.VISIBLE else View.GONE
-        btnHangup.setText(if (newState == "incoming") R.string.call_decline else R.string.call_hangup)
+        val ringing = newState == "incoming"
+        incomingPanel.visibility = if (ringing) View.VISIBLE else View.GONE
+        btnHangup.visibility = if (ringing) View.GONE else View.VISIBLE
+        if (ringing && participants != null) {
+            val locked = keyguardLocked()
+            incomingList.text = (0 until participants.length()).joinToString("\n") { i ->
+                val p = participants.getJSONObject(i)
+                val n = if (locked) getString(R.string.app_name) else p.optString("name")
+                if (p.optBoolean("joined")) getString(R.string.call_participant_in_call, n) else n
+            }
+            incomingList.visibility = if (locked || participants.length() == 0) View.GONE else View.VISIBLE
+        }
         val inCall = newState == "active"
         (micIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
         (spkIcon.parent as View).visibility = if (inCall) View.VISIBLE else View.GONE
@@ -654,7 +668,7 @@ class CallActivity : AppCompatActivity() {
                             else -> R.string.call_ended
                         }
                     )
-                    btnAccept.visibility = View.GONE
+                    incomingPanel.visibility = View.GONE
                     // Not if another call arrived on this screen meanwhile.
                     ui.postDelayed({ if (state == "idle" && !starting) finish() }, 1500)
                 }
@@ -1103,9 +1117,83 @@ class CallActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- layout
 
+    /** One wide track: red (decline) at the left, green (answer) at the right,
+     *  a white thumb in the middle. Dragging the thumb to an end runs that action.
+     *  A SeekBar, so TalkBack can drive it. */
+    private fun answerSlider(): View {
+        val dp = resources.displayMetrics.density
+        val h = (96 * dp).toInt()
+        val thumbSize = (76 * dp).toInt()
+        val box = FrameLayout(this).apply {
+            // Red stays left and green right in RTL languages too.
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(220, 0, 0), Color.rgb(90, 90, 90), Color.rgb(90, 90, 90), Color.rgb(0, 245, 100))
+            ).apply { cornerRadius = h / 2f }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
+        }
+        fun chevron(g: Int, flip: Boolean) = box.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            alpha = 0.45f
+            if (flip) rotationY = 180f
+        }, FrameLayout.LayoutParams((40 * dp).toInt(), (40 * dp).toInt(), g or Gravity.CENTER_VERTICAL).apply {
+            if (g == Gravity.START) marginStart = (90 * dp).toInt() else marginEnd = (90 * dp).toInt()
+        })
+        chevron(Gravity.START, true)
+        chevron(Gravity.END, false)
+        val bar = SeekBar(this).apply {
+            max = 100
+            progress = 50
+            contentDescription = getString(R.string.call_slide_accept) + " / " + getString(R.string.call_slide_decline)
+            progressDrawable = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            thumb = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(Color.rgb(225, 225, 225))
+                setSize(thumbSize, thumbSize)
+            }
+            thumbOffset = 0
+            val pad = thumbSize / 2 + (h - thumbSize) / 2
+            setPadding(pad, 0, pad, 0)
+            splitTrack = false
+            // Only the knob drags: a touch elsewhere on the track must not jump it there.
+            var offKnob = false
+            setOnTouchListener { v, e ->
+                val sb = v as SeekBar
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    val cx = sb.paddingLeft - sb.thumbOffset + sb.thumb.bounds.centerX()
+                    offKnob = kotlin.math.abs(e.x - cx) > thumbSize / 2
+                }
+                offKnob
+            }
+            var done = false
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                    if (!fromUser || done) return
+                    if (p >= 95) { done = true; accept() }
+                    else if (p <= 5) { done = true; hangup() }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    if (!done) sb.progress = 50
+                    // A refused accept leaves the call ringing: offer the slider again.
+                    else sb.postDelayed({ done = false; sb.progress = 50 }, 1500)
+                }
+            })
+        }
+        box.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        return box
+    }
+
     private fun buildLayout(): View {
         val dp = resources.displayMetrics.density
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // Edge-to-edge (targetSdk 35): keep the bars and sliders clear of the system bars.
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val b = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            insets
+        }
         grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             topMargin = (96 * dp).toInt(); bottomMargin = (88 * dp).toInt()
@@ -1284,6 +1372,23 @@ class CallActivity : AppCompatActivity() {
         btnScreenShare.visibility = View.GONE
         btnMuteAll.visibility = View.GONE
         btnAccept.visibility = View.GONE
+        // Ringing in: slide right to answer, slide left to decline.
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * dp).toInt(), 0, (24 * dp).toInt(), (64 * dp).toInt())
+            visibility = View.GONE
+        }
+        incomingList = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 15f
+            setPadding(0, 0, 0, (16 * dp).toInt())
+        }
+        val listScroll = android.widget.ScrollView(this).apply { addView(incomingList) }
+        panel.addView(listScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        panel.addView(answerSlider())
+        root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            topMargin = (110 * dp).toInt()
+        })
+        incomingPanel = panel
         root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         this.bar = bar
         return root

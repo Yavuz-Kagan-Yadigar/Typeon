@@ -762,4 +762,7 @@
     <string name="video_quality">Качество видео</string>
     <string name="video_estimate">%1$s Мбит/с · ≈ %2$s</string>
     <string name="video_estimate_total">%1$s Мбит/с · ≈ %2$s · всего ≈ %3$s</string>
+    <string name="call_slide_accept">Проведите, чтобы ответить</string>
+    <string name="call_slide_decline">Проведите, чтобы отклонить</string>
+    <string name="call_participant_in_call">%1$s (в звонке)</string>
 </resources>

@@ -795,4 +795,7 @@
     <string name="video_quality">جودة الفيديو</string>
     <string name="video_estimate">%1$s ميغابت/ث · ≈ %2$s</string>
     <string name="video_estimate_total">%1$s ميغابت/ث · ≈ %2$s · المجموع ≈ %3$s</string>
+    <string name="call_slide_accept">اسحب للرد</string>
+    <string name="call_slide_decline">اسحب للرفض</string>
+    <string name="call_participant_in_call">%1$s (في المكالمة)</string>
 </resources>
