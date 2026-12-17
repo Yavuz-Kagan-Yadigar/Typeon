@@ -184,17 +184,39 @@
                 <!-- Sent images and videos look rounded and have a thin border in the chat. A plain
              ImageView cannot do this (no clipping, no border). ShapeableImageView provides both
              in one component, and centerCrop behaviour is kept as it was. -->
-        <com.google.android.material.imageview.ShapeableImageView
-            android:id="@+id/imgAttachmentThumbnail"
-            android:layout_width="385dp"
-            android:layout_height="385dp"
-            android:layout_marginBottom="6dp"
-            android:scaleType="centerCrop"
-            android:visibility="gone"
-            android:contentDescription="@null"
-            app:shapeAppearanceOverlay="@style/ShapeAppearance.P2PMessenger.Attachment"
-            app:strokeColor="?attr/colorOutline"
-            app:strokeWidth="1dp" />
+        <FrameLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp">
+
+            <com.google.android.material.imageview.ShapeableImageView
+                android:id="@+id/imgAttachmentThumbnail"
+                android:layout_width="385dp"
+                android:layout_height="385dp"
+                android:scaleType="centerCrop"
+                android:visibility="gone"
+                android:contentDescription="@null"
+                app:shapeAppearanceOverlay="@style/ShapeAppearance.P2PMessenger.Attachment"
+                app:strokeColor="?attr/colorOutline"
+                app:strokeWidth="1dp" />
+
+            <!-- Size on the media itself (SimpleChatAdapter.showThumb). -->
+            <TextView
+                android:id="@+id/txtMediaSize"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="6dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingTop="1dp"
+                android:paddingBottom="1dp"
+                android:background="@drawable/media_size_pill"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+        </FrameLayout>
 
         <LinearLayout
             android:id="@+id/rowGenericAttachment"
@@ -203,13 +225,6 @@
             android:orientation="horizontal"
             android:gravity="center_vertical">
 
-            <ImageView
-                android:id="@+id/imgAttachmentIcon"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:layout_marginEnd="8dp"
-                android:src="@drawable/ic_attachment_file"
-                android:contentDescription="@null" />
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -290,35 +305,6 @@
             android:textSize="16sp"
             android:visibility="gone" />
 
-                <!-- See the layoutBubble note. The edited label, time and status tick are inside
-             the bubble, at the bottom right. Their colours are set in code from the bubble's
-             own text colour (see SimpleChatAdapter onColor). The fixed
-             ?attr/colorOnSurfaceVariant was right for an incoming bubble, but not readable on
-             the outgoing bubble, which is accent coloured. -->
-        <LinearLayout
-            android:id="@+id/rowBubbleMeta"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="end"
-            android:layout_marginTop="2dp"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
-
-            <TextView
-                android:id="@+id/txtEditedLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:text="@string/lbl_edited"
-                android:textSize="10sp" />
-
-            <TextView
-                android:id="@+id/txtTimestamp"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textSize="10sp" />
-
-        </LinearLayout>
 
     </LinearLayout>
 
@@ -369,6 +355,33 @@
             android:layout="@layout/item_bubble_seen_by" />
 
         </LinearLayout>
+
+    </LinearLayout>
+
+    <!-- Edited label and time sit below the bubble, on the chat background. -->
+    <LinearLayout
+        android:id="@+id/rowBubbleMeta"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:layout_marginEnd="6dp"
+        android:layout_marginTop="2dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/txtEditedLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:text="@string/lbl_edited"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/txtTimestamp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="10sp" />
 
     </LinearLayout>
 

@@ -759,6 +759,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val rowGenericAttachment: View = itemView.findViewById(R.id.rowGenericAttachment)
         val txtAttachmentName: TextView = itemView.findViewById(R.id.txtAttachmentName)
         val txtAttachmentSize: TextView = itemView.findViewById(R.id.txtAttachmentSize)
+        val txtMediaSize: TextView = itemView.findViewById(R.id.txtMediaSize)
+        /** The preview and the size pill on it show and hide together. */
+        fun showThumb(v: Int) { imgAttachmentThumbnail.visibility = v; txtMediaSize.visibility = v }
         val progressAttachment: LinearProgressIndicator = itemView.findViewById(R.id.progressAttachment)
         val txtAttachmentEta: TextView = itemView.findViewById(R.id.txtAttachmentEta)
         val btnAttachmentDownload: Button = itemView.findViewById(R.id.btnAttachmentDownload)
@@ -1493,8 +1496,6 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // background. A slightly faded version of the bubble's own text colour gives the right
         // contrast on both bubble colours, in light and dark themes.
         val metaColor = androidx.core.graphics.ColorUtils.setAlphaComponent(onColor, 0xB3)
-        holder.timestamp.setTextColor(metaColor)
-        holder.editedLabel.setTextColor(metaColor)
         // Secondary lines of an attachment bubble use the same colour family. A fixed
         // `?attr/colorOnSurfaceVariant` is too grey, and on an outgoing accent bubble it is almost
         // unreadable on an outgoing accent bubble.
@@ -1507,8 +1508,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.container, com.google.android.material.R.attr.colorOnSurfaceVariant
         )
         holder.status.imageTintList = android.content.res.ColorStateList.valueOf(sideColor)
-        // No bubble behind a sticker: its time sits on the chat background too.
-        if (isSticker(item)) holder.timestamp.setTextColor(sideColor)
+        // Time and "edited" sit below the bubble, on the chat background.
+        holder.timestamp.setTextColor(sideColor)
+        holder.editedLabel.setTextColor(sideColor)
 
         if (!item.isMine && item.senderName != null && !groupedWithPrevious) {
             holder.senderName.text = item.senderName
@@ -1871,7 +1873,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // useful label, so the receiver could not see what it was. The sender puts `duration_ms` into
         // FileOffer for real voice notes, so a voice note that is NOT downloaded yet is still drawn as a player.
         if (attachment.mimeType.startsWith("audio/") && (attachment.durationMs ?: 0) > 0) {
-            holder.imgAttachmentThumbnail.visibility = View.GONE
+            holder.showThumb(View.GONE)
             holder.rowGenericAttachment.visibility = View.GONE
             holder.layoutVoiceMessage.visibility = View.VISIBLE
             // A recycled holder keeps the state of the previous FILE row: stale progress, and a tap that
@@ -1901,13 +1903,15 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // The picture says what it is: no file name under a preview (view-once keeps its label).
         holder.txtAttachmentName.visibility = if (attachment.previewJpeg != null && !item.viewOnce) View.GONE else View.VISIBLE
         val context = holder.itemView.context
+        // With a preview the size sits on the media (txtMediaSize), not in the row below.
+        holder.txtAttachmentSize.visibility = if (attachment.previewJpeg != null && !item.viewOnceOpened) View.GONE else View.VISIBLE
         if (item.viewOnce) {
             holder.txtAttachmentName.text = context.getString(if (attachment.mimeType.startsWith("video/")) R.string.view_once_video else R.string.view_once_photo)
         }
         if (item.viewOnceOpened) {
             // Its one view is spent: a plain "opened" row, nothing to tap.
             holder.imgAttachmentThumbnail.tag = null
-            holder.imgAttachmentThumbnail.visibility = View.GONE
+            holder.showThumb(View.GONE)
             holder.txtAttachmentSize.text = context.getString(R.string.view_once_opened)
             holder.progressAttachment.visibility = View.GONE
             holder.txtAttachmentEta.visibility = View.GONE
@@ -1928,17 +1932,17 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             val cached = previewCache.get(cacheKey)
             thumb.tag = cacheKey
             if (cached != null) {
-                thumb.visibility = View.VISIBLE
+                holder.showThumb(View.VISIBLE)
                 thumb.setImageBitmap(cached)
             } else {
                 // A cache miss decodes on a worker thread. The recycled holder is checked by its tag.
-                thumb.visibility = View.GONE
+                holder.showThumb(View.GONE)
                 previewDecoder.execute {
                     val bmp = com.p2p.messenger.util.ImagePreview.decodeBytes(preview, 1024) ?: return@execute
                     previewCache.put(cacheKey, bmp)
                     thumb.post {
                         if (thumb.tag == cacheKey) {
-                            thumb.visibility = View.VISIBLE
+                            holder.showThumb(View.VISIBLE)
                             thumb.setImageBitmap(bmp)
                         }
                     }
@@ -1946,7 +1950,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             }
         } else {
             thumb.tag = null
-            thumb.visibility = View.GONE
+            holder.showThumb(View.GONE)
         }
 
         holder.txtAttachmentSize.text = when (attachment.status) {
@@ -1956,6 +1960,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             AttachmentStatus.FAILED -> context.getString(R.string.msg_attachment_failed)
             else -> Formatter.formatShortFileSize(context, attachment.totalSize)
         }
+        holder.txtMediaSize.text = holder.txtAttachmentSize.text
 
         if (attachment.status == AttachmentStatus.DOWNLOADING) {
             holder.progressAttachment.visibility = View.VISIBLE
@@ -2022,7 +2027,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         if (holder.voiceLazy.isInitialized()) holder.layoutVoiceMessage.visibility = View.GONE
         holder.txtTranscript.visibility = View.GONE
         holder.btnTranscribe.visibility = View.GONE
-        holder.imgAttachmentThumbnail.visibility = View.GONE
+        holder.showThumb(View.GONE)
         holder.progressAttachment.visibility = View.GONE
         holder.txtAttachmentEta.visibility = View.GONE
         holder.btnAttachmentDownload.visibility = View.GONE
@@ -2146,7 +2151,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val durationMs = attachment.durationMs ?: 0
         val slider = holder.progressVoicePlayback
         // Same faded bubble-text colour as the time (set in onBindViewHolder).
-        holder.txtVoiceDuration.setTextColor(holder.editedLabel.currentTextColor)
+        holder.txtVoiceDuration.setTextColor(holder.txtAttachmentSize.currentTextColor)
 
         holder.itemView.setTag(R.id.layoutVoiceMessage, attachment.fileId)
         boundVoiceHolders[attachment.fileId] = holder
