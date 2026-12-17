@@ -68,11 +68,18 @@ class StickerPicker(
     /** Animated stickers: only these get a first-frame placeholder. */
     private val animatedIds = mutableSetOf<String>()
     private class Folder(val id: Long, val name: String, val stickers: Set<String>)
+    /** Grid cells: section headers, folders, stickers. */
+    private sealed class Cell {
+        class Header(val text: String) : Cell()
+        class FolderCell(val folder: Folder) : Cell()
+        class Sticker(val id: String) : Cell()
+    }
+    private val cells = mutableListOf<Cell>()
+    /** Sticker id -> created_at (ms). */
+    private val createdAt = HashMap<String, Long>()
     private val folders = mutableListOf<Folder>()
     /** The folder the grid shows, or null: folders first, then every sticker. */
     private var openFolder: Folder? = null
-    /** Folder cells ahead of the stickers in the grid. */
-    private val folderCount get() = if (openFolder == null) folders.size else 0
     private var bar: View? = null
     private var backCallback: androidx.activity.OnBackPressedCallback? = null
     /** Long-press starts a selection; while it is not empty a tap selects too. */
@@ -84,11 +91,14 @@ class StickerPicker(
 
     private val pickImages = activity.registerForActivityResult(
         com.p2p.messenger.util.OpenMultipleDocumentsAtHome()
-    ) { uris -> if (uris.isNotEmpty()) importAll { uris } }
+    ) { uris -> if (uris.isNotEmpty()) importAll { uris.map { it to null } } }
 
     private val pickTree = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let { tree -> importAll(whatsapp = true) { webpFilesIn(tree) } } }
+
+    /** WhatsApp file name -> origin id of its import: a later import skips it, even after the sticker was deleted. */
+    private val waOrigins by lazy { activity.getSharedPreferences("wa_sticker_origins", Context.MODE_PRIVATE) }
 
     init {
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -103,7 +113,11 @@ class StickerPicker(
         if (dialog?.isShowing == true) return
         val sheet = LayoutInflater.from(activity).inflate(R.layout.sheet_sticker_picker, null)
         val grid = sheet.findViewById<RecyclerView>(R.id.recyclerStickers)
-        grid.layoutManager = GridLayoutManager(activity, 3)
+        grid.layoutManager = GridLayoutManager(activity, COLUMNS).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int) = if (cells.getOrNull(position) is Cell.Header) COLUMNS else 1
+            }
+        }
         grid.adapter = gridAdapter
         bar = sheet
         openFolder = null
@@ -213,7 +227,9 @@ class StickerPicker(
             } catch (e: Exception) {
                 emptyList()
             }
-            val list = rows.map { it.optString("id") }
+            // Newest first; the month sections follow this order.
+            val sorted = rows.sortedByDescending { it.optLong("created_at") }
+            val list = sorted.map { it.optString("id") }
             val folderList = try {
                 val array = JSONArray(P2PLib.listStickerFolders())
                 (0 until array.length()).mapNotNull { i ->
@@ -230,6 +246,8 @@ class StickerPicker(
                 allIds.addAll(list)
                 favorites.clear()
                 rows.filter { it.optBoolean("favorite") }.mapTo(favorites) { it.optString("id") }
+                createdAt.clear()
+                rows.forEach { createdAt[it.optString("id")] = it.optLong("created_at") }
                 animatedIds.clear()
                 rows.filter { it.optBoolean("animated") }.mapTo(animatedIds) { it.optString("id") }
                 folders.clear()
@@ -254,11 +272,32 @@ class StickerPicker(
         val folder = openFolder
         if (folder == null) ids.addAll(allIds) else allIds.filterTo(ids) { it in folder.stickers }
         selected.retainAll(ids.toSet())
+        cells.clear()
+        if (folder == null) {
+            if (folders.isNotEmpty()) {
+                cells.add(Cell.Header(activity.getString(R.string.label_sticker_folders)))
+                folders.mapTo(cells) { Cell.FolderCell(it) }
+            }
+            val favs = ids.filter { it in favorites }
+            if (favs.isNotEmpty()) {
+                cells.add(Cell.Header(activity.getString(R.string.label_sticker_favorites)))
+                favs.mapTo(cells) { Cell.Sticker(it) }
+            }
+        }
+        // Month sections, newest first. In the main grid favorites are listed above only.
+        val month = java.text.SimpleDateFormat("LLLL yyyy", java.util.Locale.getDefault())
+        var last: String? = null
+        for (id in ids) {
+            if (folder == null && id in favorites) continue
+            val label = month.format(java.util.Date(createdAt[id] ?: 0L))
+            if (label != last) { cells.add(Cell.Header(label)); last = label }
+            cells.add(Cell.Sticker(id))
+        }
         selectionChanged()
     }
 
     /** Grid position of the sticker [id], or -1. */
-    private fun positionOf(id: String): Int = ids.indexOf(id).let { if (it < 0) -1 else it + folderCount }
+    private fun positionOf(id: String): Int = cells.indexOfFirst { it is Cell.Sticker && it.id == id }
 
     private fun chooseFolderForSelected() {
         val chosen = selected.toList()
@@ -450,7 +489,7 @@ class StickerPicker(
     }
 
     /** Imports the pictures [list] gives (it runs off the main thread). */
-    private fun importAll(whatsapp: Boolean = false, list: () -> List<Uri>) {
+    private fun importAll(whatsapp: Boolean = false, list: () -> List<Pair<Uri, String?>>) {
         val bar = android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal)
         val label = android.widget.TextView(activity).apply { text = activity.getString(R.string.msg_sticker_importing, 0, 0) }
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
@@ -474,9 +513,9 @@ class StickerPicker(
                 label.text = activity.getString(R.string.msg_sticker_importing, 0, uris.size)
             }
             coroutineScope {
-                for (uri in uris) launch {
+                for ((uri, name) in uris) launch {
                     // An OOM must fail this one picture, never the app.
-                    val ok = try { workers.withPermit { importUri(uri, whatsapp) } } catch (e: OutOfMemoryError) { false }
+                    val ok = try { workers.withPermit { importUri(uri, name, whatsapp) } } catch (e: OutOfMemoryError) { false }
                     if (ok) imported.incrementAndGet()
                     done.incrementAndGet()
                     withContext(Dispatchers.Main) {
@@ -502,7 +541,9 @@ class StickerPicker(
     private val animatedImports = Semaphore(1)
 
     /** One picture as a sticker, through a cache file (the import reads a file). */
-    private suspend fun importUri(uri: Uri, whatsapp: Boolean): Boolean {
+    private suspend fun importUri(uri: Uri, name: String?, whatsapp: Boolean): Boolean {
+        // Imported before: skipped without copy or hash, also when deleted since (deleting stays deleted).
+        if (whatsapp && name != null && waOrigins.contains(name)) return true
         val tmp = File(File(activity.cacheDir, "sticker_import").apply { mkdirs() }, UUID.randomUUID().toString())
         return try {
             // Foreign `content://` bytes: capped, else this one picture fails
@@ -518,14 +559,14 @@ class StickerPicker(
                 md.digest().joinToString("") { "%02x".format(it) }
             } else null
             // Already in the store: skip the decode + encode.
-            if (origin != null && P2PLib.hasStickerOrigin(origin)) return true
+            if (origin != null && P2PLib.hasStickerOrigin(origin)) return true.also { remember(origin, name) }
             // Animations hold all frames (~100 MB + temps): one at a time.
             val animated = tmp.inputStream().use { i -> ByteArray(4).also { i.read(it) } }.let {
                 val m = String(it, Charsets.ISO_8859_1); m == "GIF8" || m == "RIFF"
             }
             val result = if (animated) animatedImports.withPermit { StickerImport.importFile(tmp, origin) }
                 else StickerImport.importFile(tmp, origin)
-            !result.startsWith("Error:")
+            (!result.startsWith("Error:")).also { if (it && origin != null) remember(origin, name) }
         } catch (e: Exception) {
             false
         } catch (e: OutOfMemoryError) {
@@ -537,9 +578,16 @@ class StickerPicker(
         }
     }
 
-    /** Every `.webp` under [treeUri], subfolders included. */
-    private fun webpFilesIn(treeUri: Uri): List<Uri> {
-        val out = mutableListOf<Uri>()
+    /** Notes the WhatsApp file [name] as imported, and dates the sticker by it. */
+    private fun remember(origin: String, name: String?) {
+        if (name == null) return
+        waOrigins.edit().putString(name, origin).apply()
+        whatsAppNameTime(name)?.let { P2PLib.setStickerOriginTime(origin, it) }
+    }
+
+    /** Every `.webp` under [treeUri], subfolders included, with its file name. */
+    private fun webpFilesIn(treeUri: Uri): List<Pair<Uri, String?>> {
+        val out = mutableListOf<Pair<Uri, String?>>()
         // Depth limit: a pathologically deep tree (peer/provider-controlled) must not
         // overflow the stack by recursion. Real sticker folders are a few levels deep.
         fun walk(parentId: String, depth: Int) {
@@ -557,7 +605,7 @@ class StickerPicker(
                     val id = cursor.getString(0) ?: continue
                     if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) walk(id, depth + 1)
                     else if (cursor.getString(1)?.endsWith(".webp", true) == true) {
-                        out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, id))
+                        out.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, id) to cursor.getString(1))
                     }
                 }
             }
@@ -660,19 +708,25 @@ class StickerPicker(
             return shown.isNotEmpty()
         }
 
-        override fun getItemViewType(position: Int): Int = if (position < folderCount) FOLDER_CELL else STICKER_CELL
+        override fun getItemViewType(position: Int): Int = when (cells[position]) {
+            is Cell.Header -> HEADER_CELL
+            is Cell.FolderCell -> FOLDER_CELL
+            is Cell.Sticker -> STICKER_CELL
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inflater = LayoutInflater.from(parent.context)
+            if (viewType == HEADER_CELL) return object : RecyclerView.ViewHolder(
+                inflater.inflate(R.layout.item_sticker_header, parent, false)) {}
             return if (viewType == FOLDER_CELL) FolderHolder(inflater.inflate(R.layout.item_sticker_folder, parent, false))
                 else Holder(inflater.inflate(R.layout.item_sticker, parent, false))
         }
 
-        override fun getItemCount(): Int = folderCount + ids.size
+        override fun getItemCount(): Int = cells.size
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
             if (payloads.isEmpty() || holder !is Holder) onBindViewHolder(holder, position)
-            else bindSelection(holder, ids[position - folderCount])
+            else bindSelection(holder, (cells[position] as Cell.Sticker).id)
         }
 
         private fun bindSelection(holder: Holder, id: String) {
@@ -695,15 +749,19 @@ class StickerPicker(
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            (cells[position] as? Cell.Header)?.let {
+                (holder.itemView as android.widget.TextView).text = it.text
+                return
+            }
             if (holder is FolderHolder) {
-                val folder = folders[position]
+                val folder = (cells[position] as Cell.FolderCell).folder
                 val icon = if (bindFolderPreviews(holder, folder)) "" else "📁 "
                 holder.label.text = "$icon${folder.name} (${folder.stickers.size})"
                 holder.itemView.setOnClickListener { showFolder(folder) }
                 return
             }
             holder as Holder
-            val id = ids[position - folderCount]
+            val id = (cells[position] as Cell.Sticker).id
             holder.boundId?.let { if (boundHolders[it] === holder) boundHolders.remove(it) }
             holder.boundId = id
             boundHolders[id] = holder
@@ -742,6 +800,17 @@ class StickerPicker(
 private const val SELECTION_PAYLOAD = "selection"
 private const val STICKER_CELL = 0
 private const val FOLDER_CELL = 1
+private const val HEADER_CELL = 2
+private const val COLUMNS = 4
+
+/** "STK-20231015-WA0003.webp": the day (local midnight) plus the sequence number as ms, so a day keeps its order. */
+internal fun whatsAppNameTime(name: String): Long? {
+    val m = Regex("""(\d{8})-WA(\d+)""").find(name) ?: return null
+    val day = try {
+        java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).apply { isLenient = false }.parse(m.groupValues[1])
+    } catch (e: Exception) { null } ?: return null
+    return day.time + (m.groupValues[2].toLongOrNull() ?: 0L).coerceAtMost(86_399_999L)
+}
 
 /** Byte budget unit of a sticker drawable cache (the grid cache holds twice this). */
 internal const val STICKER_CACHE_BYTES = 32 * 1024 * 1024

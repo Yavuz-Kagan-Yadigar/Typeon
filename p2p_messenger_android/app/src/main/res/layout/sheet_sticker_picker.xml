@@ -8,114 +8,75 @@
     android:paddingEnd="12dp"
     android:paddingBottom="12dp">
 
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:scrollbars="none">
-
     <LinearLayout
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
         <Button
             android:id="@+id/btnStickerFolderBack"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            style="@style/StickerBarButton"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerFolderRename"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_folder_rename"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerFolderDelete"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_folder_delete"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerAdd"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_add" />
 
         <Button
             android:id="@+id/btnStickerImportWhatsapp"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_import_whatsapp" />
 
         <Button
             android:id="@+id/btnStickerNewFolder"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_folder_create" />
 
         <Button
             android:id="@+id/btnStickerAddToFolder"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_add_to_folder"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerRemoveFromFolder"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_remove_from_folder"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerSelectAll"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_select_all"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerFavorite"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_sticker_favorite"
             android:visibility="gone" />
 
         <Button
             android:id="@+id/btnStickerDeleteSelected"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            style="@style/StickerBarButton"
             android:text="@string/action_delete_selected"
             android:visibility="gone" />
 
     </LinearLayout>
-
-    </HorizontalScrollView>
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerStickers"

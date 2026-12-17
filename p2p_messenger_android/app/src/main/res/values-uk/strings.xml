@@ -665,6 +665,8 @@
     <string name="msg_sticker_importing">Імпорт стікерів… %1$d/%2$d</string>
     <string name="action_sticker_favorite">В обране</string>
     <string name="action_sticker_unfavorite">Прибрати з обраного</string>
+    <string name="label_sticker_folders">Теки</string>
+    <string name="label_sticker_favorites">Обране</string>
     <string name="action_sticker_folder_create">Нова папка</string>
     <string name="action_sticker_add_to_folder">Додати до папки</string>
     <string name="action_sticker_remove_from_folder">Вилучити з папки</string>

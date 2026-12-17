@@ -625,6 +625,8 @@
     <string name="msg_sticker_importing">جارٍ استيراد الملصقات… %1$d/%2$d</string>
     <string name="action_sticker_favorite">إضافة إلى المفضلة</string>
     <string name="action_sticker_unfavorite">إزالة من المفضلة</string>
+    <string name="label_sticker_folders">المجلدات</string>
+    <string name="label_sticker_favorites">المفضلة</string>
     <string name="action_sticker_folder_create">مجلد جديد</string>
     <string name="action_sticker_add_to_folder">إضافة إلى مجلد</string>
     <string name="action_sticker_remove_from_folder">إزالة من المجلد</string>

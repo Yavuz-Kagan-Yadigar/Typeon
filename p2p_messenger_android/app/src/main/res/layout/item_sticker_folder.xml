@@ -9,7 +9,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="96dp"
-        android:background="?attr/colorSecondaryContainer"
+        android:background="@drawable/bg_sticker_folder"
         android:orientation="vertical"
         android:padding="4dp">
 

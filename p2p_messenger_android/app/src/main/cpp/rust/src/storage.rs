@@ -90,6 +90,14 @@ impl P2PCore {
             && self.db.as_ref().is_some_and(|c| c.query_row("SELECT 1 FROM stickers WHERE origin_id = ?1", params![origin], |_| Ok(())).is_ok())
     }
 
+    /// Dates the sticker with this origin id (`created_at`, ms): a WhatsApp file name carries the day it was received.
+    pub(crate) fn set_sticker_origin_time(&mut self, origin: &str, ms: i64) -> Result<(), String> {
+        if !valid_sticker_origin(origin) { return Err("Invalid origin".to_string()); }
+        let conn = self.db.as_ref().ok_or("DB not open")?;
+        conn.execute("UPDATE stickers SET created_at = ?2 WHERE origin_id = ?1", params![origin, ms]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Stores a plain sticker JPEG XL at `src` in my sticker store (encrypted
     /// at rest, like attachments); id = SHA-256 hex of the bytes, so the same
     /// sticker is kept once. `sync`: also send it to my other devices.

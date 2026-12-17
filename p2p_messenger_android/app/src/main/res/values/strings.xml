@@ -665,6 +665,8 @@
     <string name="msg_sticker_importing">Importing stickers… %1$d/%2$d</string>
     <string name="action_sticker_favorite">Favorite</string>
     <string name="action_sticker_unfavorite">Unfavorite</string>
+    <string name="label_sticker_folders">Folders</string>
+    <string name="label_sticker_favorites">Favorites</string>
     <string name="action_sticker_folder_create">New folder</string>
     <string name="action_sticker_add_to_folder">Add to folder</string>
     <string name="action_sticker_remove_from_folder">Remove from folder</string>

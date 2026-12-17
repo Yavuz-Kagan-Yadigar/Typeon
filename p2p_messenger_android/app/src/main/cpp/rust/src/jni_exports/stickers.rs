@@ -193,6 +193,14 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_hasStickerOrigin<'local>(mu
     catch_panic(move || core_lock_read().has_sticker_origin(&origin)).unwrap_or(false) as jboolean
 }
 
+/// Sets the date (ms) of the sticker with this origin id. "OK" or "Error: ...".
+#[no_mangle]
+pub extern "system" fn Java_com_p2p_messenger_P2PLib_setStickerOriginTime<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, origin: JString<'local>, ms: jni::sys::jlong) -> jstring {
+    let origin: String = jstr(&mut env, &origin).unwrap_or_default();
+    let result = catch_panic(move || core_lock().set_sticker_origin_time(&origin, ms).map(|()| "OK".to_string()));
+    sticker_reply(&mut env, result)
+}
+
 /// Removes a sticker from my store (and from my other devices). "OK".
 #[no_mangle]
 pub extern "system" fn Java_com_p2p_messenger_P2PLib_deleteSticker<'local>(mut env: JNIEnv<'local>, _class: JClass<'local>, id: JString<'local>) -> jstring {

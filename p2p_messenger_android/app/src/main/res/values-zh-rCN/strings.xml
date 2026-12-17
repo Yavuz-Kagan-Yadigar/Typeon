@@ -609,6 +609,8 @@
     <string name="msg_sticker_importing">正在导入表情包… %1$d/%2$d</string>
     <string name="action_sticker_favorite">收藏</string>
     <string name="action_sticker_unfavorite">取消收藏</string>
+    <string name="label_sticker_folders">文件夹</string>
+    <string name="label_sticker_favorites">收藏</string>
     <string name="action_sticker_folder_create">新建文件夹</string>
     <string name="action_sticker_add_to_folder">添加到文件夹</string>
     <string name="action_sticker_remove_from_folder">从文件夹移除</string>

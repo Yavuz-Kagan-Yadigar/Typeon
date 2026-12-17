@@ -628,6 +628,8 @@
     <string name="msg_sticker_importing">Çıkartmalar aktarılıyor… %1$d/%2$d</string>
     <string name="action_sticker_favorite">Favorilere ekle</string>
     <string name="action_sticker_unfavorite">Favoriden çıkar</string>
+    <string name="label_sticker_folders">Klasörler</string>
+    <string name="label_sticker_favorites">Favoriler</string>
     <string name="action_sticker_folder_create">Yeni klasör</string>
     <string name="action_sticker_add_to_folder">Klasöre ekle</string>
     <string name="action_sticker_remove_from_folder">Klasörden çıkar</string>

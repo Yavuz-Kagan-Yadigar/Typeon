@@ -369,6 +369,8 @@ object P2PLib {
     external fun getAttachmentFirstFrame(fileId: String): String
     /** Whether the store has a sticker with this source id (`wa:` or `jxl:`). */
     external fun hasStickerOrigin(origin: String): Boolean
+    /** Sets the date (ms) of the sticker with this origin id. "OK" or "Error: ...". */
+    external fun setStickerOriginTime(origin: String, ms: Long): String
     /** Deletes a sticker from its own store. "OK" or "Error: ...". */
     external fun deleteSticker(id: String): String
     /** Deletes several stickers ([idsJson]: JSON array of ids), one sync echo. "OK" or "Error: ...". */
