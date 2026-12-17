@@ -378,7 +378,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     private fun onTextTap(x: Float, y: Float) {
         if (textBox != null) { fixText(); return }
         val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade),
-            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.DKGRAY), onChromeColor)
+            // Same colours as the chat's message bar (message_bar_pill.xml).
+            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSecondaryContainer, Color.DKGRAY),
+            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOnSecondaryContainer, onChromeColor))
         box.translationX = board.left + x - 22 * dp
         box.translationY = board.top + y - 22 * dp
         boardFrame.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))

@@ -134,7 +134,7 @@ fn install_css() {
     let css = gtk::CssProvider::new();
     css.load_from_data(
         ".wb-board { background: black; }
-         .wb-pin, .wb-corner { background: mix(@window_bg_color, @window_fg_color, 0.14); color: @window_fg_color; border-radius: 50%; min-width: 34px; min-height: 34px; font-size: 18px; }
+         .wb-pin, .wb-corner { background: @m3_surface_container; color: @window_fg_color; border-radius: 50%; min-width: 34px; min-height: 34px; font-size: 18px; }
          .wb-text-frame { border: 1px dashed alpha(white, 0.6); border-radius: 4px; }
          textview.wb-text, textview.wb-text > text { background: transparent; }",
     );
@@ -1016,6 +1016,7 @@ impl Inner {
             }
         }
         flush(&mut current, &mut strokes);
+        let mut strokes = merge_overlaps(strokes);
         for s in &mut strokes {
             for p in &mut s.points {
                 *p = (p.0.clamp(0.0, WIDTH), p.1.clamp(0.0, HEIGHT));
@@ -1627,4 +1628,104 @@ impl Inner {
 
 fn layout_scale(me: &Inner) -> (f64, f64, f64) {
     layout(me.area.width() as f64, me.area.height() as f64)
+}
+
+/// Removes the outline parts that lie inside the text's fill, so overlapping
+/// glyph pieces (the bars of a "t") read as one outline. A point is inside
+/// when the fill (nonzero rule over every closed contour) covers both of its
+/// sides; the hole of an "o" has fill on one side only and stays.
+fn merge_overlaps(contours: Vec<Stroke>) -> Vec<Stroke> {
+    const STEP: f64 = 2.0;
+    const EPS: f64 = 0.6;
+    // Dense points: a long straight edge must be cut where another piece crosses it.
+    let dense: Vec<Vec<(f64, f64)>> = contours
+        .iter()
+        .map(|c| {
+            let mut out = Vec::new();
+            for w in c.points.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let n = ((b.0 - a.0).hypot(b.1 - a.1) / STEP).ceil().max(1.0) as usize;
+                for k in 0..n {
+                    let t = k as f64 / n as f64;
+                    out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                }
+            }
+            if let Some(last) = c.points.last() {
+                out.push(*last);
+            }
+            out
+        })
+        .collect();
+    let winding = |p: (f64, f64)| -> i32 {
+        let mut w = 0;
+        for c in &dense {
+            for i in 0..c.len() {
+                let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                if a.1 <= p.1 {
+                    if b.1 > p.1 && (b.0 - a.0) * (p.1 - a.1) - (p.0 - a.0) * (b.1 - a.1) > 0.0 {
+                        w += 1;
+                    }
+                } else if b.1 <= p.1 && (b.0 - a.0) * (p.1 - a.1) - (p.0 - a.0) * (b.1 - a.1) < 0.0 {
+                    w -= 1;
+                }
+            }
+        }
+        w
+    };
+    let mut out = Vec::new();
+    for (c, pts) in contours.iter().zip(&dense) {
+        let mut run: Vec<(f64, f64)> = Vec::new();
+        for i in 0..pts.len() {
+            let prev = pts[if i == 0 { pts.len() - 1 } else { i - 1 }];
+            let next = pts[(i + 1) % pts.len()];
+            let (dx, dy) = (next.0 - prev.0, next.1 - prev.1);
+            let len = dx.hypot(dy);
+            let inside = len > 0.0 && {
+                let (nx, ny) = (-dy / len * EPS, dx / len * EPS);
+                winding((pts[i].0 + nx, pts[i].1 + ny)) != 0 && winding((pts[i].0 - nx, pts[i].1 - ny)) != 0
+            };
+            if inside {
+                if run.len() > 1 {
+                    out.push(Stroke { points: std::mem::take(&mut run), ..c.clone() });
+                }
+                run.clear();
+            } else {
+                run.push(pts[i]);
+            }
+        }
+        if run.len() > 1 {
+            out.push(Stroke { points: run, ..c.clone() });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn square(x: f64, y: f64, s: f64) -> Stroke {
+        Stroke { id: Vec::new(), shade: 0, author: 0, width: 1,
+            points: vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s), (x, y)] }
+    }
+
+    #[test]
+    fn overlap_inner_edges_go_hole_stays() {
+        // Two overlapping squares: no kept point may lie strictly inside the other square.
+        let out = merge_overlaps(vec![square(0.0, 0.0, 40.0), square(20.0, 20.0, 40.0)]);
+        assert!(!out.is_empty());
+        for s in &out {
+            for p in &s.points {
+                let in_a = p.0 > 1.0 && p.0 < 39.0 && p.1 > 1.0 && p.1 < 39.0;
+                let in_b = p.0 > 21.0 && p.0 < 59.0 && p.1 > 21.0 && p.1 < 59.0;
+                assert!(!(in_a && in_b) && !(in_a && p.0 > 21.0 && p.1 > 21.0 || in_b && p.0 < 39.0 && p.1 < 39.0));
+            }
+        }
+        // A ring (outer + reversed inner): both outlines stay.
+        let mut hole = square(10.0, 10.0, 20.0);
+        hole.points.reverse();
+        let ring = merge_overlaps(vec![square(0.0, 0.0, 40.0), hole]);
+        let n: usize = ring.iter().map(|s| s.points.len()).sum();
+        assert!(n > 100, "ring lost points: {n}");
+    }
 }
