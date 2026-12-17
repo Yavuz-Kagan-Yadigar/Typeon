@@ -1,4 +1,4 @@
-//! Self-update for the Flatpak and Windows builds. The core checks GitHub releases once a day over Tor and
+//! Self-update for the Flatpak and Windows builds. The core checks GitHub releases every 3 hours over Tor and
 //! downloads the verified asset (see `p2p_messenger::update`); this side installs it and restarts Typeon.
 //!
 //! - Flatpak: off (see `supported`); the sandbox has no host access to install a bundle.
@@ -33,7 +33,7 @@ thread_local! {
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Marker left by a failed Windows install, so that version is not retried daily.
+/// Marker left by a failed Windows install, so that version is not retried on every check.
 fn failed_marker(version: &str) -> PathBuf {
     // `version` also arrives as the first token of the core's status file:
     // never let it become a path. Anything that is not a strict version

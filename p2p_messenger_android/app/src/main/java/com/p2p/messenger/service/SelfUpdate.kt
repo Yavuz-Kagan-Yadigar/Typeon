@@ -25,7 +25,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Self-update from GitHub releases (see update.rs in the core). The core does the daily check and the verified
+ * Self-update from GitHub releases (see update.rs in the core). The core does the 3-hourly check and the verified
  * download over Tor; this side schedules it and hands the APK to PackageInstaller. The first update asks the user
  * once; after that this app is the installer of record and Android 12+ installs later ones silently.
  */
@@ -72,15 +72,15 @@ object SelfUpdate {
         } catch (e: Exception) {}
     }
 
-    /** The APK is ~85 MB: the daily check waits for Wi-Fi (unmetered), so it never eats mobile data. */
+    /** The APK is ~85 MB: the check waits for Wi-Fi (unmetered), so it never eats mobile data. */
     private fun constraints(type: NetworkType = NetworkType.UNMETERED) = Constraints.Builder().setRequiredNetworkType(type).build()
 
-    /** Twice a day; the core skips a check younger than 20 h, so this is one check a day. */
+    /** Every 3 h; the core skips a check younger than 170 min. */
     fun schedule(context: Context) {
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             // UPDATE, not KEEP: phones that queued the old metered constraint pick up the new one.
             "self_update", ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<UpdateWorker>(12, TimeUnit.HOURS).setConstraints(constraints()).build()
+            PeriodicWorkRequestBuilder<UpdateWorker>(3, TimeUnit.HOURS).setConstraints(constraints()).build()
         )
     }
 

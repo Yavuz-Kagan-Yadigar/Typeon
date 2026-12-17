@@ -23,8 +23,8 @@ use sha2::{Digest, Sha256};
 use tor_rtcompat::tokio::TokioRustlsRuntime;
 
 const REPO: &str = "Yavuz-Kagan-Yadigar/Typeon";
-/// Below a day, so a daily scheduler that fires a little early does not skip a whole day.
-const CHECK_EVERY: Duration = Duration::from_secs(20 * 3600);
+/// Below 3 h, so a 3-hourly scheduler that fires a little early does not skip a whole period.
+const CHECK_EVERY: Duration = Duration::from_secs(170 * 60);
 const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_SMALL_BYTES: u64 = 1024 * 1024;
 /// A tag that is not signed or built yet is looked at again after this long, not on every scheduler tick.
@@ -584,7 +584,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
         if skipped {
             // Stamp dated back so the check runs again after `WAIT_RETRY`, not on every tick.
             if let Ok(f) = std::fs::File::create(&stamp) {
-                let _ = f.set_modified(std::time::SystemTime::now() - (CHECK_EVERY - WAIT_RETRY));
+                let _ = f.set_modified(std::time::SystemTime::now() - CHECK_EVERY.saturating_sub(WAIT_RETRY));
             }
         } else {
             let _ = std::fs::write(&stamp, b"");
@@ -679,7 +679,7 @@ impl crate::P2PCore {
         self.meta_str("update_over_tor").as_deref() != Some("0")
     }
 
-    /// Default true when unset, preserving the daily unmetered-only check.
+    /// Default true when unset, preserving the unmetered-only check.
     pub(crate) fn update_wifi_only(&self) -> bool {
         self.meta_str("update_wifi_only").as_deref() != Some("0")
     }
