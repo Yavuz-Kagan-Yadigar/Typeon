@@ -774,10 +774,7 @@ pub fn connection_doctor(app: &Rc<App>) {
     {
         let app = app.clone();
         reconnect.connect_clicked(move |_| {
-            std::thread::spawn(|| {
-                core::notify_network_changed();
-                core::retry_all_pending_now();
-            });
+            crate::app::network_changed(true);
             app.toast(t("Reconnecting."));
         });
     }

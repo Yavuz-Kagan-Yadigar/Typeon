@@ -229,6 +229,9 @@ internal object TextFormatting {
 class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Adapter<SimpleChatAdapter.BubbleViewHolder>() {
 
     companion object {
+        private val MENTION_RE = Regex("@\\S+")
+        /** One thread for download cancels: repeated taps queue instead of each spawning a thread. */
+        private val cancelPool = java.util.concurrent.Executors.newSingleThreadExecutor()
         /** Share-contact card states (Item.introCardState), resolved by ChatActivity. */
         const val INTRO_CARD_PENDING = 1
         const val INTRO_CARD_APPROVED = 2
@@ -263,7 +266,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 i = text.indexOf("@$name", i + 1)
             }
         }
-        if (mentionsMe) Regex("@\\S+").findAll(text).forEach { mark(it.range.first, it.range.last + 1, true) }
+        if (mentionsMe) MENTION_RE.findAll(text).forEach { mark(it.range.first, it.range.last + 1, true) }
         return any
     }
 
@@ -1990,7 +1993,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.btnAttachmentDownload.setOnClickListener { v ->
             if (attachment.status == AttachmentStatus.DOWNLOADING) {
                 val fileId = attachment.fileId
-                Thread { com.p2p.messenger.P2PLib.cancelDownload(fileId) }.start()
+                cancelPool.execute { com.p2p.messenger.P2PLib.cancelDownload(fileId) }
             } else clickListener.onClick(v)
         }
         holder.layoutAttachment.setOnClickListener(clickListener)
@@ -2283,6 +2286,7 @@ private class ConfirmUrlSpan(url: String) : android.text.style.URLSpan(url) {
         try {
             super.onClick(widget)
         } catch (e: Exception) {
+            android.widget.Toast.makeText(widget.context, R.string.error_link_open_failed, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 }

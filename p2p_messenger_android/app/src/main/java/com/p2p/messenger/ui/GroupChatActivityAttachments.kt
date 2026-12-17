@@ -356,7 +356,7 @@ internal fun GroupChatActivity.onGroupAttachmentClicked(item: SimpleChatAdapter.
                 }
             }
         }
-        SimpleChatAdapter.AttachmentStatus.DOWNLOADING -> { /* no-op, zaten devam ediyor */ }
+        SimpleChatAdapter.AttachmentStatus.DOWNLOADING -> { /* no-op, already running */ }
     }
 }
 

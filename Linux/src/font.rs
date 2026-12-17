@@ -43,6 +43,9 @@ pub struct FontManager {
     custom_fonts: std::collections::HashMap<String, CustomFont>,
     /// Id of the currently active custom font.
     active_id: Option<String>,
+    /// (path, length, mtime) of every file the last `discover` parsed: an unchanged
+    /// set skips the parse, which `apply_theme` would otherwise repeat per slider step.
+    scanned: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
 }
 
 impl FontManager {
@@ -51,6 +54,7 @@ impl FontManager {
             data_dir,
             custom_fonts: std::collections::HashMap::new(),
             active_id: None,
+            scanned: Vec::new(),
         }
     }
 
@@ -132,11 +136,6 @@ impl FontManager {
     /// Returns a list of discovered fonts (for the settings UI to show in the
     /// font selector combo box).
     pub fn discover(&mut self) -> Vec<CustomFont> {
-        self.custom_fonts.clear();
-
-        // Only the imported files are parsed (family names); no system font
-        // scan — this runs on every theme change.
-        let mut db = fontdb::Database::new();
 
         // Collect font files from the data directory.
         let font_files: Vec<PathBuf> = if self.data_dir.is_dir() {
@@ -159,6 +158,25 @@ impl FontManager {
         } else {
             Vec::new()
         };
+
+        let mut stamp: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = font_files
+            .iter()
+            .map(|f| {
+                let m = std::fs::metadata(f).ok();
+                (f.clone(), m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()))
+            })
+            .collect();
+        stamp.sort();
+        if stamp == self.scanned && !self.custom_fonts.is_empty() {
+            let mut fonts: Vec<CustomFont> = self.custom_fonts.values().cloned().collect();
+            fonts.sort_by(|a, b| a.id.cmp(&b.id));
+            return fonts;
+        }
+        self.scanned = stamp;
+        self.custom_fonts.clear();
+
+        // Only the imported files are parsed (family names); no system font scan.
+        let mut db = fontdb::Database::new();
 
         // Load each font file into fontdb and extract family names.
         for file in &font_files {

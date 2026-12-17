@@ -122,9 +122,16 @@ pub fn import(data_dir: &Path, src: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(dir(data_dir)).map_err(|e| e.to_string())?;
     let dest = file_for(data_dir, CUSTOM);
-    let tmp = dest.with_extension("tmp");
+    // A temp name of its own per import: two imports at once must not rename each other's half copy in.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = dest.with_extension(format!("{}.{nanos}.tmp", std::process::id()));
     std::fs::copy(src, &tmp).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Deletes one model and any partial download of it (`<file>.part*`); returns the bytes freed.

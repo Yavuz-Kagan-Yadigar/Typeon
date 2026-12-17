@@ -765,4 +765,5 @@
     <string name="call_slide_accept">Проведите, чтобы ответить</string>
     <string name="call_slide_decline">Проведите, чтобы отклонить</string>
     <string name="call_participant_in_call">%1$s (в звонке)</string>
+    <string name="error_link_open_failed">Не удалось открыть ссылку</string>
 </resources>

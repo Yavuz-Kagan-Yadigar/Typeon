@@ -177,7 +177,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                             })
                             .collect();
                         main.app.set_tray_unread(
-                        rows.iter().filter(|row| row.unread).count() as u32,
+                        rows.iter().filter(|row| row.unread && !row.archived).count() as u32,
                     );
 
                         // The rebuild must not throw the reader back to the top.
@@ -351,6 +351,9 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
     let previews = core::chat_list_previews();
     let preview =
         |v: &serde_json::Value| serde_json::from_value::<core::ArchivedMessage>(v.clone()).ok();
+    // The newest attachment comes in the same reply: no per-chat query (one core lock per row).
+    let attachment =
+        |v: &serde_json::Value| serde_json::from_value::<core::AttachmentSummary>(v.clone()).ok();
 
     for contact in core::list_contacts() {
         let fingerprint = contact
@@ -360,8 +363,8 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
         let ready = !fingerprint.is_empty();
         let newest = if ready {
             newest_direct(
-                &fingerprint,
                 preview(&previews["contacts"][&contact.identity_id]["message"]),
+                attachment(&previews["contacts"][&contact.identity_id]["attachment"]),
             )
         } else {
             None
@@ -399,9 +402,9 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
     for group in core::list_groups() {
         let read_key = format!("group:{}", group.group_id);
         let newest = newest_group(
-            &group.group_id,
             own_identity,
             preview(&previews["groups"][&group.group_id]["message"]),
+            attachment(&previews["groups"][&group.group_id]["attachment"]),
         );
         let member_count = group.member_identity_ids.len();
         let (subtitle, timestamp, incoming) = match newest {
@@ -428,8 +431,8 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
 
     // My own notes chat, always on top (see `apply_prefs`).
     let (subtitle, timestamp, _) = newest_direct(
-        p2p_messenger::SAVED_CHAT,
         preview(&previews["saved"]["message"]),
+        attachment(&previews["saved"]["attachment"]),
     )
     .unwrap_or_else(|| {
         (
@@ -514,8 +517,8 @@ fn apply_prefs(main: &Rc<MainUi>, rows: &mut Vec<Row>) {
 /// old messages look new.
 /// The bool: the newest item was received, not sent by me.
 fn newest_direct(
-    fingerprint: &str,
     message: Option<core::ArchivedMessage>,
+    attachment: Option<core::AttachmentSummary>,
 ) -> Option<(String, u64, bool)> {
     let mut newest: Option<(String, u64, bool)> = None;
 
@@ -540,10 +543,7 @@ fn newest_direct(
     }
 
     // Only the newest file, not the whole (up to 500-row) listing.
-    if let Some(attachment) = core::list_attachments_before(fingerprint, u64::MAX, 1)
-        .into_iter()
-        .max_by_key(|a| a.created_at)
-    {
+    if let Some(attachment) = attachment {
         let later = message_sent
             .map(|at| attachment.created_at > at)
             .unwrap_or(true);
@@ -563,9 +563,9 @@ fn newest_direct(
 }
 
 fn newest_group(
-    group_id: &str,
     own_identity: &str,
     message: Option<core::ArchivedMessage>,
+    attachment: Option<core::AttachmentSummary>,
 ) -> Option<(String, u64, bool)> {
     let mut newest: Option<(String, u64, bool)> = None;
 
@@ -593,10 +593,7 @@ fn newest_group(
         newest = Some((text, message.timestamp, !mine));
     }
 
-    if let Some(attachment) = core::list_group_attachments_before(group_id, u64::MAX, 1)
-        .into_iter()
-        .max_by_key(|a| a.created_at)
-    {
+    if let Some(attachment) = attachment {
         let later = message_sent
             .map(|at| attachment.created_at > at)
             .unwrap_or(true);

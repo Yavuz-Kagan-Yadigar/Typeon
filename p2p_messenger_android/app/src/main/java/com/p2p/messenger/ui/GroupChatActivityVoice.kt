@@ -408,7 +408,7 @@ internal fun GroupChatActivity.onVoiceSpeedClicked(item: SimpleChatAdapter.Item)
                 val wasPlaying = player.isPlaying
                 player.playbackParams = PlaybackParams().setSpeed(newSpeed)
                 if (!wasPlaying) player.pause()
-            } catch (e: Exception) { /* bazı cihazlarda desteklenmeyen hız oranı olabilir */ }
+            } catch (e: Exception) { /* some devices refuse this speed ratio */ }
         }
         adapter.updateVoicePlayback(attachment.fileId, player?.isPlaying ?: false, player?.currentPosition ?: 0, newSpeed)
     } else {

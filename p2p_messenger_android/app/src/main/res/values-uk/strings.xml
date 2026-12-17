@@ -835,4 +835,5 @@
     <string name="call_slide_accept">Проведіть, щоб відповісти</string>
     <string name="call_slide_decline">Проведіть, щоб відхилити</string>
     <string name="call_participant_in_call">%1$s (у дзвінку)</string>
+    <string name="error_link_open_failed">Не вдалося відкрити посилання</string>
 </resources>

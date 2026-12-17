@@ -106,7 +106,6 @@
                 android:minHeight="36dp"
                 android:gravity="center"
                 android:orientation="horizontal"
-                android:contentDescription="@string/title_search_messages"
                 android:clickable="true"
                 android:focusable="true">
                 <ImageView

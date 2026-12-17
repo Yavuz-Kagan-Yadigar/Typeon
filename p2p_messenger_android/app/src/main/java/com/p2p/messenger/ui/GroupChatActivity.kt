@@ -546,7 +546,7 @@ class GroupChatActivity : AppCompatActivity() {
         outbox = OutboxTab(this, adapter, { "" }, { groupId })
         adapter.onDisappearStarted = {
             val gid = groupId
-            Thread { try { P2PLib.startDisappearCountdown("", gid) } catch (e: Throwable) { } }.start()
+            netPack.execute { try { P2PLib.startDisappearCountdown("", gid) } catch (e: Throwable) { } }
         }
         // A disappearing message on screen: screenshots, screen recording and the recents thumbnail come out black.
         // Below API 33 the whole screen stays secure (P2PApplication), so it is never cleared there.

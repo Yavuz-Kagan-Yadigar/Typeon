@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn envelope_seal_roundtrip() {
         let root_key = [7u8; 32];
-        let payload = b"merhaba dunya";
+        let payload = b"hello, world!";
         let sealed = seal_envelope(&root_key, "mb_1", "alice", b"s1", payload).unwrap();
         assert_ne!(&sealed[12..], payload, "ciphertext must not equal plaintext");
         let opened = open_envelope(&root_key, "mb_1", "alice", b"s1", &sealed).unwrap();
@@ -555,15 +555,15 @@ mod tests {
 
     #[test]
     fn envelope_seal_rejects_wrong_key() {
-        let sealed = seal_envelope(&[7u8; 32], "mb", "fp", b"s1", b"gizli").unwrap();
+        let sealed = seal_envelope(&[7u8; 32], "mb", "fp", b"s1", b"quiet").unwrap();
         assert!(open_envelope(&[8u8; 32], "mb", "fp", b"s1", &sealed).is_err());
     }
 
     #[test]
     fn envelope_seal_uses_fresh_nonce() {
         let root_key = [7u8; 32];
-        let a = seal_envelope(&root_key, "mb", "fp", b"s1", b"ayni girdi").unwrap();
-        let b = seal_envelope(&root_key, "mb", "fp", b"s1", b"ayni girdi").unwrap();
+        let a = seal_envelope(&root_key, "mb", "fp", b"s1", b"same input").unwrap();
+        let b = seal_envelope(&root_key, "mb", "fp", b"s1", b"same input").unwrap();
         assert_ne!(a, b, "same plaintext twice must not give the same ciphertext");
     }
 
@@ -593,10 +593,10 @@ mod tests {
     #[test]
     fn archive_record_roundtrip() {
         let ark = [3u8; 32];
-        let sealed = seal_archive_record(&ark, "conv-a", "msg-1", 7, "ar_x", 5, b"arsiv satiri").unwrap();
+        let sealed = seal_archive_record(&ark, "conv-a", "msg-1", 7, "ar_x", 5, b"archived row").unwrap();
         assert_eq!(
             open_archive_record(&ark, "conv-a", "msg-1", 7, "ar_x", 5, &sealed).unwrap(),
-            b"arsiv satiri"
+            b"archived row"
         );
         // Every component must be bound to the key.
         assert!(open_archive_record(&[4u8; 32], "conv-a", "msg-1", 7, "ar_x", 5, &sealed).is_err());
@@ -614,7 +614,7 @@ mod tests {
         // both seals would use one key. If one key opens both, nonce reuse is
         // possible again.
         let ark = [5u8; 32];
-        let v1 = seal_archive_record(&ark, "c", "m", 1, "b", 0, b"ilk hali").unwrap();
+        let v1 = seal_archive_record(&ark, "c", "m", 1, "b", 0, b"original").unwrap();
         let v2 = seal_archive_record(&ark, "c", "m", 2, "b", 0, b"duzeltilmis hali").unwrap();
         assert!(open_archive_record(&ark, "c", "m", 1, "b", 0, &v2).is_err());
         assert!(open_archive_record(&ark, "c", "m", 2, "b", 0, &v1).is_err());

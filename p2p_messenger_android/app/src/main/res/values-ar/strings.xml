@@ -798,4 +798,5 @@
     <string name="call_slide_accept">اسحب للرد</string>
     <string name="call_slide_decline">اسحب للرفض</string>
     <string name="call_participant_in_call">%1$s (في المكالمة)</string>
+    <string name="error_link_open_failed">تعذّر فتح الرابط</string>
 </resources>

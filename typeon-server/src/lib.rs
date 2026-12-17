@@ -80,7 +80,8 @@ const TOR_LIBP2P_PORT: u16 = 42612;
 
 /// Sweep intervals.
 const SWEEP_INTERVAL_MS: u64 = 60_000;
-/// A `Notify` (or inline `Push`) that drew no `Fetch` is sent again after this long./// Mail lost on a sleeping phone then waited for the client's own safety poll, which had to run every 30 s
+/// A `Notify` (or inline `Push`) that drew no `Fetch` is sent again after this long.
+/// Mail lost on a sleeping phone then waited for the client's own safety poll, which had to run every 30 s
 /// and kept the LTE radio on.
 const NOTIFY_RESEND_MS: u64 = 20_000;
 

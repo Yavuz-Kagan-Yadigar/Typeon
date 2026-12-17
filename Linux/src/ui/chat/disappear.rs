@@ -121,8 +121,8 @@ impl ChatView {
         let label = disappear_stops()
             .iter()
             .find(|(s, _)| *s == self.disappear_mode.get())
-            .map(|(_, l)| *l)
-            .or_else(|| (self.disappear_mode.get() > 0).then_some(""));
+            .map(|(_, l)| l.to_string())
+            .or_else(|| (self.disappear_mode.get() > 0).then(|| tf!("{} seconds", self.disappear_mode.get())));
         let at = self.schedule_armed.get();
         button.remove_css_class("send-pair");
         match (&label, at > 0) {

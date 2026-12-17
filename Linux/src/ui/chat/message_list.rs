@@ -283,12 +283,15 @@ impl ChatView {
         let (Ok(bubbles), Ok(order)) = (self.bubbles.try_borrow(), self.order.try_borrow()) else {
             return;
         };
-        let top_key = {
-            order.iter().find_map(|(key, id)| {
-                let bounds = bubbles.get(id)?.root.compute_bounds(&self.scroller)?;
-                (bounds.y() + bounds.height() > 0.0).then_some(*key)
-            })
+        // Binary search (bubbles are laid out in `order`): O(log n) measurements per scroll frame.
+        let above = |id: &String| {
+            bubbles
+                .get(id)
+                .and_then(|b| b.root.compute_bounds(&self.scroller))
+                .map_or(true, |bounds| bounds.y() + bounds.height() <= 0.0)
         };
+        let first = order.partition_point(|(_, id)| above(id));
+        let top_key = order[first..].iter().find(|(_, id)| !above(id)).map(|(key, _)| *key);
         drop((bubbles, order));
         let Some(key) = top_key else { return };
         self.date_pill_label
@@ -325,7 +328,14 @@ impl ChatView {
         let (Ok(bubbles), Ok(order)) = (self.bubbles.try_borrow(), self.order.try_borrow()) else {
             return;
         };
-        for (_, id) in order.iter() {
+        // Skip the bubbles far above the viewport by binary search.
+        let start = order.partition_point(|(_, id)| {
+            bubbles
+                .get(id)
+                .and_then(|b| b.skin.compute_bounds(&self.scroller))
+                .map_or(true, |b| b.y() + b.height() / 2.0 < -200.0)
+        });
+        for (_, id) in order[start..].iter() {
             let Some(bubble) = bubbles.get(id) else {
                 continue;
             };

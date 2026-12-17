@@ -67,9 +67,9 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
     container.append(&add);
 
     let query = Rc::new(RefCell::new(String::new()));
-    // Core reads (contacts, blocked ids, safety codes) happen off the GTK
+    // Core reads (contacts, blocked ids) happen off the GTK
     // thread into `data`; typing in the search box only re-filters it.
-    let data: Rc<RefCell<Vec<(core::ContactSummary, bool, String)>>> =
+    let data: Rc<RefCell<Vec<(core::ContactSummary, bool)>>> =
         Rc::new(RefCell::new(Vec::new()));
     // Rows re-read the list after their own actions (block, trust, ...).
     // Weak here, owned by the event subscription below (see `chats::build`).
@@ -90,7 +90,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                 .upgrade()
                 .and_then(|cell| cell.borrow().clone())
                 .unwrap_or_else(|| Rc::new(|| {}));
-            for (contact, blocked, code) in data.borrow().iter() {
+            for (contact, blocked) in data.borrow().iter() {
                 if !needle.is_empty() && !contact.display_name.to_lowercase().contains(&needle) {
                     continue;
                 }
@@ -98,7 +98,6 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                     &main,
                     contact,
                     *blocked,
-                    code.clone(),
                     refresh.clone(),
                 ));
             }
@@ -136,12 +135,7 @@ pub fn build(main: &Rc<MainUi>) -> gtk::Widget {
                             .into_iter()
                             .map(|contact| {
                                 let is_blocked = blocked.contains(&contact.identity_id);
-                                let code = if contact.added_via_group {
-                                    core::contact_safety_code(&contact.identity_id)
-                                } else {
-                                    String::new()
-                                };
-                                (contact, is_blocked, code)
+                                (contact, is_blocked)
                             })
                             .collect::<Vec<_>>()
                     },
@@ -205,7 +199,6 @@ fn build_row(
     main: &Rc<MainUi>,
     contact: &core::ContactSummary,
     blocked: bool,
-    safety_code: String,
     refresh: Rc<dyn Fn()>,
 ) -> gtk::ListBoxRow {
     let fingerprint = contact
@@ -382,7 +375,14 @@ fn build_row(
         // belong to this contact. Only the user can do that, by comparing the
         // safety code over another channel. So the code is shown inside the
         // dialog.
+        let identity_id = contact.identity_id.clone();
+        // The code is fetched when the dialog opens, not for every row on every refresh.
         trust.connect_clicked(move |_| {
+            let (app, contact_id, name, refresh) = (app.clone(), contact_id.clone(), name.clone(), refresh.clone());
+            let identity_id = identity_id.clone();
+            crate::app::run_in_background(
+                move || core::contact_safety_code(&identity_id),
+                move |safety_code| {
             let app_inner = app.clone();
             let contact_id = contact_id.clone();
             let refresh = refresh.clone();
@@ -421,6 +421,8 @@ fn build_row(
                             refresh();
                         },
                     );
+                },
+            );
                 },
             );
         });

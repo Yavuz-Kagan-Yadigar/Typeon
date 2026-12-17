@@ -146,7 +146,7 @@ object SkippedKeyManager {
         } catch (e: Exception) {
             // Keystore or disk failure: this runs on unguarded start-up
             // paths and took the process down before the network started.
-            com.p2p.messenger.util.Log.e(TAG, "Anahtar uretilemedi", e)
+            com.p2p.messenger.util.Log.e(TAG, "Key generation failed", e)
             dataKey.fill(0)
             null
         }

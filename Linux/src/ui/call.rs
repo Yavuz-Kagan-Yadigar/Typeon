@@ -156,11 +156,10 @@ pub fn on_event(app: &Rc<App>, event: &Event) {
         t("Incoming voice call")
     });
     // Notification content is always hidden (owner decision): no caller name.
-    let hide = true;
     crate::app::post_notification(
         &app.application,
         "call",
-        if hide { "Typeon" } else { name.as_str() },
+        "Typeon",
         if video {
             t("Incoming video call")
         } else {

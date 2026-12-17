@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
      *  not Google Play Services or FCM. */
     private val requestNotificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* reddedilse bile devam ediyoruz — bildirimler o zaman görünmez, mesajlaşma etkilenmez */ }
+    ) { /* go on even if refused: notifications then stay hidden, messaging is unaffected */ }
 
     private fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -377,8 +377,7 @@ object Transcriber {
             .setView(body)
             .setPositiveButton(android.R.string.ok, null)
             .setNeutralButton(R.string.lbl_copy) { _, _ ->
-                (act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText("transcript", text))
+                copySensitive(act, "transcript", text)
             }
             .show()
     }
@@ -430,7 +429,10 @@ object Transcriber {
         var rate = input.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var channels = input.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         var floatPcm = false
-        var out = FloatArray(16_000 * 60)
+        // Size the buffer from the track duration so a long file is not grown by doubling (2x peak memory).
+        val cap = MAX_SECONDS * 16_000
+        val durS = if (input.containsKey(MediaFormat.KEY_DURATION)) input.getLong(MediaFormat.KEY_DURATION) / 1_000_000 else 60L
+        var out = FloatArray(minOf(cap.toLong(), (durS + 2) * 16_000).toInt())
         var n = 0
         // Streaming linear resampler. ponytail: no low-pass before downsampling; Whisper copes, add a FIR if accuracy suffers.
         var step = rate / 16_000.0
@@ -472,7 +474,8 @@ object Transcriber {
                     val s = sum / channels
                     while (t <= idx) {
                         val v = prev + (s - prev) * (t - (idx - 1)).toFloat()
-                        if (n == out.size) out = out.copyOf(out.size * 2)
+                        if (n == cap) break
+                        if (n == out.size) out = out.copyOf(minOf(out.size * 2, cap))
                         out[n++] = v
                         t += step
                     }
@@ -483,6 +486,6 @@ object Transcriber {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || n >= MAX_SECONDS * 16_000) break
             }
         }
-        return out.copyOf(minOf(n, MAX_SECONDS * 16_000))
+        return if (n == out.size) out else out.copyOf(n)
     }
 }

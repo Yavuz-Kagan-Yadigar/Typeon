@@ -487,9 +487,9 @@ pub fn link_markup(plain: &str) -> String {
                         .is_none_or(|c| c.is_whitespace() || "([<\"'".contains(c))
                 })
             })
-            .map(|(i, _)| i)
+            .map(|(i, p)| (i, p.len()))
             .min();
-        let Some(start) = start else { break };
+        let Some((start, prefix_len)) = start else { break };
         let tail = &rest[start..];
         let mut end = tail.find(char::is_whitespace).unwrap_or(tail.len());
         while end > 0 && tail[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', '"', '\'']) {
@@ -497,7 +497,7 @@ pub fn link_markup(plain: &str) -> String {
         }
         let url = &tail[..end];
         // A bare scheme or "www." alone is not a link.
-        if url.len() <= "https://".len() || !url.contains('.') {
+        if url.len() <= prefix_len || !url[prefix_len..].contains('.') {
             out.push_str(&glib::markup_escape_text(&rest[..start + end.max(1)]));
             rest = &rest[start + end.max(1)..];
             continue;
@@ -808,21 +808,36 @@ fn transcode_video(source: &std::path::Path, out: &std::path::Path, job: &VideoJ
     else {
         return false;
     };
-    if let Some(stdout) = child.stdout.take() {
-        for line in std::io::BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+    // Progress is read on its own thread: a stalled ffmpeg writes nothing, and
+    // Cancel must still kill it. The reader ends when the pipe closes.
+    let stdout = child.stdout.take();
+    let ok = std::thread::scope(|scope| {
+        if let Some(stdout) = stdout {
+            scope.spawn(move || {
+                for line in std::io::BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok()) {
+                        if duration > 0 {
+                            job.percent.store((us * 100 / duration).min(100) as u32, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        loop {
             if job.cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
-                break;
             }
-            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok()) {
-                if duration > 0 {
-                    job.percent.store((us * 100 / duration).min(100) as u32, Ordering::Relaxed);
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(_) => {
+                    let _ = child.kill();
+                    break child.wait().map(|status| status.success()).unwrap_or(false);
                 }
             }
         }
-    }
-    let ok = child.wait().map(|status| status.success()).unwrap_or(false);
+    });
     if !ok && !job.cancel.load(Ordering::Relaxed) {
         log::warn!("ffmpeg HEVC re-encode failed: the video is remuxed instead");
     }

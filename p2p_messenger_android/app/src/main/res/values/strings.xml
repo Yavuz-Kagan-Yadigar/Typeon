@@ -830,4 +830,5 @@
     <string name="call_slide_accept">Slide to answer</string>
     <string name="call_slide_decline">Slide to decline</string>
     <string name="call_participant_in_call">%1$s (in call)</string>
+    <string name="error_link_open_failed">Couldn\'t open link</string>
 </resources>

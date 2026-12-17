@@ -824,4 +824,5 @@
     <string name="call_slide_accept">Desliza para contestar</string>
     <string name="call_slide_decline">Desliza para rechazar</string>
     <string name="call_participant_in_call">%1$s (en la llamada)</string>
+    <string name="error_link_open_failed">No se pudo abrir el enlace</string>
 </resources>

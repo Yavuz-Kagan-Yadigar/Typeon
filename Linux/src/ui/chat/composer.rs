@@ -1457,8 +1457,8 @@ impl ChatView {
                             if sent != source {
                                 let _ = std::fs::remove_file(&sent);
                             }
-                            // A pasted picture is our own temporary copy.
-                            if source.starts_with(
+                            // A pasted picture is our own temporary copy: kept when the send fails.
+                            if outcome.is_ok() && source.starts_with(
                                 crate::data_directory().join("attachments/plain_cache"),
                             ) {
                                 let _ = std::fs::remove_file(&source);

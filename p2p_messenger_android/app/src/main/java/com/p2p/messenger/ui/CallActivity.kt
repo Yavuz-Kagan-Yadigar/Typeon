@@ -1032,8 +1032,16 @@ class CallActivity : AppCompatActivity() {
     }
 
     /** Every camera CameraX can open; picking one rebinds the call camera. */
-    private fun pickCamera(anchor: View) {
-        val provider = cameraProvider ?: try { ProcessCameraProvider.getInstance(this).get() } catch (e: Exception) { return }
+    private fun pickCamera(anchor: View, ready: ProcessCameraProvider? = null) {
+        val provider = ready ?: cameraProvider ?: run {
+            // Never block the main thread on camera init: open the menu once the provider is ready.
+            val future = ProcessCameraProvider.getInstance(this)
+            future.addListener({
+                val p = try { future.get() } catch (e: Exception) { return@addListener }
+                if (!isFinishing && !isDestroyed) pickCamera(anchor, p)
+            }, androidx.core.content.ContextCompat.getMainExecutor(this))
+            return
+        }
         val infos = provider.availableCameraInfos
         val popup = android.widget.PopupMenu(this, anchor)
         var front = 0; var back = 0; var ext = 0

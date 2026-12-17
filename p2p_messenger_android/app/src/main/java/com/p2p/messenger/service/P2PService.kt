@@ -462,7 +462,7 @@ class P2PService : Service() {
                 androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Ekran durumu izlenemedi: ${e.message}")
+            Log.w(TAG, "Cannot watch screen state: ${e.message}")
                         // If registration fails, `screenOn` would stay true and deep idle would NEVER engage: the process would stay awake for its whole lifetime
                         // (lock plus a 1-2 s poll). When the screen state is unknown, the worst assumption is 'off', so deep idle can engage.
             screenOn = false
@@ -520,7 +520,13 @@ class P2PService : Service() {
      * moves it. Exact when allowed (SCHEDULE_EXACT_ALARM), otherwise the inexact idle alarm (a few minutes late in
      * Doze). The alarm outlives the process; after a reboot it is set again once the vault is open and the core runs.
      */
+    private var scheduledCheckedAt = 0L
+
     private fun armScheduledSend() {
+        // The due time rarely changes: ask the core at most every 30 s, not on every poll turn.
+        val nowUp = android.os.SystemClock.elapsedRealtime()
+        if (scheduledCheckedAt != 0L && nowUp - scheduledCheckedAt < 30_000) return
+        scheduledCheckedAt = nowUp
         val at = try { P2PLib.nextLocalScheduledMs() } catch (e: Throwable) { return }
         if (at == scheduledAlarmAt) return
         scheduledAlarmAt = at

@@ -82,7 +82,7 @@ class MediaViewerActivity : AppCompatActivity() {
                         if (slider.valueTo != mp.duration.toFloat()) slider.valueTo = mp.duration.toFloat()
                         slider.value = mp.currentPosition.toFloat().coerceIn(0f, slider.valueTo)
                     }
-                } catch (e: Exception) { /* geçersiz durumda olabilir (ör. tam kapanıyor) */ }
+                } catch (e: Exception) { /* the player can be in an invalid state (e.g. closing) */ }
             }
             videoHandler.postDelayed(this, VIDEO_PROGRESS_TICK_MS)
         }

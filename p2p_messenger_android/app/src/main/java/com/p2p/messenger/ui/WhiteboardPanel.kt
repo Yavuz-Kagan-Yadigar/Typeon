@@ -235,7 +235,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     private fun refreshInfo() {
         val (peer, groupId) = Pair(peer, groupId)
         io.execute {
-            val info = try { JSONObject(P2PLib.whiteboardInfo(peer, groupId)) } catch (e: Exception) { return@execute }
+            val info = try { JSONObject(P2PLib.whiteboardInfo(peer, groupId)) } catch (e: Exception) {
+                com.p2p.messenger.util.Log.w("WhiteboardPanel", "whiteboardInfo failed: ${e.message}"); return@execute
+            }
             ui.post {
                 if (destroyed) return@post
                 if (peer != this.peer || groupId != this.groupId) return@post

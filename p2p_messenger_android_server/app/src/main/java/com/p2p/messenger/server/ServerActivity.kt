@@ -110,7 +110,7 @@ class ServerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try { System.loadLibrary("typeon_server") } catch (e: Throwable) { }
+        try { System.loadLibrary("typeon_server") } catch (e: Throwable) { Log.e("ServerActivity", "native core missing: ${e.message}") }
         // The join code is a bearer token for unlimited enrolments. Keep the QR out of the recents thumbnail and screen recordings. Set
         // unconditionally, including debuggable builds: the QR/token stays sensitive there too.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

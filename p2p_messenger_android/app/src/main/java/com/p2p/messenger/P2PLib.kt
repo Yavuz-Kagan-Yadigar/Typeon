@@ -167,7 +167,7 @@ object P2PLib {
     /** Lifts a block. Call only on the user's explicit request. */
     external fun unblockIdentity(identityId: String)
 
-    /** Engellenen kimlikler, JSON dizisi. */
+    /** Blocked identities, as a JSON array. */
     external fun listBlockedIdentities(): String
 
     /**
@@ -514,7 +514,7 @@ object P2PLib {
     // to disk when the recipient is offline, and delivers it when the recipient returns. The server cannot read the content: envelopes are already end-to-end
     // encrypted and sealed a second time.
 
-    /** Davet kodundan (`typeon-server:<multiaddr>#<jeton>`) sunucu ekler. */
+    /** Adds a server from an invite code (`typeon-server:<multiaddr>#<token>`). */
     external fun addServer(inviteCode: String): String
 
     external fun removeServer(serverId: String): String

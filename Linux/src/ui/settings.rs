@@ -68,6 +68,7 @@ pub fn present_page(app: &Rc<App>, page: Option<&str>) {
 fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title(t("Network"))
+        .name("network")
         .icon_name("network-wireless-symbolic")
         .build();
 
@@ -456,10 +457,7 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     {
         let app = app.clone();
         reconnect_button.connect_clicked(move |_| {
-            std::thread::spawn(|| {
-                core::notify_network_changed();
-                core::retry_all_pending_now();
-            });
+            crate::app::network_changed(true);
             app.toast(t("Reconnecting."));
         });
     }
@@ -519,7 +517,7 @@ fn servers_group(app: &Rc<App>) -> adw::PreferencesGroup {
                         app.toast(t("Server added. Connecting…"));
                         row.set_text("");
                         // Refresh the window so the row list is redrawn.
-                        present_page(&app, Some("Network"));
+                        present_page(&app, Some("network"));
                     }
                     Err(error) => {
                         app.toast(&tf!("Rejected: {}", error));
@@ -681,7 +679,7 @@ fn server_row(app: &Rc<App>, entry: &core::ServerEntry) -> adw::ExpanderRow {
                         move |result| match result {
                             Ok(()) => {
                                 app.toast(t("Server removed."));
-                                present_page(&app, Some("Network"));
+                                present_page(&app, Some("network"));
                             }
                             Err(e) => app.toast(&tf!("Failed: {}", e)),
                         },

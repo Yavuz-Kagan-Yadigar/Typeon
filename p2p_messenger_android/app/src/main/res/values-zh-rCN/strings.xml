@@ -774,4 +774,5 @@
     <string name="call_slide_accept">滑动接听</string>
     <string name="call_slide_decline">滑动拒绝</string>
     <string name="call_participant_in_call">%1$s（通话中）</string>
+    <string name="error_link_open_failed">无法打开链接</string>
 </resources>

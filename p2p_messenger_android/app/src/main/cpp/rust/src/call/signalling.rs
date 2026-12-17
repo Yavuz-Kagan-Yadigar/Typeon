@@ -587,7 +587,7 @@ impl P2PCore {
         if self.is_blocked(sender_identity_id) {
             return noop();
         }
-        info!("Arama sinyali: {:?} arama={} kimden={}", action, call_id.chars().take(8).collect::<String>(), peer_fp.chars().take(8).collect::<String>());
+        info!("Call signal: {:?} call={} from={}", action, call_id.chars().take(8).collect::<String>(), peer_fp.chars().take(8).collect::<String>());
         match action {
             CallAction::Invite => {
                 // ponytail: the age compares two devices' clocks, so a caller
@@ -1190,7 +1190,7 @@ impl P2PCore {
                     s.joined.iter().filter_map(|fp| media_rx_age(fp)).chain([c.elapsed()]).min().unwrap_or_default()
                 });
                 if quiet.map_or(false, |q| q > Duration::from_millis(MEDIA_LOST_MS)) {
-                    info!("Arama koptu: {} sn boyunca kimseden medya gelmedi", MEDIA_LOST_MS / 1000);
+                    info!("Call lost: no media from anyone for {} s", MEDIA_LOST_MS / 1000);
                     self.end_call_with("lost");
                     return;
                 }

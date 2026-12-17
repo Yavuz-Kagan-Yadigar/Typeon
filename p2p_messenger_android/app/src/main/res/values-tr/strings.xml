@@ -794,4 +794,5 @@
     <string name="call_slide_accept">Yanıtlamak için kaydırın</string>
     <string name="call_slide_decline">Reddetmek için kaydırın</string>
     <string name="call_participant_in_call">%1$s (görüşmede)</string>
+    <string name="error_link_open_failed">Bağlantı açılamadı</string>
 </resources>

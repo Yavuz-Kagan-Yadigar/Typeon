@@ -71,7 +71,7 @@ object MessageHistoryManager {
         } catch (e: Exception) {
             // Keystore or disk failure: this runs on unguarded start-up
             // paths and would take the process down before the network started.
-            com.p2p.messenger.util.Log.e(TAG, "Anahtar uretilemedi", e)
+            com.p2p.messenger.util.Log.e(TAG, "Key generation failed", e)
             KeystoreCrypto.reportKeyFailure(context)
         } finally {
             dataKey.fill(0)

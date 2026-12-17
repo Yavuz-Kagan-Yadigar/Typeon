@@ -222,7 +222,7 @@ impl P2PCore {
                     // `remote_devices` grew without limit under a flood.
                     return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
                 } else if let Err(e) = self.register_contact_from_pairing(identity_id.to_string(), device_fingerprint.to_string(), device_name_hint.to_string()) {
-                    warn!("TOFU reddedildi: {}", e);
+                    warn!("TOFU refused: {}", e);
                     return DeviceCheckOutcome::UnverifiedNewDeviceAlert;
                 }
                 if removed_at.is_some() {

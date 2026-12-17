@@ -443,13 +443,9 @@ impl App {
             }
             // A new drawing (the core sets "new" only for someone else's strokes, not erases).
             "whiteboard" if event.flag("new") => {
-                let (conv, name) = match event.optional("group_id") {
-                    Some(gid) => (format!("group:{}", gid), self.group_name(&gid)),
-                    None => {
-                        let peer = event.string("peer");
-                        let name = self.contact_name(&peer);
-                        (peer, name)
-                    }
+                let conv = match event.optional("group_id") {
+                    Some(gid) => format!("group:{}", gid),
+                    None => event.string("peer"),
                 };
                 // One notice per chat per 2 minutes while someone keeps drawing.
                 let recent = self
@@ -463,9 +459,6 @@ impl App {
                         .insert(conv.clone(), std::time::Instant::now());
                     self.notify_if_away_text(
                         &conv,
-                        &format!("wb:{}", conv),
-                        "Typeon",
-                        &tf!("New drawing from {}", name),
                         t("New drawing"),
                         gio::NotificationPriority::Normal,
                     );
@@ -529,15 +522,7 @@ impl App {
             "device_alert" => {
                 let who = event.string("contact_display_name");
                 let code = event.string("device_short_code");
-                self.notify_always(
-                    &format!("device-alert:{who}:{code}"),
-                    t("Unverified device"),
-                    &tf!(
-                        "{} is writing from a device you have not verified ({}).",
-                        who,
-                        util::ltr(&code)
-                    ),
-                );
+                self.notify_always(&format!("device-alert:{who}:{code}"));
             }
             "pairing_failed" => {
                 match event.string("reason").as_str() {
@@ -546,7 +531,7 @@ impl App {
                     "code_refused" => {
                         let body = t("This code is no longer valid. Ask for a new code.");
                         self.toast(body);
-                        self.notify_always("pairing-code-refused", "Typeon", body);
+                        self.notify_always("pairing-code-refused");
                     }
                     _ => {}
                 }
@@ -565,11 +550,7 @@ impl App {
                 };
                 let body = tf!("{} deleted their account", name);
                 self.toast(&body);
-                self.notify_always(
-                    &format!("account-deleted:{}", event.string("peer")),
-                    "Typeon",
-                    &body,
-                );
+                self.notify_always(&format!("account-deleted:{}", event.string("peer")));
             }
             "handshake_failed" => {
                 let who = self.contact_name(&event.string("peer"));
@@ -633,19 +614,13 @@ impl App {
     }
 
     /// Notifications shown even while the chat is open. Security alerts (see `device_alert`) must be visible no matter where the user is.
-    fn notify_always(self: &Rc<Self>, id: &str, title: &str, body: &str) {
-        // Notification content is always hidden (owner decision): no names or text.
-        let hide = true;
-        let (title, body) = if hide {
-            ("Typeon", t("Security notice"))
-        } else {
-            (title, body)
-        };
+    /// Content is always hidden (owner decision): no names or text.
+    fn notify_always(self: &Rc<Self>, id: &str) {
         post_notification(
             &self.application,
             id,
-            title,
-            body,
+            "Typeon",
+            t("Security notice"),
             gio::NotificationPriority::High,
         );
     }
@@ -662,7 +637,6 @@ impl App {
         body: &str,
         mention: bool,
     ) {
-        let body = util::quote_plain(body);
         let priority = if mention {
             gio::NotificationPriority::High
         } else {
@@ -674,16 +648,8 @@ impl App {
         } else {
             t("New message")
         };
-        // One notification id per conversation, so a burst of messages
-        // replaces itself instead of stacking up a wall of popups.
-        self.notify_if_away_text(
-            conversation_id,
-            conversation_id,
-            title,
-            &body,
-            hidden,
-            priority,
-        );
+        let _ = (title, body);
+        self.notify_if_away_text(conversation_id, hidden, priority);
     }
 
     fn summary_counts(&self) -> (u64, u64) {
@@ -706,7 +672,6 @@ impl App {
     /// summary. A smaller count is updated silently (low priority, no
     /// Windows balloon); none left withdraws the summary.
     pub fn conversation_read(&self, conversation_id: &str) {
-        withdraw_notification(&self.application, conversation_id);
         if self.note_read(conversation_id) {
             self.post_summary(None);
         }
@@ -747,13 +712,9 @@ impl App {
     fn notify_if_away_text(
         self: &Rc<Self>,
         conversation_id: &str,
-        notification_id: &str,
-        title: &str,
-        body: &str,
         hidden_body: &str,
         priority: gio::NotificationPriority,
     ) {
-        let _ = (notification_id, title, body);
         let is_open = self
             .active_conversation
             .borrow()
@@ -1029,26 +990,7 @@ pub fn start_poll_loop(app: &Rc<App>) {
             // on a background thread (`notifyNetworkChangedInBackground`).
             // Inline it would freeze the UI whenever a poll round holds the
             // lock at the same moment.
-            // One worker at a time; events arriving meanwhile coalesce into
-            // one more run (a flapping link does not stack lock waiters).
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static BUSY: AtomicBool = AtomicBool::new(false);
-            static AGAIN: AtomicBool = AtomicBool::new(false);
-            if BUSY.swap(true, Ordering::AcqRel) {
-                AGAIN.store(true, Ordering::Release);
-            } else {
-                std::thread::spawn(|| loop {
-                    core::notify_network_changed();
-                    if !AGAIN.swap(false, Ordering::AcqRel) {
-                        BUSY.store(false, Ordering::Release);
-                        // An event landing right after the check above.
-                        if AGAIN.load(Ordering::Acquire) && !BUSY.swap(true, Ordering::AcqRel) {
-                            continue;
-                        }
-                        break;
-                    }
-                });
-            }
+            network_changed(false);
         }
     });
     // Leaked deliberately: this connection must outlive `start_poll_loop`
@@ -1062,6 +1004,31 @@ pub fn start_poll_loop(app: &Rc<App>) {
 /// Window idle on/off, driven by the window watcher in `start_poll_loop`.
 fn set_power_save(enabled: bool) {
     POWER_SAVING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `core::notify_network_changed` (plus `retry_all_pending_now` when `retry`)
+/// on a worker: it takes the core lock. Calls arriving while one waits
+/// coalesce into it, so a flapping link or repeated clicks queue at most one
+/// more run instead of a thread each.
+pub fn network_changed(retry: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static QUEUED: AtomicBool = AtomicBool::new(false);
+    static RETRY: AtomicBool = AtomicBool::new(false);
+    static RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if retry {
+        RETRY.store(true, Ordering::Release);
+    }
+    if QUEUED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let _one_at_a_time = RUN.lock();
+        QUEUED.store(false, Ordering::Release);
+        core::notify_network_changed();
+        if RETRY.swap(false, Ordering::AcqRel) {
+            core::retry_all_pending_now();
+        }
+    });
 }
 
 /// metered link or not (see `core::set_metered`) — worker thread: it

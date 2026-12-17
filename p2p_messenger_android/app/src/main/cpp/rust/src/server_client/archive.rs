@@ -1058,6 +1058,7 @@ impl P2PCore {
             // present here. Android's `applyOlderHistory` returned at once if `messages` was missing. (b) The address field was
             // written as `conversation`, but routing looks at `peer` (1:1) and `group_id` (group). Android's `isForThisPeer` filter
             // and Linux's `event_belongs_here` both dropped this event SILENTLY. The result: history restored from the server was
+            // never shown until the chat was reopened.
             //
             // The bulk-change event `history_backfilled` (both clients know it, meaning "refresh the screen") is published with
             // the correct address field. For 1:1, the server archive is keyed by identity while the local chat key is per device, so

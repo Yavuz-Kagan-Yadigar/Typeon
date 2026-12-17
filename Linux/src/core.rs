@@ -548,7 +548,7 @@ pub fn send_seen_receipt(target: &str, message_id: &str, group_local_id: Option<
 
 /// `{"contacts": {identity_id: {"message", ...}}, "groups": {group_id: {...}}}`, newest by send time.
 pub fn chat_list_previews() -> serde_json::Value {
-    serde_json::from_str(&api::chat_list_previews()).unwrap_or_default()
+    parse_or_default(api::chat_list_previews(), "chat previews")
 }
 
 pub fn message_history(fingerprint: &str, limit: u32) -> Vec<ArchivedMessage> {
@@ -579,7 +579,7 @@ pub fn search_messages(
 /// The page around one message (`{"messages","attachments","target_timestamp","newest_timestamp"}`); `{}` if not found.
 /// `chat`: group id, peer fingerprint or `p2p_messenger::SAVED_CHAT`.
 pub fn history_around(chat: &str, message_id: &str, n: u32) -> serde_json::Value {
-    serde_json::from_str(&api::history_around(chat, message_id, n)).unwrap_or_default()
+    parse_or_default(api::history_around(chat, message_id, n), "history jump")
 }
 
 /// Empty text clears the draft.
@@ -593,7 +593,7 @@ pub fn draft(chat_id: &str) -> String {
 
 /// `{chat_id: {"text","updated_at"}}`.
 pub fn list_drafts() -> serde_json::Value {
-    serde_json::from_str(&api::list_drafts()).unwrap_or_default()
+    parse_or_default(api::list_drafts(), "drafts")
 }
 
 /// Scheduled and unconfirmed messages of one chat (1:1 when `group_id` is empty).
@@ -1094,12 +1094,7 @@ pub struct ServerEntry {
 
 /// Adds a server from an invite code (`typeon-server:<multiaddr>#<token>`).
 pub fn add_server(invite_code: &str) -> Result<(), String> {
-    let out = api::add_server(invite_code);
-    if let Some(rest) = out.strip_prefix("Error: ") {
-        Err(rest.to_string())
-    } else {
-        Ok(())
-    }
+    parse_unit(api::add_server(invite_code))
 }
 
 pub fn remove_server(server_id: &str) -> Result<(), String> {
@@ -1146,10 +1141,7 @@ pub fn fetch_server_history(
 /// Downloads the entire server-side archive — for a device set up from a
 /// recovery file or by linking. Returns how many conversations were asked for.
 pub fn restore_server_history() -> Result<u32, String> {
-    let out = api::restore_server_history();
-    if let Some(rest) = out.strip_prefix("Error: ") {
-        return Err(rest.to_string());
-    }
+    let out = parse(api::restore_server_history())?;
     out.strip_prefix("OK:")
         .and_then(|n| n.trim().parse().ok())
         .ok_or_else(|| tf!("unexpected reply: {}", out))

@@ -755,4 +755,5 @@
     <string name="call_slide_accept">जवाब देने के लिए स्लाइड करें</string>
     <string name="call_slide_decline">अस्वीकार करने के लिए स्लाइड करें</string>
     <string name="call_participant_in_call">%1$s (कॉल में)</string>
+    <string name="error_link_open_failed">लिंक नहीं खुल सका</string>
 </resources>

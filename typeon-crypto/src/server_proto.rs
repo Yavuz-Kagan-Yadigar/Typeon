@@ -951,7 +951,7 @@ mod tests {
             "/ip4/192.168.1.5/tcp/42612/p2p/12D3KooWTest".to_string(),
         ];
         let code = format_server_invite(&addrs, "ABC123");
-        let parsed = parse_server_invite(&code).expect("ayristirilmali");
+        let parsed = parse_server_invite(&code).expect("must parse");
         assert_eq!(parsed.addrs, addrs);
         assert_eq!(parsed.token, "ABC123");
     }
@@ -959,7 +959,7 @@ mod tests {
     #[test]
     fn single_address_invites_still_parse() {
         let code = "typeon-server:/ip4/1.2.3.4/tcp/1/p2p/12D3KooWTest#TOK";
-        let parsed = parse_server_invite(code).expect("ayristirilmali");
+        let parsed = parse_server_invite(code).expect("must parse");
         assert_eq!(parsed.addrs.len(), 1);
         assert_eq!(parsed.token, "TOK");
     }

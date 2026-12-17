@@ -186,10 +186,8 @@
         android:orientation="horizontal"
         app:layout_constraintGuide_percent="0.98" />
 
-        <!-- Vertical padding of 5% between the bottom bar and the messages. Not a fixed dp: it is
-         an empty Space whose height is 5% of the parent. A Guideline cannot express this,
-         because the input bar's own height changes while several lines are typed. A guideline
-         is fixed to the screen, but this gap has to stick to the top of the bar. -->
+        <!-- Small fixed gap between the bottom bar and the messages. A Space, not a Guideline:
+         the input bar grows while several lines are typed, and the gap must stick to its top. -->
     <Space
         android:id="@+id/spaceAboveInput"
         android:layout_width="0dp"

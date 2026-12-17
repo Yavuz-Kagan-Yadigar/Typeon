@@ -108,7 +108,8 @@ pub extern "system" fn Java_com_p2p_messenger_server_ServerActivity_setBlobReten
     guarded(&mut env, |mut env| {
         let respond = |store: &Store| {
             // days < 0 = ∞ (meta sentinel 0).
-            let ms = if days < 0 { 0 } else { days * 24 * 60 * 60 * 1000 };
+            let ms = if days < 0 { Some(0) } else { days.checked_mul(24 * 60 * 60 * 1000) };
+            let Some(ms) = ms else { return "Error: retention too long".to_string() };
             match crate::set_blob_retention_ms(store, ms) {
                 Ok(()) => "OK".to_string(),
                 Err(e) => format!("Error: {e}"),

@@ -151,7 +151,7 @@ object ServerLock {
                 btn.isEnabled = false
                 val pin = input.text.toString()
                 cpu.execute {
-                    val ok = tryPin(a, pin)
+                    val ok = try { tryPin(a, pin) } catch (e: Exception) { Log.e("ServerLock", "PIN check failed", e); false }
                     a.runOnUiThread {
                         // User may have pressed Exit (or rotated) while hashing.
                         if (a.isDestroyed || a.isFinishing) return@runOnUiThread
@@ -196,8 +196,8 @@ object ServerLock {
                 btn.isEnabled = false
                 val curPin = cur.text.toString()
                 cpu.execute {
-                    val curOk = !has || tryPin(a, curPin)
-                    val saved = curOk && n.length >= MIN_LEN && setPin(a, n)
+                    val curOk = try { !has || tryPin(a, curPin) } catch (e: Exception) { Log.e("ServerLock", "PIN check failed", e); false }
+                    val saved = try { curOk && n.length >= MIN_LEN && setPin(a, n) } catch (e: Exception) { Log.e("ServerLock", "PIN save failed", e); false }
                     a.runOnUiThread {
                         // User may have pressed Exit (or rotated) while hashing.
                         if (a.isDestroyed || a.isFinishing) return@runOnUiThread

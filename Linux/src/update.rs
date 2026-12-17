@@ -296,10 +296,10 @@ fn note_error(error: &str) {
 
 fn install(app: &Rc<App>, version: String, path: PathBuf) {
     // Install-layer gate (all routes go through here or `install_now`):
-    // a strictly newer, strictly valid version whose download the core
-    // verified (`ready`), nothing else.
+    // a strictly valid version other than the running one whose download the
+    // core verified against its signed floors (`ready`), nothing else.
     if !installable(&version) {
-        log::warn!("update: refusing to install {version}: not a verified newer release");
+        log::warn!("update: refusing to install {version}: not a verified release other than the running one");
         return;
     }
     if crate::ui::call::active() {
@@ -350,7 +350,7 @@ fn ask_restart(app: &Rc<App>, version: &str) {
 fn install_now(app: &Rc<App>, version: String, path: PathBuf) {
     // The restart toast reaches here without passing `install` again.
     if !installable(&version) {
-        log::warn!("update: refusing to install {version}: not a verified newer release");
+        log::warn!("update: refusing to install {version}: not a verified release other than the running one");
         return;
     }
     log::info!("update: installing {version} from {}", path.display());

@@ -408,6 +408,8 @@ class StorageAttachmentsAdapter(
             formatStorageDate(item.createdAt)
         ) + " · " + Formatter.formatShortFileSize(context, item.size)
 
+        // TalkBack: say what the checkbox selects, not a bare "checkbox".
+        holder.check.contentDescription = item.name
         // A recycled row: the old listener must not fire.
         holder.check.setOnCheckedChangeListener(null)
         holder.check.isChecked = selected.contains(item.fileId)

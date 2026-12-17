@@ -2297,8 +2297,8 @@ impl P2PCore {
                     // safely be used for the `timestamp` field too.
                     info!("Sibling history from {}: {} rows (window={})", crate::log_id(&peer_fp), entries.len(), window.is_some());
                     let (merged, press_chat) = self.apply_sibling_reply(&peer_fp, window, more, entries);
-                    // Decided by the request, not by the shape of the answer
-                    //no window and no press it answers, while
+                    // Decided by the request, not by the shape of the answer:
+                    // a reply with no window and no press chat that arrives while
                     // a backfill request is open, is the unscoped backfill,
                     // also when all its rows belong to one chat.
                     // A sibling push (`flush_sibling_push`) carries no `ops_seq`: it must not move the watermark.

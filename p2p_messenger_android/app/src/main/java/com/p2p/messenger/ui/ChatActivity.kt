@@ -255,7 +255,7 @@ class ChatActivity : AppCompatActivity() {
     }
     internal val requestRecordAudioPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* reddedilse bile devam — basılı tutma o zaman kayıt başlatmaz */ }
+    ) { /* go on even if refused: press-and-hold then records nothing */ }
 
     /** Voice message playback: ONE shared `MediaPlayer` for ALL bubbles (see SimpleChatAdapter `updateVoicePlayback`). */
     internal var voicePlayer: MediaPlayer? = null
@@ -301,7 +301,7 @@ class ChatActivity : AppCompatActivity() {
     /** ONLY for API 26-28 (before scoped storage). Never used on API 29+. See the saveToPublicDownloads note. */
     private val requestStoragePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* reddedilse bile devam — kaydetme o zaman başarısız olur, mesajlaşma etkilenmez */ }
+    ) { /* go on even if refused: saving then fails, messaging is unaffected */ }
 
     private val sessionPollHandler = Handler(Looper.getMainLooper())
     /**
