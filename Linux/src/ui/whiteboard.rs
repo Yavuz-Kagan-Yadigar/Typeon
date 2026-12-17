@@ -941,18 +941,64 @@ impl Inner {
         pin.add_controller(move_drag);
         let base = Rc::new(Cell::new(22.0));
         let restyle = Rc::new(restyle);
-        for (corner, sx, sy) in corners {
+        // A corner scales the text around the opposite corner of the text
+        // frame, which stays put: the anchor (overlay coordinates) is
+        // re-applied every frame while a corner is held.
+        let anchor: Rc<Cell<Option<(usize, (f64, f64), f64)>>> = Rc::new(Cell::new(None));
+        let frame_corner = {
+            let (frame, overlay) = (frame.clone(), self.overlay.clone());
+            move |i: usize| -> Option<(f64, f64)> {
+                let (x, y) = frame.translate_coordinates(&overlay, 0.0, 0.0)?;
+                let w = if i % 2 == 1 { frame.width() as f64 } else { 0.0 };
+                let h = if i >= 2 { frame.height() as f64 } else { 0.0 };
+                Some((x + w, y + h))
+            }
+        };
+        let frame_corner = Rc::new(frame_corner);
+        {
+            let (anchor, frame_corner) = (anchor.clone(), frame_corner.clone());
+            root.add_tick_callback(move |root, _| {
+                if let Some((i, a, _)) = anchor.get() {
+                    if let Some(c) = frame_corner(i) {
+                        let (dx, dy) = ((a.0 - c.0).round() as i32, (a.1 - c.1).round() as i32);
+                        if dx != 0 || dy != 0 {
+                            root.set_margin_start((root.margin_start() + dx).max(0));
+                            root.set_margin_top((root.margin_top() + dy).max(0));
+                        }
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        for (index, (corner, _, _)) in corners.into_iter().enumerate() {
+            let opposite = 3 - index;
             let resize = gtk::GestureDrag::new();
+            let press = Rc::new(Cell::new((0.0f64, 0.0f64)));
             {
-                let (base, size) = (base.clone(), size.clone());
-                resize.connect_drag_begin(move |_, _, _| base.set(size.get()));
+                let (base, size, anchor, frame_corner, press, overlay, corner_w) =
+                    (base.clone(), size.clone(), anchor.clone(), frame_corner.clone(), press.clone(), self.overlay.clone(), corner.clone());
+                resize.connect_drag_begin(move |_, x, y| {
+                    base.set(size.get());
+                    let p = corner_w.translate_coordinates(&overlay, x, y).unwrap_or((x, y));
+                    press.set(p);
+                    if let Some(a) = frame_corner(opposite) {
+                        anchor.set(Some((opposite, a, (p.0 - a.0).hypot(p.1 - a.1).max(1.0))));
+                    }
+                });
             }
             {
-                let (base, size, restyle) = (base.clone(), size.clone(), restyle.clone());
+                let (base, size, restyle, anchor, press) = (base.clone(), size.clone(), restyle.clone(), anchor.clone(), press.clone());
                 resize.connect_drag_update(move |_, dx, dy| {
-                    size.set((base.get() * (1.0 + (sx * dx + sy * dy) / 120.0)).clamp(8.0, 160.0));
+                    let Some((_, a, start)) = anchor.get() else { return };
+                    let p = press.get();
+                    let d = (p.0 + dx - a.0).hypot(p.1 + dy - a.1);
+                    size.set((base.get() * d / start).clamp(8.0, 160.0));
                     restyle();
                 });
+            }
+            {
+                let anchor = anchor.clone();
+                resize.connect_drag_end(move |_, _, _| anchor.set(None));
             }
             corner.add_controller(resize);
         }

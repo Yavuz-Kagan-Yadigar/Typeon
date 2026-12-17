@@ -53,24 +53,52 @@ class WhiteboardTextBox(context: Context, color: Int, private val surface: Int, 
             translationX += dx
             translationY += dy
         }
-        // The corner arrows scale the text: the drag's distance from the box centre.
-        for ((label, g) in listOf("↖" to (Gravity.TOP or Gravity.START), "↗" to (Gravity.TOP or Gravity.END),
-                "↙" to (Gravity.BOTTOM or Gravity.START), "↘" to (Gravity.BOTTOM or Gravity.END))) {
-            handle(label, g) { _, _, e -> resize(e) }
+        // The corner arrows scale the text around the opposite corner, which stays put.
+        listOf("↖" to (Gravity.TOP or Gravity.START), "↗" to (Gravity.TOP or Gravity.END),
+                "↙" to (Gravity.BOTTOM or Gravity.START), "↘" to (Gravity.BOTTOM or Gravity.END)).forEachIndexed { i, (label, g) ->
+            handle(label, g) { _, _, e -> resize(e, 3 - i) }
+        }
+        // After a resize relayouts the box, move it so the anchor corner is back in place.
+        viewTreeObserver.addOnPreDrawListener {
+            val a = anchor ?: return@addOnPreDrawListener true
+            val c = corner(anchorIndex)
+            val dx = a[0] - c[0]
+            val dy = a[1] - c[1]
+            if (dx == 0f && dy == 0f) return@addOnPreDrawListener true
+            translationX += dx
+            translationY += dy
+            false
         }
     }
 
     private var startSize = 0f
     private var startDist = 0f
+    /** While a corner is dragged: the opposite corner's screen point and its index (0 TL, 1 TR, 2 BL, 3 BR). */
+    private var anchor: FloatArray? = null
+    private var anchorIndex = 0
 
-    private fun resize(e: MotionEvent) {
+    private fun corner(i: Int): FloatArray {
         val loc = IntArray(2).also { edit.getLocationOnScreen(it) }
-        val cx = loc[0] + edit.width / 2f
-        val cy = loc[1] + edit.height / 2f
-        val d = hypot(e.rawX - cx, e.rawY - cy)
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) { startSize = edit.textSize; startDist = d; return }
-        if (startDist < 1f) return
-        edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, (startSize * d / startDist).coerceIn(8 * dp, 120 * dp))
+        return floatArrayOf(loc[0] + if (i % 2 == 1) edit.width.toFloat() else 0f, loc[1] + if (i >= 2) edit.height.toFloat() else 0f)
+    }
+
+    private fun resize(e: MotionEvent, opposite: Int) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                anchorIndex = opposite
+                val a = corner(opposite)
+                anchor = a
+                startSize = edit.textSize
+                startDist = hypot(e.rawX - a[0], e.rawY - a[1])
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val a = anchor ?: return
+                if (startDist < 1f) return
+                val d = hypot(e.rawX - a[0], e.rawY - a[1])
+                edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, (startSize * d / startDist).coerceIn(8 * dp, 120 * dp))
+            }
+            else -> anchor = null
+        }
     }
 
     private fun handle(label: String, gravity: Int, onDrag: (Float, Float, MotionEvent) -> Unit) {
@@ -98,6 +126,7 @@ class WhiteboardTextBox(context: Context, color: Int, private val surface: Int, 
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { lx = e.rawX; ly = e.rawY; onDrag(0f, 0f, e) }
                 MotionEvent.ACTION_MOVE -> { onDrag(e.rawX - lx, e.rawY - ly, e); lx = e.rawX; ly = e.rawY }
+                else -> onDrag(0f, 0f, e)
             }
             true
         }
