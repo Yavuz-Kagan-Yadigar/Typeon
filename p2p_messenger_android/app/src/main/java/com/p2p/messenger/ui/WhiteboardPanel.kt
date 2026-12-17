@@ -377,7 +377,8 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     /** Text tool tap: fixes an open box, else opens one at the tap. */
     private fun onTextTap(x: Float, y: Float) {
         if (textBox != null) { fixText(); return }
-        val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade), accentColor)
+        val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade),
+            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurfaceContainerHigh, Color.DKGRAY), onChromeColor)
         box.translationX = board.left + x - 22 * dp
         box.translationY = board.top + y - 22 * dp
         boardFrame.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -563,18 +564,10 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         board.onStroke = ::addStroke
         board.onErase = ::erase
         board.onTextTap = ::onTextTap
-        // Accent rounded frame around the drawing area; text boxes float inside it.
-        val border = (3 * dp).toInt()
-        boardFrame.setPadding(border, border, border, border)
+        // Text boxes float over the board inside this frame.
         boardFrame.clipChildren = false
-        boardFrame.background = GradientDrawable().apply {
-            setColor(Color.BLACK)
-            setStroke(border, accentColor)
-            cornerRadius = 10 * dp
-        }
         boardFrame.addView(board, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(boardFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            setMargins((4 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
         })
 
         // Two rows: pages and history above, drawing tools below.

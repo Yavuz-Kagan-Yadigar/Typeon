@@ -25,9 +25,9 @@ import kotlin.math.hypot
  * syncs like a drawing and the eraser removes it.
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
-class WhiteboardTextBox(context: Context, color: Int, accent: Int) : FrameLayout(context) {
+class WhiteboardTextBox(context: Context, color: Int, private val surface: Int, private val onSurface: Int) : FrameLayout(context) {
     private val dp = resources.displayMetrics.density
-    private val margin = (22 * dp).toInt()
+    private val margin = (32 * dp).toInt()
     val edit = EditText(context).apply {
         setTextColor(color)
         setHintTextColor(Color.GRAY)
@@ -48,8 +48,8 @@ class WhiteboardTextBox(context: Context, color: Int, accent: Int) : FrameLayout
         addView(edit, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(margin, margin, margin, margin)
         })
-        // The pin (accent circle, four-way arrow) moves the box.
-        handle("", Gravity.TOP or Gravity.CENTER_HORIZONTAL, accent) { dx, dy, _ ->
+        // The pin (circle with a four-way arrow) moves the box.
+        handle("", Gravity.TOP or Gravity.CENTER_HORIZONTAL) { dx, dy, _ ->
             translationX += dx
             translationY += dy
         }
@@ -73,18 +73,19 @@ class WhiteboardTextBox(context: Context, color: Int, accent: Int) : FrameLayout
         edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, (startSize * d / startDist).coerceIn(8 * dp, 120 * dp))
     }
 
-    private fun handle(label: String, gravity: Int, fill: Int = 0xAA333333.toInt(), onDrag: (Float, Float, MotionEvent) -> Unit) {
+    private fun handle(label: String, gravity: Int, onDrag: (Float, Float, MotionEvent) -> Unit) {
         val size = (margin * 1.1f).toInt()
         val v = TextView(context).apply {
             text = label
-            textSize = 15f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTextColor(onSurface)
             this.gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
             if (label.isEmpty()) {
                 val icon = androidx.core.content.ContextCompat.getDrawable(context, com.p2p.messenger.R.drawable.ic_move)
                 val pad = (size * 0.2f).toInt()
                 icon?.setBounds(0, 0, size - 2 * pad, size - 2 * pad)
+                icon?.setTint(onSurface)
                 setCompoundDrawables(icon, null, null, null)
                 setPadding(pad, 0, 0, 0)
                 this.gravity = Gravity.CENTER_VERTICAL
@@ -118,6 +119,8 @@ class WhiteboardTextBox(context: Context, color: Int, accent: Int) : FrameLayout
             edit.paint.getTextPath(text.toString(), start, end, layout.getLineLeft(i), layout.getLineBaseline(i).toFloat(), line)
             path.addPath(line)
         }
+        // Overlapping glyph contours (e.g. the bars of a "t") merge into one outline.
+        path.op(Path(), Path.Op.UNION)
         // EditText origin inside the box, then the box inside its parent.
         val m = Matrix()
         m.setTranslate(x + edit.left + edit.totalPaddingLeft - edit.scrollX, y + edit.top + edit.totalPaddingTop - edit.scrollY)

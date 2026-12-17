@@ -133,9 +133,8 @@ fn install_css() {
     }
     let css = gtk::CssProvider::new();
     css.load_from_data(
-        ".wb-board { border: 3px solid @accent_bg_color; border-radius: 10px; background: black; }
-         .wb-pin { background: @accent_bg_color; border-radius: 50%; min-width: 24px; min-height: 24px; }
-         .wb-corner { background: alpha(#333, 0.7); color: white; border-radius: 50%; min-width: 22px; min-height: 22px; }
+        ".wb-board { background: black; }
+         .wb-pin, .wb-corner { background: mix(@window_bg_color, @window_fg_color, 0.14); color: @window_fg_color; border-radius: 50%; min-width: 34px; min-height: 34px; font-size: 18px; }
          .wb-text-frame { border: 1px dashed alpha(white, 0.6); border-radius: 4px; }
          textview.wb-text, textview.wb-text > text { background: transparent; }",
     );
@@ -868,13 +867,14 @@ impl Inner {
         frame.append(&view);
 
         // The pin: an accent circle with a four-way arrow.
-        let pin = gtk::DrawingArea::builder().content_width(24).content_height(24).halign(gtk::Align::Center).build();
+        let pin = gtk::DrawingArea::builder().content_width(34).content_height(34).halign(gtk::Align::Center).hexpand(true).build();
         pin.add_css_class("wb-pin");
         pin.set_cursor_from_name(Some("move"));
         pin.set_tooltip_text(Some(t("Move")));
-        pin.set_draw_func(|_, cr, w, h| {
-            let (cx, cy, r) = (w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 * 0.36);
-            cr.set_source_rgb(1.0, 1.0, 1.0);
+        pin.set_draw_func(|area, cr, w, h| {
+            let (cx, cy, r) = (w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 * 0.34);
+            let fg = area.color();
+            cr.set_source_rgb(fg.red() as f64, fg.green() as f64, fg.blue() as f64);
             cr.set_line_width(1.6);
             cr.move_to(cx - r, cy);
             cr.line_to(cx + r, cy);
@@ -891,9 +891,6 @@ impl Inner {
                 let _ = cr.fill();
             }
         });
-        let corner = gtk::Label::builder().label("↘").halign(gtk::Align::End).build();
-        corner.add_css_class("wb-corner");
-        corner.set_cursor_from_name(Some("se-resize"));
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
@@ -902,9 +899,30 @@ impl Inner {
             .margin_start((x - 12.0).max(0.0) as i32)
             .margin_top((y - 30.0).max(0.0) as i32)
             .build();
-        root.append(&pin);
+        // Four corner arrows: dragging one outward grows the text.
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let mut corners = Vec::new();
+        for (label, cursor, sx, sy) in [
+            ("↖", "nw-resize", -1.0, -1.0),
+            ("↗", "ne-resize", 1.0, -1.0),
+            ("↙", "sw-resize", -1.0, 1.0),
+            ("↘", "se-resize", 1.0, 1.0),
+        ] {
+            let c = gtk::Label::new(Some(label));
+            c.add_css_class("wb-corner");
+            c.set_cursor_from_name(Some(cursor));
+            corners.push((c, sx, sy));
+        }
+        top.append(&corners[0].0);
+        top.append(&pin);
+        top.append(&corners[1].0);
+        bottom.append(&corners[2].0);
+        bottom.append(&gtk::Box::builder().hexpand(true).build());
+        bottom.append(&corners[3].0);
+        root.append(&top);
         root.append(&frame);
-        root.append(&corner);
+        root.append(&bottom);
 
         let start = Rc::new(Cell::new((0i32, 0i32)));
         let move_drag = gtk::GestureDrag::new();
@@ -922,19 +940,22 @@ impl Inner {
         }
         pin.add_controller(move_drag);
         let base = Rc::new(Cell::new(22.0));
-        let resize = gtk::GestureDrag::new();
-        {
-            let (base, size) = (base.clone(), size.clone());
-            resize.connect_drag_begin(move |_, _, _| base.set(size.get()));
+        let restyle = Rc::new(restyle);
+        for (corner, sx, sy) in corners {
+            let resize = gtk::GestureDrag::new();
+            {
+                let (base, size) = (base.clone(), size.clone());
+                resize.connect_drag_begin(move |_, _, _| base.set(size.get()));
+            }
+            {
+                let (base, size, restyle) = (base.clone(), size.clone(), restyle.clone());
+                resize.connect_drag_update(move |_, dx, dy| {
+                    size.set((base.get() * (1.0 + (sx * dx + sy * dy) / 120.0)).clamp(8.0, 160.0));
+                    restyle();
+                });
+            }
+            corner.add_controller(resize);
         }
-        {
-            let (base, size) = (base.clone(), size.clone());
-            resize.connect_drag_update(move |_, dx, dy| {
-                size.set((base.get() * (1.0 + (dx + dy) / 120.0)).clamp(8.0, 160.0));
-                restyle();
-            });
-        }
-        corner.add_controller(resize);
 
         self.overlay.add_overlay(&root);
         view.grab_focus();
