@@ -125,6 +125,10 @@ impl P2PCore {
             .unwrap_or_default();
         if let Some(have) = matches.iter().find(|h| self.sticker_enc_path(h).is_ok_and(|p| p.exists())) {
             let _ = std::fs::remove_file(&tmp);
+            // Stored before by content only: take the WhatsApp origin now, so later imports skip it and date it.
+            if origin.starts_with("wa:") {
+                let _ = conn.execute("UPDATE stickers SET origin_id = ?2 WHERE id = ?1 AND (origin_id IS NULL OR origin_id LIKE 'jxl:%')", params![have, origin]);
+            }
             return Ok(have.clone());
         }
         for have in &matches {
