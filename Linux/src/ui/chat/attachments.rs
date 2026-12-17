@@ -109,7 +109,7 @@ impl ChatView {
                     .orientation(gtk::Orientation::Vertical)
                     .maximum_size(180)
                     .tightening_threshold(180)
-                    .child(&image)
+                    .child(&video_badge(&image, &attachment.mime))
                     .build(),
             );
         }
@@ -1006,4 +1006,22 @@ pub(super) fn play_sticker(picture: gtk::Picture, frames: Vec<(gtk::gdk::Texture
     if !frames.is_empty() {
         step(picture, Rc::new(frames), 0);
     }
+}
+
+/// A video preview gets a play badge in its centre, so it does not look like a photo.
+fn video_badge(image: &gtk::Picture, mime: &str) -> gtk::Widget {
+    if !mime.starts_with("video/") {
+        return image.clone().upcast();
+    }
+    let badge = gtk::Image::builder()
+        .icon_name("media-playback-start-symbolic")
+        .pixel_size(28)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .can_target(false)
+        .build();
+    badge.add_css_class("media-play-badge");
+    let overlay = gtk::Overlay::builder().child(image).build();
+    overlay.add_overlay(&badge);
+    overlay.upcast()
 }

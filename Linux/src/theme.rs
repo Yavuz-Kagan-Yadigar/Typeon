@@ -752,6 +752,13 @@ avatar {{ border-radius: 9999px; }}
     border-radius: 14px;
     border: 1px solid @m3_outline_variant;
 }}
+/* Play badge in the centre of a video preview, as on Android. */
+.media-play-badge {{
+    background-color: alpha(black, 0.7);
+    color: white;
+    border-radius: 9999px;
+    padding: 14px;
+}}
 /* Inline quote at the top of a bubble: darker rounded box, as on the phone. */
 .quote-block {{
     background-color: alpha(black, 0.25);
