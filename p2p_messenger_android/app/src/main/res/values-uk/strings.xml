@@ -499,11 +499,11 @@
     <string name="video_edit_cut">Розрізати</string>
     <string name="video_edit_delete">Видалити</string>
     <string name="video_edit_speed">Швидкість</string>
-    <string name="video_edit_close_gaps">Прибрати проміжки</string>
     <string name="video_edit_saving">Збереження відео…</string>
     <string name="video_edit_play">Відтворити</string>
     <string name="video_edit_import">Імпорт</string>
     <string name="video_edit_import_failed">Не вдалося відкрити це відео</string>
+    <string name="video_edit_zoom">Масштаб</string>
     <!-- Заголовки розділів екрана налаштувань -->
     <string name="settings_section_profile">Профіль</string>
     <string name="settings_section_privacy">Приватність і безпека</string>

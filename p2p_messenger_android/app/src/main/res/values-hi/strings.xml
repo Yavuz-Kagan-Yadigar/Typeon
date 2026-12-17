@@ -431,11 +431,11 @@
     <string name="video_edit_cut">काटें</string>
     <string name="video_edit_delete">हटाएँ</string>
     <string name="video_edit_speed">गति</string>
-    <string name="video_edit_close_gaps">खाली जगह हटाएँ</string>
     <string name="video_edit_saving">वीडियो सहेजा जा रहा है…</string>
     <string name="video_edit_play">चलाएँ</string>
     <string name="video_edit_import">आयात करें</string>
     <string name="video_edit_import_failed">वह वीडियो नहीं खुल सका</string>
+    <string name="video_edit_zoom">ज़ूम</string>
     <string name="settings_section_profile">प्रोफ़ाइल</string>
     <string name="settings_section_privacy">गोपनीयता और सुरक्षा</string>
     <string name="settings_section_network">नेटवर्क और कनेक्शन</string>

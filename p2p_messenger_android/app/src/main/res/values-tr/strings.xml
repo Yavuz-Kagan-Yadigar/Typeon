@@ -468,11 +468,11 @@
     <string name="video_edit_cut">Kes</string>
     <string name="video_edit_delete">Sil</string>
     <string name="video_edit_speed">Hız</string>
-    <string name="video_edit_close_gaps">Boşlukları kapat</string>
     <string name="video_edit_saving">Video kaydediliyor…</string>
     <string name="video_edit_play">Oynat</string>
     <string name="video_edit_import">İçe aktar</string>
     <string name="video_edit_import_failed">Bu video açılamadı</string>
+    <string name="video_edit_zoom">Yakınlaştır</string>
     <!-- Settings screen section headers -->
     <string name="settings_section_profile">Profil</string>
     <string name="settings_section_privacy">Gizlilik ve güvenlik</string>

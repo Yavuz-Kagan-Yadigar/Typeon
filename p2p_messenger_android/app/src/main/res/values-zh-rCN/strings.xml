@@ -449,11 +449,11 @@
     <string name="video_edit_cut">剪切</string>
     <string name="video_edit_delete">删除</string>
     <string name="video_edit_speed">速度</string>
-    <string name="video_edit_close_gaps">移除空隙</string>
     <string name="video_edit_saving">正在保存视频…</string>
     <string name="video_edit_play">播放</string>
     <string name="video_edit_import">导入</string>
     <string name="video_edit_import_failed">无法打开该视频</string>
+    <string name="video_edit_zoom">缩放</string>
 
     <string name="settings_section_profile">个人资料</string>
     <string name="settings_section_privacy">隐私与安全</string>

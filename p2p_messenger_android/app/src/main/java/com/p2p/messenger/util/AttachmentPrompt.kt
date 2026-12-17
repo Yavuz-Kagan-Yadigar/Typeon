@@ -239,7 +239,9 @@ fun AppCompatActivity.promptAttachmentCaption(
         viewOnce.isChecked = item.viewOnce
         lossless.setOnCheckedChangeListener { _, checked -> current()?.let { it.hiRes = checked; refresh(it); syncControls() } }
         viewOnce.setOnCheckedChangeListener { _, checked -> current()?.let { it.viewOnce = checked; refresh(it) } }
-        lossless.visibility = if (image || (item.loaded && item.video && item.edited == null)) View.VISIBLE else View.GONE
+        // An edited video shows the editor's choice; it changes only there.
+        lossless.isEnabled = !(item.video && item.edited != null)
+        lossless.visibility = if (image || (item.loaded && item.video)) View.VISIBLE else View.GONE
         viewOnce.visibility = if (item.media) View.VISIBLE else View.GONE
         editor.visibility = if (image || (item.loaded && item.video && item.uri != null && item.originalInfo != null)) View.VISIBLE else View.INVISIBLE
     }
@@ -247,8 +249,9 @@ fun AppCompatActivity.promptAttachmentCaption(
     fun editVideo(item: Item) {
         val uri = item.uri ?: return
         val info = item.originalInfo ?: return
-        openVideoEditor(uri, info, item.name, editDir, item.clips, item.videoLevel) { file, clips, level ->
+        openVideoEditor(uri, info, item.name, editDir, item.clips, item.videoLevel, item.hiRes) { file, clips, level, keep ->
             item.videoLevel = level
+            item.hiRes = keep
             (item.edited as? File)?.parentFile?.deleteRecursively()
             item.edited = file
             item.clips = clips

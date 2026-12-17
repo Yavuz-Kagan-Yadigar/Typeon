@@ -433,11 +433,11 @@
     <string name="video_edit_cut">Разрезать</string>
     <string name="video_edit_delete">Удалить</string>
     <string name="video_edit_speed">Скорость</string>
-    <string name="video_edit_close_gaps">Убрать пробелы</string>
     <string name="video_edit_saving">Сохранение видео…</string>
     <string name="video_edit_play">Воспроизвести</string>
     <string name="video_edit_import">Импорт</string>
     <string name="video_edit_import_failed">Не удалось открыть это видео</string>
+    <string name="video_edit_zoom">Масштаб</string>
     <string name="settings_section_profile">Профиль</string>
     <string name="settings_section_privacy">Конфиденциальность и безопасность</string>
     <string name="settings_section_network">Сеть и подключение</string>

@@ -58,8 +58,8 @@ object VideoEdit {
         return sorted(clips - c + c.copy(to = src, id = nextClipId++) + c.copy(from = src, at = t, id = nextClipId++))
     }
 
-    /** Removes [c]; its space stays as a gap until [closeGaps]. */
-    fun delete(clips: List<VideoClip>, c: VideoClip) = clips - c
+    /** Removes [c]; the fragments after it slide left into its place. */
+    fun delete(clips: List<VideoClip>, c: VideoClip) = closeGaps(clips - c)
 
     /** New speed for [c]; later fragments move by the length change, so gaps keep their size. */
     fun speed(clips: List<VideoClip>, c: VideoClip, speed: Float): List<VideoClip> {
@@ -86,7 +86,7 @@ object VideoEdit {
         clips.size == 1 && clips[0].src == src && clips[0].from == 0L && clips[0].to >= durationMs && clips[0].speed == 1f
 }
 
-/** The timeline: fragments as blocks, gaps as empty track, a playhead line.
+/** The timeline: fragments as blocks, end to end, and a playhead line.
  *  One finger: a tap or drag moves the playhead (a tap on a fragment also
  *  selects it); a long press on a fragment and a drag moves it to another
  *  place. Two fingers: pinch zooms, moving pans. */
@@ -101,8 +101,30 @@ private class TimelineView(context: Context, private val accent: Int, private va
     var onSelect: (VideoClip?) -> Unit = {}
     var onSeek: (Long) -> Unit = {}
     var onMove: (VideoClip, Long) -> Unit = { _, _ -> }
-    /** The width stays at least the first video's length, so shrinking edits leave room on the right. */
-    var minSpan = 1L
+    private var lastX = 0f
+    private var edgeRunning = false
+    /** A finger held near a side while scrubbing or moving a fragment pans the zoomed view that way. */
+    private val edgePan = object : Runnable {
+        override fun run() {
+            val edge = 32 * dp
+            val dir = when {
+                lastX < paddingLeft + edge -> -1
+                lastX > width - paddingRight - edge -> 1
+                else -> 0
+            }
+            if (dir == 0 || zoom <= 1f || multi || barDrag) { edgeRunning = false; return }
+            offset += dir * span() / zoom * 0.02f
+            clampView()
+            if (dragging == null) { head = t(lastX); onSeek(head) }
+            invalidate()
+            postOnAnimation(this)
+        }
+    }
+    private fun startEdgePan(x: Float) {
+        lastX = x
+        if (!edgeRunning) { edgeRunning = true; postOnAnimation(edgePan) }
+    }
+    private fun stopEdgePan() { removeCallbacks(edgePan); edgeRunning = false }
 
     private val dp = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -113,22 +135,50 @@ private class TimelineView(context: Context, private val accent: Int, private va
     private var dragging: VideoClip? = null
     /** Preview frames per source, by source ms, filled in the background. */
     val frames = HashMap<Uri, List<Pair<Long, android.graphics.Bitmap>>>()
-    private var downX = 0f
-    private var scrubbing = false
-    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var barDrag = false
     private var dragX = 0f
     private var grabX = 0f // finger to the fragment's left edge
     private var multi = false
     private var lastMid = 0f
 
-    fun span() = maxOf(minSpan, clips.maxOfOrNull { it.end } ?: 0L)
+    fun span() = maxOf(1L, clips.maxOfOrNull { it.end } ?: 0L)
     private fun track() = (width - paddingLeft - paddingRight).coerceAtLeast(1).toFloat()
     private fun perMs() = track() * zoom / span()
     private fun x(t: Long) = paddingLeft + (t - offset) * perMs()
     private fun t(x: Float) = (offset + (x - paddingLeft) / perMs()).toLong().coerceIn(0, span())
+    var onZoom: (Float) -> Unit = {}
+    private fun maxZoom() = maxOf(1f, span() / 200f)
+    /** Zoom as 0..1 on a log scale (0 = whole timeline, 1 = about 200 ms across). */
+    fun zoomLevel() = if (maxZoom() <= 1f) 0f else (kotlin.math.ln(zoom) / kotlin.math.ln(maxZoom())).coerceIn(0f, 1f)
+    /** Sets the zoom from the slider, keeping the playhead where it is on screen (centred if it was off screen). */
+    fun setZoomLevel(v: Float) {
+        val hx = x(head)
+        val anchor = if (hx in paddingLeft.toFloat()..(width - paddingRight).toFloat()) hx else paddingLeft + track() / 2
+        zoom = Math.pow(maxZoom().toDouble(), v.toDouble()).toFloat()
+        clampView()
+        offset = head - (anchor - paddingLeft) / perMs()
+        clampView()
+        invalidate()
+    }
+    /** While playing: when the playhead leaves the view, the view jumps so it is near the left edge again. */
+    fun follow() {
+        val hx = x(head)
+        if (hx < paddingLeft || hx > width - paddingRight) {
+            offset = head - track() / perMs() * 0.1f
+            clampView()
+            invalidate()
+        }
+    }
+    /** Centres the view on the scroll bar position [x]. */
+    private fun scrollTo(x: Float) {
+        offset = (x - paddingLeft) / track() * span() - span() / zoom / 2
+        clampView()
+        invalidate()
+    }
     private fun clampView() {
         zoom = zoom.coerceIn(1f, maxOf(1f, span() / 200f))
-        offset = offset.coerceIn(0f, span() - track() / perMs())
+        // Float rounding can make the room a hair below zero at zoom 1.
+        offset = offset.coerceIn(0f, (span() - track() / perMs()).coerceAtLeast(0f))
     }
 
     private val scaler = android.view.ScaleGestureDetector(context, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -139,12 +189,13 @@ private class TimelineView(context: Context, private val accent: Int, private va
             offset = focus - (d.focusX - paddingLeft) / perMs()
             clampView()
             invalidate()
+            onZoom(zoomLevel())
             return true
         }
     })
     private val press = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(e: MotionEvent) {
-            if (multi) return
+            if (multi || barDrag) return
             val c = clips.firstOrNull { t(e.x) >= it.at && t(e.x) < it.end } ?: return
             dragging = c
             selected = c
@@ -173,6 +224,17 @@ private class TimelineView(context: Context, private val accent: Int, private va
         val hx = x(head)
         canvas.drawRect(hx - dp, 0f, hx + dp, height.toFloat(), fill)
         canvas.restore()
+        // Horizontal scroll bar: the visible part of the timeline, when zoomed in.
+        if (zoom > 1f) {
+            val y = height - 6 * dp
+            fill.color = 0x40FFFFFF
+            r.set(paddingLeft.toFloat(), y - 2 * dp, (width - paddingRight).toFloat(), y + 2 * dp)
+            canvas.drawRoundRect(r, 2 * dp, 2 * dp, fill)
+            fill.color = 0xC0FFFFFF.toInt()
+            val l = paddingLeft + track() * offset / span()
+            r.set(l, y - 2 * dp, l + track() / zoom, y + 2 * dp)
+            canvas.drawRoundRect(r, 2 * dp, 2 * dp, fill)
+        }
     }
 
     private val clipPath = android.graphics.Path()
@@ -225,15 +287,19 @@ private class TimelineView(context: Context, private val accent: Int, private va
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent.requestDisallowInterceptTouchEvent(true)
-                // Nothing yet: a second finger may make this a pinch or pan, which must not seek.
                 multi = false
-                scrubbing = false
-                downX = e.x
+                // The scroll bar strip under the fragments: drag it to move the zoomed view.
+                barDrag = zoom > 1f && e.y > height - 12 * dp
+                if (barDrag) { scrollTo(e.x); return true }
+                val t = t(e.x)
+                selected = clips.firstOrNull { t >= it.at && t < it.end }
+                head = t
+                onSeek(head)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Two fingers: zoom and pan only; a drag in progress is dropped where it began.
                 multi = true
-                scrubbing = false
+                barDrag = false
                 dragging = null
                 lastMid = (e.getX(0) + e.getX(1)) / 2
                 invalidate()
@@ -247,27 +313,21 @@ private class TimelineView(context: Context, private val accent: Int, private va
                     invalidate()
                 }
                 multi -> {}
-                dragging != null -> { dragX = e.x; invalidate() }
-                scrubbing || kotlin.math.abs(e.x - downX) > slop -> { scrubbing = true; head = t(e.x); onSeek(head) }
-                else -> {}
+                dragging != null -> { dragX = e.x; invalidate(); startEdgePan(e.x) }
+                barDrag -> scrollTo(e.x)
+                else -> { head = t(e.x); onSeek(head); startEdgePan(e.x) }
             }
             MotionEvent.ACTION_UP -> {
+                stopEdgePan()
                 dragging?.let { c ->
                     dragging = null
                     // Where the fragment's middle lands decides its place.
                     onMove(c, t(dragX - grabX + c.length * perMs() / 2))
-                } ?: run {
-                    // A tap: select the fragment under it and seek there.
-                    if (!multi && !scrubbing) {
-                        val t = t(e.x)
-                        selected = clips.firstOrNull { t >= it.at && t < it.end }
-                        head = t
-                        onSeek(head)
-                    }
                 }
+                barDrag = false
                 invalidate()
             }
-            MotionEvent.ACTION_CANCEL -> { dragging = null; invalidate() }
+            MotionEvent.ACTION_CANCEL -> { stopEdgePan(); dragging = null; invalidate() }
         }
         return true
     }
@@ -277,14 +337,15 @@ fun speedLabel(s: Float) = (if (s == s.toInt().toFloat()) s.toInt().toString() e
 
 /**
  * Full-screen video editor: Cut (split at the playhead), Delete and Speed for
- * the tapped fragment, Close gaps (every fragment slides left). OK exports the
+ * the tapped fragment; fragments always sit end to end from the start. OK exports the
  * fragments in timeline order to an MP4 in a new folder under [editDir] and
  * hands it with the fragments to [onDone]; an edit back to the whole video at
  * 1× hands (null, null). [start] reopens an earlier edit.
  */
 fun AppCompatActivity.openVideoEditor(
     uri: Uri, info: OutgoingMedia.VideoInfo, name: String?, editDir: File, start: List<VideoClip>?, level: Int,
-    onDone: (File?, List<VideoClip>?, Int) -> Unit,
+    lossless: Boolean,
+    onDone: (File?, List<VideoClip>?, Int, Boolean) -> Unit,
 ) {
     val dp = resources.displayMetrics.density
     fun px(v: Int) = (v * dp).toInt()
@@ -297,11 +358,27 @@ fun AppCompatActivity.openVideoEditor(
     val video = VideoView(this)
     val timeline = TimelineView(this, accent, 0xFF2A2A2A.toInt()).apply {
         setPadding(px(16), 0, px(16), 0)
-        minSpan = duration
         clips = start ?: listOf(VideoClip(uri, 0, duration))
     }
     var loadFramesNow: (Uri) -> Unit = {}
     var player: MediaPlayer? = null
+    // Undo / redo: whole fragment lists, newest last.
+    val undoStack = ArrayList<List<VideoClip>>()
+    val redoStack = ArrayList<List<VideoClip>>()
+    var historyChanged: () -> Unit = {}
+    fun change(next: List<VideoClip>) {
+        if (next == timeline.clips) return
+        undoStack.add(timeline.clips)
+        redoStack.clear()
+        timeline.clips = next
+        historyChanged()
+    }
+    fun stepHistory(from: ArrayList<List<VideoClip>>, to: ArrayList<List<VideoClip>>) {
+        val prev = from.removeLastOrNull() ?: return
+        to.add(timeline.clips)
+        timeline.clips = prev
+        historyChanged()
+    }
     var loaded: Uri? = null
     var whenLoaded: (() -> Unit)? = null
     var playing: VideoClip? = null
@@ -357,6 +434,7 @@ fun AppCompatActivity.openVideoEditor(
                 startClip(next, next.at)
             } else {
                 timeline.head = c.at + ((pos - c.from).coerceAtLeast(0) / c.speed).toLong()
+                timeline.follow()
             }
             ticker.postDelayed(this, 30)
         }
@@ -378,12 +456,12 @@ fun AppCompatActivity.openVideoEditor(
     }
     val cut = button(R.string.video_edit_cut) {
         pause()
-        timeline.clips = VideoEdit.cut(timeline.clips, timeline.head)
+        change(VideoEdit.cut(timeline.clips, timeline.head))
     }
     val delete = button(R.string.video_edit_delete) {
         val c = timeline.selected ?: return@button
         pause()
-        timeline.clips = VideoEdit.delete(timeline.clips, c)
+        change(VideoEdit.delete(timeline.clips, c))
     }
     val speed = button(R.string.video_edit_speed) {}
     speed.setOnClickListener { anchor ->
@@ -394,17 +472,17 @@ fun AppCompatActivity.openVideoEditor(
             setOnMenuItemClickListener { m ->
                 pause()
                 val n = c.copy(speed = VideoEdit.SPEEDS[m.itemId])
-                timeline.clips = VideoEdit.speed(timeline.clips, c, n.speed)
+                change(VideoEdit.speed(timeline.clips, c, n.speed))
                 timeline.selected = timeline.clips.firstOrNull { it.id == c.id }
                 true
             }
             show()
         }
     }
-    val gaps = button(R.string.video_edit_close_gaps) {
-        pause()
-        timeline.clips = VideoEdit.closeGaps(timeline.clips)
-    }
+    val undo = button(R.string.whiteboard_undo) { pause(); stepHistory(undoStack, redoStack) }
+    val redo = button(R.string.whiteboard_redo) { pause(); stepHistory(redoStack, undoStack) }
+    historyChanged = { undo.isEnabled = undoStack.isNotEmpty(); redo.isEnabled = redoStack.isNotEmpty() }
+    historyChanged()
     timeline.onSelect = { c ->
         delete.isEnabled = c != null
         speed.isEnabled = c != null
@@ -414,7 +492,7 @@ fun AppCompatActivity.openVideoEditor(
     timeline.onSeek = { t -> if (playing != null) pause(); seekTo(t) }
     timeline.onMove = { c, t ->
         pause()
-        timeline.clips = VideoEdit.reorder(timeline.clips, c, t)
+        change(VideoEdit.reorder(timeline.clips, c, t))
         timeline.selected = timeline.clips.firstOrNull { it.id == c.id }
     }
     // Import: another video, appended as a fragment after the last one.
@@ -430,31 +508,30 @@ fun AppCompatActivity.openVideoEditor(
             }
             pause()
             val end = timeline.clips.maxOfOrNull { it.end } ?: 0L
-            timeline.clips = VideoEdit.sorted(timeline.clips + VideoClip(picked, 0, ms, at = end))
+            change(VideoEdit.sorted(timeline.clips + VideoClip(picked, 0, ms, at = end)))
             loadFramesNow(picked)
         }
     }
     val importButton = button(R.string.video_edit_import) { importer.launch(arrayOf("video/*")) }
 
-    var exportNow: (List<VideoClip>, Int) -> Unit = { _, _ -> }
+    var exportNow: (List<VideoClip>, Int, Boolean) -> Unit = { _, _, _ -> }
     fun finish() {
         if (busy) return
         pause()
         val clips = VideoEdit.closeGaps(timeline.clips)
         if (clips.isEmpty()) return
         if (start == null && VideoEdit.isOriginal(clips, uri, duration)) { dialog.dismiss(); return }
-        if (VideoEdit.isOriginal(clips, uri, duration)) { dialog.dismiss(); onDone(null, null, level); return }
-        askQuality(info, clips.sumOf { it.length }, level) { chosen -> exportNow(clips, chosen) }
+        if (VideoEdit.isOriginal(clips, uri, duration)) { dialog.dismiss(); onDone(null, null, level, lossless); return }
+        askQuality(info, clips.sumOf { it.length }, level, lossless) { chosen, keep -> exportNow(clips, chosen, keep) }
     }
-    fun export(clips: List<VideoClip>, chosen: Int) {
+    fun export(clips: List<VideoClip>, chosen: Int, keep: Boolean) {
         busy = true
         val base = name?.substringBeforeLast('.')?.replace('/', '_')?.replace('\u0000', '_')?.take(80)?.takeIf { it.isNotBlank() } ?: "VID"
         val out = File(editDir, "${UUID.randomUUID()}/$base.mp4").also { it.parentFile!!.mkdirs() }
         // The only encode: the send passes this file on as it is.
-        val target = OutgoingMedia.encodeTarget(info, chosen)
+        val target = if (keep) sourceTarget(info) else OutgoingMedia.encodeTarget(info, chosen)
         lifecycleScope.launch {
             val ok = try {
-                // Near the source's quality: the send re-encodes it at the chosen level afterwards.
                 OutgoingMedia.exportVideo(this@openVideoEditor, composition(clips, target), out, target.bitrate, R.string.video_edit_saving)
             } catch (e: java.util.concurrent.CancellationException) {
                 false
@@ -466,7 +543,7 @@ fun AppCompatActivity.openVideoEditor(
                 return@launch
             }
             dialog.dismiss()
-            onDone(out, clips, chosen)
+            onDone(out, clips, chosen, keep)
         }
     }
 
@@ -486,10 +563,18 @@ fun AppCompatActivity.openVideoEditor(
         addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         addView(MaterialButton(context).apply { setText(android.R.string.ok); setOnClickListener { finish() } })
     }
+    val zoomSlider = com.google.android.material.slider.Slider(this).apply {
+        valueFrom = 0f
+        valueTo = 1f
+        labelBehavior = com.google.android.material.slider.LabelFormatter.LABEL_GONE
+        contentDescription = getString(R.string.video_edit_zoom)
+        addOnChangeListener { _, v, fromUser -> if (fromUser) timeline.setZoomLevel(v) }
+    }
+    timeline.onZoom = { v -> zoomSlider.value = v }
     val tools = LinearLayout(this).apply {
         gravity = Gravity.CENTER
         setPadding(px(8), px(4), px(8), px(8))
-        for (b in listOf(cut, delete, speed, gaps, importButton)) addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(4); marginEnd = px(4) })
+        for (b in listOf(undo, redo, cut, delete, speed, importButton)) addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = px(4); marginEnd = px(4) })
     }
     val root = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -503,6 +588,17 @@ fun AppCompatActivity.openVideoEditor(
             gravity = Gravity.CENTER_VERTICAL
             addView(play, LinearLayout.LayoutParams(px(48), px(48)).apply { marginStart = px(8) })
             addView(timeline, LinearLayout.LayoutParams(0, px(128), 1f))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(LinearLayout(context).apply {
+            setBackgroundColor(chrome)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), 0, px(16), 0)
+            addView(android.widget.ImageView(context).apply {
+                setImageResource(R.drawable.search)
+                imageTintList = ColorStateList.valueOf(onChrome)
+                contentDescription = getString(R.string.video_edit_zoom)
+            }, LinearLayout.LayoutParams(px(24), px(24)))
+            addView(zoomSlider, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(android.widget.HorizontalScrollView(context).apply {
             setBackgroundColor(chrome)
@@ -595,12 +691,19 @@ private fun composition(clips: List<VideoClip>, target: OutgoingMedia.VideoTarge
 }
 
 /** The quality slider (and the size it comes to) before the edit is encoded. */
-private fun AppCompatActivity.askQuality(info: OutgoingMedia.VideoInfo, durationMs: Long, level: Int, onOk: (Int) -> Unit) {
+/** Lossless: the source's size and bitrate (the first video's, for a mix). */
+private fun sourceTarget(info: OutgoingMedia.VideoInfo) = OutgoingMedia.VideoTarget(
+    (info.width.toInt() / 2) * 2, (info.height.toInt() / 2) * 2,
+    info.bitrate.takeIf { it > 0 }?.coerceAtMost(100_000_000)?.toInt() ?: OutgoingMedia.encodeTarget(info, OutgoingMedia.VIDEO_LEVELS.size - 1).bitrate,
+)
+
+private fun AppCompatActivity.askQuality(info: OutgoingMedia.VideoInfo, durationMs: Long, level: Int, lossless: Boolean, onOk: (Int, Boolean) -> Unit) {
     val out = OutgoingMedia.VideoInfo(info.width, info.height, info.bitrate, durationMs)
     val pad = (24 * resources.displayMetrics.density).toInt()
     val estimate = android.widget.TextView(this).apply { gravity = Gravity.CENTER }
+    lateinit var keep: com.google.android.material.checkbox.MaterialCheckBox
     fun show(l: Int) {
-        val t = OutgoingMedia.encodeTarget(out, l)
+        val t = if (keep.isChecked) sourceTarget(out) else OutgoingMedia.encodeTarget(out, l)
         val bytes = (t.bitrate + 128_000L) * durationMs / 8000
         val mbps = String.format(java.util.Locale.getDefault(), "%.1f", t.bitrate / 1_000_000.0)
         estimate.text = getString(R.string.video_estimate, mbps, android.text.format.Formatter.formatShortFileSize(this, bytes))
@@ -614,6 +717,13 @@ private fun AppCompatActivity.askQuality(info: OutgoingMedia.VideoInfo, duration
         contentDescription = getString(R.string.video_quality)
         addOnChangeListener { _, v, _ -> show(v.toInt()) }
     }
+    // Lossless: source size and quality; the slider has no say then.
+    keep = com.google.android.material.checkbox.MaterialCheckBox(this).apply {
+        setText(R.string.attachment_hi_res)
+        isChecked = lossless
+        setOnCheckedChangeListener { _, on -> slider.isEnabled = !on; show(slider.value.toInt()) }
+    }
+    slider.isEnabled = !lossless
     show(slider.value.toInt())
     com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
         .setTitle(R.string.video_quality)
@@ -622,8 +732,9 @@ private fun AppCompatActivity.askQuality(info: OutgoingMedia.VideoInfo, duration
             setPadding(pad, pad / 2, pad, 0)
             addView(slider)
             addView(estimate)
+            addView(keep)
         })
         .setNegativeButton(android.R.string.cancel, null)
-        .setPositiveButton(android.R.string.ok) { _, _ -> onOk(slider.value.toInt()) }
+        .setPositiveButton(android.R.string.ok) { _, _ -> onOk(slider.value.toInt(), keep.isChecked) }
         .show()
 }
