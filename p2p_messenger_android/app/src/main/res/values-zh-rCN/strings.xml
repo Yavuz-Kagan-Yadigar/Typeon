@@ -446,6 +446,14 @@
     <string name="image_edit_no_memory">内存不足，无法进行此编辑</string>
     <string name="image_edit_save_failed">无法保存编辑</string>
     <string name="image_edit_reduced">为适应内存，正以 %1$d × %2$d 进行编辑</string>
+    <string name="video_edit_cut">剪切</string>
+    <string name="video_edit_delete">删除</string>
+    <string name="video_edit_speed">速度</string>
+    <string name="video_edit_close_gaps">移除空隙</string>
+    <string name="video_edit_saving">正在保存视频…</string>
+    <string name="video_edit_play">播放</string>
+    <string name="video_edit_import">导入</string>
+    <string name="video_edit_import_failed">无法打开该视频</string>
 
     <string name="settings_section_profile">个人资料</string>
     <string name="settings_section_privacy">隐私与安全</string>

@@ -488,6 +488,14 @@
     <string name="image_edit_save_failed">No se pudo guardar la edición</string>
     <!-- %1$d × %2$d = tamaño reducido de la imagen. -->
     <string name="image_edit_reduced">Editando a %1$d × %2$d para caber en memoria</string>
+    <string name="video_edit_cut">Cortar</string>
+    <string name="video_edit_delete">Eliminar</string>
+    <string name="video_edit_speed">Velocidad</string>
+    <string name="video_edit_close_gaps">Quitar huecos</string>
+    <string name="video_edit_saving">Guardando vídeo…</string>
+    <string name="video_edit_play">Reproducir</string>
+    <string name="video_edit_import">Importar</string>
+    <string name="video_edit_import_failed">No se pudo abrir ese vídeo</string>
     <!-- Encabezados de sección de la pantalla de ajustes -->
     <string name="settings_section_profile">Perfil</string>
     <string name="settings_section_privacy">Privacidad y seguridad</string>

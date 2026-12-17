@@ -500,6 +500,14 @@
     <string name="image_edit_no_memory">Not enough memory for this edit</string>
     <string name="image_edit_save_failed">Could not save the edit</string>
     <string name="image_edit_reduced">Editing at %1$d × %2$d to fit in memory</string>
+    <string name="video_edit_cut">Cut</string>
+    <string name="video_edit_delete">Delete</string>
+    <string name="video_edit_speed">Speed</string>
+    <string name="video_edit_close_gaps">Close gaps</string>
+    <string name="video_edit_saving">Saving video…</string>
+    <string name="video_edit_play">Play</string>
+    <string name="video_edit_import">Import</string>
+    <string name="video_edit_import_failed">Could not open that video</string>
     <!-- Settings screen section headers -->
     <string name="settings_section_profile">Profile</string>
     <string name="settings_section_privacy">Privacy &amp; security</string>

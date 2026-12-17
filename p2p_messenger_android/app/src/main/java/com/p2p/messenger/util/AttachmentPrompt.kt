@@ -104,6 +104,9 @@ fun AppCompatActivity.promptAttachmentCaption(
         var size = 0L // bytes, 0 if the provider does not say
         var videoInfo: OutgoingMedia.VideoInfo? = null
         var videoLevel = OutgoingMedia.DEFAULT_VIDEO_LEVEL
+        var clips: List<VideoClip>? = null // the video editor's fragments
+        var originalInfo: OutgoingMedia.VideoInfo? = null
+        var originalSize = 0L
     }
     val items = if (jpeg != null) mutableListOf(Item(null)) else uris.map { Item(it) }.toMutableList()
     val kept = items.toMutableList()
@@ -194,7 +197,8 @@ fun AppCompatActivity.promptAttachmentCaption(
         val once = item.media && item.viewOnce
         return when (val e = item.edited) {
             is ByteArray -> PickedAttachment(i, item.hiRes, null, e, viewOnce = once)
-            is File -> PickedAttachment(i, item.hiRes, FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once)
+            // An edited video was encoded at its quality in the editor: it goes as it is.
+            is File -> PickedAttachment(i, item.hiRes || item.video, FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, e, once, item.videoLevel)
             else -> PickedAttachment(i, item.hiRes, item.uri, jpeg, viewOnce = once, videoLevel = item.videoLevel)
         }
     }
@@ -204,7 +208,7 @@ fun AppCompatActivity.promptAttachmentCaption(
     }
     // The pills follow the page on screen. Lossless: still images and videos (a lossless video is not re-encoded).
     // Editor: still images only; a JPEG XL goes as it is and has no Android decoder to edit with.
-    fun reencodes(item: Item) = item.video && !item.hiRes && item.videoInfo != null
+    fun reencodes(item: Item) = item.video && !item.hiRes && item.videoInfo != null && item.edited == null
     fun updateEstimate(item: Item) {
         val info = item.videoInfo ?: return
         val mine = OutgoingMedia.estimateVideoBytes(info, item.videoLevel, item.size)
@@ -235,12 +239,32 @@ fun AppCompatActivity.promptAttachmentCaption(
         viewOnce.isChecked = item.viewOnce
         lossless.setOnCheckedChangeListener { _, checked -> current()?.let { it.hiRes = checked; refresh(it); syncControls() } }
         viewOnce.setOnCheckedChangeListener { _, checked -> current()?.let { it.viewOnce = checked; refresh(it) } }
-        lossless.visibility = if (image || (item.loaded && item.video)) View.VISIBLE else View.GONE
+        lossless.visibility = if (image || (item.loaded && item.video && item.edited == null)) View.VISIBLE else View.GONE
         viewOnce.visibility = if (item.media) View.VISIBLE else View.GONE
-        editor.visibility = if (image) View.VISIBLE else View.INVISIBLE
+        editor.visibility = if (image || (item.loaded && item.video && item.uri != null && item.originalInfo != null)) View.VISIBLE else View.INVISIBLE
     }
 
+    fun editVideo(item: Item) {
+        val uri = item.uri ?: return
+        val info = item.originalInfo ?: return
+        openVideoEditor(uri, info, item.name, editDir, item.clips, item.videoLevel) { file, clips, level ->
+            item.videoLevel = level
+            (item.edited as? File)?.parentFile?.deleteRecursively()
+            item.edited = file
+            item.clips = clips
+            item.editedThumb = null
+            item.size = file?.length() ?: item.originalSize
+            item.videoInfo = if (file == null) info else OutgoingMedia.probeVideo { it.setDataSource(file.absolutePath) } ?: info
+            refresh(item)
+            syncControls()
+            if (file != null) lifecycleScope.launch(Dispatchers.IO) {
+                val t = decodeVideoThumb(Uri.fromFile(file), thumbSize)
+                withContext(Dispatchers.Main) { if (item.edited === file && t != null) { item.editedThumb = t; refresh(item) } }
+            }
+        }
+    }
     fun edit(item: Item) {
+        if (item.loaded && item.video) return editVideo(item)
         if (!item.loaded || item.thumb == null || item.jxl || item.video) return
         val box = arrayOf(item.edited)
         val names = arrayOf(item.name)
@@ -269,7 +293,7 @@ fun AppCompatActivity.promptAttachmentCaption(
         if (!item.loaded) return
         when (val e = item.edited) {
             is ByteArray -> openPreview(null, e, false, previewDir, "image/png")
-            is File -> openPreview(FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, false, previewDir, "image/png")
+            is File -> openPreview(FileProvider.getUriForFile(this, "$packageName.fileprovider", e), null, false, previewDir, if (item.video) "video/mp4" else "image/png")
             else -> openPreview(item.uri, jpeg, item.jxl, previewDir, item.mime)
         }
     }
@@ -395,6 +419,8 @@ fun AppCompatActivity.promptAttachmentCaption(
                 item.media = media
                 item.size = size
                 item.videoInfo = info
+                item.originalInfo = info
+                item.originalSize = size
                 item.loaded = true
                 refresh(item)
                 syncControls()

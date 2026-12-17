@@ -465,6 +465,14 @@
     <string name="image_edit_no_memory">Bu düzenleme için bellek yetmedi</string>
     <string name="image_edit_save_failed">Düzenleme kaydedilemedi</string>
     <string name="image_edit_reduced">Belleğe sığması için %1$d × %2$d boyutunda düzenleniyor</string>
+    <string name="video_edit_cut">Kes</string>
+    <string name="video_edit_delete">Sil</string>
+    <string name="video_edit_speed">Hız</string>
+    <string name="video_edit_close_gaps">Boşlukları kapat</string>
+    <string name="video_edit_saving">Video kaydediliyor…</string>
+    <string name="video_edit_play">Oynat</string>
+    <string name="video_edit_import">İçe aktar</string>
+    <string name="video_edit_import_failed">Bu video açılamadı</string>
     <!-- Settings screen section headers -->
     <string name="settings_section_profile">Profil</string>
     <string name="settings_section_privacy">Gizlilik ve güvenlik</string>

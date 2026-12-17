@@ -455,6 +455,14 @@
     <string name="image_edit_no_memory">لا توجد ذاكرة كافية لهذا التعديل</string>
     <string name="image_edit_save_failed">تعذّر حفظ التعديل</string>
     <string name="image_edit_reduced">يتم التعديل بحجم %1$d × %2$d ليتناسب مع الذاكرة</string>
+    <string name="video_edit_cut">قص</string>
+    <string name="video_edit_delete">حذف</string>
+    <string name="video_edit_speed">السرعة</string>
+    <string name="video_edit_close_gaps">إزالة الفراغات</string>
+    <string name="video_edit_saving">جارٍ حفظ الفيديو…</string>
+    <string name="video_edit_play">تشغيل</string>
+    <string name="video_edit_import">استيراد</string>
+    <string name="video_edit_import_failed">تعذّر فتح هذا الفيديو</string>
     <string name="settings_section_profile">الملف الشخصي</string>
     <string name="settings_section_privacy">الخصوصية والأمان</string>
     <string name="settings_section_network">الشبكة والاتصال</string>

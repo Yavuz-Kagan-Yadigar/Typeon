@@ -496,6 +496,14 @@
     <string name="image_edit_no_memory">Недостатньо пам’яті для цього редагування</string>
     <string name="image_edit_save_failed">Не вдалося зберегти редагування</string>
     <string name="image_edit_reduced">Редагування у розмірі %1$d × %2$d, щоб вмістити в пам’ять</string>
+    <string name="video_edit_cut">Розрізати</string>
+    <string name="video_edit_delete">Видалити</string>
+    <string name="video_edit_speed">Швидкість</string>
+    <string name="video_edit_close_gaps">Прибрати проміжки</string>
+    <string name="video_edit_saving">Збереження відео…</string>
+    <string name="video_edit_play">Відтворити</string>
+    <string name="video_edit_import">Імпорт</string>
+    <string name="video_edit_import_failed">Не вдалося відкрити це відео</string>
     <!-- Заголовки розділів екрана налаштувань -->
     <string name="settings_section_profile">Профіль</string>
     <string name="settings_section_privacy">Приватність і безпека</string>
