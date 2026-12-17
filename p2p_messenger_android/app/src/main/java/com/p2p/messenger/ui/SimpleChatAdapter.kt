@@ -747,6 +747,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val txtReplyQuoteText: TextView = itemView.findViewById(R.id.txtReplyQuoteText)
         val editedLabel: TextView = itemView.findViewById(R.id.txtEditedLabel)
         val timestamp: TextView = itemView.findViewById(R.id.txtTimestamp)
+        val metaRow: View = itemView.findViewById(R.id.rowBubbleMeta)
         val status: ImageView = itemView.findViewById(R.id.imgStatus)
         val layoutAttachment: LinearLayout = itemView.findViewById(R.id.layoutAttachment)
         val imgAttachmentThumbnail: ImageView = itemView.findViewById<ImageView>(R.id.imgAttachmentThumbnail).apply {
@@ -1752,6 +1753,9 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         }
         // Only the last bubble of a grouped run shows a timestamp.
         holder.timestamp.visibility = if (groupedWithNext) View.GONE else View.VISIBLE
+        // The row sits below the bubble: an empty row would still leave its margin as a gap,
+        // and MergedBubbleDecoration cuts a group at any gap.
+        holder.metaRow.visibility = if (holder.timestamp.visibility == View.GONE && holder.editedLabel.visibility == View.GONE) View.GONE else View.VISIBLE
 
         // Only a message that is not yet out, or that failed, carries a status mark. A sent message
         // shows nothing; its read state is the seen-by avatars below.
