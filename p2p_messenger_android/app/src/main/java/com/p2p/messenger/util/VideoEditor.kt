@@ -106,11 +106,16 @@ private class TimelineView(context: Context, private val accent: Int, private va
 
     private val dp = resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * dp; color = Color.WHITE; textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12 * dp; color = Color.WHITE; textAlign = Paint.Align.CENTER; setShadowLayer(3 * dp, 0f, 0f, Color.BLACK) }
     private val r = RectF()
     private var zoom = 1f // 1 = the whole span fits
     private var offset = 0f // timeline ms at the left edge
     private var dragging: VideoClip? = null
+    /** Preview frames per source, by source ms, filled in the background. */
+    val frames = HashMap<Uri, List<Pair<Long, android.graphics.Bitmap>>>()
+    private var downX = 0f
+    private var scrubbing = false
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
     private var dragX = 0f
     private var grabX = 0f // finger to the fragment's left edge
     private var multi = false
@@ -170,11 +175,45 @@ private class TimelineView(context: Context, private val accent: Int, private va
         canvas.restore()
     }
 
+    private val clipPath = android.graphics.Path()
+    private val src = android.graphics.Rect()
+    private val dst = RectF()
     private fun block(canvas: Canvas, c: VideoClip, left: Float, top: Float, bottom: Float, alpha: Int) {
         r.set(left + dp, top, left + c.length * perMs() - dp, bottom)
-        fill.color = if (c.id == selected?.id) accent else 0xFF5A5A5A.toInt()
+        fill.color = 0xFF5A5A5A.toInt()
         fill.alpha = alpha
         canvas.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+        // Preview frames tiled along the fragment, each the frame nearest its source time.
+        val list = frames[c.src]
+        if (!list.isNullOrEmpty()) {
+            canvas.save()
+            clipPath.reset()
+            clipPath.addRoundRect(r, 6 * dp, 6 * dp, android.graphics.Path.Direction.CW)
+            canvas.clipPath(clipPath)
+            val first = list[0].second
+            val w = r.height() * first.width / first.height
+            var x = r.left
+            while (x < r.right) {
+                if (x + w >= paddingLeft && x <= width - paddingRight) {
+                    val t = c.from + ((x + w / 2 - left) / perMs() * c.speed).toLong()
+                    val bmp = list.minByOrNull { kotlin.math.abs(it.first - t) }!!.second
+                    src.set(0, 0, bmp.width, bmp.height)
+                    dst.set(x, r.top, x + w, r.bottom)
+                    fill.alpha = alpha
+                    canvas.drawBitmap(bmp, src, dst, fill)
+                }
+                x += w
+            }
+            canvas.restore()
+        }
+        if (c.id == selected?.id) {
+            fill.style = Paint.Style.STROKE
+            fill.strokeWidth = 3 * dp
+            fill.color = accent
+            fill.alpha = 255
+            canvas.drawRoundRect(r, 6 * dp, 6 * dp, fill)
+            fill.style = Paint.Style.FILL
+        }
         fill.alpha = 255
         if (c.speed != 1f && r.width() > 28 * dp) canvas.drawText(speedLabel(c.speed), r.centerX(), r.centerY() + 4 * dp, text)
     }
@@ -186,15 +225,15 @@ private class TimelineView(context: Context, private val accent: Int, private va
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent.requestDisallowInterceptTouchEvent(true)
+                // Nothing yet: a second finger may make this a pinch or pan, which must not seek.
                 multi = false
-                val t = t(e.x)
-                selected = clips.firstOrNull { t >= it.at && t < it.end }
-                head = t
-                onSeek(head)
+                scrubbing = false
+                downX = e.x
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Two fingers: zoom and pan only; a drag in progress is dropped where it began.
                 multi = true
+                scrubbing = false
                 dragging = null
                 lastMid = (e.getX(0) + e.getX(1)) / 2
                 invalidate()
@@ -209,13 +248,22 @@ private class TimelineView(context: Context, private val accent: Int, private va
                 }
                 multi -> {}
                 dragging != null -> { dragX = e.x; invalidate() }
-                else -> { head = t(e.x); onSeek(head) }
+                scrubbing || kotlin.math.abs(e.x - downX) > slop -> { scrubbing = true; head = t(e.x); onSeek(head) }
+                else -> {}
             }
             MotionEvent.ACTION_UP -> {
                 dragging?.let { c ->
                     dragging = null
                     // Where the fragment's middle lands decides its place.
                     onMove(c, t(dragX - grabX + c.length * perMs() / 2))
+                } ?: run {
+                    // A tap: select the fragment under it and seek there.
+                    if (!multi && !scrubbing) {
+                        val t = t(e.x)
+                        selected = clips.firstOrNull { t >= it.at && t < it.end }
+                        head = t
+                        onSeek(head)
+                    }
                 }
                 invalidate()
             }
@@ -252,6 +300,7 @@ fun AppCompatActivity.openVideoEditor(
         minSpan = duration
         clips = start ?: listOf(VideoClip(uri, 0, duration))
     }
+    var loadFramesNow: (Uri) -> Unit = {}
     var player: MediaPlayer? = null
     var loaded: Uri? = null
     var whenLoaded: (() -> Unit)? = null
@@ -382,6 +431,7 @@ fun AppCompatActivity.openVideoEditor(
             pause()
             val end = timeline.clips.maxOfOrNull { it.end } ?: 0L
             timeline.clips = VideoEdit.sorted(timeline.clips + VideoClip(picked, 0, ms, at = end))
+            loadFramesNow(picked)
         }
     }
     val importButton = button(R.string.video_edit_import) { importer.launch(arrayOf("video/*")) }
@@ -452,7 +502,7 @@ fun AppCompatActivity.openVideoEditor(
             setBackgroundColor(chrome)
             gravity = Gravity.CENTER_VERTICAL
             addView(play, LinearLayout.LayoutParams(px(48), px(48)).apply { marginStart = px(8) })
-            addView(timeline, LinearLayout.LayoutParams(0, px(64), 1f))
+            addView(timeline, LinearLayout.LayoutParams(0, px(128), 1f))
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(android.widget.HorizontalScrollView(context).apply {
             setBackgroundColor(chrome)
@@ -471,6 +521,37 @@ fun AppCompatActivity.openVideoEditor(
         if (queued != null) queued() else seekTo(timeline.head)
     }
     seekTo(timeline.head)
+    // Timeline previews: about 30 frames per source, ~100 px high.
+    fun loadFrames(src: Uri) {
+        if (timeline.frames.containsKey(src)) return
+        timeline.frames[src] = emptyList()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val r = android.media.MediaMetadataRetriever()
+            try {
+                r.setDataSource(this@openVideoEditor, src)
+                val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val step = maxOf(250L, ms / 30)
+                val times = (0 until ms step step).toList()
+                // Coarse to fine (every 8th, then every 4th, ...): the strip fills in at once and sharpens.
+                val order = listOf(8, 4, 2, 1).flatMap { k -> times.indices.filter { it % k == 0 } }.distinct()
+                val got = ArrayList<Pair<Long, android.graphics.Bitmap>>()
+                for (i in order) {
+                    val t = times[i]
+                    val bmp = r.getScaledFrameAtTime(t * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST, px(100), px(100)) ?: continue
+                    got.add(t to bmp)
+                    val snapshot = got.sortedBy { it.first }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        timeline.frames[src] = snapshot
+                        timeline.invalidate()
+                    }
+                }
+            } catch (e: Throwable) {
+                // No previews: the fragments stay plain blocks.
+            } finally { runCatching { r.release() } }
+        }
+    }
+    loadFramesNow = ::loadFrames
+    timeline.clips.forEach { loadFrames(it.src) }
     dialog.setContentView(root)
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     dialog.setOnKeyListener { _, code, _ -> code == android.view.KeyEvent.KEYCODE_BACK && busy }

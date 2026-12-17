@@ -688,9 +688,9 @@ fn ffmpeg_command() -> std::process::Command {
 /// Short side cap of a re-encoded video; same as Android's `OutgoingMedia`.
 const MAX_VIDEO_SHORT_SIDE: u64 = 1080;
 /// The send page's coarse quality slider, bits per pixel per second (Android's
-/// `VIDEO_LEVELS`). The default (2) puts 1080p near 4 Mbps.
-pub const VIDEO_LEVELS: [f64; 4] = [0.75, 1.25, 2.0, 3.0];
-pub const DEFAULT_VIDEO_LEVEL: usize = 2;
+/// `VIDEO_LEVELS`). The default (5) puts 1080p near 4 Mbps.
+pub const VIDEO_LEVELS: [f64; 8] = [0.5, 0.75, 1.0, 1.25, 1.6, 2.0, 2.5, 3.0];
+pub const DEFAULT_VIDEO_LEVEL: usize = 5;
 /// Audio in the size estimate: re-encoded AAC at 96 kb/s.
 const ESTIMATE_AUDIO_BPS: u64 = 96_000;
 

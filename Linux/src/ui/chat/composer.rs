@@ -1063,7 +1063,7 @@ impl ChatView {
                         scale.set_value(util::DEFAULT_VIDEO_LEVEL as f64);
                         scale.set_round_digits(0);
                         scale.set_draw_value(false);
-                        scale.set_width_request(110);
+                        scale.set_width_request(160);
                         scale.set_valign(gtk::Align::Center);
                         scale.set_sensitive(false);
                         scale.set_tooltip_text(Some(t("Video quality")));
