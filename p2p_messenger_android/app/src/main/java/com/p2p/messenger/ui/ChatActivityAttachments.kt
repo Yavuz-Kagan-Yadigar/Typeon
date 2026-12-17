@@ -201,6 +201,7 @@ internal fun ChatActivity.onAttachmentLongClicked(item: SimpleChatAdapter.Item, 
     // Not downloaded yet: only what needs no file (delivery info, delete, select).
     val ready = attachment.status == SimpleChatAdapter.AttachmentStatus.COMPLETE
     if (item.isMine && !isSaved) add(R.drawable.ic_status_pending, R.string.action_delivery_info) { showDeliveryInfo("", peerDeviceFingerprint, item, null) }
+    if (!isSaved) add(R.drawable.ic_menu_react, R.string.action_react) { showReactionPicker(item, bubble) }
     if (!locked && ready) {
         // Always the app chooser (`Intent.createChooser`); a tap still opens in the app.
         add(R.drawable.ic_attachment_file, R.string.action_open_with) { openAttachmentWithChooser(attachment) }
