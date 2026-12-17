@@ -495,6 +495,7 @@
   "Background": "पृष्ठभूमि",
   "Window surface. Cards and popovers are stepped off it.": "विंडो की सतह। कार्ड और पॉपओवर इससे एक स्तर ऊपर दिखते हैं।",
   "Text": "टेक्स्ट",
+  "Move": "खिसकाएँ",
   "Foreground colour on those surfaces.": "उन सतहों पर टेक्स्ट का रंग।",
   "Size": "आकार",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "टेक्स्ट का आकार केवल फ़ॉन्ट बदलता है। इंटरफ़ेस का आकार टूलकिट की अपनी घनत्व सेटिंग से सब कुछ बदलता है — स्पेसिंग और कंट्रोल भी — इसलिए यह उसके ऊपर जुड़ता है।",

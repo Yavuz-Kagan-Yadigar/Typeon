@@ -495,6 +495,7 @@
   "Background": "الخلفية",
   "Window surface. Cards and popovers are stepped off it.": "سطح النافذة. تُبنى البطاقات والنوافذ المنبثقة بتدرّج عنه.",
   "Text": "النص",
+  "Move": "نقل",
   "Foreground colour on those surfaces.": "لون المقدمة على هذه الأسطح.",
   "Size": "الحجم",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "يغيّر حجم النص الخط فقط. أما حجم الواجهة فيغيّر كل شيء — المسافات وعناصر التحكم أيضًا — عبر إعداد الكثافة في مجموعة الأدوات، فيُضاف فوقه.",

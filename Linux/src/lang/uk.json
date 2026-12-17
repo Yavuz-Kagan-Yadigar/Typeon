@@ -495,6 +495,7 @@
   "Background": "Фон",
   "Window surface. Cards and popovers are stepped off it.": "Поверхня вікна. Картки та спливні вікна відрізняються від неї відтінком.",
   "Text": "Текст",
+  "Move": "Перемістити",
   "Foreground colour on those surfaces.": "Колір тексту на цих поверхнях.",
   "Size": "Розмір",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "Текст змінює лише шрифт. Інтерфейс змінює все — інтервали й елементи керування також — через власний параметр щільності набору інструментів, тож діє поверх.",

@@ -377,7 +377,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
     /** Text tool tap: fixes an open box, else opens one at the tap. */
     private fun onTextTap(x: Float, y: Float) {
         if (textBox != null) { fixText(); return }
-        val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade))
+        val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade), accentColor)
         box.translationX = board.left + x - 22 * dp
         box.translationY = board.top + y - 22 * dp
         boardFrame.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -393,11 +393,11 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         textBox = null
         activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(box.edit.windowToken, 0)
-        val k = WhiteboardView.WIDTH / board.width.coerceAtLeast(1)
         val toBoard = android.graphics.Matrix().apply {
             setTranslate(-board.left.toFloat(), -board.top.toFloat())
-            postScale(k, WhiteboardView.HEIGHT / board.height.coerceAtLeast(1))
+            postConcat(board.viewToBoard())
         }
+        val k = toBoard.mapRadius(1f)
         val strokes = box.toStrokes(toBoard, k, board.shade, board.me)
         boardFrame.removeView(box)
         if (strokes.isNotEmpty()) addStrokes(strokes)

@@ -27,6 +27,7 @@ const MAX_UNDO: usize = 50;
 /// Minimum distance between two stored points, in board units.
 const MIN_STEP: f64 = 3.0;
 const ERASER_RADIUS: f64 = 18.0;
+const MAX_ZOOM: f64 = 6.0;
 /// Just past the core's 800 ms burst debounce and its 5 s digest delay.
 const TICK_OPS_MS: u64 = 900;
 const TICK_DIGEST_MS: u64 = 6_000;
@@ -66,6 +67,13 @@ struct State {
     shade: u8,
     pen_width: u8,
     erasing: bool,
+    texting: bool,
+    /// Zoom (1 = whole board) and the board point at the board's top-left corner.
+    zoom: f64,
+    pan: (f64, f64),
+    pointer: (f64, f64),
+    pan_origin: (f64, f64),
+    zoom_origin: f64,
     page: u8,
     page_count: u32,
     unread: u32,
@@ -92,6 +100,9 @@ struct Inner {
     pen: gtk::ToggleButton,
     eraser: gtk::ToggleButton,
     swatches: Vec<gtk::ToggleButton>,
+    text_button: gtk::ToggleButton,
+    overlay: gtk::Overlay,
+    text_box: RefCell<Option<TextBox>>,
     undo_button: gtk::Button,
     redo_button: gtk::Button,
     /// Bumped on every tick request so only the newest pair of timers fires.
@@ -100,6 +111,41 @@ struct Inner {
 
 pub struct Board {
     inner: Rc<Inner>,
+}
+
+/// The text being typed over the board: moved by its accent pin, resized by
+/// its corner; a click outside turns it into pen strokes (`fix_text`).
+struct TextBox {
+    root: gtk::Box,
+    view: gtk::TextView,
+    size: Rc<Cell<f64>>,
+}
+
+#[link(name = "pangocairo-1.0")]
+extern "C" {
+    fn pango_cairo_layout_path(cr: *mut std::ffi::c_void, layout: *mut std::ffi::c_void);
+}
+
+fn install_css() {
+    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let css = gtk::CssProvider::new();
+    css.load_from_data(
+        ".wb-board { border: 3px solid @accent_bg_color; border-radius: 10px; background: black; }
+         .wb-pin { background: @accent_bg_color; border-radius: 50%; min-width: 24px; min-height: 24px; }
+         .wb-corner { background: alpha(#333, 0.7); color: white; border-radius: 50%; min-width: 22px; min-height: 22px; }
+         .wb-text-frame { border: 1px dashed alpha(white, 0.6); border-radius: 4px; }
+         textview.wb-text, textview.wb-text > text { background: transparent; }",
+    );
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
 }
 
 impl Drop for Inner {
@@ -256,11 +302,16 @@ fn layout(w: f64, h: f64) -> (f64, f64, f64) {
 
 impl Board {
     pub fn new(app: &Rc<App>, peer: &str, group_id: &str) -> Self {
+        install_css();
         let area = gtk::DrawingArea::builder()
             .hexpand(true)
+            .vexpand(true)
             .content_height(320)
             .build();
-        area.add_css_class("card");
+        area.add_css_class("wb-board");
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&area));
+
         let legend = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -292,6 +343,11 @@ impl Board {
             .tooltip_text(t("Eraser"))
             .build();
         eraser.set_group(Some(&pen));
+        let text_button = gtk::ToggleButton::builder()
+            .label("T")
+            .tooltip_text(t("Text"))
+            .build();
+        text_button.set_group(Some(&pen));
         let mut swatches: Vec<gtk::ToggleButton> = Vec::new();
         for _ in 0..3 {
             let swatch = gtk::ToggleButton::builder()
@@ -339,6 +395,12 @@ impl Board {
                 shade: 1,
                 pen_width: DEFAULT_PEN_WIDTH,
                 erasing: false,
+                texting: false,
+                zoom: 1.0,
+                pan: (0.0, 0.0),
+                pointer: (0.0, 0.0),
+                pan_origin: (0.0, 0.0),
+                zoom_origin: 1.0,
                 page: 0,
                 page_count: 1,
                 unread: 0,
@@ -358,6 +420,9 @@ impl Board {
             pen,
             eraser,
             swatches,
+            text_button,
+            overlay,
+            text_box: RefCell::new(None),
             undo_button,
             redo_button,
             ticks: Cell::new(0),
@@ -425,7 +490,7 @@ impl Inner {
             .margin_end(12)
             .build();
         column.append(&self.legend);
-        column.append(&self.area);
+        column.append(&self.overlay);
 
         let pages = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -455,6 +520,7 @@ impl Inner {
             .build();
         tools.append(&self.pen);
         tools.append(&self.eraser);
+        tools.append(&self.text_button);
         for swatch in &self.swatches {
             tools.append(swatch);
         }
@@ -530,6 +596,17 @@ impl Inner {
                 }
             });
         }
+        {
+            let weak = weak.clone();
+            self.text_button.connect_toggled(move |button| {
+                if let Some(me) = weak.upgrade() {
+                    me.state.borrow_mut().texting = button.is_active();
+                    if !button.is_active() {
+                        me.fix_text();
+                    }
+                }
+            });
+        }
         for (shade, swatch) in self.swatches.iter().enumerate() {
             let weak = weak.clone();
             swatch.connect_clicked(move |_| {
@@ -569,10 +646,13 @@ impl Inner {
                 let (scale, ox, oy) = layout(w as f64, h as f64);
                 cr.set_source_rgb(0.0, 0.0, 0.0);
                 let _ = cr.paint();
+                let _ = cr.save();
                 cr.translate(ox, oy);
                 cr.scale(scale, scale);
                 cr.rectangle(0.0, 0.0, WIDTH, HEIGHT);
                 cr.clip();
+                cr.scale(st.zoom, st.zoom);
+                cr.translate(-st.pan.0, -st.pan.1);
                 let participants = st.names.len().max(2);
                 let all: Vec<&Stroke> = st.strokes.iter().chain(st.pending.iter()).collect();
                 paint_strokes(cr, &all, participants);
@@ -586,14 +666,28 @@ impl Inner {
                     };
                     paint_strokes(cr, &[&live], participants);
                 }
+                let _ = cr.restore();
+                // Scroll bars while zoomed in: where the view sits on the board.
+                if st.zoom > 1.01 {
+                    let (bw, bh) = (WIDTH * scale, HEIGHT * scale);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.6);
+                    cr.rectangle(ox + st.pan.0 * scale, oy + bh - 8.0, bw / st.zoom, 5.0);
+                    cr.rectangle(ox + bw - 8.0, oy + st.pan.1 * scale, 5.0, bh / st.zoom);
+                    let _ = cr.fill();
+                }
             });
         }
+        self.wire_view();
         let drag = gtk::GestureDrag::new();
         drag.set_button(1);
         {
             let weak = weak.clone();
             drag.connect_drag_begin(move |_, x, y| {
                 let Some(me) = weak.upgrade() else { return };
+                if me.state.borrow().texting {
+                    me.text_click(x, y);
+                    return;
+                }
                 {
                     let mut st = me.state.borrow_mut();
                     st.drag_origin = (x, y);
@@ -606,6 +700,9 @@ impl Inner {
             let weak = weak.clone();
             drag.connect_drag_update(move |_, dx, dy| {
                 let Some(me) = weak.upgrade() else { return };
+                if me.state.borrow().texting {
+                    return;
+                }
                 let (ox, oy) = me.state.borrow().drag_origin;
                 me.touch(ox + dx, oy + dy);
             });
@@ -622,12 +719,342 @@ impl Inner {
     }
 
     /// View pixels → board units, then pen or eraser.
-    fn touch(self: &Rc<Self>, vx: f64, vy: f64) {
+    /// View pixels to board units, through the zoom and pan.
+    fn view_to_board(&self, vx: f64, vy: f64) -> (f64, f64) {
         let (scale, ox, oy) = layout(self.area.width() as f64, self.area.height() as f64);
-        let p = (
-            ((vx - ox) / scale).clamp(0.0, WIDTH),
-            ((vy - oy) / scale).clamp(0.0, HEIGHT),
+        let st = self.state.borrow();
+        (
+            st.pan.0 + (vx - ox) / (scale * st.zoom),
+            st.pan.1 + (vy - oy) / (scale * st.zoom),
+        )
+    }
+
+    /// Zooms to `zoom`, keeping the board point under view point `v` in place.
+    fn zoom_at(&self, zoom: f64, v: (f64, f64)) {
+        let b = self.view_to_board(v.0, v.1);
+        let (scale, ox, oy) = layout(self.area.width() as f64, self.area.height() as f64);
+        {
+            let mut st = self.state.borrow_mut();
+            st.zoom = zoom.clamp(1.0, MAX_ZOOM);
+            st.pan = (b.0 - (v.0 - ox) / (scale * st.zoom), b.1 - (v.1 - oy) / (scale * st.zoom));
+        }
+        self.pan_by(0.0, 0.0);
+    }
+
+    /// Pans by view pixels and keeps the view on the board.
+    fn pan_by(&self, dx: f64, dy: f64) {
+        let (scale, _, _) = layout(self.area.width() as f64, self.area.height() as f64);
+        {
+            let mut st = self.state.borrow_mut();
+            let k = scale * st.zoom;
+            st.pan.0 = (st.pan.0 + dx / k).clamp(0.0, WIDTH - WIDTH / st.zoom);
+            st.pan.1 = (st.pan.1 + dy / k).clamp(0.0, HEIGHT - HEIGHT / st.zoom);
+        }
+        self.area.queue_draw();
+    }
+
+    /// Wheel scrolls (Shift: sideways), Ctrl+wheel and touchpad pinch zoom,
+    /// middle-button drag pans.
+    fn wire_view(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let weak = weak.clone();
+            motion.connect_motion(move |_, x, y| {
+                if let Some(me) = weak.upgrade() {
+                    me.state.borrow_mut().pointer = (x, y);
+                }
+            });
+        }
+        self.area.add_controller(motion);
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        {
+            let weak = weak.clone();
+            scroll.connect_scroll(move |c, dx, dy| {
+                let Some(me) = weak.upgrade() else { return glib::Propagation::Proceed };
+                let mods = c.current_event_state();
+                if mods.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                    let (zoom, at) = { let st = me.state.borrow(); (st.zoom, st.pointer) };
+                    me.zoom_at(zoom * 1.15f64.powf(-dy), at);
+                } else if mods.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                    me.pan_by(dy * 40.0, 0.0);
+                } else {
+                    me.pan_by(dx * 40.0, dy * 40.0);
+                }
+                glib::Propagation::Stop
+            });
+        }
+        self.area.add_controller(scroll);
+        let pinch = gtk::GestureZoom::new();
+        {
+            let weak = weak.clone();
+            pinch.connect_begin(move |_, _| {
+                if let Some(me) = weak.upgrade() {
+                    let mut st = me.state.borrow_mut();
+                    st.zoom_origin = st.zoom;
+                }
+            });
+        }
+        {
+            let weak = weak.clone();
+            pinch.connect_scale_changed(move |g, factor| {
+                let Some(me) = weak.upgrade() else { return };
+                let at = g.bounding_box_center().unwrap_or(me.state.borrow().pointer);
+                let origin = me.state.borrow().zoom_origin;
+                me.zoom_at(origin * factor, at);
+            });
+        }
+        self.area.add_controller(pinch);
+        let pan = gtk::GestureDrag::new();
+        pan.set_button(2);
+        {
+            let weak = weak.clone();
+            pan.connect_drag_begin(move |_, _, _| {
+                if let Some(me) = weak.upgrade() {
+                    let mut st = me.state.borrow_mut();
+                    st.pan_origin = st.pan;
+                }
+            });
+        }
+        {
+            let weak = weak.clone();
+            pan.connect_drag_update(move |_, dx, dy| {
+                let Some(me) = weak.upgrade() else { return };
+                {
+                    let mut st = me.state.borrow_mut();
+                    st.pan = st.pan_origin;
+                }
+                me.pan_by(-dx, -dy);
+            });
+        }
+        self.area.add_controller(pan);
+    }
+
+    /// Text tool click on the board: fixes the open box, else opens one here.
+    fn text_click(self: &Rc<Self>, x: f64, y: f64) {
+        if self.text_box.borrow().is_some() {
+            self.fix_text();
+            return;
+        }
+        let (color, size) = {
+            let st = self.state.borrow();
+            (css_hex(color_of(st.me, st.names.len().max(2), st.shade)), Rc::new(Cell::new(22.0)))
+        };
+        let view = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::None)
+            .left_margin(6)
+            .right_margin(6)
+            .top_margin(4)
+            .bottom_margin(4)
+            .build();
+        view.add_css_class("wb-text");
+        let style = gtk::CssProvider::new();
+        let restyle = {
+            let (style, color, size) = (style.clone(), color.clone(), size.clone());
+            move || {
+                style.load_from_data(&format!(
+                    "textview.wb-text, textview.wb-text > text {{ color: {}; font-size: {}px; }}",
+                    color,
+                    size.get()
+                ));
+            }
+        };
+        restyle();
+        #[allow(deprecated)]
+        view.style_context().add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        frame.add_css_class("wb-text-frame");
+        frame.set_size_request(80, -1);
+        frame.append(&view);
+
+        // The pin: an accent circle with a four-way arrow.
+        let pin = gtk::DrawingArea::builder().content_width(24).content_height(24).halign(gtk::Align::Center).build();
+        pin.add_css_class("wb-pin");
+        pin.set_cursor_from_name(Some("move"));
+        pin.set_tooltip_text(Some(t("Move")));
+        pin.set_draw_func(|_, cr, w, h| {
+            let (cx, cy, r) = (w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 * 0.36);
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.set_line_width(1.6);
+            cr.move_to(cx - r, cy);
+            cr.line_to(cx + r, cy);
+            cr.move_to(cx, cy - r);
+            cr.line_to(cx, cy + r);
+            let _ = cr.stroke();
+            let a = r * 0.4;
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let (tx, ty) = (cx + dx * r, cy + dy * r);
+                cr.move_to(tx, ty);
+                cr.line_to(tx - dx * a - dy * a, ty - dy * a - dx * a);
+                cr.line_to(tx - dx * a + dy * a, ty - dy * a + dx * a);
+                cr.close_path();
+                let _ = cr.fill();
+            }
+        });
+        let corner = gtk::Label::builder().label("↘").halign(gtk::Align::End).build();
+        corner.add_css_class("wb-corner");
+        corner.set_cursor_from_name(Some("se-resize"));
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_start((x - 12.0).max(0.0) as i32)
+            .margin_top((y - 30.0).max(0.0) as i32)
+            .build();
+        root.append(&pin);
+        root.append(&frame);
+        root.append(&corner);
+
+        let start = Rc::new(Cell::new((0i32, 0i32)));
+        let move_drag = gtk::GestureDrag::new();
+        {
+            let (root, start) = (root.clone(), start.clone());
+            move_drag.connect_drag_begin(move |_, _, _| start.set((root.margin_start(), root.margin_top())));
+        }
+        {
+            let (root, start) = (root.clone(), start.clone());
+            move_drag.connect_drag_update(move |_, dx, dy| {
+                let (sx, sy) = start.get();
+                root.set_margin_start((sx + dx as i32).max(0));
+                root.set_margin_top((sy + dy as i32).max(0));
+            });
+        }
+        pin.add_controller(move_drag);
+        let base = Rc::new(Cell::new(22.0));
+        let resize = gtk::GestureDrag::new();
+        {
+            let (base, size) = (base.clone(), size.clone());
+            resize.connect_drag_begin(move |_, _, _| base.set(size.get()));
+        }
+        {
+            let (base, size) = (base.clone(), size.clone());
+            resize.connect_drag_update(move |_, dx, dy| {
+                size.set((base.get() * (1.0 + (dx + dy) / 120.0)).clamp(8.0, 160.0));
+                restyle();
+            });
+        }
+        corner.add_controller(resize);
+
+        self.overlay.add_overlay(&root);
+        view.grab_focus();
+        *self.text_box.borrow_mut() = Some(TextBox { root, view, size });
+    }
+
+    /// Turns the open text box into pen strokes: the glyph outlines, so the
+    /// text syncs like any drawing and the eraser removes it.
+    fn fix_text(self: &Rc<Self>) {
+        let Some(tb) = self.text_box.borrow_mut().take() else { return };
+        self.overlay.remove_overlay(&tb.root);
+        let buffer = tb.view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some((tx, ty)) = tb.view.translate_coordinates(&self.area, 0.0, 0.0) else { return };
+        let layout = tb.view.create_pango_layout(Some(&text));
+        let mut font = tb.view.pango_context().font_description().unwrap_or_default();
+        font.set_absolute_size(tb.size.get() * gtk::pango::SCALE as f64);
+        layout.set_font_description(Some(&font));
+        let Ok(surface) = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 1, 1) else { return };
+        let Ok(cr) = gtk::cairo::Context::new(&surface) else { return };
+        cr.move_to(tx + tb.view.left_margin() as f64, ty + tb.view.top_margin() as f64);
+        // SAFETY: both pointers are live borrowed objects for this call.
+        unsafe {
+            use gtk::glib::translate::ToGlibPtr;
+            let lp: *mut gtk::pango::ffi::PangoLayout = layout.to_glib_none().0;
+            pango_cairo_layout_path(cr.to_raw_none() as *mut _, lp as *mut _);
+        }
+        let Ok(path) = cr.copy_path_flat() else { return };
+        let (scale, _, _) = layout_scale(self);
+        let (me_idx, shade, zoom) = {
+            let st = self.state.borrow();
+            (st.me as u8, st.shade, st.zoom)
+        };
+        let width = (tb.size.get() / (scale * zoom) / 14.0).clamp(1.0, MAX_PEN_WIDTH as f64) as u8;
+        let mut strokes: Vec<Stroke> = Vec::new();
+        let mut current: Vec<(f64, f64)> = Vec::new();
+        let flush = |current: &mut Vec<(f64, f64)>, strokes: &mut Vec<Stroke>| {
+            if !current.is_empty() {
+                strokes.push(Stroke { id: Vec::new(), shade, author: me_idx, width, points: std::mem::take(current) });
+            }
+        };
+        for segment in path.iter() {
+            match segment {
+                gtk::cairo::PathSegment::MoveTo((x, y)) => {
+                    flush(&mut current, &mut strokes);
+                    current.push(self.view_to_board(x, y));
+                }
+                gtk::cairo::PathSegment::LineTo((x, y)) => current.push(self.view_to_board(x, y)),
+                gtk::cairo::PathSegment::ClosePath => {
+                    if let Some(first) = current.first().copied() {
+                        current.push(first);
+                    }
+                }
+                _ => {}
+            }
+        }
+        flush(&mut current, &mut strokes);
+        for s in &mut strokes {
+            for p in &mut s.points {
+                *p = (p.0.clamp(0.0, WIDTH), p.1.clamp(0.0, HEIGHT));
+            }
+        }
+        if !strokes.is_empty() {
+            self.add_strokes(strokes);
+        }
+    }
+
+    /// Several strokes as one undo step (a fixed text).
+    fn add_strokes(self: &Rc<Self>, strokes: Vec<Stroke>) {
+        let page = self.state.borrow().page;
+        self.state.borrow_mut().pending.extend(strokes.iter().cloned());
+        self.remember(Step { page, strokes: strokes.clone(), ids: Vec::new(), live: true });
+        self.area.queue_draw();
+        let (peer, gid) = (self.peer.clone(), self.group_id.clone());
+        let sent = strokes.clone();
+        let me = self.clone();
+        run_in_background(
+            move || {
+                let mut ids = Vec::new();
+                for s in &sent {
+                    match core::whiteboard_add_stroke(&peer, &gid, page, s.shade, s.width, &point_bytes(s)) {
+                        Ok(id) => ids.extend(id),
+                        Err(e) => {
+                            let _ = core::whiteboard_erase(&peer, &gid, &ids);
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(ids)
+            },
+            move |result: Result<Vec<u8>, String>| {
+                {
+                    let mut st = me.state.borrow_mut();
+                    st.pending.retain(|p| !strokes.iter().any(|s| s.points == p.points));
+                    let at = st.undo.iter().rposition(|s| {
+                        s.ids.is_empty() && s.live && s.page == page && s.strokes.len() == strokes.len()
+                            && s.strokes[0].points == strokes[0].points
+                    });
+                    match (&result, at) {
+                        (Ok(ids), Some(at)) => st.undo[at].ids = ids.clone(),
+                        (Err(_), Some(at)) => { st.undo.remove(at); }
+                        _ => {}
+                    }
+                }
+                if let Err(error) = &result {
+                    me.app.toast(&tf!("Could not draw: {}", error));
+                }
+                me.style_history();
+                me.load_page();
+            },
         );
+        self.schedule_ticks();
+    }
+
+    fn touch(self: &Rc<Self>, vx: f64, vy: f64) {
+        let p = self.view_to_board(vx, vy);
+        let p = (p.0.clamp(0.0, WIDTH), p.1.clamp(0.0, HEIGHT));
         let erasing = self.state.borrow().erasing;
         if erasing {
             self.erase_at(p);
@@ -968,6 +1395,7 @@ impl Inner {
         if target < 0 || target as u32 >= MAX_PAGES {
             return;
         }
+        self.fix_text();
         {
             let mut st = self.state.borrow_mut();
             st.page = target as u8;
@@ -1174,4 +1602,8 @@ impl Inner {
             },
         );
     }
+}
+
+fn layout_scale(me: &Inner) -> (f64, f64, f64) {
+    layout(me.area.width() as f64, me.area.height() as f64)
 }

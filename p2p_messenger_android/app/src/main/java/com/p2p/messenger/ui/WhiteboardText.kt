@@ -25,7 +25,7 @@ import kotlin.math.hypot
  * syncs like a drawing and the eraser removes it.
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
-class WhiteboardTextBox(context: Context, color: Int) : FrameLayout(context) {
+class WhiteboardTextBox(context: Context, color: Int, accent: Int) : FrameLayout(context) {
     private val dp = resources.displayMetrics.density
     private val margin = (22 * dp).toInt()
     val edit = EditText(context).apply {
@@ -48,8 +48,8 @@ class WhiteboardTextBox(context: Context, color: Int) : FrameLayout(context) {
         addView(edit, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(margin, margin, margin, margin)
         })
-        // The pin moves the box.
-        handle("📌", Gravity.TOP or Gravity.CENTER_HORIZONTAL) { dx, dy, _ ->
+        // The pin (accent circle, four-way arrow) moves the box.
+        handle("", Gravity.TOP or Gravity.CENTER_HORIZONTAL, accent) { dx, dy, _ ->
             translationX += dx
             translationY += dy
         }
@@ -73,14 +73,22 @@ class WhiteboardTextBox(context: Context, color: Int) : FrameLayout(context) {
         edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, (startSize * d / startDist).coerceIn(8 * dp, 120 * dp))
     }
 
-    private fun handle(label: String, gravity: Int, onDrag: (Float, Float, MotionEvent) -> Unit) {
+    private fun handle(label: String, gravity: Int, fill: Int = 0xAA333333.toInt(), onDrag: (Float, Float, MotionEvent) -> Unit) {
         val size = (margin * 1.1f).toInt()
         val v = TextView(context).apply {
             text = label
             textSize = 15f
             setTextColor(Color.WHITE)
             this.gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xAA333333.toInt()) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }
+            if (label.isEmpty()) {
+                val icon = androidx.core.content.ContextCompat.getDrawable(context, com.p2p.messenger.R.drawable.ic_move)
+                val pad = (size * 0.2f).toInt()
+                icon?.setBounds(0, 0, size - 2 * pad, size - 2 * pad)
+                setCompoundDrawables(icon, null, null, null)
+                setPadding(pad, 0, 0, 0)
+                this.gravity = Gravity.CENTER_VERTICAL
+            }
         }
         var lx = 0f
         var ly = 0f

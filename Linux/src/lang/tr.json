@@ -495,6 +495,7 @@
   "Background": "Arka plan",
   "Window surface. Cards and popovers are stepped off it.": "Pencere yüzeyi. Kartlar ve açılır pencereler bundan bir kademe ayrılır.",
   "Text": "Metin",
+  "Move": "Taşı",
   "Foreground colour on those surfaces.": "Bu yüzeylerdeki ön plan rengi.",
   "Size": "Boyut",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "Metin yalnızca yazı tipini ölçekler. Arayüz her şeyi — aralıklar ve denetimler dahil — araç setinin kendi yoğunluk ayarıyla ölçekler; bu da üstüne eklenir.",

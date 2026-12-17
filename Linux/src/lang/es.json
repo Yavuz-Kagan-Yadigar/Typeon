@@ -495,6 +495,7 @@
   "Background": "Fondo",
   "Window surface. Cards and popovers are stepped off it.": "Superficie de la ventana. Las tarjetas y los menús emergentes se apoyan sobre ella.",
   "Text": "Texto",
+  "Move": "Mover",
   "Foreground colour on those surfaces.": "Color del texto sobre esas superficies.",
   "Size": "Tamaño",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "El texto escala solo la fuente. La interfaz escala todo (espaciado y controles incluidos) mediante el ajuste de densidad del toolkit, así que se suma al anterior.",

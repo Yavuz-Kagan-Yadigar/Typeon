@@ -495,6 +495,7 @@
   "Background": "背景",
   "Window surface. Cards and popovers are stepped off it.": "窗口表面。卡片和弹出层以此为基础分层。",
   "Text": "文字",
+  "Move": "移动",
   "Foreground colour on those surfaces.": "这些表面上的前景颜色。",
   "Size": "大小",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "文字大小仅缩放字体。界面大小通过工具包自身的密度设置缩放一切——包括间距和控件——两者可叠加。",

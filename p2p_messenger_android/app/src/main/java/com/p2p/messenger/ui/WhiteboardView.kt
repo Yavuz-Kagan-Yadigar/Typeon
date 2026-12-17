@@ -68,6 +68,7 @@ class WhiteboardView(context: Context) : View(context) {
         /** Minimum distance between two stored points, in board units. */
         private const val MIN_STEP = 3f
         private const val ERASER_RADIUS = 18f
+        private const val MAX_ZOOM = 6f
 
         /** Everyone gets one hue, at equal angles around the colour wheel; the
          *  three shades of a person share it. [author] 255 = no longer a participant. */
@@ -173,9 +174,61 @@ class WhiteboardView(context: Context) : View(context) {
         setMeasuredDimension(w, h)
     }
 
+    /** Zoom (1 = whole board) and the board point at the view's top-left. */
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private var pinching = false
+    private var lastFocusX = 0f
+    private var lastFocusY = 0f
+    private var lastSpan = 0f
+    private val barPaint = Paint().apply { color = 0x99FFFFFF.toInt() }
+
+    /** Board units per view pixel along x / y at zoom 1. */
+    private fun viewScaleX() = width / WIDTH * zoom
+    private fun viewScaleY() = height / HEIGHT * zoom
+
+    private fun applyView(canvas: Canvas) {
+        canvas.scale(viewScaleX(), viewScaleY())
+        canvas.translate(-panX, -panY)
+    }
+
+    /** View pixels to board units, for overlays such as the text box. */
+    fun viewToBoard() = android.graphics.Matrix().apply {
+        setScale(1f / viewScaleX(), 1f / viewScaleY())
+        postTranslate(panX, panY)
+    }
+
+    private fun clampPan() {
+        panX = panX.coerceIn(0f, WIDTH - WIDTH / zoom)
+        panY = panY.coerceIn(0f, HEIGHT - HEIGHT / zoom)
+    }
+
+    /** Two fingers: pinch zooms around their centre, moving them pans. */
+    private fun pinch(event: MotionEvent) {
+        if (event.pointerCount < 2) return
+        val fx = (event.getX(0) + event.getX(1)) / 2
+        val fy = (event.getY(0) + event.getY(1)) / 2
+        val span = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
+        if (!pinching) {
+            pinching = true
+        } else if (lastSpan > 0f) {
+            val bx = panX + lastFocusX / viewScaleX()
+            val by = panY + lastFocusY / viewScaleY()
+            zoom = (zoom * span / lastSpan).coerceIn(1f, MAX_ZOOM)
+            panX = bx - fx / viewScaleX()
+            panY = by - fy / viewScaleY()
+            clampPan()
+            cacheDirty = true
+        }
+        lastFocusX = fx
+        lastFocusY = fy
+        lastSpan = span
+    }
+
     private fun drawBoardDirect(canvas: Canvas) {
         canvas.save()
-        canvas.scale(width / WIDTH, height / HEIGHT)
+        applyView(canvas)
         drawPage(canvas, strokes, participants, paint)
         canvas.restore()
     }
@@ -207,14 +260,15 @@ class WhiteboardView(context: Context) : View(context) {
             if (cacheDirty) {
                 cacheDirty = false
                 val pageCanvas = Canvas(cache!!)
-                pageCanvas.scale(width / WIDTH, height / HEIGHT)
+                pageCanvas.drawColor(Color.BLACK)
+                applyView(pageCanvas)
                 drawPage(pageCanvas, strokes, participants, paint)
             }
         }
         val page = cache
         if (page == null) drawBoardDirect(canvas) else canvas.drawBitmap(page, 0f, 0f, null)
         canvas.save()
-        canvas.scale(width / WIDTH, height / HEIGHT)
+        applyView(canvas)
         for (s in pending) drawStroke(canvas, s, participants, paint)
         if (curN >= 2) {
             paint.color = colorOf(me, participants, shade)
@@ -223,10 +277,31 @@ class WhiteboardView(context: Context) : View(context) {
             if (curN == 2) canvas.drawPoint(cur[0], cur[1], paint) else canvas.drawPath(curPath, paint)
         }
         canvas.restore()
+        // Scroll bars while zoomed in: where the view sits on the board.
+        if (zoom > 1.01f) {
+            val t = 3 * resources.displayMetrics.density
+            val hx = panX / WIDTH * width
+            canvas.drawRoundRect(hx, height - t * 2, hx + width / zoom, height - t, t, t, barPaint)
+            val vy = panY / HEIGHT * height
+            canvas.drawRoundRect(width - t * 2, vy, width - t, vy + height / zoom, t, t, barPaint)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // A second finger: drop the stroke or tap in progress and zoom/pan instead.
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || (pinching && event.pointerCount >= 2)) {
+            if (drawing) { drawing = false; clearCurrent(); flushErase() }
+            parent?.requestDisallowInterceptTouchEvent(true)
+            pinch(event)
+            invalidate()
+            return true
+        }
+        if (pinching) {
+            // Until every finger lifts, a leftover finger neither draws nor taps.
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) { pinching = false; lastSpan = 0f }
+            return true
+        }
         if (texting) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) { performClick(); parent?.requestDisallowInterceptTouchEvent(true) }
             if (event.actionMasked == MotionEvent.ACTION_UP) onTextTap?.invoke(event.x, event.y)
@@ -257,8 +332,8 @@ class WhiteboardView(context: Context) : View(context) {
     }
 
     private fun touch(viewX: Float, viewY: Float) {
-        val x = (viewX * WIDTH / width).coerceIn(0f, WIDTH)
-        val y = (viewY * HEIGHT / height).coerceIn(0f, HEIGHT)
+        val x = (panX + viewX / viewScaleX()).coerceIn(0f, WIDTH)
+        val y = (panY + viewY / viewScaleY()).coerceIn(0f, HEIGHT)
         if (erasing) { eraseAt(x, y); return }
         if (curN >= 2 && hypot(x - cur[curN - 2], y - cur[curN - 1]) < MIN_STEP) return
         if (curN + 2 > cur.size) cur = cur.copyOf(cur.size * 2)

@@ -495,6 +495,7 @@
   "Background": "Фон",
   "Window surface. Cards and popovers are stepped off it.": "Поверхность окна. Карточки и всплывающие окна выделяются от неё.",
   "Text": "Текст",
+  "Move": "Переместить",
   "Foreground colour on those surfaces.": "Цвет текста на этих поверхностях.",
   "Size": "Размер",
   "Text scales the font only. Interface scales everything — spacing and controls as well — through the toolkit's own density setting, so it stacks on top.": "Текст масштабирует только шрифт. Интерфейс масштабирует всё — отступы и элементы управления тоже — через собственную настройку плотности тулкита, поэтому складывается с ней.",
