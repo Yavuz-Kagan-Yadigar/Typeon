@@ -145,6 +145,9 @@ class WhiteboardView(context: Context) : View(context) {
     var shade = 1
     var penWidth = DEFAULT_PEN_WIDTH
     var erasing = false
+    /** Text tool: a tap reports its view position instead of drawing. */
+    var texting = false
+    var onTextTap: ((Float, Float) -> Unit)? = null
     /** Pen lifted: the new stroke, already added to [pending]. */
     var onStroke: ((Stroke) -> Unit)? = null
     var onErase: ((List<Stroke>) -> Unit)? = null
@@ -224,6 +227,11 @@ class WhiteboardView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (texting) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) { performClick(); parent?.requestDisallowInterceptTouchEvent(true) }
+            if (event.actionMasked == MotionEvent.ACTION_UP) onTextTap?.invoke(event.x, event.y)
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 performClick()

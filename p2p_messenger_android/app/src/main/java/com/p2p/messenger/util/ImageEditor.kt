@@ -252,7 +252,7 @@ fun <T : Any> AppCompatActivity.openImageEditor(
         }
         options.visibility = if (m == EditCanvas.Mode.NONE) View.INVISIBLE else View.VISIBLE
         swatches.forEach { it.visibility = if (m == EditCanvas.Mode.PEN) View.VISIBLE else View.GONE }
-        size.visibility = if (m == EditCanvas.Mode.PEN || m == EditCanvas.Mode.BLUR) View.VISIBLE else View.GONE
+        size.visibility = if (m == EditCanvas.Mode.PEN || m == EditCanvas.Mode.BLUR || m == EditCanvas.Mode.ERASE) View.VISIBLE else View.GONE
         applyCrop.visibility = if (m == EditCanvas.Mode.CROP) View.VISIBLE else View.GONE
         size.value = (if (m == EditCanvas.Mode.BLUR) (board.blurDp - 10f) / 0.9f else (board.penDp - 2f) / 0.38f).coerceIn(0f, 100f)
     }
@@ -262,6 +262,7 @@ fun <T : Any> AppCompatActivity.openImageEditor(
         EditCanvas.Mode.CROP to icon(tools, R.drawable.ic_crop, R.string.image_edit_crop, 1f) { select(EditCanvas.Mode.CROP) },
         EditCanvas.Mode.PEN to icon(tools, R.drawable.ic_pen, R.string.image_edit_pen, 1f) { select(EditCanvas.Mode.PEN) },
         EditCanvas.Mode.BLUR to icon(tools, R.drawable.ic_blur, R.string.image_edit_blur, 1f) { select(EditCanvas.Mode.BLUR) },
+        EditCanvas.Mode.ERASE to icon(tools, R.drawable.ic_eraser, R.string.whiteboard_eraser, 1f) { select(EditCanvas.Mode.ERASE) },
     )
     closeTool = { select(board.mode) } // selecting the active tool again turns it off
     styleSwatches()
@@ -323,13 +324,13 @@ private val PEN_COLORS = intArrayOf(Color.WHITE, Color.BLACK, 0xFFE53935.toInt()
  *  shows as an overlay while drawn and goes into the bitmap when the finger
  *  lifts; a second finger turns it into a pinch instead. */
 private class EditCanvas(context: Context) : View(context) {
-    enum class Mode { NONE, PEN, BLUR, CROP }
+    enum class Mode { NONE, PEN, BLUR, ERASE, CROP }
 
     /** One edit; undo replays the rest from the base image. */
     sealed class Op {
         class Rotate(val degrees: Float) : Op()
         class Crop(val rect: Rect) : Op()
-        class Stroke(val blur: Boolean, val color: Int, val width: Float, val points: FloatArray) : Op()
+        class Stroke(val blur: Boolean, val color: Int, val width: Float, val points: FloatArray, val erase: Boolean = false) : Op()
     }
 
     var bitmap: Bitmap? = null
@@ -375,10 +376,26 @@ private class EditCanvas(context: Context) : View(context) {
         this.base = base
         if (previousBase != null && previousBase !== base && previousBase !== working) previousBase.recycle()
         ops.clear()
+        clean?.recycle()
+        clean = null
         show(working)
     }
 
     val hasEdits get() = ops.isNotEmpty()
+
+    /** The image with rotate/crop only (no strokes): what the eraser paints back. */
+    private var clean: Bitmap? = null
+    private var cleanKey: List<Op>? = null
+    private fun cleanImage(): Bitmap? {
+        val b = base ?: return null
+        val geo = ops.filter { it !is Op.Stroke }
+        if (cleanKey != geo || clean == null) {
+            clean?.recycle()
+            clean = replay(b, geo)
+            cleanKey = geo
+        }
+        return clean
+    }
 
     /** What undo replays: the base and every edit but the last; null: nothing to undo. */
     fun undoPlan(): Pair<Bitmap, List<Op>>? {
@@ -411,7 +428,7 @@ private class EditCanvas(context: Context) : View(context) {
 
     private fun commit(op: Op): Boolean {
         val b = bitmap ?: return false
-        val next = apply(op, b)
+        val next = apply(op, b, if (op is Op.Stroke && op.erase) cleanImage() else null)
         if (next == null) {
             onNoMemory()
             return false
@@ -560,9 +577,10 @@ private class EditCanvas(context: Context) : View(context) {
     private fun paint(action: Int, x: Float, y: Float, b: Bitmap) {
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                val width = (if (mode == Mode.PEN) penDp else blurDp) * dp / scale
+                val width = (if (mode == Mode.BLUR) blurDp else penDp) * dp / scale
                 stroke = try {
-                    strokePaint(mode == Mode.BLUR, color, width, b)
+                    if (mode == Mode.ERASE) erasePaint(width, cleanImage() ?: throw OutOfMemoryError())
+                    else strokePaint(mode == Mode.BLUR, color, width, b)
                 } catch (e: Throwable) {
                     onNoMemory()
                     return
@@ -579,7 +597,7 @@ private class EditCanvas(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 if (preview == null) return
                 preview = null
-                commit(Op.Stroke(mode == Mode.BLUR, color, stroke.strokeWidth, points.toFloatArray()))
+                commit(Op.Stroke(mode == Mode.BLUR, color, stroke.strokeWidth, points.toFloatArray(), mode == Mode.ERASE))
             }
             else -> preview = null
         }
@@ -626,9 +644,13 @@ private class EditCanvas(context: Context) : View(context) {
         /** [ops] on a fresh copy of [base]; null when memory runs out (nothing half-done is kept). */
         fun replay(base: Bitmap, ops: List<Op>): Bitmap? {
             var b = try { base.copy(Bitmap.Config.ARGB_8888, true) } catch (e: Throwable) { null } ?: return null
+            val geo = ArrayList<Op>()
             for (op in ops) {
                 val prev = b
-                b = apply(op, prev) ?: run { prev.recycle(); return null }
+                val clean = if (op is Op.Stroke && op.erase) replay(base, geo) ?: run { prev.recycle(); return null } else null
+                b = apply(op, prev, clean) ?: run { clean?.recycle(); prev.recycle(); return null }
+                clean?.recycle()
+                if (op !is Op.Stroke) geo.add(op)
                 if (prev !== b) prev.recycle()
             }
             return b
@@ -636,12 +658,12 @@ private class EditCanvas(context: Context) : View(context) {
 
         /** [op] on [b]: a stroke draws into it, rotate/crop return a new bitmap.
          *  Null when memory runs out; [b] is then unchanged. */
-        fun apply(op: Op, b: Bitmap): Bitmap? = try {
+        fun apply(op: Op, b: Bitmap, clean: Bitmap?): Bitmap? = try {
             when (op) {
                 is Op.Rotate -> mutable(Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { setRotate(op.degrees) }, true))
                 is Op.Crop -> mutable(Bitmap.createBitmap(b, op.rect.left, op.rect.top, op.rect.width(), op.rect.height()))
                 is Op.Stroke -> {
-                    val paint = strokePaint(op.blur, op.color, op.width, b)
+                    val paint = if (op.erase) erasePaint(op.width, clean ?: throw OutOfMemoryError()) else strokePaint(op.blur, op.color, op.width, b)
                     Canvas(b).drawPath(pathOf(op.points), paint)
                     b
                 }
@@ -671,6 +693,16 @@ private class EditCanvas(context: Context) : View(context) {
             } else {
                 this.color = color
             }
+        }
+
+        /** Eraser: paints the stroke-free image back. */
+        fun erasePaint(width: Float, clean: Bitmap) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = width
+            color = Color.BLACK
+            shader = BitmapShader(clean, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
 
         /** Blur source: the image halved down to ~64 px on its long edge (each

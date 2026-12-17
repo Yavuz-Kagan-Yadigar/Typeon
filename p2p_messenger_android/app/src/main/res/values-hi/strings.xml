@@ -491,6 +491,7 @@
     <string name="whiteboard_next_page">अगला पेज</string>
     <string name="whiteboard_pen">पेन</string>
     <string name="whiteboard_eraser">रबर</string>
+    <string name="whiteboard_text">टेक्स्ट</string>
     <string name="whiteboard_color">रंग</string>
     <string name="whiteboard_export_pdf">PDF के रूप में निर्यात करें</string>
     <string name="whiteboard_page_full">यह पेज भर गया है। कुछ मिटाएँ या दूसरा पेज इस्तेमाल करें।</string>

@@ -561,6 +561,7 @@
     <string name="whiteboard_next_page">Наступна сторінка</string>
     <string name="whiteboard_pen">Олівець</string>
     <string name="whiteboard_eraser">Гумка</string>
+    <string name="whiteboard_text">Текст</string>
     <string name="whiteboard_color">Колір</string>
     <string name="whiteboard_export_pdf">Експортувати в PDF</string>
     <string name="whiteboard_page_full">Ця сторінка заповнена. Сотріть щось або перейдіть на іншу сторінку.</string>

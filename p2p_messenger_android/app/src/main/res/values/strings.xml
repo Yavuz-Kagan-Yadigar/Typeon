@@ -565,6 +565,7 @@
     <string name="whiteboard_next_page">Next page</string>
     <string name="whiteboard_pen">Pen</string>
     <string name="whiteboard_eraser">Eraser</string>
+    <string name="whiteboard_text">Text</string>
     <string name="whiteboard_color">Colour</string>
     <string name="whiteboard_export_pdf">Export as PDF</string>
     <string name="whiteboard_page_full">This page is full. Erase something or use another page.</string>

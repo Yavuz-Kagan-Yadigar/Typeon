@@ -553,6 +553,7 @@
     <string name="whiteboard_next_page">Página siguiente</string>
     <string name="whiteboard_pen">Lápiz</string>
     <string name="whiteboard_eraser">Borrador</string>
+    <string name="whiteboard_text">Texto</string>
     <string name="whiteboard_color">Color</string>
     <string name="whiteboard_export_pdf">Exportar como PDF</string>
     <string name="whiteboard_page_full">Esta página está llena. Borra algo o usa otra página.</string>

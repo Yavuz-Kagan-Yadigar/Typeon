@@ -493,6 +493,7 @@
     <string name="whiteboard_next_page">Следующая страница</string>
     <string name="whiteboard_pen">Перо</string>
     <string name="whiteboard_eraser">Ластик</string>
+    <string name="whiteboard_text">Текст</string>
     <string name="whiteboard_color">Цвет</string>
     <string name="whiteboard_export_pdf">Экспорт в PDF</string>
     <string name="whiteboard_page_full">Эта страница заполнена. Сотрите что-нибудь или используйте другую страницу.</string>

@@ -518,6 +518,7 @@
     <string name="whiteboard_next_page">الصفحة التالية</string>
     <string name="whiteboard_pen">قلم</string>
     <string name="whiteboard_eraser">ممحاة</string>
+    <string name="whiteboard_text">نص</string>
     <string name="whiteboard_color">اللون</string>
     <string name="whiteboard_export_pdf">تصدير كملف PDF</string>
     <string name="whiteboard_page_full">هذه الصفحة ممتلئة. امسح شيئًا أو استخدم صفحة أخرى.</string>

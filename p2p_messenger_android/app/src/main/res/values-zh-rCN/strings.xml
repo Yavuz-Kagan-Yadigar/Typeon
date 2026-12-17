@@ -511,6 +511,7 @@
     <string name="whiteboard_next_page">下一页</string>
     <string name="whiteboard_pen">画笔</string>
     <string name="whiteboard_eraser">橡皮擦</string>
+    <string name="whiteboard_text">文字</string>
     <string name="whiteboard_color">颜色</string>
     <string name="whiteboard_export_pdf">导出为 PDF</string>
     <string name="whiteboard_page_full">此页已满。请擦除部分内容或使用其他页。</string>

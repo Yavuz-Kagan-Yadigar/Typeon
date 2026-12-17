@@ -370,6 +370,74 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         scheduleTicks()
     }
 
+    private val boardFrame = FrameLayout(activity)
+    private var textBox: WhiteboardTextBox? = null
+    private lateinit var textButton: View
+
+    /** Text tool tap: fixes an open box, else opens one at the tap. */
+    private fun onTextTap(x: Float, y: Float) {
+        if (textBox != null) { fixText(); return }
+        val box = WhiteboardTextBox(activity, WhiteboardView.colorOf(board.me, board.participants, board.shade))
+        box.translationX = board.left + x - 22 * dp
+        box.translationY = board.top + y - 22 * dp
+        boardFrame.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        textBox = box
+        box.edit.requestFocus()
+        activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.showSoftInput(box.edit, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** Turns the open text box into pen strokes on the page. */
+    private fun fixText() {
+        val box = textBox ?: return
+        textBox = null
+        activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(box.edit.windowToken, 0)
+        val k = WhiteboardView.WIDTH / board.width.coerceAtLeast(1)
+        val toBoard = android.graphics.Matrix().apply {
+            setTranslate(-board.left.toFloat(), -board.top.toFloat())
+            postScale(k, WhiteboardView.HEIGHT / board.height.coerceAtLeast(1))
+        }
+        val strokes = box.toStrokes(toBoard, k, board.shade, board.me)
+        boardFrame.removeView(box)
+        if (strokes.isNotEmpty()) addStrokes(strokes)
+    }
+
+    /** Several strokes as one undo step (a fixed text). */
+    private fun addStrokes(strokes: List<WhiteboardView.Stroke>) {
+        val shown = page
+        val (peer, groupId) = Pair(peer, groupId)
+        val step = Step(shown, strokes, ByteArray(0), true)
+        board.pending.addAll(strokes)
+        board.invalidate()
+        flipBusy = true
+        remember(step)
+        io.execute {
+            val collected = java.io.ByteArrayOutputStream()
+            var ok = true
+            for (s in strokes) {
+                val r = P2PLib.whiteboardAddStroke(peer, groupId, shown, s.shade, s.width, pointBytes(s))
+                val b = if (r.startsWith("Error")) null else hexToBytes(r)
+                if (b == null || b.isEmpty() || b.size % 8 != 0) { ok = false; break }
+                collected.write(b)
+            }
+            step.ids = collected.toByteArray()
+            if (!ok) P2PLib.whiteboardErase(peer, groupId, step.ids)
+            ui.post {
+                flipBusy = false
+                if (destroyed) return@post
+                board.pending.removeAll(strokes.toSet())
+                if (!ok) {
+                    undoStack.remove(step)
+                    Toast.makeText(activity, R.string.whiteboard_page_full, Toast.LENGTH_SHORT).show()
+                }
+                styleTools()
+                if (shown == page && peer == this.peer && groupId == this.groupId) loadPage()
+            }
+        }
+        scheduleTicks()
+    }
+
     private fun erase(strokes: List<WhiteboardView.Stroke>) {
         val ids = ByteArray(strokes.size * 8)
         strokes.forEachIndexed { i, s -> s.id.copyInto(ids, i * 8) }
@@ -440,6 +508,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
 
     private fun goToPage(target: Int) {
         if (target < 0 || target >= MAX_PAGES) return
+        fixText()
         page = target
         pageCount = maxOf(pageCount, page + 1)
         board.pending.clear()
@@ -493,7 +562,20 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         )
         board.onStroke = ::addStroke
         board.onErase = ::erase
-        root.addView(board, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        board.onTextTap = ::onTextTap
+        // Accent rounded frame around the drawing area; text boxes float inside it.
+        val border = (3 * dp).toInt()
+        boardFrame.setPadding(border, border, border, border)
+        boardFrame.clipChildren = false
+        boardFrame.background = GradientDrawable().apply {
+            setColor(Color.BLACK)
+            setStroke(border, accentColor)
+            cornerRadius = 10 * dp
+        }
+        boardFrame.addView(board, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(boardFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins((4 * dp).toInt(), (2 * dp).toInt(), (4 * dp).toInt(), (2 * dp).toInt())
+        })
 
         // Two rows: pages and history above, drawing tools below.
         fun row() = LinearLayout(activity).apply {
@@ -550,8 +632,8 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         text(pages, "PDF", R.string.whiteboard_export_pdf) { pdfPage = page; savePdf.launch("whiteboard-${page + 1}.pdf") }.apply { textSize = 13f }
 
         val tools = row()
-        toolButtons.add(icon(tools, R.drawable.ic_pen, R.string.whiteboard_pen) { board.erasing = false; styleTools() })
-        toolButtons.add(icon(tools, R.drawable.ic_eraser, R.string.whiteboard_eraser) { board.erasing = true; styleTools() })
+        toolButtons.add(icon(tools, R.drawable.ic_pen, R.string.whiteboard_pen) { fixText(); board.texting = false; board.erasing = false; styleTools() })
+        toolButtons.add(icon(tools, R.drawable.ic_eraser, R.string.whiteboard_eraser) { fixText(); board.texting = false; board.erasing = true; styleTools() })
         for (shade in 0..2) {
             val swatch = View(activity).apply {
                 contentDescription = activity.getString(R.string.whiteboard_color)
@@ -562,6 +644,7 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
                 marginStart = (5 * dp).toInt(); marginEnd = (5 * dp).toInt()
             })
         }
+        textButton = text(tools, "T", R.string.whiteboard_text) { board.texting = !board.texting; board.erasing = false; if (!board.texting) fixText(); styleTools() }
         undoButton = text(tools, "↶", R.string.whiteboard_undo) { flip(undoStack, redoStack) }
         redoButton = text(tools, "↷", R.string.whiteboard_redo) { flip(redoStack, undoStack) }
 
@@ -608,8 +691,9 @@ class WhiteboardPanel(private val activity: AppCompatActivity, private val host:
         redoButton.alpha = if (flipBusy || redoStack.isEmpty()) 0.3f else 1f
         undoButton.isEnabled = !flipBusy
         redoButton.isEnabled = !flipBusy
-        toolButtons[0].background = pill(!board.erasing)
+        toolButtons[0].background = pill(!board.erasing && !board.texting)
         toolButtons[1].background = pill(board.erasing)
+        textButton.background = pill(board.texting)
         for (shade in 0..2) {
             toolButtons[2 + shade].background =
                 dot(WhiteboardView.colorOf(board.me, board.participants, shade), !board.erasing && board.shade == shade)

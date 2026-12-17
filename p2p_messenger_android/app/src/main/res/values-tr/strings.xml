@@ -530,6 +530,7 @@
     <string name="whiteboard_next_page">Sonraki sayfa</string>
     <string name="whiteboard_pen">Kalem</string>
     <string name="whiteboard_eraser">Silgi</string>
+    <string name="whiteboard_text">Metin</string>
     <string name="whiteboard_color">Renk</string>
     <string name="whiteboard_export_pdf">PDF olarak dışa aktar</string>
     <string name="whiteboard_page_full">Bu sayfa doldu. Bir şeyler silin ya da başka sayfa kullanın.</string>
