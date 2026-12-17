@@ -634,7 +634,9 @@ mod quote_tests {
 
 /// Trims a message down to a one-line preview for chat rows and reply chips.
 pub fn preview_text(text: &str, max_chars: usize) -> String {
-    let single_line = quote_plain(text).replace('\n', " ");
+    // Quotes left out: a reply row shows the reply, not "> quoted".
+    let unquoted = quote_render(split_forwarded(text).1, |_, _| String::new(), |plain| plain.to_string());
+    let single_line = unquoted.replace('\n', " ");
     let trimmed = single_line.trim();
     if trimmed.chars().count() <= max_chars {
         return trimmed.to_string();

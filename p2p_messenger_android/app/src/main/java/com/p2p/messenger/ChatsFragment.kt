@@ -1086,7 +1086,7 @@ class ChatsFragment : Fragment() {
         val previews = try { JSONObject(P2PLib.chatListPreviews()) } catch (e: Exception) { null }
         val drafts = try { JSONObject(P2PLib.listDrafts()) } catch (e: Exception) { null }
         fun draftOf(chatId: String) = drafts?.optJSONObject(chatId)?.optString("text")
-            ?.let { com.p2p.messenger.util.Quote.plain(it).replace('\n', ' ').trim() }?.ifEmpty { null }
+            ?.let { com.p2p.messenger.util.Quote.strip(it).replace('\n', ' ').trim() }?.ifEmpty { null }
 
         val duplicateNames = com.p2p.messenger.util.ContactNames.duplicates(contacts.map { it.displayName })
         val contactItems = contacts.map { contact ->
@@ -1191,7 +1191,7 @@ class ChatsFragment : Fragment() {
                 // A local share-contact card row (marker text) previews as the card, not raw JSON.
                 else if (it.optString("text", "").startsWith(com.p2p.messenger.ui.INTRO_CARD_PREFIX)) getString(R.string.feature_share_contact)
                 // Formatting markers stripped (spans dropped): the list shows plain text.
-                else com.p2p.messenger.ui.TextFormatting.format(com.p2p.messenger.util.Quote.plain(it.optString("text", ""))).toString(),
+                else com.p2p.messenger.ui.TextFormatting.format(com.p2p.messenger.util.Quote.strip(it.optString("text", ""))).toString().replace('\n', ' '),
                 it.optLong("timestamp", 0L)
             )
         }

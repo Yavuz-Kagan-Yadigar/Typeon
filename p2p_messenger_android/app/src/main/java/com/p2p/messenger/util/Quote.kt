@@ -67,6 +67,9 @@ object Quote {
      *  verbatim (see [UNAVAILABLE_PREVIEW]). */
     fun plain(text: String) = MARKER.replace(text) { "> " + UNAVAILABLE_PREVIEW }
 
+    /** Text with its quotes left out, for one-line rows (chat list): a reply shows its own words. */
+    fun strip(text: String) = MARKER.replace(text, "").trim()
+
     /** Inserts a quote at the cursor, on its own line. */
     fun insert(edit: EditText, messageId: String, preview: String) {
         val text = edit.text
