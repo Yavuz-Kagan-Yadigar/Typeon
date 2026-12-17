@@ -248,15 +248,39 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** SCHEDULED: waits at the recipient's server until `sentAtMs` (core scheduled.rs); once that time passes it reads as SENT. */
     enum class Status { PENDING, SENT, ERROR, SCHEDULED }
 
+    /** A rounded pill behind one "@word". [fg] null keeps the text colour. One word never wraps, so a span fits. */
+    private class MentionPill(private val bg: Int, private val fg: Int?) : android.text.style.ReplacementSpan() {
+        private val pad = 4f * android.content.res.Resources.getSystem().displayMetrics.density
+        override fun getSize(paint: android.graphics.Paint, text: CharSequence, start: Int, end: Int, fm: android.graphics.Paint.FontMetricsInt?): Int {
+            fm?.let { paint.getFontMetricsInt(it) }
+            return (paint.measureText(text, start, end) + 2 * pad).toInt()
+        }
+        override fun draw(canvas: android.graphics.Canvas, text: CharSequence, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: android.graphics.Paint) {
+            val color = paint.color
+            val r = android.graphics.RectF(x, y + paint.ascent(), x + paint.measureText(text, start, end) + 2 * pad, y + paint.descent())
+            paint.color = bg
+            canvas.drawRoundRect(r, r.height() / 2, r.height() / 2, paint)
+            paint.color = fg ?: color
+            canvas.drawText(text, start, end, x + pad, y.toFloat(), paint)
+            paint.color = color
+        }
+    }
+
     /** Group chats: member names that are shown bold ("@Name") in bubbles. */
     var mentionNames: List<String> = emptyList()
 
     /** Bolds "@Name" for known members. A message that mentions me also bolds every "@word". */
-    private fun markMentions(text: android.text.Spannable, mentionsMe: Boolean): Boolean {
+    private fun markMentions(view: View, text: android.text.Spannable, mentionsMe: Boolean): Boolean {
         var any = false
+        // High contrast: the accent as background, colorOnPrimary (black) text. Otherwise a translucent yellow.
+        val hc = com.p2p.messenger.util.ThemePrefs.isHighContrast(view.context)
+        val bg = if (hc) MaterialColors.getColor(view, androidx.appcompat.R.attr.colorPrimary) else 0x55FFC107
         fun mark(start: Int, end: Int, highlight: Boolean) {
             text.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (highlight) text.setSpan(android.text.style.BackgroundColorSpan(0x55FFC107), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (highlight) text.setSpan(
+                MentionPill(bg, if (hc) MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary) else null),
+                start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
             any = true
         }
         for (name in mentionNames) {
@@ -1691,7 +1715,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
                 // the parent). The same long-press listener is therefore also set on `holder.textView`
                 // (below), so the menu opens whichever view gets the touch.
                 val linked = android.text.SpannableStringBuilder(formattedText)
-                if (markMentions(linked, item.mentionsMe)) holder.textView.text = linked
+                if (markMentions(holder.textView, linked, item.mentionsMe)) holder.textView.text = linked
                 val quoted = com.p2p.messenger.util.Quote.decorate(
                     linked, holder.textView.maxWidth - holder.textView.totalPaddingLeft - holder.textView.totalPaddingRight,
                     { id, preview -> quoteOf(holder.itemView.context, id, preview) },

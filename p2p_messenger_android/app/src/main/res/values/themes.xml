@@ -42,6 +42,7 @@
         <item name="appFontFamily">sans-serif</item>
         <!-- Outline width for cards and bubbles: 0 here, 2dp under ThemeOverlay.P2PMessenger.HighContrast. -->
         <item name="hcStrokeWidth">0dp</item>
+        <item name="messageBarFill">?attr/colorSecondaryContainer</item>
         <item name="pillStrokeWidth">1dp</item>
         <item name="hcFabIconTint">@android:color/white</item>
                 <!-- Bug fix (after leaving and re-entering the app, or rotating the screen, the text
@@ -231,6 +232,7 @@
         <item name="colorTertiaryContainer">@color/hc_fg</item>
         <item name="colorOnTertiaryContainer">@color/hc_bg</item>
         <item name="hcStrokeWidth">2dp</item>
+        <item name="messageBarFill">@color/hc_bg</item>
         <item name="pillStrokeWidth">2dp</item>
         <!-- Bold text: the theme default for every TextView that sets no style itself. A font without a bold face is
              drawn fake-bold by TextView. -->

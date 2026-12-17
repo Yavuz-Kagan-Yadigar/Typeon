@@ -326,7 +326,7 @@
         <LinearLayout
             android:id="@+id/colBubbleSide"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:orientation="vertical"
             android:gravity="top">
 
@@ -356,6 +356,12 @@
              SimpleChatAdapter.applySeen; all earlier messages count as seen implicitly). The
              same row serves 1:1 (one avatar) and groups (the avatars of several viewers). In
              groups, only the 5 latest viewers show; the rest is +N. A tap lists who saw it, when. -->
+        <!-- Pushes the seen avatars to the bottom of the bubble. -->
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
         <ViewStub
             android:id="@+id/stubSeenBy"
             android:layout_width="wrap_content"

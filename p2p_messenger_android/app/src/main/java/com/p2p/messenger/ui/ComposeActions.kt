@@ -137,7 +137,7 @@ internal class OutboxTab(
 
     init {
         tab.background = Bulge(
-            MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSecondaryContainer, 0),
+            MaterialColors.getColor(activity, R.attr.messageBarFill, 0),
             androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule),
             // The input bar's own outline (message_bar_pill.xml), continued around the bulge.
             MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOutline, 0),
@@ -189,7 +189,7 @@ internal class OutboxTab(
         (rows.parent as? android.view.ViewGroup)?.removeView(rows)
         sheet = null
         val dp = activity.resources.displayMetrics.density
-        val fill = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSecondaryContainer, 0)
+        val fill = MaterialColors.getColor(activity, R.attr.messageBarFill, 0)
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         root.addView(View(activity).apply {
             background = Bulge(fill, androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.ic_schedule))

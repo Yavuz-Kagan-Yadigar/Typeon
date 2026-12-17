@@ -7,6 +7,8 @@
     <attr name="appFontFamily" format="string" />
     <!-- Outline width used only by the high contrast overlay (themes.xml). -->
     <attr name="hcStrokeWidth" format="dimension" />
+    <!-- Fill of the chat message bar: colorSecondaryContainer, the background under high contrast. -->
+    <attr name="messageBarFill" format="color" />
     <!-- Outline of the pill drawables: 1dp, 2dp under high contrast. -->
     <attr name="pillStrokeWidth" format="dimension" />
     <!-- New-group button icon: white, the background colour under high contrast. -->

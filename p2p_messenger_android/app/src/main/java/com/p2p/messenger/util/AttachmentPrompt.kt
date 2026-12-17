@@ -118,18 +118,24 @@ fun AppCompatActivity.promptAttachmentCaption(
     val primary = attr(androidx.appcompat.R.attr.colorPrimary)
     val onPrimary = attr(com.google.android.material.R.attr.colorOnPrimary)
     val pillGrey = 0xFF3A3A3A.toInt()
+    // High contrast: black pills with an outline, text in the theme's light colour (accent in dark mode).
+    val hc = ThemePrefs.isHighContrast(this)
+    val fg = if (!hc) Color.WHITE else attr(com.google.android.material.R.attr.colorOnSurface)
+        .let { if (androidx.core.graphics.ColorUtils.calculateLuminance(it) > 0.4) it else Color.WHITE }
+    val pillBg = if (hc) Color.BLACK else pillGrey
+    val stroke = if (hc) ThemePrefs.hcStrokePx(this) else 0f
     fun pill(text: Int, checkable: Boolean) = com.google.android.material.chip.Chip(this).apply {
         setText(text)
         textSize = 16f
         chipMinHeight = dp(48).toFloat()
-        chipStrokeWidth = 0f
+        chipStrokeWidth = stroke; chipStrokeColor = android.content.res.ColorStateList.valueOf(fg)
         chipStartPadding = dp(12).toFloat()
         chipEndPadding = dp(12).toFloat()
         shapeAppearanceModel = shapeAppearanceModel.withCornerSize(dp(24).toFloat())
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        chipBackgroundColor = android.content.res.ColorStateList(states, intArrayOf(primary, pillGrey))
-        setTextColor(android.content.res.ColorStateList(states, intArrayOf(onPrimary, Color.WHITE)))
-        chipIconTint = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        chipBackgroundColor = android.content.res.ColorStateList(states, intArrayOf(primary, pillBg))
+        setTextColor(android.content.res.ColorStateList(states, intArrayOf(onPrimary, fg)))
+        chipIconTint = android.content.res.ColorStateList.valueOf(fg)
         checkedIconTint = android.content.res.ColorStateList.valueOf(onPrimary)
         isCheckable = checkable
         if (checkable) {
@@ -149,7 +155,7 @@ fun AppCompatActivity.promptAttachmentCaption(
         contentDescription = getString(R.string.video_quality)
     }
     val estimate = TextView(this).apply {
-        setTextColor(Color.WHITE)
+        setTextColor(fg)
         textSize = 14f
         gravity = Gravity.CENTER
     }
@@ -170,10 +176,10 @@ fun AppCompatActivity.promptAttachmentCaption(
         maxLines = 4
         background = android.graphics.drawable.GradientDrawable().apply {
             cornerRadius = dp(24).toFloat()
-            setColor(pillGrey)
+            setColor(pillBg); setStroke(stroke.toInt(), fg)
         }
-        setTextColor(Color.WHITE)
-        setHintTextColor(0x99FFFFFF.toInt())
+        setTextColor(fg)
+        setHintTextColor((fg and 0xFFFFFF) or 0x99000000.toInt())
         setPadding(dp(18), dp(12), dp(18), dp(12))
     }
     fun roundButton(icon: Int, bg: android.graphics.drawable.Drawable, tint: Int, desc: String) = ImageButton(this).apply {
@@ -187,8 +193,8 @@ fun AppCompatActivity.promptAttachmentCaption(
     val send = roundButton(R.drawable.ic_send_cloud, getDrawable(R.drawable.send_button_background)!!, onPrimary, getString(R.string.btn_send))
     val more = roundButton(
         R.drawable.ic_add,
-        android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(pillGrey) },
-        Color.WHITE, getString(R.string.attachment_add_more),
+        android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(pillBg); setStroke(stroke.toInt(), fg) },
+        fg, getString(R.string.attachment_add_more),
     )
 
     fun current(): Item? = kept.getOrNull(pager.currentItem)
@@ -306,7 +312,7 @@ fun AppCompatActivity.promptAttachmentCaption(
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): androidx.recyclerview.widget.RecyclerView.ViewHolder {
             fun tag(text: Int) = TextView(parent.context).apply {
                 setText(text)
-                setTextColor(Color.WHITE)
+                setTextColor(fg)
                 textSize = 12f
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 background = android.graphics.drawable.GradientDrawable().apply {
@@ -319,11 +325,12 @@ fun AppCompatActivity.promptAttachmentCaption(
                 layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
                 radius = dp(24).toFloat()
                 cardElevation = 0f
-                strokeWidth = 0
-                setCardBackgroundColor(0xFF2A2A2A.toInt())
+                strokeWidth = stroke.toInt()
+                strokeColor = fg
+                setCardBackgroundColor(if (hc) Color.BLACK else 0xFF2A2A2A.toInt())
                 addView(TextView(context).apply {
                     gravity = Gravity.CENTER
-                    setTextColor(Color.WHITE)
+                    setTextColor(fg)
                     setPadding(dp(16), dp(16), dp(16), dp(16))
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                     maxLines = 4
@@ -331,13 +338,13 @@ fun AppCompatActivity.promptAttachmentCaption(
                 addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, FrameLayout.LayoutParams(MATCH, MATCH))
                 addView(ImageView(context).apply {
                     setImageResource(R.drawable.ic_play)
-                    setColorFilter(Color.WHITE)
+                    setColorFilter(fg)
                     background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x99000000.toInt()) }
                     setPadding(dp(14), dp(14), dp(14), dp(14))
                 }, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER))
                 addView(ImageButton(context).apply {
                     setImageResource(R.drawable.ic_close)
-                    setColorFilter(Color.WHITE)
+                    setColorFilter(fg)
                     background = android.graphics.drawable.GradientDrawable().apply {
                         cornerRadius = dp(10).toFloat()
                         setColor(0x99000000.toInt())
