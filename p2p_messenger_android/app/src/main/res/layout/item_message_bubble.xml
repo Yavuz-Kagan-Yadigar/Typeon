@@ -305,6 +305,16 @@
             android:textSize="16sp"
             android:visibility="gone" />
 
+        <!-- "Edited" stays inside the bubble, so it never splits a merged group. -->
+        <TextView
+            android:id="@+id/txtEditedLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="2dp"
+            android:text="@string/lbl_edited"
+            android:textSize="10sp" />
+
 
     </LinearLayout>
 
@@ -358,7 +368,7 @@
 
     </LinearLayout>
 
-    <!-- Edited label and time sit below the bubble, on the chat background. -->
+    <!-- Time sits below the bubble, on the chat background. -->
     <LinearLayout
         android:id="@+id/rowBubbleMeta"
         android:layout_width="wrap_content"
@@ -368,14 +378,6 @@
         android:layout_marginTop="2dp"
         android:orientation="horizontal"
         android:gravity="center_vertical">
-
-        <TextView
-            android:id="@+id/txtEditedLabel"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:text="@string/lbl_edited"
-            android:textSize="10sp" />
 
         <TextView
             android:id="@+id/txtTimestamp"

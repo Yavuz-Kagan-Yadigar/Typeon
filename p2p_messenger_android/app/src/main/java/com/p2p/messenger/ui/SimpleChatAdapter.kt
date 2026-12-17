@@ -1502,6 +1502,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         // unreadable on an outgoing accent bubble.
         holder.txtAttachmentSize.setTextColor(metaColor)
         holder.txtAttachmentEta.setTextColor(metaColor)
+        holder.editedLabel.setTextColor(metaColor)
         // The status tick and the "seen by" indicator are NOT inside the bubble. They sit BESIDE it,
         // directly on the chat background, so they use colorOnSurfaceVariant, not the bubble's
         // text colour (`onColor`), which only works inside the bubble.
@@ -1509,9 +1510,8 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             holder.container, com.google.android.material.R.attr.colorOnSurfaceVariant
         )
         holder.status.imageTintList = android.content.res.ColorStateList.valueOf(sideColor)
-        // Time and "edited" sit below the bubble, on the chat background.
+        // Time sits below the bubble, on the chat background.
         holder.timestamp.setTextColor(sideColor)
-        holder.editedLabel.setTextColor(sideColor)
 
         if (!item.isMine && item.senderName != null && !groupedWithPrevious) {
             holder.senderName.text = item.senderName
@@ -1755,7 +1755,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         holder.timestamp.visibility = if (groupedWithNext) View.GONE else View.VISIBLE
         // The row sits below the bubble: an empty row would still leave its margin as a gap,
         // and MergedBubbleDecoration cuts a group at any gap.
-        holder.metaRow.visibility = if (holder.timestamp.visibility == View.GONE && holder.editedLabel.visibility == View.GONE) View.GONE else View.VISIBLE
+        holder.metaRow.visibility = holder.timestamp.visibility
 
         // Only a message that is not yet out, or that failed, carries a status mark. A sent message
         // shows nothing; its read state is the seen-by avatars below.
