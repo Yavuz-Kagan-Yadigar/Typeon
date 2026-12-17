@@ -200,6 +200,19 @@
                 app:strokeColor="?attr/colorOutline"
                 app:strokeWidth="1dp" />
 
+            <!-- Play badge: marks a video preview (SimpleChatAdapter.showThumb). -->
+            <ImageView
+                android:id="@+id/imgMediaPlay"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="center"
+                android:padding="14dp"
+                android:background="@drawable/media_play_circle"
+                android:src="@drawable/ic_play"
+                app:tint="#FFFFFF"
+                android:contentDescription="@null"
+                android:visibility="gone" />
+
             <!-- Size on the media itself (SimpleChatAdapter.showThumb). -->
             <TextView
                 android:id="@+id/txtMediaSize"

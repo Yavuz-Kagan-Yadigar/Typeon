@@ -786,7 +786,13 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
         val txtAttachmentSize: TextView = itemView.findViewById(R.id.txtAttachmentSize)
         val txtMediaSize: TextView = itemView.findViewById(R.id.txtMediaSize)
         /** The preview and the size pill on it show and hide together. */
-        fun showThumb(v: Int) { imgAttachmentThumbnail.visibility = v; txtMediaSize.visibility = v }
+        val imgMediaPlay: ImageView = itemView.findViewById(R.id.imgMediaPlay)
+        /** Set before showThumb: a video preview carries a play badge. */
+        var thumbIsVideo = false
+        fun showThumb(v: Int) {
+            imgAttachmentThumbnail.visibility = v; txtMediaSize.visibility = v
+            imgMediaPlay.visibility = if (thumbIsVideo) v else View.GONE
+        }
         val progressAttachment: LinearProgressIndicator = itemView.findViewById(R.id.progressAttachment)
         val txtAttachmentEta: TextView = itemView.findViewById(R.id.txtAttachmentEta)
         val btnAttachmentDownload: Button = itemView.findViewById(R.id.btnAttachmentDownload)
@@ -1950,6 +1956,7 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
             return
         }
 
+        holder.thumbIsVideo = attachment.mimeType.startsWith("video/")
         // If the preview is present, it is shown without downloading the full file.
         val preview = attachment.previewJpeg
         val thumb = holder.imgAttachmentThumbnail
