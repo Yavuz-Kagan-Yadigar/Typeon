@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Notification small icon: white bars from icon.svg on a transparent canvas. Android draws it as an alpha-only silhouette, so the full-colour launcher icon cannot be used here. -->
+<!-- Notification small icon: white bars from icons/icon.svg on a transparent canvas. Android draws it as an alpha-only silhouette, so the full-colour launcher icon cannot be used here. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="200" android:viewportHeight="200">
