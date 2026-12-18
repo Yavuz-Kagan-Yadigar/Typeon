@@ -1,10 +1,10 @@
 # Typeon
 
-Typeon is a privacy- and security-first, feature-rich peer-to-peer messenger. It does not require a central server: phones talk directly over Tor by default, messages are end-to-end encrypted with hybrid post-quantum keys, and there is no phone number, email address, or account to sign up with. You add people by scanning a QR code or entering a pairing code. When Tor is blocked, Typeon falls back to Snowflake or obfs4 bridges.
+Typeon is a privacy and security first, feature rich peer-to-peer messenger. It does not require a central server: phones talk directly over Tor or LAN, messages are end-to-end encrypted with hybrid post-quantum keys, and there is no phone number, email address, or account to sign up with. You add people by scanning a QR code or entering a pairing code. When Tor is blocked, Typeon falls back to Snowflake or obfs4 bridges.
 
 Android is the primary client. Linux and Windows desktops can be linked to your phone as extra devices, up to five active devices per identity. The desktop client is experimental.
 
-There is no web or iOS client: neither platform lets an app run the Tor onion service that Typeon relies on.
+There is no web or iOS client: neither platform lets an app run the Tor onion service that Typeon relies on. Ideas for a workaround is welcomed.
 
 Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/releases).
 
@@ -14,7 +14,7 @@ Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/
 - **Calls.** Voice and video calls, one-to-one or in a group, with screen sharing on Android. Call several contacts from the Calls tab.
 - **Groups.** Separate group encryption and membership management.
 - **Whiteboard.** A shared whiteboard inside chats, with multiple pages, drawing and text.
-- **Image and video editors.** Built-in editing before sending. The video editor has a timeline with cut, delete, speed control, clip arrangement, and importing multiple files into one clip. The image editor has freehand drawing with colors and brush size, crop, rotate, and revert.
+- **Image and video editors.** Built-in editing before sending. The video editor has a timeline with cut, delete, speed control, clip arrangement, and importing multiple files into one clip. The image editor has freehand drawing with colors and brush size, crop, rotate, and blur.
 - **Voice messages.** Offline transcription with Whisper. You can choose between three models, or import a model manually.
 - **Contacts.** Add by QR code or pairing code. Message requests, introductions, and private callsigns only you see. When you share a contact, the recipient sees a placeholder until they approve; after approval the shared contact appears and is added automatically.
 - **Privacy controls.** Disappearing messages per chat (off by default), view-once photos and videos, private notifications that show only counts, and an app lock with optional fingerprint unlock.
@@ -23,7 +23,7 @@ Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/
 - **Devices and network.** Link a tablet or desktop by QR code or text code; history, contacts and groups stay in sync. A connection doctor checks Tor, your servers and your devices. Auto-download controls per network and file type. By default nothing downloads on mobile data, and the size limit is 50 MB.
 - **Censorship resistance.** Snowflake and obfs4 bridges when Tor is blocked.
 - **Typeon server.** An optional self-hosted store-and-forward server that can run as an app on an old phone or as a Linux binary. It has its own settings screen, a join code and QR to enroll devices, a list of enrolled devices, and revoke and block controls.
-- **Updates.** The Android app checks for updates itself, over Tor, and verifies a signed checksum before offering an update.
+- **Updates.** The Android app checks for updates itself, over Tor by default, and verifies a signed checksum before offering an update.
 - **Recovery file.** Export an encrypted recovery file and import it on a new device to restore your identity, linked-device keys and history. The file is protected with a password using Argon2id.
 - **Look and accessibility.** Material You or custom colors, wallpaper blur and dimming, custom fonts and text size, high-contrast mode, reduced motion, and eight languages.
 
@@ -48,7 +48,7 @@ See the sections below for how it protects you and how to run your own optional 
   </tr>
 </table>
 
-## How it protects you
+##Security & Privacy
 
 - **Encryption.** Each conversation uses a double ratchet with hybrid post-quantum keys: X25519 with ML-KEM-1024 for key exchange, and Ed25519 with ML-DSA-87 for identity signatures. Keys rotate every few minutes.
 - **Network.** Traffic goes through Tor onion services by default, so contacts and servers don't see your IP address. If Tor is blocked where you are, Typeon falls back to Snowflake or obfs4 bridges automatically. LAN-only mode and a per-contact "Direct on same Wi-Fi" switch are optional and off by default.
@@ -75,7 +75,7 @@ The store-and-forward server is optional. Without one, messages still arrive whe
 
 ## Status
 
-Typeon is a personal project developed and tested on a handful of real devices. It has been through dozens of code review rounds across 7 different LLM families, but no independent security audit. Each new major version (x.0.0) may break compatibility with older ones, so keep every device on the same version. Auto-update handles this, but outdated devices are extra load for up-to-date ones.
+Typeon is a personal project developed with ai and tested on a handful of real devices. It has been through dozens of code review rounds across 7 different LLM families, but no independent security audit. Each new major version (x.0.0) may break compatibility with older ones, so keep every device on the same version. Auto-update handles this, but outdated devices are extra load for up-to-date ones.
 
 Ideas, bug reports and contributions are welcome.
 
