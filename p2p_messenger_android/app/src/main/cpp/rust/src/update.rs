@@ -262,8 +262,8 @@ async fn idle<T, E: std::error::Error>(what: &str, f: impl std::future::Future<O
 /// Plain HTTP/1.1 GET over Tor and TLS. Follows redirects to GitHub hosts only. The body goes to `sink`.
 /// `from` > 0 asks for the bytes from that offset on (a resumed download); a server that ignores the range
 /// fails with `range ignored`.
-async fn get(tor: &Tor, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send)) -> Result<(), String> {
-    get_from(Some(tor), url, max, from, None, github_host, sink).await
+async fn get(route: Option<&Tor>, url: &str, max: u64, from: u64, sink: &mut (dyn FnMut(&[u8]) -> Result<(), String> + Send)) -> Result<(), String> {
+    get_from(route, url, max, from, None, github_host, sink).await
 }
 
 fn github_host(host: &str) -> bool {
@@ -449,9 +449,9 @@ async fn get_from(
     Err("too many redirects".into())
 }
 
-async fn get_text(tor: &Tor, url: &str) -> Result<String, String> {
+async fn get_text(route: Option<&Tor>, url: &str) -> Result<String, String> {
     let mut body = Vec::new();
-    get(tor, url, MAX_SMALL_BYTES, 0, &mut |b| {
+    get(route, url, MAX_SMALL_BYTES, 0, &mut |b| {
         body.extend_from_slice(b);
         Ok(())
     })
@@ -497,14 +497,19 @@ pub async fn check(tor: &Tor, dir: &Path, current: &str, asset: &str, force: boo
 /// download hashed to it) alongside the verified path. The Android JNI
 /// wrappers plumb it to Kotlin, which re-hashes the file before installing.
 pub async fn check_with_digest(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
-    let result = check_inner(tor, dir, current, asset, force, downgrade).await;
+    check_route_with_digest(Some(tor), dir, current, asset, force, downgrade).await
+}
+
+/// Like [`check_with_digest`], but `route` None fetches straight from GitHub (the user's "Update over Tor" switch off).
+pub async fn check_route_with_digest(route: Option<&Tor>, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
+    let result = check_inner(route, dir, current, asset, force, downgrade).await;
     if let Err(e) = &result {
         set_status(dir, None, &format!("error {e}"));
     }
     result
 }
 
-async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
+async fn check_inner(route: Option<&Tor>, dir: &Path, current: &str, asset: &str, force: bool, downgrade: bool) -> Result<Option<(String, PathBuf, String)>, String> {
     // One check per process: two at once (switch flipped twice, periodic + immediate work) wrote the same
     // `.part` file.
     static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -528,7 +533,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
     }
     set_status(dir, None, "checking");
     let beta = beta_enabled(dir);
-    let atom = get_text(tor, &format!("https://github.com/{REPO}/releases.atom")).await?;
+    let atom = get_text(route, &format!("https://github.com/{REPO}/releases.atom")).await?;
     // The newest release that has our asset. A tag without one (release not published yet, or a build that
     // left this platform out) is skipped, and is looked at again after `WAIT_RETRY`.
     let rollback = downgrade && !beta && current.contains('-');
@@ -547,7 +552,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
         let version = tag.trim_start_matches('v').to_string();
         let name = asset.replace("{v}", &version);
         let base = format!("https://github.com/{REPO}/releases/download/{tag}");
-        let sums = match get_text(tor, &format!("{base}/SHA256SUMS")).await {
+        let sums = match get_text(route, &format!("{base}/SHA256SUMS")).await {
             Ok(s) => s,
             Err(e) if e.starts_with("HTTP 404") => {
                 skipped = true;
@@ -560,7 +565,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
             continue;
         };
         // Signed by the owner after CI published the release; until then the release waits.
-        let sig = match get_text(tor, &format!("{base}/SHA256SUMS.sig")).await {
+        let sig = match get_text(route, &format!("{base}/SHA256SUMS.sig")).await {
             Ok(s) => s,
             Err(e) if e.starts_with("HTTP 404") => {
                 skipped = true;
@@ -626,7 +631,7 @@ async fn check_inner(tor: &Tor, dir: &Path, current: &str, asset: &str, force: b
         let result = if complete {
             Ok(())
         } else {
-            get(tor, &format!("{base}/{name}"), MAX_ASSET_BYTES.saturating_sub(done), done, &mut |b| {
+            get(route, &format!("{base}/{name}"), MAX_ASSET_BYTES.saturating_sub(done), done, &mut |b| {
                 let before = done >> 20;
                 done += b.len() as u64;
                 if done >> 20 != before {
@@ -685,19 +690,14 @@ impl crate::P2PCore {
     }
 }
 
-/// True = this check must not run. `update_over_tor` off skips every check: the
-/// only fetch path here is over Tor (`get`), there is no direct one. Wifi-only
-/// on a metered network skips unless `force` (a manual check-now), matching the
-/// WorkManager behavior the Kotlin side had before these prefs existed.
+/// True = this check must not run. Wi-Fi-only on a metered network skips unless `force` (a manual
+/// check-now), matching the WorkManager behavior the Kotlin side had before these prefs existed.
+/// `update_over_tor` off is not a skip: the check runs on a direct connection (see [`update_route`]).
 fn update_skip_for_prefs(force: bool) -> Result<bool, String> {
-    let (over_tor, wifi_only, metered) = crate::catch_panic(|| {
+    let (wifi_only, metered) = crate::catch_panic(|| {
         let core = crate::core_lock_read();
-        (core.update_over_tor(), core.update_wifi_only(), core.metered)
+        (core.update_wifi_only(), core.metered)
     })?;
-    if !over_tor {
-        log::info!("update: skipped, update_over_tor is off and there is no direct fetch path");
-        return Ok(true);
-    }
     if wifi_only && metered && !force {
         log::info!("update: skipped, update_wifi_only is on and the network is metered");
         return Ok(true);
@@ -812,13 +812,12 @@ pub fn check_blocking(dir: &str, current: &str, asset: &str, force: bool, downgr
     if update_skip_for_prefs(force)? {
         return Ok(None);
     }
-    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))
-        .map_err(|e| e)?
-        .ok_or("Tor is not running")?;
+    let route = update_route()?;
     crate::RUNTIME.block_on(async {
-        tokio::time::timeout(Duration::from_secs(3600), check(&tor, Path::new(dir), current, asset, force, downgrade))
+        tokio::time::timeout(Duration::from_secs(3600), check_route_with_digest(route.as_ref(), Path::new(dir), current, asset, force, downgrade))
             .await
             .map_err(|_| "update check timed out".to_string())?
+            .map(|o| o.map(|(v, p, _)| (v, p)))
     })
 }
 
@@ -827,14 +826,23 @@ pub fn check_blocking_with_digest(dir: &str, current: &str, asset: &str, force: 
     if update_skip_for_prefs(force)? {
         return Ok(None);
     }
-    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))
-        .map_err(|e| e)?
-        .ok_or("Tor is not running")?;
+    let route = update_route()?;
     crate::RUNTIME.block_on(async {
-        tokio::time::timeout(Duration::from_secs(3600), check_with_digest(&tor, Path::new(dir), current, asset, force, downgrade))
+        tokio::time::timeout(Duration::from_secs(3600), check_route_with_digest(route.as_ref(), Path::new(dir), current, asset, force, downgrade))
             .await
             .map_err(|_| "update check timed out".to_string())?
     })
+}
+
+/// Tor client for the update check when the "Update over Tor" switch is on; `None` = direct GitHub connection.
+fn update_route() -> Result<Option<Tor>, String> {
+    let over_tor = crate::catch_panic(|| crate::core_lock_read().update_over_tor())?;
+    if !over_tor {
+        return Ok(None);
+    }
+    let tor = crate::catch_panic(|| crate::core_lock_read().tor.as_ref().map(|t| t.client.clone()))?
+        .ok_or("Tor is not running")?;
+    Ok(Some(tor))
 }
 
 #[cfg(test)]

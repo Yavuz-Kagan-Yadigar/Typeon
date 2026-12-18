@@ -57,7 +57,9 @@ object SelfUpdate {
         WorkManager.getInstance(context).enqueueUniqueWork(
             "self_update_now", ExistingWorkPolicy.REPLACE,
             // Asked for by the user: any network, metered too.
-            OneTimeWorkRequestBuilder<UpdateWorker>().setConstraints(constraints(NetworkType.CONNECTED)).build()
+            // `manual`: the core skips a metered network (Wi-Fi-only setting) unless forced.
+            OneTimeWorkRequestBuilder<UpdateWorker>().setConstraints(constraints(NetworkType.CONNECTED))
+                .setInputData(androidx.work.Data.Builder().putBoolean(UpdateWorker.MANUAL, true).build()).build()
         )
     }
 
@@ -314,6 +316,10 @@ object SelfUpdate {
 }
 
 class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    companion object {
+        const val MANUAL = "manual"
+    }
+
     override fun doWork(): Result {
         // The check rides the core's Tor client, which only runs inside P2PService.
         // No account (logged out, wiped): nothing will start the service, so retrying only wakes the phone.
@@ -331,12 +337,16 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
             return if (account) Result.retry() else Result.success()
         }
         val ctx = applicationContext
-        val out = P2PLib.checkUpdate(SelfUpdate.dir(ctx).absolutePath, SelfUpdate.currentVersion(ctx), false)
+        val force = inputData.getBoolean(MANUAL, false)
+        val out = P2PLib.checkUpdate(SelfUpdate.dir(ctx).absolutePath, SelfUpdate.currentVersion(ctx), force)
         if (out.startsWith("Error:")) {
             Log.w("SelfUpdate", out)
             SelfUpdate.noteError(ctx, out)
             return Result.retry()
         }
+        // Empty output with `checking` still in the status file: the core skipped without writing a state
+        // (metered network, Wi-Fi only). Without this the settings card spins until the 5 min stale check.
+        if (out.isEmpty()) SelfUpdate.noteError(ctx, "Error: skipped on a metered network (Wi-Fi only setting)")
         if (out.isNotEmpty()) try {
             // `path\tdigest` from the native check; no tab (old native) -> digest null -> install refuses.
             // Kept in `pending` so Settings can re-prompt this very install later (see installPending).
