@@ -29,7 +29,7 @@ Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/
 
 See the sections below for how it protects you and how to run your own optional server.
 
-## Screenshots
+## Gallery
 
 <table>
   <tr>
@@ -48,7 +48,7 @@ See the sections below for how it protects you and how to run your own optional 
   </tr>
 </table>
 
-##Security & Privacy
+## Security & Privacy
 
 - **Encryption.** Each conversation uses a double ratchet with hybrid post-quantum keys: X25519 with ML-KEM-1024 for key exchange, and Ed25519 with ML-DSA-87 for identity signatures. Keys rotate every few minutes.
 - **Network.** Traffic goes through Tor onion services by default, so contacts and servers don't see your IP address. If Tor is blocked where you are, Typeon falls back to Snowflake or obfs4 bridges automatically. LAN-only mode and a per-contact "Direct on same Wi-Fi" switch are optional and off by default.
