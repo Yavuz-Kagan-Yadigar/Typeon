@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Rows per restore page: about 1 s of resends on a mid-range phone.
+const DURABLE_RESTORE_PAGE: usize = 100;
+
 impl P2PCore {
 
     /// Persists `self.ratchets[peer_device_fingerprint]` (if present) to disk, encrypted. It repeats the AEAD pattern of `persist_skipped_key`
@@ -907,15 +910,21 @@ impl P2PCore {
         // `awaiting_confirmation` (or in `tried` when the send failed), so the
         // next page's filter skips them and reaches rows behind the first 1000
         // without waiting for the next process start.
-        let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
-        loop {
-            if self.load_pending_durable_retries_page(&mut tried) < 1000 {
-                break;
-            }
+        // Restarts the pass (rows tried so far are tried again). `durable_restore_step` does the work.
+        self.durable_restore = Some(std::collections::HashSet::new());
+        self.durable_restore_step();
+    }
+
+    /// One page of the pending restore. Resending re-encrypts and re-signs each row (several ms each), so a whole queue at once
+    /// held the core lock long enough to leave the chat list blank after unlock.
+    pub(crate) fn durable_restore_step(&mut self) {
+        let Some(mut tried) = self.durable_restore.take() else { return };
+        if self.load_pending_durable_retries_page(&mut tried) >= DURABLE_RESTORE_PAGE {
+            self.durable_restore = Some(tried);
         }
     }
 
-    /// One page (at most 1000 rows) of `load_pending_durable_retries_from_db`;
+    /// One page (at most `DURABLE_RESTORE_PAGE` rows) of `load_pending_durable_retries_from_db`;
     /// returns how many rows it attempted, so the caller knows to page again.
     fn load_pending_durable_retries_page(&mut self, tried: &mut std::collections::HashSet<String>) -> usize {
         // CRITICAL: the DB read (conn / stmt / rows) lives in its OWN block. The calls below (`self.send_message_content`, `self.remove_durable_retry`)
@@ -941,7 +950,7 @@ impl P2PCore {
             if let Err(e) = conn.execute("DELETE FROM pending_durable_retries WHERE created_at < ?1", params![cutoff]) {
                 error!("Expired persistent retry records could not be deleted: {}", e);
             }
-            // Read the keys of every row first (small), then the oldest 1000 that would really be sent now. A plain `LIMIT 1000` read rows of stale
+            // Read the keys of every row first (small), then the oldest page that would really be sent now. A plain `LIMIT 1000` read rows of stale
             // devices or rows already in memory, and the rest never came through.
             // The caller pages: rows attempted in this run (`tried`) are skipped.
             let mut heads: Vec<(String, String, u64)> = Vec::new();
@@ -961,7 +970,7 @@ impl P2PCore {
             }
             for (message_id, peer_fp, created_at) in heads.into_iter()
                 .filter(|(id, fp, _)| !tried.contains(id) && !self.awaiting_confirmation.contains_key(id) && self.device_recently_seen(fp))
-                .take(1000)
+                .take(DURABLE_RESTORE_PAGE)
             {
                 let blob: Option<(Vec<u8>, Option<Vec<u8>>)> = conn.query_row(
                     "SELECT content_cbor, sent_cbor FROM pending_durable_retries WHERE message_id = ?1",

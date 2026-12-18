@@ -1665,6 +1665,7 @@ impl P2PCore {
         self.ratchets.clear();
         self.groups.clear();
         self.awaiting_confirmation.clear();
+        self.durable_restore = None;
         self.pending_group_messages.clear();
         self.wb_outbox.clear();
         self.wb_reply_at.clear();

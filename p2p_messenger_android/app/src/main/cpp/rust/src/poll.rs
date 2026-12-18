@@ -25,6 +25,7 @@ impl P2PCore {
         if CORE_PANICKED.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.attachment_events.push(r#"{"type":"core_panic"}"#.to_string());
         }
+        self.durable_restore_step();
         if self.network_change_pending
             && mono_ms().saturating_sub(self.last_network_change_at) >= NETWORK_CHANGE_DEBOUNCE_MS
         {

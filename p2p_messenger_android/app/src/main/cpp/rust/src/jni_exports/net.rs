@@ -9,8 +9,7 @@ pub extern "system" fn Java_com_p2p_messenger_P2PLib_startNetwork<'local>(mut en
         // JNI thread, so calling it without setting up the context by hand with `RUNTIME.enter()` panics (see the `catch_panic` docs: JNI calls can come
         // from any Java/Kotlin thread, so the context must be set up in EVERY JNI export. Entering on one thread does not affect another).
         let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        core.start_network(node_mode != 0, tor_enabled != 0)
+        crate::network::start_network_unlocked(node_mode != 0, tor_enabled != 0)
     });
     match result {
         Ok(Ok(pid)) => safe_new_jstring(&mut env, pid),

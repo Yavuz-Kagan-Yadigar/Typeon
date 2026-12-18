@@ -140,6 +140,7 @@ impl P2PCore {
             durable_reload_at: 0,
             first_contact_cache: std::cell::RefCell::new(None),
             regen_skip_id: None,
+            durable_restore: None,
             last_storage_sweep_at: 0,
             known_relay_peers: HashMap::new(),
             fast_reconnect_until: 0,

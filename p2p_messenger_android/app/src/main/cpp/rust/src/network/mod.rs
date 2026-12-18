@@ -100,11 +100,33 @@ impl P2PCore {
     }
 }
 
+/// Starts the network. arti's client creation reads its directory cache from disk (seconds on a phone), so it runs
+/// WITHOUT the core lock: under it, the chat and contact lists stayed blank after unlock until Tor was set up.
+/// `STARTING` keeps two callers from creating two arti clients on the same state dir.
+pub(crate) fn start_network_unlocked(node_mode: bool, tor_enabled: bool) -> Result<String, String> {
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = {
+        let core = core_lock();
+        let wants_tor = core.swarm.is_none() && tor_enabled && !core.lan_only_mode() && core.storage_keys_ready();
+        if wants_tor { core.app_files_dir.clone() } else { None }
+    };
+    let prelaunched = match dir {
+        Some(d) => Some(
+            tor::TorHandle::launch(&format!("{}/arti_state", d), &format!("{}/arti_cache", d), TOR_LIBP2P_PORT)
+                .map_err(|e| format!("Tor network failed to start: {}", e))?,
+        ),
+        None => None,
+    };
+    core_lock().start_network(node_mode, tor_enabled, prelaunched)
+}
+
 impl P2PCore {
 
     // --- Network and discovery ---
 
-    pub(crate) fn start_network(&mut self, node_mode: bool, tor_enabled: bool) -> Result<String, String> {
+    /// `prelaunched`: arti already created by [`start_network_unlocked`] without the core lock. None = create it here.
+    pub(crate) fn start_network(&mut self, node_mode: bool, tor_enabled: bool, prelaunched: Option<(tor::TorHandle, tor::OnionListen)>) -> Result<String, String> {
         // Repeat calls in one process (Android restarts the service) would start a second
         // arti on the same state dir and listen twice on the same port.
         if let Some(swarm) = &self.swarm {
@@ -142,8 +164,11 @@ impl P2PCore {
             info!("LAN-only mode: Tor off, TCP + mDNS on the local network");
             (None, None)
         } else {
-            let (h, l) = tor::TorHandle::launch(&state_dir, &cache_dir, TOR_LIBP2P_PORT)
-                .map_err(|e| format!("Tor network failed to start: {}", e))?;
+            let (h, l) = match prelaunched {
+                Some(p) => p,
+                None => tor::TorHandle::launch(&state_dir, &cache_dir, TOR_LIBP2P_PORT)
+                    .map_err(|e| format!("Tor network failed to start: {}", e))?,
+            };
             (Some(h), Some(l))
         };
         let tor_client = tor_handle.as_ref().map(|h| h.client.clone());

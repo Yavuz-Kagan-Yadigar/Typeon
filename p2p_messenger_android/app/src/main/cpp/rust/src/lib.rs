@@ -661,6 +661,9 @@ struct P2PCore {
     /// `regen_pending_for_peer` runs inside that send, it leaves this message out. Otherwise it
     /// would go out twice: once from the regen, once from the outer send.
     regen_skip_id: Option<String>,
+    /// Retry-queue restore in progress: message ids already attempted in this pass. `poll_events` restores one page per turn, so
+    /// a large queue (thousands of sibling echoes) does not hold the core lock for many seconds. None = no restore pending.
+    durable_restore: Option<std::collections::HashSet<String>>,
     /// When `group_sync_sweep` reads the parked per-device copies again (`park_device_copies`).
     /// 0 means nothing was parked since the last read.
     durable_reload_at: u64,

@@ -151,8 +151,7 @@ pub fn set_skipped_key_encryption_key(key_bytes: &[u8]) -> bool {
 pub fn start_network(node_mode: bool, tor_enabled: bool) -> String {
     string_result(catch_panic(move || {
         let _guard = RUNTIME.enter();
-        let mut core = core_lock();
-        core.start_network(node_mode, tor_enabled)
+        crate::network::start_network_unlocked(node_mode, tor_enabled)
     }))
 }
 
