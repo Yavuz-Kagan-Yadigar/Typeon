@@ -9,7 +9,9 @@
 # against that env pin and this script refuses to sign out anything else.
 set -eu
 die() { echo "sign-release: REFUSED: $*" >&2; exit 1; }
-PIN=${TYPEON_RELEASE_CERT_SHA256:-}
+# Env pin wins; else the local file next to the signing key (not in the repo).
+PIN=${TYPEON_RELEASE_CERT_SHA256:-$(cat "${TYPEON_SIGNING:-$HOME/.config/typeon-signing}/release-cert.sha256" 2>/dev/null | tr -d "[:space:]")}
+export TYPEON_RELEASE_CERT_SHA256="$PIN"
 [ -n "$PIN" ] || die "TYPEON_RELEASE_CERT_SHA256 not set (no pinned release cert in repo)"
 case $PIN in
     *[!0-9a-f]*) die "TYPEON_RELEASE_CERT_SHA256 must be lowercase hex" ;;

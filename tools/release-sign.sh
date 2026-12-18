@@ -20,7 +20,9 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-21}"
 PATH="$JAVA_HOME/bin:$PATH"
 die() { echo "REFUSED: $*" >&2; exit 1; }
-PIN=${TYPEON_RELEASE_CERT_SHA256:-}
+# Env pin wins; else the local file next to the signing key (not in the repo).
+PIN=${TYPEON_RELEASE_CERT_SHA256:-$(cat "${TYPEON_SIGNING:-$HOME/.config/typeon-signing}/release-cert.sha256" 2>/dev/null | tr -d "[:space:]")}
+export TYPEON_RELEASE_CERT_SHA256="$PIN"
 [ -n "$PIN" ] || die "TYPEON_RELEASE_CERT_SHA256 not set (no pinned release cert in repo)"
 case $PIN in
     *[!0-9a-f]*) die "TYPEON_RELEASE_CERT_SHA256 must be 64 lowercase hex chars" ;;
@@ -137,3 +139,10 @@ if [ -f dist/SHA256SUMS ] && ! cmp -s dist/SHA256SUMS "$T/SHA256SUMS"; then
 fi
 cp "$T/SHA256SUMS" dist/SHA256SUMS
 (cd dist && sha256sum -c --quiet SHA256SUMS) && echo "dist/ ready for $TAG"
+
+# Own F-Droid repo (stable tags only): its index key stays on this machine, like the update key.
+V=${TAG#v}
+case "$V" in
+    *-*) ;;
+    *) if [ -d "$HOME/typeon-fdroid" ]; then tools/fdroid-repo.sh "$V"; else echo "no ~/typeon-fdroid: F-Droid repo not updated"; fi ;;
+esac
