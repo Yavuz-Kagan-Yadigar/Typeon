@@ -1785,6 +1785,8 @@ impl P2PCore {
                     .map(|d| my_id_now.as_deref() == Some(d.identity_id.as_str()))
                     .unwrap_or(false);
                 if !from_sibling {
+                    // Dropped, but acked: unacked, the sender resent it for its whole retry window.
+                    self.send_ack(&peer_fp, &message_id);
                     serde_json::json!({"type": "noop"})
                 } else {
                     let own_id = my_id_now.clone().unwrap_or_default();

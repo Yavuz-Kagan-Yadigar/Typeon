@@ -407,7 +407,8 @@ impl P2PCore {
                 None => false,
             };
             // The real give-up limit is `original_sent_at` (when the message first entered the queue, stable across refreshes).
-            let give_up_for_real = now.saturating_sub(original_sent_at) > TEXT_RETRY_GIVE_UP_MS;
+            let give_up_ms = if matches!(regen_content, Some(MessageContent::SiblingEcho { .. })) { SIBLING_ECHO_GIVE_UP_MS } else { TEXT_RETRY_GIVE_UP_MS };
+            let give_up_for_real = now.saturating_sub(original_sent_at) > give_up_ms;
             // Age alone, same chain generation: the peer can still open these bytes (it keeps a replaced receive chain for 7 days), and
             // the server already holds them. They are offered again unchanged, not re-encrypted. A peer that cannot open them asks for a fresh copy (`ResendRequest`).
             // Only a lost handshake needs a new session: `maybe_redo_handshake` checks that (it throttles itself) and regenerates every

@@ -466,6 +466,8 @@ pub(crate) const MAX_UNCONFIRMED_AGE_MS: u64 = 25 * 60 * 1000;
 /// this value, so attachments are kept for the same time. A file offer that is still being retried finds its file on disk. On app start (Kotlin
 /// `retryAllPendingNow`), everything in this window is retried at once.
 pub(crate) const TEXT_RETRY_GIVE_UP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Give-up window for a `SiblingEcho`: an echo is no user message, and the sibling journal / back-fill covers what is lost.
+pub(crate) const SIBLING_ECHO_GIVE_UP_MS: u64 = 24 * 60 * 60 * 1000;
 /// See `link_request_open_until`. The grant can arrive late after the primary device scans the QR, because of permanent retry or the server mailbox
 /// (for example the secondary was offline, or restarted). The window is written to disk.
 /// One hour: while the window is open, any paired contact can attach this device to its own identity with a grant that it signs itself (the device

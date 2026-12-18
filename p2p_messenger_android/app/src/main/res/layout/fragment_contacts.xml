@@ -96,6 +96,7 @@
             android:layout_marginTop="24dp"
             android:gravity="center"
             android:alpha="0.6"
+            android:visibility="gone"
             android:text="@string/msg_no_contacts"/>
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recyclerContacts"

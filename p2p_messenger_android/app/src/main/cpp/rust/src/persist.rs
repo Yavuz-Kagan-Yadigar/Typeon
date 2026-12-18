@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Rows per restore page: about 1 s of resends on a mid-range phone.
-const DURABLE_RESTORE_PAGE: usize = 100;
+/// Rows per restore page: about 0.7 s of resends on a Redmi Note 9S (100 rows held the lock 3.3 s).
+const DURABLE_RESTORE_PAGE: usize = 20;
 
 impl P2PCore {
 
@@ -911,83 +911,83 @@ impl P2PCore {
         // next page's filter skips them and reaches rows behind the first 1000
         // without waiting for the next process start.
         // Restarts the pass (rows tried so far are tried again). `durable_restore_step` does the work.
-        self.durable_restore = Some(std::collections::HashSet::new());
+        // The table is scanned here once per pass: through SQLCipher a full scan of a few thousand rows costs most of a second, and a
+        // scan per page made every page hold the core lock for over 2 s.
+        if self.skipped_key_encryption_key.is_none() {
+            return;
+        }
+        let mut expired: Vec<String> = Vec::new();
+        let mut heads: Vec<(String, String, u64)> = Vec::new();
+        {
+            let Some(conn) = &self.db else { return };
+            // Expired rows first. Past the 7-day give-up, nothing retries them, and they were read again on every start.
+            let cutoff = current_time_ms().saturating_sub(TEXT_RETRY_GIVE_UP_MS) as i64;
+            // Read the keys of every row (small), oldest first. A page then takes the oldest rows that would really be sent now.
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT message_id, peer_device_fingerprint, created_at FROM pending_durable_retries ORDER BY created_at"
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+                }) {
+                    for (id, fp, created) in rows.flatten() {
+                        if created < cutoff { expired.push(id) } else { heads.push((id, fp, created as u64)) }
+                    }
+                }
+            }
+            if !expired.is_empty() {
+                if let Err(e) = conn.execute("DELETE FROM pending_durable_retries WHERE created_at < ?1", params![cutoff]) {
+                    error!("Expired persistent retry records could not be deleted: {}", e);
+                }
+            }
+        }
+        // Their messages are marked failed. An expired entry still in memory is failed by the age arm of the retry loop.
+        expired.retain(|id| !self.awaiting_confirmation.contains_key(id));
+        self.fail_orphaned_sends(&expired);
+        self.durable_restore = Some((std::collections::HashSet::new(), heads));
         self.durable_restore_step();
     }
 
     /// One page of the pending restore. Resending re-encrypts and re-signs each row (several ms each), so a whole queue at once
     /// held the core lock long enough to leave the chat list blank after unlock.
     pub(crate) fn durable_restore_step(&mut self) {
-        let Some(mut tried) = self.durable_restore.take() else { return };
-        if self.load_pending_durable_retries_page(&mut tried) >= DURABLE_RESTORE_PAGE {
-            self.durable_restore = Some(tried);
+        let Some((mut tried, heads)) = self.durable_restore.take() else { return };
+        if self.load_pending_durable_retries_page(&mut tried, &heads) >= DURABLE_RESTORE_PAGE {
+            self.durable_restore = Some((tried, heads));
         }
     }
 
     /// One page (at most `DURABLE_RESTORE_PAGE` rows) of `load_pending_durable_retries_from_db`;
     /// returns how many rows it attempted, so the caller knows to page again.
-    fn load_pending_durable_retries_page(&mut self, tried: &mut std::collections::HashSet<String>) -> usize {
-        // CRITICAL: the DB read (conn / stmt / rows) lives in its OWN block. The calls below (`self.send_message_content`, `self.remove_durable_retry`)
-        // borrow ALL of `self`, so the `conn` borrow (derived from `&self.db`) must end BEFORE this block closes. Otherwise the compiler reports
-        // "cannot borrow `*self` as mutable because it is also borrowed as immutable". The reason is the rusqlite `Rows` / `MappedRows` Drop
-        // implementation: NLL cannot shorten that borrow on its own, because it depends on the last use.
-        // See `load_pending_group_messages_from_db`, which is also called from `touch_device_seen` at any time.
+    fn load_pending_durable_retries_page(&mut self, tried: &mut std::collections::HashSet<String>, heads: &[(String, String, u64)]) -> usize {
+        // The DB read lives in its own block: the calls below borrow all of `self`, so the `conn` borrow must end first.
         if self.skipped_key_encryption_key.is_none() {
             return 0;
         }
         let mut loaded: Vec<(String, String, Vec<u8>, u64, Option<Vec<u8>>)> = Vec::new();
-        let mut expired: Vec<String> = Vec::new();
+        let mut picked = 0;
         {
             let conn = match &self.db { Some(c) => c, None => return 0 };
-            // Expired rows first. Past the 7-day give-up, nothing retries them, and they were read again on every start.
-            let cutoff = current_time_ms().saturating_sub(TEXT_RETRY_GIVE_UP_MS) as i64;
-            // Their messages are marked failed below.
-            if let Ok(mut stmt) = conn.prepare("SELECT message_id FROM pending_durable_retries WHERE created_at < ?1") {
-                if let Ok(rows) = stmt.query_map(params![cutoff], |r| r.get::<_, String>(0)) {
-                    expired.extend(rows.flatten());
-                }
-            }
-            if let Err(e) = conn.execute("DELETE FROM pending_durable_retries WHERE created_at < ?1", params![cutoff]) {
-                error!("Expired persistent retry records could not be deleted: {}", e);
-            }
-            // Read the keys of every row first (small), then the oldest page that would really be sent now. A plain `LIMIT 1000` read rows of stale
-            // devices or rows already in memory, and the rest never came through.
-            // The caller pages: rows attempted in this run (`tried`) are skipped.
-            let mut heads: Vec<(String, String, u64)> = Vec::new();
-            {
-                let mut stmt = match conn.prepare(
-                    "SELECT message_id, peer_device_fingerprint, created_at FROM pending_durable_retries ORDER BY created_at"
-                ) {
-                    Ok(s) => s,
-                    Err(_) => return 0,
-                };
-                let rows = stmt.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)? as u64))
-                });
-                if let Ok(rows) = rows {
-                    heads.extend(rows.flatten());
-                }
-            }
-            for (message_id, peer_fp, created_at) in heads.into_iter()
+            // Rows attempted in this pass (`tried`) are skipped. A row deleted since the scan finds no blob and is skipped too.
+            for (message_id, peer_fp, created_at) in heads.iter()
                 .filter(|(id, fp, _)| !tried.contains(id) && !self.awaiting_confirmation.contains_key(id) && self.device_recently_seen(fp))
                 .take(DURABLE_RESTORE_PAGE)
+                .collect::<Vec<_>>()
             {
+                picked += 1;
+                tried.insert(message_id.clone());
                 let blob: Option<(Vec<u8>, Option<Vec<u8>>)> = conn.query_row(
                     "SELECT content_cbor, sent_cbor FROM pending_durable_retries WHERE message_id = ?1",
                     params![message_id], |r| Ok((r.get(0)?, r.get(1)?)),
                 ).ok();
                 if let Some((blob, sent)) = blob {
-                    loaded.push((message_id, peer_fp, blob, created_at, sent));
+                    loaded.push((message_id.clone(), peer_fp.clone(), blob, *created_at, sent));
                 }
             }
         }
-        // An expired entry still in memory is failed by the age arm of the retry loop.
-        expired.retain(|id| !self.awaiting_confirmation.contains_key(id));
-        self.fail_orphaned_sends(&expired);
         if loaded.is_empty() {
-            return 0;
+            return picked;
         }
-        let attempted = loaded.len();
+        let attempted = picked;
         info!("Restoring {} entries from persistent retry queue", loaded.len());
         for (message_id, peer_fp, content_cbor, created_at, sent_cbor) in loaded {
             tried.insert(message_id.clone());
@@ -1023,6 +1023,12 @@ impl P2PCore {
                     continue;
                 }
             };
+            if matches!(content, MessageContent::SiblingEcho { .. })
+                && current_time_ms().saturating_sub(created_at as u64) > SIBLING_ECHO_GIVE_UP_MS
+            {
+                self.remove_durable_retry(&message_id);
+                continue;
+            }
             // A parked group copy is resent only while the device's identity is still a member. A removed member would otherwise get it forever.
             let group_id = match &content {
                 MessageContent::Text { group_id: Some(g), .. }

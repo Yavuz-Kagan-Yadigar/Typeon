@@ -131,6 +131,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/msg_no_contacts"
+            android:visibility="gone"
             android:layout_marginTop="8dp"/>
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/recyclerChats"
