@@ -67,7 +67,8 @@ class WhiteboardTextBox(context: Context, color: Int, private val surface: Int, 
             if (dx == 0f && dy == 0f) return@addOnPreDrawListener true
             translationX += dx
             translationY += dy
-            false
+            // Draw this frame: cancelling it starves drawing while the finger keeps moving.
+            true
         }
     }
 
