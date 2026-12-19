@@ -4,7 +4,7 @@ Typeon is a privacy and security first, feature rich peer-to-peer messenger. It 
 
 Android is the primary client. Linux and Windows desktops can be linked to your phone as extra devices, up to five active devices per identity. The desktop client is experimental.
 
-There is no web or iOS client: neither platform lets an app run the Tor onion service that Typeon relies on. Ideas for a workaround is welcomed.
+There is no web or iOS client: neither platform lets an app run the Tor onion service that Typeon relies on. Ideas for a workaround are welcomed.
 
 Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/releases).
 
@@ -20,7 +20,7 @@ Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/
 - **Privacy controls.** Disappearing messages per chat (off by default), view-once photos and videos, private notifications that show only counts, and an app lock with optional fingerprint unlock.
 - **Panic wipe.** An optional home-screen clock widget: three quick taps and a Z-shaped slide erase Typeon from the phone and linked devices.
 - **Scheduling and delivery.** Scheduled messages with a per-chat outbox. Per-message delivery and read state, plus resend for anyone a message has not reached.
-- **Devices and network.** Link a tablet or desktop by QR code or text code; history, contacts and groups stay in sync. A connection doctor checks Tor, your servers and your devices. Auto-download controls per network and file type. By default nothing downloads on mobile data, and the size limit is 50 MB.
+- **Devices and network.** Link a tablet or desktop by QR code or text code; history, contacts and groups stay in sync. A connection doctor checks Tor, your servers and your devices. Auto-download controls per network and file type. By default nothing downloads on mobile data, with adjustable size limit.
 - **Censorship resistance.** Snowflake and obfs4 bridges when Tor is blocked.
 - **Typeon server.** An optional self-hosted store-and-forward server that can run as an app on an old phone or as a Linux binary. It has its own settings screen, a join code and QR to enroll devices, a list of enrolled devices, and revoke and block controls.
 - **Updates.** The Android app checks for updates itself, over Tor by default, and verifies a signed checksum before offering an update.
@@ -75,7 +75,7 @@ The store-and-forward server is optional. Without one, messages still arrive whe
 
 ## Status
 
-Typeon is a personal project developed with ai and tested on a handful of real devices. It has been through dozens of code review rounds across 7 different LLM families, but no independent security audit. Each new major version (x.0.0) may break compatibility with older ones, so keep every device on the same version. Auto-update handles this, but outdated devices are extra load for up-to-date ones.
+Typeon is a personal project developed with ai and tested on a handful of real devices, and used by my friends while 4 months of development ongoing. It has been through dozens of code review rounds across 7 different LLM families, but no independent security audit. 
 
 Ideas, bug reports and contributions are welcome.
 
