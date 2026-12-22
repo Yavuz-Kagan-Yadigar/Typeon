@@ -490,6 +490,8 @@ class ChatActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // So appearance changes recreate this pane too (util.TwoPane).
         com.p2p.messenger.util.TwoPane.track(this)
+        // The chat pane's half of the two-pane drag preview.
+        com.p2p.messenger.util.TwoPane.attachChatPreview(this)
         setContentView(R.layout.activity_chat)
         whiteboard = WhiteboardPanel(this, findViewById(R.id.whiteboardHost), findViewById(R.id.whiteboardHandle))
         ThemePrefs.applyChatBackground(this)

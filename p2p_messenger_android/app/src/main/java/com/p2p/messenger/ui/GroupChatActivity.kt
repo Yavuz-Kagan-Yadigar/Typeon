@@ -452,6 +452,8 @@ class GroupChatActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // So appearance changes recreate this pane too (util.TwoPane).
         com.p2p.messenger.util.TwoPane.track(this)
+        // The chat pane's half of the two-pane drag preview.
+        com.p2p.messenger.util.TwoPane.attachChatPreview(this)
         setContentView(R.layout.activity_chat)
         // Fill own id and the contact cache off the main thread, so main-thread reads do not take the core lock.
         lifecycleScope.launch(Dispatchers.IO) {

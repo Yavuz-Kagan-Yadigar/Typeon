@@ -57,6 +57,22 @@ object TwoPane {
 
     @Volatile private var installed = false
 
+    // --- cross-pane drag preview (both panes are activities of one process) ---
+    // While the handle is dragged, the separator must follow the finger even
+    // when it crosses into the chat pane's window: each embedded pane can
+    // only draw inside its own window, so both panes keep a strip and the
+    // one whose window contains the target x draws it. `previewTargetX` is
+    // absolute (full window) x; null = no drag in progress.
+    private var previewBorderX = 0f
+    private var previewTargetX: Float? = null
+    private val previewHooks = mutableListOf<() -> Unit>()
+
+    private fun publishPreview(borderX: Float, targetX: Float?) {
+        previewBorderX = borderX
+        previewTargetX = targetX
+        previewHooks.toList().forEach { it() }
+    }
+
     fun install(context: Context) {
         if (installed) return
         installed = true
@@ -192,19 +208,13 @@ object TwoPane {
         }
     }
 
-    fun attachDividerHandle(activity: ComponentActivity) {
-        track(activity)
-        val decor = activity.window.decorView as? ViewGroup ?: return
+    /** The separator line plus its grip pill, shared by both panes. */
+    private fun newStrip(activity: Activity): FrameLayout {
         val density = activity.resources.displayMetrics.density
-        val stripWidthPx = (28 * density).toInt().coerceAtLeast(1)
-        val strip = FrameLayout(activity).apply {
-            visibility = View.GONE
-            isClickable = true
-        }
+        val strip = FrameLayout(activity).apply { visibility = View.GONE }
         // Handle colour: onSurfaceVariant (the M3 tone meant for such
-        // affordances) so it stays visible on both light and dark
-        // surfaces; surfaceContainer was almost invisible on dark themes.
-        // Resolved from the activity theme, so dynamic colour / high
+        // affordances) so it stays visible on both light and dark surfaces.
+        // Resolved from the activity theme, so dynamic colour and high
         // contrast apply too.
         val handleColor = activity.theme
             .obtainStyledAttributes(intArrayOf(com.google.android.material.R.attr.colorOnSurfaceVariant))
@@ -216,25 +226,58 @@ object TwoPane {
             Color.green(handleColor),
             Color.blue(handleColor),
         )
-        val line = View(activity).apply {
-            setBackgroundColor(lineColor)
-        }
         strip.addView(
-            line,
+            View(activity).apply { setBackgroundColor(lineColor) },
             FrameLayout.LayoutParams((3 * density).toInt().coerceAtLeast(1), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL),
         )
-        // A grip pill in the middle so the border reads as draggable.
-        val grip = View(activity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 12 * density
-                setColor(handleColor)
-            }
-        }
         strip.addView(
-            grip,
+            View(activity).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 12 * density
+                    setColor(handleColor)
+                }
+            },
             FrameLayout.LayoutParams((14 * density).toInt().coerceAtLeast(1), (56 * density).toInt().coerceAtLeast(1), Gravity.CENTER),
         )
+        return strip
+    }
+
+    /**
+     * The chat pane's half of the drag preview: a strip on its left edge that
+     * is shown while the dragged separator is inside this window (a rightward
+     * drag), so the handle never gets clipped at the list pane's edge.
+     */
+    fun attachChatPreview(activity: ComponentActivity) {
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        val stripWidthPx = (28 * activity.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val strip = newStrip(activity)
+        decor.addView(
+            strip,
+            FrameLayout.LayoutParams(stripWidthPx, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START),
+        )
+        val hook: () -> Unit = {
+            val target = previewTargetX
+            if (target != null && target > previewBorderX && !activity.isDestroyed) {
+                strip.visibility = View.VISIBLE
+                strip.bringToFront()
+                strip.translationX = (target - previewBorderX)
+                    .coerceIn(0f, (decor.width - strip.width).toFloat().coerceAtLeast(0f))
+            } else {
+                strip.visibility = View.GONE
+            }
+        }
+        previewHooks.add(hook)
+        activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) previewHooks.remove(hook)
+        })
+    }
+
+    fun attachDividerHandle(activity: ComponentActivity) {
+        track(activity)
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        val stripWidthPx = (28 * activity.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val strip = newStrip(activity).apply { isClickable = true }
         decor.addView(
             strip,
             FrameLayout.LayoutParams(stripWidthPx, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END),
@@ -273,6 +316,7 @@ object TwoPane {
                     if (startWidthPx <= 0) return@setOnTouchListener false
                     previewDx = 0f
                     dragging = true
+                    publishPreview(startWidthPx.toFloat(), startWidthPx.toFloat())
                     strip.parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
@@ -284,16 +328,25 @@ object TwoPane {
                     val min = MIN_RATIO * parentWidth - startWidthPx
                     val max = MAX_RATIO * parentWidth - startWidthPx
                     previewDx = dx.coerceIn(min, max)
-                    // Preview only: resizing mid-gesture cancels the touch
-                    // stream (and flashes black), so the split is applied
-                    // once on release.
-                    strip.translationX = previewDx
+                    // Preview only: the separator follows the finger, the
+                    // split is applied once on release (live resizes made the
+                    // chat redraw under the finger and flash).
+                    val target = startWidthPx + previewDx
+                    strip.translationX =
+                        (target - startWidthPx).coerceIn(-(decor.width - strip.width).toFloat(), 0f)
+                    // The chat pane draws the handle once the target crosses
+                    // the border; fade this one instead of showing two (alpha
+                    // keeps it touchable, so the gesture is not lost).
+                    strip.alpha = if (target > startWidthPx) 0f else 1f
+                    publishPreview(startWidthPx.toFloat(), target)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!dragging) return@setOnTouchListener false
                     dragging = false
                     strip.translationX = 0f
+                    strip.alpha = 1f
+                    publishPreview(0f, null)
                     val info = latestInfo
                     if (info != null && previewDx != 0f) {
                         val ratio = ((startWidthPx + previewDx) / parentWidth.toFloat())
