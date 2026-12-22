@@ -592,6 +592,29 @@ impl ChatView {
         let target_key = target.key();
         if entry.attachment.is_none() {
             let target = target.clone();
+            // A forwarded text mentions like a typed one (Android recomputes
+            // on its forward path too): "@Name"/"@all" in it count for the
+            // target group, resolved against that group's members.
+            let forward_mentions: Vec<String> = match &target {
+                Conversation::Group { group_id, .. } => {
+                    let candidates: Vec<(String, String)> = app
+                        .groups
+                        .borrow()
+                        .iter()
+                        .find(|group| &group.group_id == group_id)
+                        .map(|group| group.member_identity_ids.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|id| *app.own_identity_id.borrow() != *id)
+                        .map(|id| {
+                            let name = app.identity_name(&id);
+                            (id, name)
+                        })
+                        .collect();
+                    super::composer::mentioned_ids(&util::forward_mark(&entry.text), &candidates)
+                }
+                Conversation::Direct { .. } => Vec::new(),
+            };
             app::run_in_background(
                 {
                     let entry = entry.clone();
@@ -607,7 +630,7 @@ impl ChatView {
                                 None,
                                 None,
                                 None,
-                                Vec::new(),
+                                forward_mentions,
                                 None,
                             )
                             .map(|_| ()),
@@ -649,7 +672,7 @@ impl ChatView {
                     let source = std::path::PathBuf::from(&path);
                     let tmp_dir = crate::data_directory().join("attachments/plain_cache");
                     let (sent, name, mime, unscrubbed) =
-                        super::composer::prepare_outgoing_checked(&source, &name, &mime, false, &tmp_dir, None);
+                        super::composer::prepare_outgoing_checked(&source, &name, &mime, false, &tmp_dir, None, (0.0, 0.0));
                     Ok((sent, source, name, mime, preview, duration, caption, unscrubbed))
                 }
             },

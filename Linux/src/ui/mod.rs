@@ -3,6 +3,7 @@ pub mod chat;
 pub mod chats;
 pub mod contacts;
 pub mod dialogs;
+pub mod image_editor;
 pub mod media;
 pub mod onboarding;
 pub mod settings;

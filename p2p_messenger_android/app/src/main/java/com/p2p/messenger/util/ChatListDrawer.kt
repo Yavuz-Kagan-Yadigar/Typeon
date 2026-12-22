@@ -28,6 +28,22 @@ object ChatListDrawer {
             .findFragmentById(R.id.chatListDrawerContainer) as? ChatsFragment
         fragment?.onChatOpenedFromDrawer = { activity.finish() }
         fragment?.inClosedDrawer = { !drawer.isDrawerOpen(GravityCompat.START) }
+        // In two-pane (landscape embedding) the chat list is already the
+        // permanent left pane, so swipe-right-to-list must not open this
+        // drawer on top of the chat. Re-checked on every layout (rotation
+        // and split changes relayout without recreating the activity).
+        fun updateDrawerLock() {
+            drawer.setDrawerLockMode(
+                if (TwoPane.isEmbedded(activity)) {
+                    DrawerLayout.LOCK_MODE_LOCKED_CLOSED
+                } else {
+                    DrawerLayout.LOCK_MODE_UNLOCKED
+                },
+                GravityCompat.START,
+            )
+        }
+        updateDrawerLock()
+        drawer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDrawerLock() }
         drawer.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
             // From the first drag, so the list is fresh while it slides in.
             override fun onDrawerStateChanged(newState: Int) { if (newState != DrawerLayout.STATE_IDLE) fragment?.onDrawerOpened() }

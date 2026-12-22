@@ -34,6 +34,7 @@ struct Row {
     pinned: bool,
     archived: bool,
     unread_marked: bool,
+    muted: bool,
     avatar_hex: Option<String>,
     /// Empty until the pairing handshake completes; such a contact cannot be
     /// messaged yet and the row says so instead of opening a dead chat.
@@ -384,6 +385,7 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
             pinned: false,
             archived: false,
             unread_marked: false,
+            muted: false,
             // Identity id: a revoked or re-paired device keeps pin/archive/unread mark.
             pin_key: contact.identity_id.clone(),
             conversation: Conversation::Direct {
@@ -417,6 +419,7 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
             pinned: false,
             archived: false,
             unread_marked: false,
+            muted: false,
             pin_key: read_key.clone(),
             conversation: Conversation::Group {
                 group_id: group.group_id,
@@ -447,6 +450,7 @@ fn collect_rows(own_identity: &str) -> Vec<Row> {
         pinned: false,
         archived: false,
         unread_marked: false,
+        muted: false,
         pin_key: p2p_messenger::SAVED_CHAT.to_string(),
         conversation: Conversation::saved(),
         subtitle,
@@ -481,6 +485,8 @@ fn apply_prefs(main: &Rc<MainUi>, rows: &mut Vec<Row>) {
             || (row.incoming && row.timestamp > 0 && row.timestamp > prefs.last_read_at(&key));
         row.pinned = prefs.is_pinned(&row.pin_key);
         row.archived = prefs.is_archived(&row.pin_key);
+        let now = util::now_ms();
+        row.muted = prefs.is_muted(&row.pin_key, now) || prefs.is_muted(&key, now);
         // The local nickname rides next to the core display name, here at
         // the one point every rebuilt row passes through. (`prefs` is
         // borrowed, so read the map directly rather than via
@@ -651,6 +657,11 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
         pin.add_css_class("dim-label");
         badges.append(&pin);
     }
+    if row.muted {
+        let mute = gtk::Image::from_icon_name("audio-volume-muted-symbolic");
+        mute.add_css_class("dim-label");
+        badges.append(&mute);
+    }
     if row.unread {
         let dot = gtk::Label::new(Some("●"));
         dot.add_css_class("accent");
@@ -687,6 +698,7 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
         let pinned = row.pinned;
         let archived = row.archived;
         let unread_marked = row.unread_marked;
+        let muted = row.muted;
         let refresh = refresh.clone();
         gesture.connect_pressed(move |_, _, x, y| {
             let Some(anchor) = anchor.upgrade() else {
@@ -700,6 +712,7 @@ fn build_row(main: &Rc<MainUi>, row: &Row, refresh: Rc<dyn Fn()>) -> gtk::ListBo
                 pinned,
                 archived,
                 unread_marked,
+                muted,
                 x,
                 y,
                 refresh.clone(),

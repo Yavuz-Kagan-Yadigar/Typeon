@@ -100,7 +100,7 @@ impl ChatView {
                 current.reactions = reactions;
                 deleted
             };
-            existing.text.set_markup(&display_text(&entry));
+            existing.text.set_markup(&display_text(&entry, &self.mention_names()));
             self.search_lower.borrow_mut().clear();
             existing.edited.set(entry.edited);
             // Never downgrade: a stale archive row must not pull a bubble that
@@ -449,7 +449,7 @@ impl ChatView {
             }
         }
 
-        let text = bubble_text_label(&display_text(entry));
+        let text = bubble_text_label(&display_text(entry, &self.mention_names()));
         // Quotes further down the text are links (see `util::quote_markup`).
         {
             let view = Rc::downgrade(self);
@@ -851,7 +851,7 @@ pub(super) fn seam_radius(delta: i32, height: i32) -> i32 {
 
 /// A disappearing message is never shown on the desktop, which has no FLAG_SECURE equivalent. The phone shows it; the desktop shows only this placeholder.
 
-pub(super) fn display_text(entry: &Entry) -> String {
+pub(super) fn display_text(entry: &Entry, mention_names: &[String]) -> String {
     if entry.deleted {
         glib::markup_escape_text(t("Message deleted")).to_string()
     } else if let Some(attachment) = entry.attachment.as_ref().filter(|a| a.view_once) {
@@ -871,7 +871,11 @@ pub(super) fn display_text(entry: &Entry) -> String {
         )
     } else {
         let text = crate::util::split_forwarded(&entry.text).1;
-        crate::util::quote_markup(crate::util::split_leading_quote(text).1)
+        crate::util::quote_markup(
+            crate::util::split_leading_quote(text).1,
+            mention_names,
+            entry.mentions_me,
+        )
     }
 }
 

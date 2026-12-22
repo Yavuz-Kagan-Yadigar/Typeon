@@ -240,10 +240,24 @@ pub(crate) fn sanitize_display_name(name: &str) -> Option<String> {
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
+/// The `@all` mention: not an identity id (those are 64 hex chars), so it can
+/// never collide with a real member id. It rides in the mentions list as-is
+/// and every receiving member reads it as "mentions me" (see
+/// `group_mentions_me`); the sender is excluded there. Kept through
+/// `filter_mentions` instead of being expanded to member ids, so a group of
+/// any size works despite the 32-id cap below.
+pub(crate) const MENTION_ALL: &str = "@all";
+
 /// @mention ids of a group text: current members only (minus `skip`, the
-/// sender), deduplicated, at most 32.
+/// sender), deduplicated, at most 32. The `@all` sentinel passes through
+/// (normalised to lowercase) for the receiver to expand.
 pub(crate) fn filter_mentions(group: &Group, skip: Option<&str>, mut ids: Vec<String>) -> Vec<String> {
-    ids.retain(|id| Some(id.as_str()) != skip && group.is_member(id));
+    for id in &mut ids {
+        if id.eq_ignore_ascii_case(MENTION_ALL) {
+            *id = MENTION_ALL.to_string();
+        }
+    }
+    ids.retain(|id| id == MENTION_ALL || (Some(id.as_str()) != skip && group.is_member(id)));
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(id.clone()));
     ids.truncate(32);

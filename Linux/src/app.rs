@@ -629,6 +629,22 @@ impl App {
         self.notify_if_away_as(conversation_id, title, body, false);
     }
 
+    /// Per-chat mute (local Prefs): the conversation's own key, or — events
+    /// carry a device fingerprint while the mute is also stored under the
+    /// identity id — the identity behind that fingerprint.
+    fn is_muted(&self, conversation_id: &str) -> bool {
+        let now = util::now_ms();
+        let prefs = self.prefs.borrow();
+        if prefs.is_muted(conversation_id, now) {
+            return true;
+        }
+        self.contacts
+            .borrow()
+            .iter()
+            .find(|c| c.active_device_fingerprint.as_deref() == Some(conversation_id))
+            .is_some_and(|c| prefs.is_muted(&c.identity_id, now))
+    }
+
     /// `mention`: a group message that @mentions me, shown at high priority.
     fn notify_if_away_as(
         self: &Rc<Self>,
@@ -715,6 +731,9 @@ impl App {
         hidden_body: &str,
         priority: gio::NotificationPriority,
     ) {
+        if self.is_muted(conversation_id) {
+            return;
+        }
         let is_open = self
             .active_conversation
             .borrow()

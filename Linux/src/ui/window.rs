@@ -820,9 +820,19 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
         Box::new(|main: &Rc<MainUi>| {
             let lock = main.app.lock_now.borrow().clone();
             if !lock.is_some_and(|lock| lock()) {
-                main.app.toast(t(
-                    "Add a passphrase in Settings → Security to lock Typeon.",
-                ));
+                // Wallet-only vault: nothing to re-verify at unlock yet.
+                // Adding the extra passphrase first makes the lock work with
+                // that same passphrase, like Android's app lock.
+                let app = main.app.clone();
+                let locked_app = app.clone();
+                settings::prompt_add_passphrase(
+                    &app,
+                    Rc::new(move || {
+                        if let Some(lock) = locked_app.lock_now.borrow().clone() {
+                            lock();
+                        }
+                    }),
+                );
             }
         }),
     ));

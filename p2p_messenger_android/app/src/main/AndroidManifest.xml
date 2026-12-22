@@ -82,6 +82,13 @@
         android:localeConfig="@xml/locales_config"
         android:theme="@style/Theme.P2PMessenger">
 
+        <!-- Activity embedding (util/TwoPane): the embedding backend
+             silently ignores split rules unless this PackageManager
+             property is declared (read via getProperty, not meta-data). -->
+        <property
+            android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_SPLITS_ENABLED"
+            android:value="true" />
+
         <!-- See util/RestartActivity: restarts the app from a second process. -->
         <activity
             android:name=".util.RestartActivity"
@@ -97,6 +104,7 @@
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

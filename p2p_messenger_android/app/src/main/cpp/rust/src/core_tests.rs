@@ -967,11 +967,19 @@ mod recovery_tests {
         assert_eq!(filter_mentions(&g, None, vec!["stranger".into(), me.clone(), me.clone(), "peer".into()]), vec![me.clone(), "peer".to_string()]);
         assert_eq!(filter_mentions(&g, Some("peer"), vec!["peer".into()]), Vec::<String>::new(), "sender dropped");
         core.groups.insert(gid.clone(), g);
-        assert!(core.group_mentions_me(&gid, vec!["peer".into(), me.clone()]));
-        assert!(!core.group_mentions_me(&gid, vec!["peer".into(), "stranger".into()]));
-        assert!(!core.group_mentions_me("group-ffffffffffffffff", vec![me.clone()]), "unknown group");
+        assert!(core.group_mentions_me(&gid, "peer", vec!["peer".into(), me.clone()]));
+        assert!(!core.group_mentions_me(&gid, "peer", vec!["peer".into(), "stranger".into()]));
+        assert!(!core.group_mentions_me("group-ffffffffffffffff", "peer", vec![me.clone()]), "unknown group");
+        // @all: the sentinel passes the send-side filter (sender still dropped
+        // from an explicit list, the sentinel itself is kept) and mentions
+        // every member except the sender.
+        assert_eq!(filter_mentions(core.groups.get(&gid).unwrap(), Some("peer"), vec!["@all".into(), me.clone()]), vec!["@all".to_string(), me.clone()]);
+        assert!(core.group_mentions_me(&gid, "peer", vec!["@all".into()]));
+        assert!(core.group_mentions_me(&gid, "peer", vec!["@ALL".into()]), "case-insensitive sentinel");
+        assert!(!core.group_mentions_me(&gid, &me, vec!["@all".into()]), "own message never mentions me");
         core.groups.get_mut(&gid).unwrap().members.retain(|m| m.identity_id != me);
-        assert!(!core.group_mentions_me(&gid, vec![me]), "not a member any more");
+        assert!(!core.group_mentions_me(&gid, "peer", vec![me.clone()]), "not a member any more");
+        assert!(!core.group_mentions_me(&gid, "peer", vec!["@all".into()]), "@all does not reach non-members");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

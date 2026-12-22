@@ -828,5 +828,17 @@
   "Video quality": "वीडियो गुणवत्ता",
   "Total ≈ {}": "कुल ≈ {}",
   "{} → ≈ {} at {} Mbps": "{} → ≈ {}, {} Mbps पर",
-  "{} seconds": "{} सेकंड"
+  "{} seconds": "{} सेकंड",
+  "Mute chat": "चैट को म्यूट करें",
+  "Unmute chat": "चैट का म्यूट हटाएं",
+  "Forever": "हमेशा के लिए",
+  "Picture-in-picture": "तस्वीर-में-तस्वीर",
+  "Crop": "काटें",
+  "Rotate left": "बाएँ घुमाएँ",
+  "Rotate right": "दाएँ घुमाएँ",
+  "Blur": "धुंधला करें",
+  "Edit image": "छवि संपादित करें",
+  "Trim": "छोटा करें",
+  "Trim start": "शुरुआत",
+  "Trim end": "अंत"
 }

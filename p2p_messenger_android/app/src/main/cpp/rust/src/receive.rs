@@ -785,7 +785,7 @@ impl P2PCore {
                 if archived_ok {
                     self.note_sibling_push(archived_at);
                 }
-                let mentions_me = self.group_mentions_me(&gid, mentions);
+                let mentions_me = self.group_mentions_me(&gid, &sender_identity_id, mentions);
                 if archived_ok && mentions_me {
                     if let (Some(conn), Some(mid)) = (&self.db, group_message_local_id.as_deref()) {
                         let _ = conn.execute("UPDATE messages SET mentions_me = 1 WHERE group_id = ?1 AND message_id = ?2", params![gid, mid]);

@@ -46,6 +46,10 @@ pub struct Prefs {
     pub unread_marks: HashSet<String>,
     /// Identity id -> local nickname shown next to the contact's name.
     pub nicknames: HashMap<String, String>,
+    /// Conversation key (identity id / `"group:<id>"` pin key, and also the
+    /// fingerprint conversation key) -> mute-until epoch ms; `u64::MAX` is
+    /// muted forever. Android's per-chat mute (`ChatListPrefs`), local only.
+    pub muted_until: HashMap<String, u64>,
     /// Closing the window hides it (to the tray on Windows, to the
     /// background on Linux) instead of quitting. Default on: the behaviour
     /// the desktop clients have always had.
@@ -129,6 +133,7 @@ impl Default for Prefs {
             archived: HashSet::new(),
             unread_marks: HashSet::new(),
             nicknames: HashMap::new(),
+            muted_until: HashMap::new(),
             minimize_to_tray: true,
             language: None,
             dark_mode: None,
@@ -242,6 +247,22 @@ impl Prefs {
         self.save();
     }
 
+    /// Whether `key` is muted at `now_ms` (any key form the caller has:
+    /// pin key, conversation key). An expired mute reads as unmuted.
+    pub fn is_muted(&self, key: &str, now_ms: u64) -> bool {
+        self.muted_until.get(key).is_some_and(|until| *until > now_ms)
+    }
+
+    /// Mute `key` until `until_ms` (epoch ms, `u64::MAX` = forever); 0 clears.
+    pub fn set_muted(&mut self, key: &str, until_ms: u64) {
+        if until_ms == 0 {
+            self.muted_until.remove(key);
+        } else {
+            self.muted_until.insert(key.to_string(), until_ms);
+        }
+        self.save();
+    }
+
     pub fn nickname(&self, identity_id: &str) -> Option<&str> {
         self.nicknames
             .get(identity_id)
@@ -296,6 +317,7 @@ impl Prefs {
             self.archived.len(),
             self.unread_marks.len(),
             self.nicknames.len(),
+            self.muted_until.len(),
         );
         self.read_state.retain(|key, _| {
             group_live(key.as_str()).unwrap_or_else(|| {
@@ -317,6 +339,16 @@ impl Prefs {
             group_live(key.as_str())
                 .unwrap_or_else(|| !contacts_known || contacts.iter().any(|c| c.identity_id == *key))
         });
+        // Mutes are keyed by pin key and by conversation key (fingerprint);
+        // either form may be the one still in use, so retain on either match.
+        self.muted_until.retain(|key, _| {
+            group_live(key.as_str()).unwrap_or_else(|| {
+                !contacts_known
+                    || contacts.iter().any(|c| {
+                        c.identity_id == *key || c.active_device_fingerprint.as_deref() == Some(key.as_str())
+                    })
+            })
+        });
         if contacts_known {
             self.nicknames
                 .retain(|id, _| contacts.iter().any(|c| c.identity_id == *id));
@@ -327,6 +359,7 @@ impl Prefs {
             self.archived.len(),
             self.unread_marks.len(),
             self.nicknames.len(),
+            self.muted_until.len(),
         ) != before
         {
             self.dirty = true;

@@ -68,7 +68,7 @@ import com.p2p.messenger.SettingsFragment.Companion.closestStepIndex
 /**
  * Text size and interface size sliders, plus the system font picker. See `ThemePrefs` / `P2PApplication.applyScalePreferences`. Both are applied in
  * `onActivityPreCreated`, before the Activity's `onCreate` runs. The reason is the same as for the OLED switch: a change takes effect only when the next
- * Activity is created. So ALL THREE call `requireActivity().recreate()` when the value is released (slider) or chosen (dropdown). Not during the drag
+ * Activity is created. So ALL THREE call `com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())` when the value is released (slider) or chosen (dropdown). Not during the drag
  * (that would mean dozens of needless recreates per second), only at the final value.
  */
 internal fun SettingsFragment.setupAppearanceControls(view: View) {
@@ -81,7 +81,7 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
     textScaleValue.text = formatScalePercent(TEXT_SCALE_STEPS[closestStepIndex(TEXT_SCALE_STEPS, currentTextScale)])
     textScaleSlider.onSteps(onStop = {
         ThemePrefs.setTextScale(requireContext(), TEXT_SCALE_STEPS[textScaleSlider.progress])
-        requireActivity().recreate()
+        com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
     }) { progress, _ -> textScaleValue.text = formatScalePercent(TEXT_SCALE_STEPS[progress]) }
 
     val uiScaleValue = view.findViewById<TextView>(R.id.ui_scale_value)
@@ -92,7 +92,7 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
     uiScaleValue.text = formatScalePercent(UI_SCALE_STEPS[closestStepIndex(UI_SCALE_STEPS, currentUiScale)])
     uiScaleSlider.onSteps(onStop = {
         ThemePrefs.setUiScale(requireContext(), UI_SCALE_STEPS[uiScaleSlider.progress])
-        requireActivity().recreate()
+        com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
     }) { progress, _ -> uiScaleValue.text = formatScalePercent(UI_SCALE_STEPS[progress]) }
 
     // See ThemePrefs.FontChoice: the order must match the displayed name list exactly (index-based mapping). `CUSTOM` is NOT in this list: it is not a directory.
@@ -162,7 +162,7 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
                             // process start, so without this call the change would show only after the next full app restart). `recreate()` then redraws this Activity with the
                             // updated default Typeface.
                             com.p2p.messenger.util.FontOverride.apply(chosen.familyName)
-                            requireActivity().recreate()
+                            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
                         }
                         dialog.dismiss()
                     }
@@ -174,7 +174,7 @@ internal fun SettingsFragment.setupAppearanceControls(view: View) {
                             ThemePrefs.setActiveCustomFontId(requireContext(), cf.id)
                             fontValueText.text = cf.displayName
                             com.p2p.messenger.util.FontOverride.applyFile(ThemePrefs.customFontFile(requireContext(), cf.id))
-                            requireActivity().recreate()
+                            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
                         }
                         dialog.dismiss()
                     }
@@ -198,7 +198,7 @@ internal fun SettingsFragment.setupLanguageControl(view: View) {
             .setSingleChoiceItems(picker.labels, picker.currentIndex(requireContext())) { dialog, position ->
                 picker.apply(requireContext(), position)
                 dialog.dismiss()
-                requireActivity().recreate()
+                com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -306,7 +306,7 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
         ) { picked ->
             ThemePrefs.setChatBackgroundColor(requireContext(), picked)
             refreshSwatches()
-            requireActivity().recreate()
+            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
         }
     }
     // `ThemePrefs.applyAccentColor` rides on dynamic colour (Android 12+).
@@ -320,7 +320,7 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
         ) { picked ->
             ThemePrefs.setTextColor(requireContext(), picked)
             refreshSwatches()
-            requireActivity().recreate()
+            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
         }
     }
     val myBtn = view.findViewById<SwitchMaterial>(R.id.material_you_switch)
@@ -341,7 +341,7 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
     myBtn.setOnCheckedChangeListener { _, on ->
         ThemePrefs.setMaterialYou(requireContext(), on)
         syncAccentEnabled()
-        requireActivity().recreate()
+        com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
     }
     view.findViewById<Button>(R.id.btn_pick_accent_color).setOnClickListener {
         com.p2p.messenger.util.HsvColorPickerDialog.show(
@@ -349,7 +349,7 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
         ) { picked ->
             ThemePrefs.setAccentColor(requireContext(), picked)
             refreshSwatches()
-            requireActivity().recreate()
+            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
         }
     }
     view.findViewById<SwitchMaterial>(R.id.disable_animations_switch).apply {
@@ -357,14 +357,14 @@ internal fun SettingsFragment.setupChatAppearanceControls(view: View) {
         setOnCheckedChangeListener { _, on ->
             ThemePrefs.setAnimationsDisabled(requireContext(), on)
             // Window transitions come from the theme: they change only on a new activity.
-            requireActivity().recreate()
+            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
         }
     }
     view.findViewById<SwitchMaterial>(R.id.high_contrast_switch).apply {
         isChecked = ThemePrefs.isHighContrast(requireContext())
         setOnCheckedChangeListener { _, on ->
             ThemePrefs.setHighContrast(requireContext(), on)
-            requireActivity().recreate()
+            com.p2p.messenger.util.TwoPane.recreateTask(requireActivity())
         }
     }
     view.findViewById<Button>(R.id.btn_pick_chat_wallpaper).setOnClickListener {
@@ -464,7 +464,7 @@ internal fun SettingsFragment.onFontPicked(uri: Uri) {
         ThemePrefs.setActiveCustomFontId(ctx, id)
         view?.findViewById<TextView>(R.id.font_family_value)?.text = name
         com.p2p.messenger.util.FontOverride.applyFile(file)
-        activity?.recreate()
+        activity?.let { com.p2p.messenger.util.TwoPane.recreateTask(it) }
     }
 }
 

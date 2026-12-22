@@ -828,5 +828,17 @@
   "Video quality": "جودة الفيديو",
   "Total ≈ {}": "المجموع ≈ {}",
   "{} → ≈ {} at {} Mbps": "{} → ≈ {} بمعدل {} ميغابت/ث",
-  "{} seconds": "{} ثانية"
+  "{} seconds": "{} ثانية",
+  "Mute chat": "كتم صوت المحادثة",
+  "Unmute chat": "إلغاء كتم صوت المحادثة",
+  "Forever": "إلى الأبد",
+  "Picture-in-picture": "صورة داخل صورة",
+  "Crop": "قصّ",
+  "Rotate left": "تدوير لليسار",
+  "Rotate right": "تدوير لليمين",
+  "Blur": "تمويه",
+  "Edit image": "تحرير الصورة",
+  "Trim": "قصّ",
+  "Trim start": "البداية",
+  "Trim end": "النهاية"
 }

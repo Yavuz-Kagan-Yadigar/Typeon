@@ -828,5 +828,17 @@
   "Video quality": "Video kalitesi",
   "Total ≈ {}": "Toplam ≈ {}",
   "{} → ≈ {} at {} Mbps": "{} → ≈ {}, {} Mbps",
-  "{} seconds": "{} saniye"
+  "{} seconds": "{} saniye",
+  "Mute chat": "Sohbeti sessize al",
+  "Unmute chat": "Sohbetin sesini aç",
+  "Forever": "Sonsuza dek",
+  "Picture-in-picture": "Küçük pencerede video",
+  "Crop": "Kırp",
+  "Rotate left": "Sola döndür",
+  "Rotate right": "Sağa döndür",
+  "Blur": "Bulanıklaştır",
+  "Edit image": "Resmi düzenle",
+  "Trim": "Kırp",
+  "Trim start": "Başlangıç",
+  "Trim end": "Bitiş"
 }

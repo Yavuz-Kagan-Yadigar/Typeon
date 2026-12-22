@@ -3,6 +3,13 @@
 use super::*;
 
 pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
+    view.mention_popover.set_child(Some(&view.mention_list));
+    view.mention_popover.set_parent(&view.composer);
+    view.mention_popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+
     let bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
@@ -125,6 +132,33 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     {
         let view = Rc::downgrade(view);
         keys.connect_key_pressed(move |_, key, _, state| {
+            // While the @mention popup is up, arrows move in it, Enter/Tab
+            // pick, Escape dismisses — none of that reaches the text.
+            if let Some(view) = view.upgrade() {
+                if view.mention_open.get() {
+                    use gtk::gdk::Key;
+                    match key {
+                        Key::Escape => {
+                            view.hide_mention_popup();
+                            return glib::Propagation::Stop;
+                        }
+                        Key::Up => {
+                            view.move_mention_selection(-1);
+                            return glib::Propagation::Stop;
+                        }
+                        Key::Down => {
+                            view.move_mention_selection(1);
+                            return glib::Propagation::Stop;
+                        }
+                        Key::Return | Key::KP_Enter | Key::Tab => {
+                            let index = view.mention_selected.get();
+                            view.pick_mention(index);
+                            return glib::Propagation::Stop;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let is_enter = key == gtk::gdk::Key::Return || key == gtk::gdk::Key::KP_Enter;
             if is_enter && !state.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
                 if let Some(view) = view.upgrade() {
@@ -147,6 +181,7 @@ pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
                     view.set_typing(buffer.char_count() > 0);
                 }
                 view.note_draft(buffer);
+                view.update_mention_popup();
             }
         });
     }
@@ -247,9 +282,10 @@ pub(super) fn prepare_outgoing_checked(
     hi_res: bool,
     tmp_dir: &std::path::Path,
     job: Option<&util::VideoJob>,
+    trim: (f64, f64),
 ) -> (std::path::PathBuf, String, String, bool) {
     let (sent, file_name, mime) =
-        util::prepare_outgoing(source, file_name, mime, hi_res, tmp_dir, job);
+        util::prepare_outgoing(source, file_name, mime, hi_res, tmp_dir, job, trim);
     // Judged by content, not the extension: the core strips only
     // JPEG/PNG/JPEG XL/WebP; any other media left as it is asks first.
     let unscrubbed = sent == source
@@ -459,6 +495,167 @@ impl ChatView {
         self.show_send_mode();
     }
 
+    /// Other group members as (identity id, display name), for @mentions.
+    /// Empty outside group chats.
+    pub(super) fn mention_candidates(&self) -> Vec<(String, String)> {
+        let Conversation::Group { group_id, .. } = &self.conversation else {
+            return Vec::new();
+        };
+        let app = self.app();
+        app.groups
+            .borrow()
+            .iter()
+            .find(|group| &group.group_id == group_id)
+            .map(|group| group.member_identity_ids.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| *app.own_identity_id.borrow() != *id)
+            .map(|id| {
+                let name = app.identity_name(&id);
+                (id, name)
+            })
+            .collect()
+    }
+
+    /// Names bolded in bubbles: every other member's name, plus "all" so
+    /// `@all` bolds like a member name (Android's `mentionNames`).
+    pub(super) fn mention_names(&self) -> Vec<String> {
+        if !self.is_group() {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = self
+            .mention_candidates()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        names.push("all".to_string());
+        names
+    }
+
+    /// Rebuilds the @mention popup from the composer's current "@query"
+    /// (Android's `updateMentionPopup`): '@' at the start or after whitespace,
+    /// query up to the cursor with no whitespace in it. Called on every
+    /// composer change; hides itself when there is nothing to offer.
+    pub(super) fn update_mention_popup(self: &Rc<Self>) {
+        if !self.is_group() || !self.composer.has_focus() {
+            self.hide_mention_popup();
+            return;
+        }
+        let buffer = self.composer.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, false).to_string();
+        let upto: String = text.chars().take(cursor.max(0) as usize).collect();
+        let Some(at_byte) = upto.rfind('@') else {
+            self.hide_mention_popup();
+            return;
+        };
+        let at = upto[..at_byte].chars().count() as i32;
+        let before_ok = at == 0
+            || upto[..at_byte]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let query = &upto[at_byte + 1..];
+        if !before_ok
+            || query.chars().count() > 32
+            || query.chars().any(char::is_whitespace)
+        {
+            self.hide_mention_popup();
+            return;
+        }
+        let candidates = self.mention_candidates();
+        let mut matches: Vec<(String, String)> = candidates
+            .iter()
+            .filter(|(_, name)| {
+                name.to_lowercase().contains(&query.to_lowercase()) && name.as_str() != query.trim_end()
+            })
+            .cloned()
+            .collect();
+        // "@all" first when it matches, unless a member is named "all"
+        // (picking them still mentions everyone: `mentioned_ids`).
+        if "all".contains(query.to_lowercase().as_str())
+            && "all" != query.trim_end()
+            && !matches.iter().any(|(_, name)| name.eq_ignore_ascii_case("all"))
+        {
+            matches.insert(0, ("@all".to_string(), "all".to_string()));
+        }
+        if matches.is_empty() {
+            self.hide_mention_popup();
+            return;
+        }
+        self.mention_at.set(at);
+        self.mention_matches.replace(matches);
+        self.mention_selected.set(0);
+        self.refresh_mention_rows();
+        self.mention_open.set(true);
+        if self.mention_popover.parent().is_none() {
+            self.mention_popover.set_parent(&self.composer);
+        }
+        self.mention_popover.popup();
+    }
+
+    fn hide_mention_popup(self: &Rc<Self>) {
+        self.mention_open.set(false);
+        self.mention_popover.popdown();
+    }
+
+    /// One flat button per match; the selected row carries the accent.
+    fn refresh_mention_rows(self: &Rc<Self>) {
+        while let Some(child) = self.mention_list.first_child() {
+            self.mention_list.remove(&child);
+        }
+        let selected = self.mention_selected.get();
+        let matches = self.mention_matches.borrow();
+        for (index, (_, name)) in matches.iter().enumerate() {
+            let label = gtk::Label::builder()
+                .label(format!("@{name}"))
+                .xalign(0.0)
+                .build();
+            let row = gtk::Box::builder().spacing(8).build();
+            row.append(&label);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("flat");
+            if index == selected {
+                button.add_css_class("suggested-action");
+            }
+            let this = self.clone();
+            button.connect_clicked(move |_| this.pick_mention(index));
+            self.mention_list.append(&button);
+        }
+    }
+
+    fn move_mention_selection(self: &Rc<Self>, delta: i32) {
+        let len = self.mention_matches.borrow().len();
+        if len == 0 {
+            return;
+        }
+        let current = self.mention_selected.get() as i32;
+        let next = (current + delta).clamp(0, len as i32 - 1) as usize;
+        self.mention_selected.set(next);
+        self.refresh_mention_rows();
+    }
+
+    /// Replaces "@query" (from the stored '@' to the cursor) with "@Name ".
+    fn pick_mention(self: &Rc<Self>, index: usize) {
+        let Some((_, name)) = self.mention_matches.borrow().get(index).cloned() else {
+            return;
+        };
+        let buffer = self.composer.buffer();
+        let at = self.mention_at.get();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        if at < 0 || cursor < at {
+            self.hide_mention_popup();
+            return;
+        }
+        let mut from = buffer.iter_at_offset(at);
+        let mut to = buffer.iter_at_offset(cursor);
+        buffer.delete(&mut from, &mut to);
+        buffer.insert(&mut from, &format!("@{name} "));
+        self.hide_mention_popup();
+        self.composer.grab_focus();
+    }
+
     pub(super) fn send(self: &Rc<Self>) {
         if self.account_deleted.get() {
             return;
@@ -525,6 +722,7 @@ impl ChatView {
                 reactions: String::new(),
                 expire: expire_secs.map(|secs| (secs, start + secs as u64 * 1000)),
                 relayed_by: None,
+                mentions_me: false,
             }
         };
         let done = move |view: Rc<Self>, result: Result<Entry, String>, text: String| match result {
@@ -571,21 +769,7 @@ impl ChatView {
             }
             Conversation::Group { group_id, .. } => {
                 // @mentions: members (not me) whose "@Name" is in the text.
-                let app = self.app();
-                let candidates: Vec<(String, String)> = app
-                    .groups
-                    .borrow()
-                    .iter()
-                    .find(|group| group.group_id == *group_id)
-                    .map(|group| group.member_identity_ids.clone())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|id| *app.own_identity_id.borrow() != *id)
-                    .map(|id| {
-                        let name = app.identity_name(&id);
-                        (id, name)
-                    })
-                    .collect();
+                let candidates = self.mention_candidates();
                 let mentions = mentioned_ids(&text, &candidates);
                 let group_id = group_id.clone();
                 let sent_text = text.clone();
@@ -909,6 +1093,7 @@ impl ChatView {
                 false,
                 true,
                 util::DEFAULT_VIDEO_LEVEL,
+                (0.0, 0.0),
                 true,
                 None,
             );
@@ -931,23 +1116,39 @@ impl ChatView {
             return;
         };
         struct Pick {
-            path: std::path::PathBuf,
+            /// Replaced by the image editor's output on Edit.
+            path: RefCell<std::path::PathBuf>,
             hi_res: Cell<bool>,
             view_once: Cell<bool>,
             size: u64,
             /// Set once `ffmpeg -i` answered; only then is the video re-encoded at `video_level`.
             video: Cell<Option<util::VideoInfo>>,
             video_level: Cell<usize>,
+            /// Trim start/end seconds; 0 = file start / no trim.
+            trim_start: Cell<f64>,
+            trim_end: Cell<f64>,
         }
         impl Pick {
             /// Bytes this file goes out as, about.
             fn estimate(&self) -> u64 {
                 match self.video.get() {
                     Some(info) if !self.hi_res.get() => {
-                        util::estimate_video_bytes(&info, self.video_level.get(), self.size)
+                        let base = util::estimate_video_bytes(&info, self.video_level.get(), self.size);
+                        // A trim keeps roughly its share of the duration.
+                        if self.trim_end.get() > self.trim_start.get() && info.duration_us > 0 {
+                            let kept = ((self.trim_end.get() - self.trim_start.get())
+                                / (info.duration_us as f64 / 1_000_000.0))
+                                .clamp(0.05, 1.0);
+                            (base as f64 * kept) as u64
+                        } else {
+                            base
+                        }
                     }
                     _ => self.size,
                 }
+            }
+            fn trim(&self) -> (f64, f64) {
+                (self.trim_start.get(), self.trim_end.get())
             }
         }
         let picks: Rc<RefCell<Vec<Rc<Pick>>>> = Rc::default();
@@ -1001,7 +1202,8 @@ impl ChatView {
             }
         };
         let add: Rc<dyn Fn(Vec<std::path::PathBuf>)> = Rc::new({
-            let (list, picks, recount) = (list.clone(), picks.clone(), recount.clone());
+            let (list, picks, recount, window) =
+                (list.clone(), picks.clone(), recount.clone(), window.clone());
             move |paths| {
                 for path in paths.into_iter().filter(|path| path.is_file()) {
                     let name = path
@@ -1011,12 +1213,14 @@ impl ChatView {
                     let mime = util::guess_mime(&name);
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let pick = Rc::new(Pick {
-                        path: path.clone(),
+                        path: RefCell::new(path.clone()),
                         hi_res: Cell::new(false),
                         view_once: Cell::new(false),
                         size,
                         video: Cell::new(None),
                         video_level: Cell::new(util::DEFAULT_VIDEO_LEVEL),
+                        trim_start: Cell::new(0.0),
+                        trim_end: Cell::new(0.0),
                     });
                     let row = adw::ActionRow::builder()
                         .title(glib::markup_escape_text(&name).as_str())
@@ -1072,6 +1276,24 @@ impl ChatView {
                         }
                         scale
                     });
+                    // Trim start/end (seconds) for a video, enabled once the
+                    // probe answered and the end defaults to its duration.
+                    let trim_widgets: Option<(gtk::SpinButton, gtk::SpinButton)> =
+                        quality.as_ref().map(|_| {
+                            let start = gtk::SpinButton::with_range(0.0, 86_400.0, 0.1);
+                            start.set_digits(1);
+                            start.set_width_chars(5);
+                            start.set_sensitive(false);
+                            start.set_tooltip_text(Some(t("Trim start")));
+                            start.set_valign(gtk::Align::Center);
+                            let end = gtk::SpinButton::with_range(0.0, 86_400.0, 0.1);
+                            end.set_digits(1);
+                            end.set_width_chars(5);
+                            end.set_sensitive(false);
+                            end.set_tooltip_text(Some(t("Trim end")));
+                            end.set_valign(gtk::Align::Center);
+                            (start, end)
+                        });
                     let refresh: Rc<dyn Fn()> = Rc::new({
                         let (row, pick, quality, recount) =
                             (row.clone(), pick.clone(), quality.clone(), recount.clone());
@@ -1109,14 +1331,58 @@ impl ChatView {
                                 }
                             });
                         }
-                        let (pick, refresh, source) = (pick.clone(), refresh.clone(), path.clone());
+                        let (pick, refresh, source, trim_widgets) = (
+                            pick.clone(),
+                            refresh.clone(),
+                            path.clone(),
+                            trim_widgets.clone(),
+                        );
                         app::run_in_background(
                             move || util::probe_video_file(&source),
                             move |info| {
+                                if let (Some(info), Some((start_spin, end_spin))) =
+                                    (info, &trim_widgets)
+                                {
+                                    let secs = info.duration_us as f64 / 1_000_000.0;
+                                    start_spin.set_range(0.0, secs);
+                                    end_spin.set_range(0.0, secs);
+                                    end_spin.set_value(secs);
+                                    start_spin.set_sensitive(true);
+                                    end_spin.set_sensitive(true);
+                                }
                                 pick.video.set(info);
                                 refresh();
                             },
                         );
+                    }
+                    if let Some((trim_start_spin, trim_end_spin)) = &trim_widgets {
+                        let (pick_s, refresh_s) = (pick.clone(), refresh.clone());
+                        trim_start_spin.connect_value_changed(move |spin| {
+                            let value = spin.value();
+                            if (value - pick_s.trim_start.get()).abs() > 0.001 {
+                                pick_s.trim_start.set(value);
+                                refresh_s();
+                            }
+                        });
+                        let (pick_e, refresh_e) = (pick.clone(), refresh.clone());
+                        trim_end_spin.connect_value_changed(move |spin| {
+                            let value = spin.value();
+                            if (value - pick_e.trim_end.get()).abs() > 0.001 {
+                                pick_e.trim_end.set(value);
+                                refresh_e();
+                            }
+                        });
+                        let trim_box = gtk::Box::builder()
+                            .orientation(gtk::Orientation::Horizontal)
+                            .spacing(4)
+                            .valign(gtk::Align::Center)
+                            .build();
+                        let trim_label = gtk::Label::new(Some(t("Trim")));
+                        trim_label.add_css_class("caption");
+                        trim_box.append(&trim_label);
+                        trim_box.append(trim_start_spin);
+                        trim_box.append(trim_end_spin);
+                        row.add_suffix(&trim_box);
                     }
                     let toggle = |label: &str, lossless: bool| {
                         let button = gtk::ToggleButton::builder()
@@ -1146,6 +1412,52 @@ impl ChatView {
                     if util::is_image(&mime) || util::is_video(&mime) {
                         toggle(t("View once"), false);
                     }
+                    if util::is_image(&mime) {
+                        let edit = gtk::Button::builder()
+                            .label(t("Edit"))
+                            .valign(gtk::Align::Center)
+                            .build();
+                        edit.add_css_class("caption");
+                        let (epick, erefresh, ewindow, erow, eicon) = (
+                            pick.clone(),
+                            refresh.clone(),
+                            window.clone(),
+                            row.clone(),
+                            icon.clone(),
+                        );
+                        edit.connect_clicked(move |_| {
+                            let source = epick.path.borrow().clone();
+                            let (pick, refresh, row, icon) =
+                                (epick.clone(), erefresh.clone(), erow.clone(), eicon.clone());
+                            crate::ui::image_editor::open(&ewindow, &source, move |new_path| {
+                                let name = new_path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                if !name.is_empty() {
+                                    row.set_title(&glib::markup_escape_text(&name));
+                                }
+                                *pick.path.borrow_mut() = new_path.clone();
+                                let source = new_path.to_string_lossy().to_string();
+                                app::run_in_background(
+                                    move || util::scaled_jpeg(&source, 96, 80),
+                                    move |jpeg| {
+                                        let texture = jpeg.and_then(|bytes| {
+                                            gtk::gdk::Texture::from_bytes(
+                                                &glib::Bytes::from_owned(bytes),
+                                            )
+                                            .ok()
+                                        });
+                                        if let Some(texture) = texture {
+                                            icon.set_paintable(Some(&texture));
+                                        }
+                                    },
+                                );
+                                refresh();
+                            });
+                        });
+                        row.add_suffix(&edit);
+                    }
                     let remove = gtk::Button::builder()
                         .icon_name("user-trash-symbolic")
                         .tooltip_text(t("Remove"))
@@ -1162,7 +1474,7 @@ impl ChatView {
                         );
                         remove.connect_clicked(move |_| {
                             picks.borrow_mut().retain(|p| !Rc::ptr_eq(p, &pick));
-                            remove_plain_cache_temp(&pick.path);
+                            remove_plain_cache_temp(&pick.path.borrow());
                             list.remove(&row);
                             recount();
                         });
@@ -1197,7 +1509,7 @@ impl ChatView {
             let picked = std::mem::take(&mut *picks.borrow_mut());
             if response != "send" {
                 for pick in &picked {
-                    remove_plain_cache_temp(&pick.path);
+                    remove_plain_cache_temp(&pick.path.borrow());
                 }
                 return;
             }
@@ -1207,7 +1519,7 @@ impl ChatView {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| QueuedFile {
-                    path: p.path.clone(),
+                    path: p.path.borrow().clone(),
                     caption: if i == last {
                         text.clone()
                     } else {
@@ -1216,6 +1528,7 @@ impl ChatView {
                     hi_res: p.hi_res.get(),
                     view_once: p.view_once.get(),
                     video_level: p.video_level.get(),
+                    trim: p.trim(),
                     quote: i == last,
                 })
                 .collect();
@@ -1299,6 +1612,7 @@ impl ChatView {
             file.hi_res,
             file.view_once,
             file.video_level,
+            file.trim,
             file.quote,
             Some(Box::new(move || view.send_attachment_queue(next))),
         );
@@ -1343,6 +1657,7 @@ impl ChatView {
         hi_res: bool,
         view_once: bool,
         video_level: usize,
+        trim: (f64, f64),
         quote: bool,
         on_done: Option<Box<dyn FnOnce()>>,
     ) {
@@ -1396,6 +1711,7 @@ impl ChatView {
                     hi_res,
                     &tmp_dir,
                     job_for_prep.as_deref(),
+                    trim,
                 );
                 (preview, sent, source, file_name, mime, unscrubbed)
             },
@@ -2333,11 +2649,22 @@ pub(super) fn serial_in_background<T: Send + 'static>(
 
 /// Ids of the members whose "@Name" is in `text`. The name must end at a
 /// non-letter/digit or the end of the text ("@Alice" does not mention "Al");
-/// at each '@' only the longest matching name counts.
+/// at each '@' only the longest matching name counts. "@all" (same boundary
+/// rule, case-insensitive) adds the core's `@all` sentinel instead of every
+/// member id, so the receiver expands it to whoever is a member then.
 pub(super) fn mentioned_ids(text: &str, candidates: &[(String, String)]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for (at, _) in text.match_indices('@') {
         let rest = &text[at + 1..];
+        if rest.to_lowercase().starts_with("all")
+            && !rest
+                .get(3..)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(char::is_alphanumeric)
+            && !ids.iter().any(|id| id == "@all")
+        {
+            ids.push("@all".to_string());
+        }
         let hits: Vec<&(String, String)> = candidates
             .iter()
             .filter(|(_, name)| {
@@ -2392,6 +2719,8 @@ struct QueuedFile {
     view_once: bool,
     /// Index into `util::VIDEO_LEVELS`; used only for a re-encoded video.
     video_level: usize,
+    /// Video trim in seconds (`(start, end)`; 0/0 keeps the whole file).
+    trim: (f64, f64),
     /// The active reply goes with the last file, like the caption.
     quote: bool,
 }

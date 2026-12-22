@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct SelectBar {
     pub(super) bar: gtk::Revealer,
     count: gtk::Label,
+    reply: gtk::Button,
     copy: gtk::Button,
     forward: gtk::Button,
     delete: gtk::Button,
@@ -21,6 +22,7 @@ pub(super) fn build_select_bar() -> SelectBar {
         b.add_css_class("flat");
         b
     };
+    let reply = button("mail-reply-sender-symbolic", t("Reply"));
     let copy = button("edit-copy-symbolic", t("Copy"));
     let forward = button("mail-forward-symbolic", t("Forward"));
     let delete = button("edit-delete-symbolic", t("Delete"));
@@ -35,6 +37,7 @@ pub(super) fn build_select_bar() -> SelectBar {
         .build();
     for w in [
         count.upcast_ref::<gtk::Widget>(),
+        reply.upcast_ref(),
         copy.upcast_ref(),
         forward.upcast_ref(),
         delete.upcast_ref(),
@@ -46,6 +49,7 @@ pub(super) fn build_select_bar() -> SelectBar {
     SelectBar {
         bar,
         count,
+        reply,
         copy,
         forward,
         delete,
@@ -64,6 +68,7 @@ pub(super) fn connect_select_bar(view: &Rc<ChatView>) {
         }
     };
     let bar = &view.select_bar;
+    bar.reply.connect_clicked(with(|v| v.reply_selected()));
     bar.copy.connect_clicked(with(|v| v.copy_selected()));
     bar.forward.connect_clicked(with(|v| v.forward_selected()));
     bar.delete.connect_clicked(with(|v| v.delete_selected()));
@@ -77,6 +82,11 @@ fn usable(e: &Entry) -> bool {
 /// Text a message adds to Copy: a text message's body or an attachment's caption.
 fn copyable(e: &Entry) -> bool {
     usable(e) && !e.text.trim().is_empty()
+}
+
+/// Reply quotes a text body or, for an attachment, its caption/label.
+fn replyable(e: &Entry) -> bool {
+    usable(e) && (!e.text.trim().is_empty() || e.attachment.is_some())
 }
 
 /// Stickers are not forwarded: sent as a file they would lose the sticker look.
@@ -155,6 +165,7 @@ impl ChatView {
         bar.count.set_label(&tf!("{} selected", entries.len()));
         // Any mix of message types: Copy and Forward act on the selected messages they apply to
         // (same rules as the single-message menu, `push_bubble_actions`); Delete needs all to be mine.
+        bar.reply.set_sensitive(entries.iter().any(replyable));
         bar.copy.set_sensitive(entries.iter().any(copyable));
         bar.forward.set_sensitive(entries.iter().any(forwardable));
         bar.delete.set_sensitive(
@@ -162,6 +173,55 @@ impl ChatView {
                 .iter()
                 .all(|e| e.mine && !e.deleted && !e.id.starts_with("legacy:")),
         );
+    }
+
+    /// Multi-reply: quote every selected message in one reply. The protocol
+    /// carries one reply id + preview, so the id is the newest selected
+    /// message and the preview joins one "Name: text" line per message
+    /// (oldest first) — receivers render the preview as-is.
+    fn reply_selected(self: &Rc<Self>) {
+        let entries: Vec<Entry> = self
+            .selected_entries()
+            .into_iter()
+            .filter(replyable)
+            .collect();
+        self.end_selection();
+        let Some(newest) = entries.last() else { return };
+        let app = self.app();
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let body = if e.text.trim().is_empty() {
+                    match &e.attachment {
+                        Some(att) => util::attachment_label(&att.mime, &att.file_name, att.sticker),
+                        None => String::new(),
+                    }
+                } else {
+                    util::preview_text(&e.text, 80)
+                };
+                if self.is_group() {
+                    let who = if e.mine {
+                        t("You").to_string()
+                    } else {
+                        app.identity_name(&e.sender_identity)
+                    };
+                    format!("{who}: {body}")
+                } else {
+                    body
+                }
+            })
+            .collect();
+        let mut preview = lines.join("\n");
+        if preview.chars().count() > 500 {
+            preview = preview.chars().take(500).collect();
+        }
+        let sender = if self.is_group() {
+            Some(newest.sender_identity.clone()).filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        self.set_reply(newest.id.clone(), preview, sender);
+        self.composer.grab_focus();
     }
 
     fn copy_selected(self: &Rc<Self>) {

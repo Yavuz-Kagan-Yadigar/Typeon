@@ -151,6 +151,9 @@ struct Entry {
     expire: Option<(u32, u64)>,
     /// Group row another member relayed, not yet confirmed by its author: that member's identity id (`ArchivedMessage.relayed_by`).
     relayed_by: Option<String>,
+    /// Group text that @mentions me (`ArchivedMessage.mentions_me` / the live
+    /// event flag): bolded in the bubble, every "@word" marked.
+    mentions_me: bool,
 }
 
 /// The widgets of one rendered bubble that later events may need to touch.
@@ -383,6 +386,15 @@ struct ChatView {
     draft_gen: Cell<u64>,
     /// Composer text not stored as the draft yet (kept here: the buffer may be gone at teardown).
     draft_dirty: RefCell<Option<String>>,
+    /// @mention autocomplete (group chats, see `composer.rs`): the popover
+    /// over the composer, its rows, the current matches and highlight, and
+    /// the char offset of the '@' the query started at.
+    mention_popover: gtk::Popover,
+    mention_list: gtk::Box,
+    mention_matches: RefCell<Vec<(String, String)>>,
+    mention_selected: Cell<usize>,
+    mention_at: Cell<i32>,
+    mention_open: Cell<bool>,
 }
 
 impl Drop for ChatView {
@@ -624,6 +636,20 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
             .build(),
         draft_gen: Cell::new(0),
         draft_dirty: RefCell::new(None),
+        mention_popover: gtk::Popover::builder()
+            .autohide(false)
+            .position(gtk::PositionType::Top)
+            .build(),
+        mention_list: gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build(),
+        mention_matches: RefCell::new(Vec::new()),
+        mention_selected: Cell::new(0),
+        mention_at: Cell::new(-1),
+        mention_open: Cell::new(false),
         whiteboard: match conversation {
             Conversation::Direct { fingerprint, .. } => {
                 crate::ui::whiteboard::Board::new(&main.app, fingerprint, "")

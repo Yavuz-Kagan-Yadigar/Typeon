@@ -526,6 +526,7 @@ pub(super) fn message_entry(
         reactions: message.reactions.clone(),
         expire: message.expire_secs.zip(message.expire_at_ms),
         relayed_by: message.relayed_by.clone(),
+        mentions_me: message.mentions_me,
     }
 }
 
@@ -613,5 +614,6 @@ pub(super) fn attachment_entry(
         reactions: String::new(),
         expire: attachment.expire_secs.zip(attachment.expire_at_ms),
         relayed_by: None,
+        mentions_me: false,
     }
 }

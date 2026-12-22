@@ -828,5 +828,17 @@
   "Video quality": "视频质量",
   "Total ≈ {}": "总计 ≈ {}",
   "{} → ≈ {} at {} Mbps": "{} → ≈ {}（{} Mbps）",
-  "{} seconds": "{} 秒"
+  "{} seconds": "{} 秒",
+  "Mute chat": "静音聊天",
+  "Unmute chat": "取消静音",
+  "Forever": "永久",
+  "Picture-in-picture": "画中画",
+  "Crop": "裁剪",
+  "Rotate left": "向左旋转",
+  "Rotate right": "向右旋转",
+  "Blur": "模糊",
+  "Edit image": "编辑图片",
+  "Trim": "修剪",
+  "Trim start": "开始",
+  "Trim end": "结束"
 }

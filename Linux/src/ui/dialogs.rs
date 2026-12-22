@@ -173,6 +173,45 @@ fn prompt_impl(
     dialog.present();
 }
 
+/// Mute-duration picker (Android's per-chat mute lengths). `keys` are every
+/// key form of the conversation (pin key + conversation key); the mute is
+/// written under all of them so notifications match whichever arrives.
+fn mute_duration_dialog(app: &Rc<App>, keys: Vec<String>, on_done: Rc<dyn Fn()>) {
+    let Some(window) = app.window() else { return };
+    let dialog = adw::MessageDialog::new(Some(&window), Some(t("Mute chat")), None);
+    for (id, label) in [
+        ("m1h", t("1 hour")),
+        ("m6h", t("6 hours")),
+        ("m1d", t("1 day")),
+        ("m1w", t("1 week")),
+        ("forever", t("Forever")),
+    ] {
+        dialog.add_response(id, label);
+    }
+    dialog.add_response("cancel", t("Cancel"));
+    dialog.set_close_response("cancel");
+    let app = app.clone();
+    dialog.connect_response(None, move |_, response| {
+        let now = util::now_ms();
+        let until = match response {
+            "m1h" => now.saturating_add(3_600_000),
+            "m6h" => now.saturating_add(6 * 3_600_000),
+            "m1d" => now.saturating_add(86_400_000),
+            "m1w" => now.saturating_add(7 * 86_400_000),
+            "forever" => u64::MAX,
+            _ => return,
+        };
+        {
+            let mut prefs = app.prefs.borrow_mut();
+            for key in &keys {
+                prefs.set_muted(key, until);
+            }
+        }
+        on_done();
+    });
+    dialog.present();
+}
+
 // --- chat list context menu ---
 
 #[allow(clippy::too_many_arguments)]
@@ -184,6 +223,7 @@ pub fn chat_context_menu(
     pinned: bool,
     archived: bool,
     unread_marked: bool,
+    muted: bool,
     x: f64,
     y: f64,
     // Pinning is a local `Prefs` change with no core event behind it, so
@@ -265,6 +305,42 @@ pub fn chat_context_menu(
                     .borrow_mut()
                     .set_unread_marked(&pin_key, !unread_marked);
                 on_pin_toggled();
+            }),
+        ));
+    }
+
+    {
+        // Per-chat mute (local Prefs, like pinning): notifications for this
+        // chat stay silent until the chosen time; messages still arrive.
+        let main = main.clone();
+        let pin_key = pin_key.to_string();
+        let conv_key = conversation.key();
+        let on_pin_toggled = on_pin_toggled.clone();
+        entries.push((
+            if muted {
+                "audio-volume-high-symbolic"
+            } else {
+                "audio-volume-muted-symbolic"
+            },
+            if muted {
+                t("Unmute chat")
+            } else {
+                t("Mute chat")
+            }
+            .to_string(),
+            false,
+            Box::new(move || {
+                if muted {
+                    let mut prefs = main.app.prefs.borrow_mut();
+                    prefs.set_muted(&pin_key, 0);
+                    prefs.set_muted(&conv_key, 0);
+                    drop(prefs);
+                    on_pin_toggled();
+                } else {
+                    let mut keys = vec![pin_key.clone(), conv_key.clone()];
+                    keys.dedup();
+                    mute_duration_dialog(&main.app, keys, on_pin_toggled.clone());
+                }
             }),
         ));
     }

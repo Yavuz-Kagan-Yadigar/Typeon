@@ -59,6 +59,9 @@ struct CallUi {
     /// Microphone + speaker pills, shown only in an active call.
     audio: gtk::Box,
     camera: gtk::ToggleButton,
+    pip_button: gtk::Button,
+    /// Picture-in-picture window (remote video) while open.
+    pip: RefCell<Option<(gtk::Window, gtk::Picture)>>,
     tiles: RefCell<HashMap<u8, Tile>>,
     media: RefCell<Option<CallMedia>>,
     /// `CallMedia::start` is running on a worker.
@@ -238,6 +241,13 @@ impl CallUi {
             .active(true)
             .visible(false)
             .build();
+        // Text label, not an icon name: picture-in-picture-symbolic is not in
+        // every icon theme, and a blank button would be worse than words.
+        let pip_button = gtk::Button::builder()
+            .label("PiP")
+            .tooltip_text(t("Picture-in-picture"))
+            .visible(false)
+            .build();
         let accept = gtk::Button::builder()
             .icon_name("call-start-symbolic")
             .tooltip_text(t("Answer"))
@@ -251,6 +261,7 @@ impl CallUi {
         hangup.add_css_class("call-hangup");
         for b in [
             camera.upcast_ref::<gtk::Widget>(),
+            pip_button.upcast_ref::<gtk::Widget>(),
             accept.upcast_ref(),
             hangup.upcast_ref(),
         ] {
@@ -263,6 +274,7 @@ impl CallUi {
         controls.set_margin_bottom(18);
         controls.append(&audio);
         controls.append(&camera);
+        controls.append(&pip_button);
         controls.append(&accept);
         controls.append(&hangup);
 
@@ -286,6 +298,8 @@ impl CallUi {
             speaker,
             audio,
             camera,
+            pip_button,
+            pip: RefCell::new(None),
             tiles: RefCell::new(HashMap::new()),
             media: RefCell::new(None),
             media_pending: Cell::new(false),
@@ -315,6 +329,12 @@ impl CallUi {
                         b.set_sensitive(true);
                     }
                 });
+            }
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.pip_button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.toggle_pip();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -496,6 +516,7 @@ impl CallUi {
             .set_tooltip_text(Some(if incoming { t("Decline") } else { t("Hang up") }));
         self.audio.set_visible(active);
         self.camera.set_visible(active && self.video.get());
+        self.pip_button.set_visible(active && self.video.get());
     }
 
     fn on_state_changed(self: &Rc<Self>, new: &str, s: &CallState) {
@@ -570,6 +591,36 @@ impl CallUi {
         );
     }
 
+    /// Opens (or closes) the picture-in-picture window: a small floating
+    /// window mirroring the remote video frames, so the call can continue
+    /// while this window is covered. Frames land in it from `run_frames`.
+    fn toggle_pip(self: &Rc<Self>) {
+        if let Some((window, _)) = self.pip.borrow_mut().take() {
+            window.close();
+            return;
+        }
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .build();
+        let window = gtk::Window::builder()
+            .title("Typeon")
+            .transient_for(&self.window)
+            .application(&self.app.application)
+            .default_width(320)
+            .default_height(200)
+            .build();
+        window.set_child(Some(&picture));
+        let weak = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.pip.borrow_mut().take();
+            }
+            glib::Propagation::Proceed
+        });
+        *self.pip.borrow_mut() = Some((window.clone(), picture));
+        window.present();
+    }
+
     fn run_frames(self: &Rc<Self>, rx: async_channel::Receiver<Frame>) {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -588,6 +639,11 @@ impl CallUi {
                     Some(slot) => {
                         if let Some(tile) = ui.tiles.borrow().get(&slot) {
                             tile.picture.set_paintable(Some(&texture));
+                        }
+                        // PiP mirrors the remote side (in a group call the
+                        // tiles take turns as frames arrive).
+                        if let Some((_, picture)) = ui.pip.borrow().as_ref() {
+                            picture.set_paintable(Some(&texture));
                         }
                     }
                 }
@@ -608,6 +664,9 @@ impl CallUi {
             std::thread::spawn(move || drop(media));
         }
         self.self_view.set_visible(false);
+        if let Some((window, _)) = self.pip.borrow_mut().take() {
+            window.close();
+        }
         for (_, tile) in self.tiles.borrow_mut().drain() {
             self.grid.remove(&tile.root);
         }

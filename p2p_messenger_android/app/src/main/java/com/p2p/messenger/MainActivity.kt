@@ -96,6 +96,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Two-pane chats on wide windows (see util.TwoPane): the rules must
+        // be in before any chat can be launched from the list.
+        com.p2p.messenger.util.TwoPane.install(applicationContext)
+        // Resize handle on the two-pane border; the chosen divider
+        // position is remembered between sessions.
+        com.p2p.messenger.util.TwoPane.attachDividerHandle(this)
         savedInstanceState?.getString(STATE_IMPORT_DEVICE_NAME)?.let { pendingImportDeviceName = it }
         // The database and key work is slow, so it does not run on the main thread. A loading screen
         // is shown meanwhile. The real layout and its fragments are created only after the core is up.

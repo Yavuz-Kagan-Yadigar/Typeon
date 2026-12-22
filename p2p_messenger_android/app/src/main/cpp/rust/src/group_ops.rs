@@ -1112,10 +1112,17 @@ impl P2PCore {
         walked
     }
 
-    /// Whether a received group text @mentions me: my own identity id in its list after dropping non-members (the text itself is not trusted).
-    pub(crate) fn group_mentions_me(&self, group_id: &str, mentions: Vec<String>) -> bool {
+    /// Whether a received group text @mentions me: my own identity id in its list after dropping non-members (the text itself is not trusted),
+    /// or the list carries the `@all` sentinel and I am a member. My own messages never count: the sentinel would otherwise flag my copy on
+    /// my other devices (an explicit list never contains the sender, the core drops it at send time).
+    pub(crate) fn group_mentions_me(&self, group_id: &str, sender_identity_id: &str, mentions: Vec<String>) -> bool {
         let (Some(me), Some(group)) = (self.identity.as_ref(), self.groups.get(group_id)) else { return false };
+        if sender_identity_id == me.identity_id {
+            return false;
+        }
+        let mentions_all = mentions.iter().any(|id| id.eq_ignore_ascii_case(MENTION_ALL));
         filter_mentions(group, None, mentions).iter().any(|id| *id == me.identity_id)
+            || (mentions_all && group.is_member(&me.identity_id))
     }
 
     /// Whether this sender is allowed to write to this group.

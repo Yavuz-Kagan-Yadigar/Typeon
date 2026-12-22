@@ -1590,7 +1590,7 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
     {
         let app = app.clone();
         passphrase.connect_activated(move |_| {
-            change_passphrase(&app, secrets::is_passphrase_protected(&app.data_dir))
+            change_passphrase(&app, secrets::is_passphrase_protected(&app.data_dir), None)
         });
     }
     vault.add(&passphrase);
@@ -1633,20 +1633,26 @@ fn security_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     vault.add(&lock_after);
 
-    let recovery = adw::ActionRow::builder()
-        .title(t("Export a recovery file"))
-        .subtitle(t(
-            "A passphrase-protected file with every long-term key of this device. This computer \
-             cannot restore from it: if it is lost, link it to your phone again. Keep the file \
-             as safe as the keys themselves, or do not make one.",
-        ))
-        .activatable(true)
-        .build();
-    {
-        let app = app.clone();
-        recovery.connect_activated(move |_| export_recovery(&app));
+    // Recovery export is primary-only: on a linked desktop the core refuses
+    // it (only the phone holds the primary keys), so the row would always
+    // fail. Password-protected provisional devices (not yet adopted) may
+    // still export, which is why this is a runtime check, not a removal.
+    if !core::is_secondary_device() {
+        let recovery = adw::ActionRow::builder()
+            .title(t("Export a recovery file"))
+            .subtitle(t(
+                "A passphrase-protected file with every long-term key of this device. This computer \
+                 cannot restore from it: if it is lost, link it to your phone again. Keep the file \
+                 as safe as the keys themselves, or do not make one.",
+            ))
+            .activatable(true)
+            .build();
+        {
+            let app = app.clone();
+            recovery.connect_activated(move |_| export_recovery(&app));
+        }
+        vault.add(&recovery);
     }
-    vault.add(&recovery);
     page.add(&vault);
 
     // What a store-and-forward server can and cannot see/do (HANDOFF §3.7).
@@ -1789,7 +1795,18 @@ fn pick_profile_picture(app: &Rc<App>) {
     });
 }
 
-fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
+/// Asks the user to add the extra (vault) passphrase, then runs `on_done`
+/// once it is set — used by "Lock now" on a wallet-only vault, which cannot
+/// lock until a passphrase exists to re-verify at unlock.
+pub fn prompt_add_passphrase(app: &Rc<App>, on_done: Rc<dyn Fn()>) {
+    change_passphrase(app, false, Some(on_done));
+}
+
+fn change_passphrase(
+    app: &Rc<App>,
+    currently_protected: bool,
+    on_done: Option<Rc<dyn Fn()>>,
+) {
     let Some(window) = app.window() else { return };
 
     let current = gtk::PasswordEntry::builder().show_peek_icon(true).build();
@@ -1864,14 +1881,22 @@ fn change_passphrase(app: &Rc<App>, currently_protected: bool) {
             return;
         }
         let app = app.clone();
+        let on_done = on_done.clone();
         app::run_in_background(
             move || onboarding::reseal_vault(&data_dir, &old, &new),
             move |result| match result {
-                Ok(()) => app.toast(if removing {
-                    t("Passphrase removed.")
-                } else {
-                    t("Passphrase updated.")
-                }),
+                Ok(()) => {
+                    app.toast(if removing {
+                        t("Passphrase removed.")
+                    } else {
+                        t("Passphrase updated.")
+                    });
+                    if !removing {
+                        if let Some(on_done) = &on_done {
+                            on_done();
+                        }
+                    }
+                }
                 Err(error) => app.toast(&error),
             },
         );

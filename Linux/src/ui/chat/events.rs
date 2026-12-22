@@ -40,6 +40,7 @@ impl ChatView {
                         reactions: String::new(),
                         expire: event_expiry(event),
                         relayed_by: None,
+                        mentions_me: false,
                     },
                     true,
                 );
@@ -71,6 +72,7 @@ impl ChatView {
                         reactions: String::new(),
                         expire: event_expiry(event),
                         relayed_by: None,
+                        mentions_me: event.flag("mentions_me"),
                     },
                     true,
                 );
@@ -108,6 +110,7 @@ impl ChatView {
                         reactions: String::new(),
                         expire: event_expiry(event),
                         relayed_by: None,
+                        mentions_me: false,
                     },
                     true,
                 );
@@ -137,6 +140,7 @@ impl ChatView {
                         reactions: String::new(),
                         expire: event_expiry(event),
                         relayed_by: None,
+                        mentions_me: false,
                     },
                     true,
                 );
@@ -270,6 +274,7 @@ impl ChatView {
                         reactions: String::new(),
                         expire: event_expiry(event),
                         relayed_by: None,
+                        mentions_me: false,
                     },
                     true,
                 );
@@ -354,7 +359,7 @@ impl ChatView {
             }
             bubble
                 .text
-                .set_markup(&display_text(&bubble.entry.borrow()));
+                .set_markup(&display_text(&bubble.entry.borrow(), &self.mention_names()));
             self.search_lower.borrow_mut().clear();
             bubble.edited.set(true);
             bubble.meta.set_markup(&format_meta(

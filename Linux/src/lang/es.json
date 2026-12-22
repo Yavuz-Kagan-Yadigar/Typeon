@@ -828,5 +828,17 @@
   "Video quality": "Calidad del vídeo",
   "Total ≈ {}": "Total ≈ {}",
   "{} → ≈ {} at {} Mbps": "{} → ≈ {} a {} Mbps",
-  "{} seconds": "{} segundos"
+  "{} seconds": "{} segundos",
+  "Mute chat": "Silenciar chat",
+  "Unmute chat": "Activar sonido del chat",
+  "Forever": "Para siempre",
+  "Picture-in-picture": "Imagen en imagen",
+  "Crop": "Recortar",
+  "Rotate left": "Girar a la izquierda",
+  "Rotate right": "Girar a la derecha",
+  "Blur": "Desenfocar",
+  "Edit image": "Editar imagen",
+  "Trim": "Recortar",
+  "Trim start": "Inicio",
+  "Trim end": "Fin"
 }

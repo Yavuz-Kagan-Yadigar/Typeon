@@ -454,8 +454,9 @@ pub const QUOTE_LINK: &str = "quote:";
 
 /// Same walk as `quote_plain`, but as Pango markup for a bubble label: the
 /// quoted preview is a dimmed italic line behind a vertical bar, a link to the
-/// quoted message (`QUOTE_LINK`); everything else is escaped plain text.
-pub fn quote_markup(text: &str) -> String {
+/// quoted message (`QUOTE_LINK`); everything else is escaped plain text with
+/// links and @mentions marked (see `link_markup`).
+pub fn quote_markup(text: &str, mention_names: &[String], mentions_me: bool) -> String {
     quote_render(
         text,
         |id, quote| {
@@ -466,13 +467,85 @@ pub fn quote_markup(text: &str) -> String {
                 glib::markup_escape_text(&unquote_preview(quote)),
             )
         },
-        |plain| link_markup(plain),
+        |plain| link_markup(plain, mention_names, mentions_me),
     )
+}
+
+/// Escaped `plain` with @mentions marked, Android-style (`markMentions`):
+/// every "@Name" for a known `mention_names` entry is bold, and when the
+/// message mentions me every "@word" is bold amber as well. Ranges are found
+/// on the raw text, then each piece is escaped, so a name can never break
+/// out of the markup.
+fn mention_markup(plain: &str, mention_names: &[String], mentions_me: bool) -> String {
+    if mention_names.is_empty() && !mentions_me {
+        return glib::markup_escape_text(plain).to_string();
+    }
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
+    for name in mention_names {
+        if name.is_empty() {
+            continue;
+        }
+        let needle = format!("@{name}");
+        let mut at = plain.find(&needle);
+        while let Some(start) = at {
+            ranges.push((start, start + needle.len(), false));
+            at = plain[start + needle.len()..]
+                .find(&needle)
+                .map(|next| start + needle.len() + next);
+        }
+    }
+    if mentions_me {
+        let mut start = 0;
+        while let Some(rel) = plain[start..].find('@') {
+            let at = start + rel;
+            let end = plain[at..]
+                .find(char::is_whitespace)
+                .map_or(plain.len(), |tail| at + tail);
+            if end > at + 1 {
+                ranges.push((at, end, true));
+            }
+            start = at + 1;
+        }
+    }
+    if ranges.is_empty() {
+        return glib::markup_escape_text(plain).to_string();
+    }
+    ranges.sort();
+    let mut out = String::new();
+    let mut covered = 0_usize;
+    let mut i = 0;
+    while i < ranges.len() {
+        let (mut start, mut end, mut highlight) = ranges[i];
+        i += 1;
+        while i < ranges.len() && ranges[i].0 <= end {
+            end = end.max(ranges[i].1);
+            highlight = highlight || ranges[i].2;
+            i += 1;
+        }
+        if start < covered {
+            start = covered;
+        }
+        if start >= end {
+            continue;
+        }
+        out.push_str(&glib::markup_escape_text(&plain[covered..start]));
+        let piece = glib::markup_escape_text(&plain[start..end]);
+        if highlight {
+            out.push_str(&format!("<span weight=\"bold\" foreground=\"#BF8000\">{piece}</span>"));
+        } else {
+            out.push_str(&format!("<b>{piece}</b>"));
+        }
+        covered = end;
+    }
+    out.push_str(&glib::markup_escape_text(&plain[covered..]));
+    out
 }
 
 /// Escapes `plain` for Pango and turns `http://`, `https://` and `www.` runs
 /// into links. A trailing `.,;:!?)` stays outside the link, as in prose.
-pub fn link_markup(plain: &str) -> String {
+/// Non-link pieces go through `mention_markup` (@mentions stay plain text
+/// inside a link).
+pub fn link_markup(plain: &str, mention_names: &[String], mentions_me: bool) -> String {
     let mut out = String::new();
     let mut rest = plain;
     loop {
@@ -498,11 +571,11 @@ pub fn link_markup(plain: &str) -> String {
         let url = &tail[..end];
         // A bare scheme or "www." alone is not a link.
         if url.len() <= prefix_len || !url[prefix_len..].contains('.') {
-            out.push_str(&glib::markup_escape_text(&rest[..start + end.max(1)]));
+            out.push_str(&mention_markup(&rest[..start + end.max(1)], mention_names, mentions_me));
             rest = &rest[start + end.max(1)..];
             continue;
         }
-        out.push_str(&glib::markup_escape_text(&rest[..start]));
+        out.push_str(&mention_markup(&rest[..start], mention_names, mentions_me));
         let href = if url.starts_with("www.") {
             format!("https://{url}")
         } else {
@@ -515,7 +588,7 @@ pub fn link_markup(plain: &str) -> String {
         ));
         rest = &tail[end..];
     }
-    out.push_str(&glib::markup_escape_text(rest));
+    out.push_str(&mention_markup(rest, mention_names, mentions_me));
     out
 }
 
@@ -591,17 +664,42 @@ fn quote_render(
 mod link_tests {
     #[test]
     fn links() {
-        assert_eq!(super::link_markup("no link"), "no link");
+        assert_eq!(super::link_markup("no link", &[], false), "no link");
         assert_eq!(
-            super::link_markup("see https://a.org/x?y=1&z, ok"),
+            super::link_markup("see https://a.org/x?y=1&z, ok", &[], false),
             "see <a href=\"https://a.org/x?y=1&amp;z\">https://a.org/x?y=1&amp;z</a>, ok"
         );
         assert_eq!(
-            super::link_markup("(www.b.com)."),
+            super::link_markup("(www.b.com).", &[], false),
             "(<a href=\"https://www.b.com\">www.b.com</a>)."
         );
-        assert_eq!(super::link_markup("https:// x"), "https:// x");
-        assert_eq!(super::link_markup("xwww.a.b <i>"), "xwww.a.b &lt;i&gt;");
+        assert_eq!(super::link_markup("https:// x", &[], false), "https:// x");
+        assert_eq!(super::link_markup("xwww.a.b <i>", &[], false), "xwww.a.b &lt;i&gt;");
+    }
+
+    #[test]
+    fn mentions() {
+        let names = vec!["Alice".to_string(), "all".to_string()];
+        // Known names bold; "@all" included via the names list.
+        assert_eq!(
+            super::link_markup("hi @Alice and @all", &names, false),
+            "hi <b>@Alice</b> and <b>@all</b>"
+        );
+        // Mentions-me marks every @word, amber, even an unknown name.
+        assert_eq!(
+            super::link_markup("hi @Bob <x>", &[], true),
+            "hi <span weight=\"bold\" foreground=\"#BF8000\">@Bob</span> &lt;x&gt;"
+        );
+        // A name that would break markup is escaped inside the bold tags.
+        assert_eq!(
+            super::link_markup("@A<B>", &["A<B>".to_string()], false),
+            "<b>@A&lt;B&gt;</b>"
+        );
+        // Inside a link an @ stays plain.
+        assert_eq!(
+            super::link_markup("https://a.org/@Alice", &names, true),
+            "<a href=\"https://a.org/@Alice\">https://a.org/@Alice</a>"
+        );
     }
 }
 
@@ -772,11 +870,28 @@ fn probe_video(text: &str) -> (u64, u64, u64, u64) {
     (duration, kbps, size.0, size.1)
 }
 
+/// ffmpeg input options for a trim (`(start_secs, end_secs)`, 0/0 = whole
+/// file): input seeking, so the re-encode path trims frame-accurately (the
+/// stream-copy remux path can only start at a keyframe).
+fn trim_input_args(trim: (f64, f64)) -> Vec<String> {
+    let (start, end) = trim;
+    let mut args = Vec::new();
+    if start > 0.0 {
+        args.push("-ss".to_string());
+        args.push(format!("{start:.3}"));
+    }
+    if end > start && end > 0.0 {
+        args.push("-t".to_string());
+        args.push(format!("{:.3}", end - start.max(0.0)));
+    }
+    args
+}
+
 /// Re-encodes `source` to HEVC MP4 at `out`: short side at most 1080, the
 /// bitrate of `job.level` ([`video_target`]), AAC 96 kb/s, no metadata. False when it is not worth it
 /// (already that small), ffmpeg/libx265 fails, or `job.cancel` is set: the
 /// caller then remuxes, or drops the send on cancel.
-fn transcode_video(source: &std::path::Path, out: &std::path::Path, job: &VideoJob) -> bool {
+fn transcode_video(source: &std::path::Path, out: &std::path::Path, job: &VideoJob, trim: (f64, f64)) -> bool {
     use std::io::BufRead;
     use std::sync::atomic::Ordering;
     let Some(info) = probe_video_file(source) else {
@@ -792,7 +907,9 @@ fn transcode_video(source: &std::path::Path, out: &std::path::Path, job: &VideoJ
         "scale=w='if(lte(iw,ih),trunc(min(iw,{side})/2)*2,-2)':h='if(lte(iw,ih),-2,trunc(min(ih,{side})/2)*2)'"
     );
     let Ok(mut child) = ffmpeg_command()
-        .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-protocol_whitelist", "file", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-protocol_whitelist", "file"])
+        .args(trim_input_args(trim))
+        .arg("-i")
         .arg(source)
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn", "-map_metadata", "-1", "-map_chapters", "-1"])
         .args(["-vf", &filter, "-pix_fmt", "yuv420p", "-c:v", "libx265", "-preset", "fast"])
@@ -860,12 +977,13 @@ pub fn prepare_outgoing(
     hi_res: bool,
     tmp_dir: &std::path::Path,
     job: Option<&VideoJob>,
+    trim: (f64, f64),
 ) -> (std::path::PathBuf, String, String) {
     let out = tmp_dir.join(format!("out-{}", glib::uuid_string_random()));
     let mp4 = out.with_extension("mp4");
     let reencoded = match job {
         Some(job) if is_video(mime) && !hi_res && media_magic(source) => {
-            let ok = transcode_video(source, &mp4, job);
+            let ok = transcode_video(source, &mp4, job, trim);
             if !ok {
                 let _ = std::fs::remove_file(&mp4);
             }
@@ -894,8 +1012,9 @@ pub fn prepare_outgoing(
                 "-y",
                 "-protocol_whitelist",
                 "file",
-                "-i",
             ])
+            .args(trim_input_args(trim))
+            .arg("-i")
             .arg(source)
             .args([
                 "-map",

@@ -1,0 +1,355 @@
+package com.p2p.messenger.util
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.window.embedding.ActivityEmbeddingController
+import androidx.window.embedding.EmbeddingBackend
+import androidx.window.embedding.SplitAttributes
+import androidx.window.embedding.SplitController
+import androidx.window.embedding.SplitPairFilter
+import androidx.window.embedding.SplitPairRule
+import androidx.window.embedding.SplitRule
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.WeakHashMap
+
+/**
+ * Two-pane chats on wide windows (activity embedding): the chat list stays
+ * on the left and the open chat sits on the right, like the desktop split
+ * view. Active exactly when the window is landscape-shaped:
+ * height/width < 2/3 (landscape phones, tablets in landscape, unfolded
+ * foldables). The permanent one-pane behaviour everywhere else is the
+ * platform default (the chat expands over the whole window), so rotation
+ * and folding switch modes by themselves via
+ * [SplitController.setSplitAttributesCalculator] — no activity is
+ * recreated for the switch.
+ *
+ * Rules are set programmatically from `MainActivity.onCreate`; a chat
+ * opened straight from a notification in a fresh process simply opens
+ * full-screen, as before.
+ */
+object TwoPane {
+    /** Rule tags must be unique (setRules rejects duplicates); the
+     *  calculator recognises ours by this prefix. */
+    private const val TAG_PREFIX = "chats-split-"
+    /** Default chat list share of the window width in two-pane mode;
+     *  the divider is draggable and the chosen share is remembered. */
+    private const val DEFAULT_RATIO = 0.35f
+    private const val MIN_RATIO = 0.20f
+    private const val MAX_RATIO = 0.60f
+    /** Below this width staying side by side is not useful. */
+    private const val MIN_WIDTH_DP = 600
+    private const val PREFS = "two_pane"
+    private const val KEY_RATIO = "primary_ratio"
+
+    @Volatile private var installed = false
+
+    fun install(context: Context) {
+        if (installed) return
+        installed = true
+        val app = context.applicationContext
+        val primary = ComponentName(app, com.p2p.messenger.MainActivity::class.java)
+        val rules = listOf(
+            com.p2p.messenger.ui.ChatActivity::class.java,
+            com.p2p.messenger.ui.GroupChatActivity::class.java,
+        ).map { secondary ->
+            SplitPairRule.Builder(
+                setOf(
+                    SplitPairFilter(
+                        primary,
+                        ComponentName(app, secondary),
+                        null,
+                    )
+                )
+            )
+                .setMinWidthDp(MIN_WIDTH_DP)
+                // Back from a chat returns to the list (the list is not
+                // finished); leaving the app finishes the chat with it.
+                .setFinishPrimaryWithSecondary(SplitRule.FinishBehavior.NEVER)
+                .setFinishSecondaryWithPrimary(SplitRule.FinishBehavior.ALWAYS)
+                // Keep the list's own stack/state untouched beside the chat.
+                .setClearTop(false)
+                .setDefaultSplitAttributes(twoPaneAttributes(app))
+                .setTag(TAG_PREFIX + secondary.simpleName)
+                .build()
+        }
+        try {
+            EmbeddingBackend.getInstance(app).setRules(rules.toSet())
+        } catch (e: Exception) {
+            // Embedding is an enhancement only: never take the app down
+            // over it (unsupported OEM embedding backends throw here).
+            android.util.Log.w("TwoPane", "setRules failed; staying one-pane", e)
+            return
+        }
+        SplitController.getInstance(app).setSplitAttributesCalculator { params ->
+            if (params.splitRuleTag?.startsWith(TAG_PREFIX) != true) {
+                params.defaultSplitAttributes
+            } else {
+                val bounds = params.parentWindowMetrics.bounds
+                // height/width < 2/3, in integers to avoid float noise.
+                val wide = bounds.height().toLong() * 3 < bounds.width().toLong() * 2
+                // The copy constructor is internal in 1.5.0; the rule's
+                // defaults are just split type + layout direction, both
+                // set explicitly below.
+                SplitAttributes.Builder()
+                    .setSplitType(
+                        if (wide) {
+                            SplitAttributes.SplitType.ratio(storedRatio(app))
+                        } else {
+                            SplitAttributes.SplitType.SPLIT_TYPE_EXPAND
+                        }
+                    )
+                    .setLayoutDirection(SplitAttributes.LayoutDirection.LOCALE)
+                    .build()
+            }
+        }
+    }
+
+    // No DividerAttributes on purpose: that makes the framework draw its
+    // own draggable handle (a second handle next to ours on backends that
+    // honour it), and updates racing an activity launch crash Samsung's
+    // embedding transaction manager. Our strip in attachDividerHandle is
+    // the one handle, and updateSplitAttributes is proven to resize on
+    // both backends.
+    private fun twoPaneAttributes(app: Context): SplitAttributes =
+        SplitAttributes.Builder()
+            .setSplitType(SplitAttributes.SplitType.ratio(storedRatio(app)))
+            .setLayoutDirection(SplitAttributes.LayoutDirection.LOCALE)
+            .build()
+
+    /** The remembered chat list share (the divider position last dragged to). */
+    fun storedRatio(context: Context): Float =
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_RATIO, DEFAULT_RATIO)
+            .coerceIn(MIN_RATIO, MAX_RATIO)
+
+    private fun saveRatio(context: Context, ratio: Float) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat(KEY_RATIO, ratio.coerceIn(MIN_RATIO, MAX_RATIO))
+            .apply()
+    }
+
+    /** True while this activity sits in an embedding container (two-pane). */
+    fun isEmbedded(activity: Activity): Boolean = try {
+        ActivityEmbeddingController.getInstance(activity).isActivityEmbedded(activity)
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * Our own resize handle on the primary pane's border edge. Several OEM
+     * embedding backends ignore the framework's draggable divider entirely
+     * (no bar, no drag), so the handle is a strip inside MainActivity that
+     * drives `updateSplitAttributes` directly; the ratio it leaves behind
+     * is persisted by [observeRatios] and restored by the calculator.
+     * Visible only while a split is actually shown.
+     */
+    // MainActivity + the chat activities, so an appearance change can
+    // recreate the whole task (see recreateTask). Weak keys: destroyed
+    // activities drop out on GC; isDestroyed filters the rest.
+    private val trackedActivities: MutableSet<Activity> =
+        Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
+
+    fun track(activity: Activity) {
+        synchronized(trackedActivities) { trackedActivities.add(activity) }
+    }
+
+    /**
+     * Recreate every live activity in this task, not just [activity].
+     * Appearance/accessibility settings recreate the settings host
+     * (MainActivity); with a chat embedded beside it in landscape that
+     * left the already-open chat on its creation-time theme until the
+     * next chat was opened. Recreating the task re-applies the theme
+     * (P2PApplication.onActivityPreCreated) to both panes at once.
+     */
+    fun recreateTask(activity: Activity) {
+        val taskId = activity.taskId
+        val targets = synchronized(trackedActivities) {
+            trackedActivities.filter {
+                it.taskId == taskId && !it.isFinishing && !it.isDestroyed
+            }
+        }
+        if (targets.isEmpty()) {
+            activity.recreate()
+        } else {
+            targets.forEach { it.recreate() }
+        }
+    }
+
+    fun attachDividerHandle(activity: ComponentActivity) {
+        track(activity)
+        val decor = activity.window.decorView as? ViewGroup ?: return
+        val density = activity.resources.displayMetrics.density
+        val stripWidthPx = (28 * density).toInt().coerceAtLeast(1)
+        val strip = FrameLayout(activity).apply {
+            visibility = View.GONE
+            isClickable = true
+        }
+        // Handle colour: onSurfaceVariant (the M3 tone meant for such
+        // affordances) so it stays visible on both light and dark
+        // surfaces; surfaceContainer was almost invisible on dark themes.
+        // Resolved from the activity theme, so dynamic colour / high
+        // contrast apply too.
+        val handleColor = activity.theme
+            .obtainStyledAttributes(intArrayOf(com.google.android.material.R.attr.colorOnSurfaceVariant))
+            .use { it.getColor(0, Color.LTGRAY) }
+        // The border line itself, a touch softer than the grip.
+        val lineColor = Color.argb(
+            140,
+            Color.red(handleColor),
+            Color.green(handleColor),
+            Color.blue(handleColor),
+        )
+        val line = View(activity).apply {
+            setBackgroundColor(lineColor)
+        }
+        strip.addView(
+            line,
+            FrameLayout.LayoutParams((3 * density).toInt().coerceAtLeast(1), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL),
+        )
+        // A grip pill in the middle so the border reads as draggable.
+        val grip = View(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12 * density
+                setColor(handleColor)
+            }
+        }
+        strip.addView(
+            grip,
+            FrameLayout.LayoutParams((14 * density).toInt().coerceAtLeast(1), (56 * density).toInt().coerceAtLeast(1), Gravity.CENTER),
+        )
+        decor.addView(
+            strip,
+            FrameLayout.LayoutParams(stripWidthPx, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END),
+        )
+
+        var latestInfo: androidx.window.embedding.SplitInfo? = null
+        var dragging = false
+        var startRawX = 0f
+        var startWidthPx = 0
+        var previewDx = 0f
+        val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+
+        // Full window width. Inside an embedded pane the activity's
+        // displayMetrics are already narrowed to the container (1152 of
+        // 1920 on the Tab), which collapsed the drag clamp; the maximum
+        // window metrics keep the real display bounds.
+        fun fullWindowWidth(): Int {
+            val max = try {
+                activity.windowManager.maximumWindowMetrics.bounds.width()
+            } catch (e: Exception) {
+                0
+            }
+            return max.takeIf { it > decor.width } ?: activity.resources.displayMetrics.widthPixels
+        }
+        strip.setOnTouchListener { _, event ->
+            val parentWidth = fullWindowWidth()
+            if (parentWidth <= 0) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = event.rawX
+                    // The strip sits on the primary pane's border edge and
+                    // decor width is the real container width (window
+                    // metrics of an embedded activity report the parent
+                    // bounds on some backends).
+                    startWidthPx = decor.width
+                    if (startWidthPx <= 0) return@setOnTouchListener false
+                    previewDx = 0f
+                    dragging = true
+                    strip.parent?.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging) return@setOnTouchListener false
+                    var dx = event.rawX - startRawX
+                    if (rtl) dx = -dx
+                    // Clamp the preview to the ratio range.
+                    val min = MIN_RATIO * parentWidth - startWidthPx
+                    val max = MAX_RATIO * parentWidth - startWidthPx
+                    previewDx = dx.coerceIn(min, max)
+                    // Preview only: resizing mid-gesture cancels the touch
+                    // stream (and flashes black), so the split is applied
+                    // once on release.
+                    strip.translationX = previewDx
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging) return@setOnTouchListener false
+                    dragging = false
+                    strip.translationX = 0f
+                    val info = latestInfo
+                    if (info != null && previewDx != 0f) {
+                        val ratio = ((startWidthPx + previewDx) / parentWidth.toFloat())
+                            .coerceIn(MIN_RATIO, MAX_RATIO)
+                        saveRatio(activity, ratio)
+                        try {
+                            SplitController.getInstance(activity)
+                                .updateSplitAttributes(info, attributesForRatio(ratio))
+                        } catch (e: Exception) {
+                            android.util.Log.w("TwoPane", "updateSplitAttributes failed", e)
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        activity.lifecycleScope.launch {
+            // The split-info flow can terminate on some backends (it did on
+            // Samsung right after launch); restart it while the activity is
+            // alive, or the handle would silently stop working.
+            while (currentCoroutineContext().isActive) {
+            try {
+                SplitController.getInstance(activity).splitInfoList(activity).collect { infos ->
+                    val ours = infos.filter {
+                        it.splitAttributes.splitType != SplitAttributes.SplitType.SPLIT_TYPE_EXPAND
+                    }
+                    latestInfo = ours.firstOrNull()
+                    if (ours.isEmpty()) {
+                        strip.visibility = View.GONE
+                        return@collect
+                    }
+                    strip.visibility = View.VISIBLE
+                    strip.bringToFront()
+                    // No ratio auto-save here: this emission races the
+                    // layout after a drag (it would overwrite the dragged
+                    // value with the stale one) and the drag is the only
+                    // thing that changes the ratio now that the framework
+                    // divider is gone. `val parentWidth` above is kept for
+                    // the width clamp of the strip's own gesture.
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("TwoPane", "divider handle unavailable", e)
+            }
+            kotlinx.coroutines.delay(1000)
+            }
+        }
+    }
+
+    private fun attributesForRatio(ratio: Float): SplitAttributes =
+        SplitAttributes.Builder()
+            .setSplitType(SplitAttributes.SplitType.ratio(ratio))
+            .setLayoutDirection(SplitAttributes.LayoutDirection.LOCALE)
+            .build()
+
+}
