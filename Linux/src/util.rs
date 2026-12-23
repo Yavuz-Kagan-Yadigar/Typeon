@@ -627,6 +627,60 @@ pub fn split_leading_quote(text: &str) -> (Option<(String, String)>, &str) {
     (None, text)
 }
 
+/// Builds an inline quote marker (the same format Android's `Quote.marker`
+/// writes). Delimiters inside the inputs are dropped and the preview is
+/// flattened to one line, so the marker always parses back.
+pub fn quote_marker(id: &str, preview: &str) -> String {
+    let delim = |c: char| ('\u{2062}'..='\u{2064}').contains(&c);
+    let clean = |s: &str| s.chars().filter(|c| !delim(*c)).collect::<String>();
+    format!(
+        "\u{2062}\u{2064}{}\u{2063}{}\u{2064}\u{2062}",
+        clean(id),
+        clean(preview).split_whitespace().collect::<Vec<_>>().join(" "),
+    )
+}
+
+/// Every well-formed inline quote marker in `text`: byte range, message id
+/// and preview. Same rules as `split_leading_quote` / Android's MARKER.
+pub fn quote_spans(text: &str) -> Vec<(std::ops::Range<usize>, String, String)> {
+    const START: &str = "\u{2062}\u{2064}";
+    const END: &str = "\u{2064}\u{2062}";
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(a) = text[from..].find(START) {
+        let a = from + a;
+        let body = &text[a + START.len()..];
+        match (body.find('\u{2063}'), body.find(END)) {
+            (Some(sep), Some(end))
+                if sep < end
+                    && marker_ok(&body[..sep], &body[sep + '\u{2063}'.len_utf8()..end]) =>
+            {
+                let stop = a + START.len() + end + END.len();
+                out.push((
+                    a..stop,
+                    body[..sep].to_string(),
+                    body[sep + '\u{2063}'.len_utf8()..end].replace('\n', " "),
+                ));
+                from = stop;
+            }
+            _ => from = a + START.len(),
+        }
+    }
+    out
+}
+
+/// `text` with every inline quote marker removed: the sender's own words.
+pub fn without_quotes(text: &str) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for (range, _, _) in quote_spans(text) {
+        out.push_str(&text[last..range.start]);
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 fn quote_render(
     text: &str,
     quote: impl Fn(&str, &str) -> String,
@@ -675,6 +729,23 @@ mod link_tests {
         );
         assert_eq!(super::link_markup("https:// x", &[], false), "https:// x");
         assert_eq!(super::link_markup("xwww.a.b <i>", &[], false), "xwww.a.b &lt;i&gt;");
+    }
+
+    #[test]
+    fn quote_spans_round_trip() {
+        let one = super::quote_marker("id-1", "Hello\nworld");
+        let two = super::quote_marker("id-2", "second");
+        let text = format!("{one}\nbody\n{two}\ntail");
+        let spans = super::quote_spans(&text);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].1, "id-1");
+        assert_eq!(spans[0].2, "Hello world");
+        assert_eq!(spans[1].1, "id-2");
+        assert_eq!(super::without_quotes(&text).trim(), "body\n\ntail");
+        // A malformed marker is left alone.
+        let broken = "\u{2062}\u{2064}no-sep\u{2064}\u{2062}";
+        assert!(super::quote_spans(broken).is_empty());
+        assert_eq!(super::without_quotes(broken), broken);
     }
 
     #[test]

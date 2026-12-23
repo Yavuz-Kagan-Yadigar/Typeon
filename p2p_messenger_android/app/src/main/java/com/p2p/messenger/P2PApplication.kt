@@ -37,6 +37,13 @@ class P2PApplication : Application() {
     @Volatile private var foregroundRetryRunning = false
 
     companion object {
+        /** True while any of the app's screens is started (see `startedActivityCount`). A background
+         *  caller (the service, a boot receiver, a retry worker) checks this before launching a screen
+         *  of its own: with one already up, that launch only added a duplicate to the task. */
+        @Volatile private var foreground = false
+
+        fun inForeground(): Boolean = foreground
+
         /** FLAG_SECURE on release builds only. Debuggable builds stay capturable, for adb screenshots. */
         fun setSecure(activity: Activity, on: Boolean) {
             if ((activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) return
@@ -274,6 +281,7 @@ class P2PApplication : Application() {
                 }
                 recreatingAt = 0L
                 startedActivityCount++
+                foreground = true
                 com.p2p.messenger.service.P2PService.setAppVisible(true)
             }
 
@@ -300,6 +308,7 @@ class P2PApplication : Application() {
             override fun onActivityStopped(activity: Activity) {
                 if (activity is com.p2p.messenger.ui.OutsideApp) return
                 startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                foreground = startedActivityCount > 0
                 recreatingAt = if (startedActivityCount == 0 && activity.isChangingConfigurations) android.os.SystemClock.elapsedRealtime() else 0L
                 // The app went fully to the background (the count does not drop to 0 between screens, see
                 // `startedActivityCount`). The password is asked again on the next return. `isChangingConfigurations` covers

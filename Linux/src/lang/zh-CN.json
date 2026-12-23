@@ -127,6 +127,7 @@
   "It is removed for everyone in this conversation.": "将对此会话中的所有人删除。",
   "Delete failed: {}": "删除失败：{}",
   "Replying to: {}": "回复：{}",
+  "Remove this quote": "移除此引用",
   "Could not open the file: {}": "无法打开文件：{}",
   "Downloading…": "下载中…",
   "Download failed: {}": "下载失败：{}",

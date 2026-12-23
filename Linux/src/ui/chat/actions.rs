@@ -852,24 +852,8 @@ impl ChatView {
         } else {
             None
         };
-        self.set_reply(entry.id.clone(), preview, sender);
+        self.quote_message(entry.id.clone(), preview, sender);
         self.composer.grab_focus();
-    }
-
-    /// Shows the reply bar for (id, preview, sender) — also used to put a
-    /// reply back after a failed send.
-    pub(super) fn set_reply(&self, id: String, preview: String, sender: Option<String>) {
-        self.reply_label
-            .set_label(&tf!("Replying to: {}", util::preview_text(&preview, 80)));
-        self.reply_bar.set_reveal_child(true);
-        self.reply_island.add_css_class("active");
-        *self.reply_to.borrow_mut() = Some((id, preview, sender));
-    }
-
-    pub(super) fn clear_reply(&self) {
-        *self.reply_to.borrow_mut() = None;
-        self.reply_bar.set_reveal_child(false);
-        self.reply_island.remove_css_class("active");
     }
 
     pub(super) fn send_seen(self: &Rc<Self>, entry: &Entry) {

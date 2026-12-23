@@ -473,6 +473,17 @@ fn activate(application: &adw::Application) {
                 toasts.set_child(Some(&ui::chat::demo_bubbles()));
                 return;
             }
+            Ok("quote") => {
+                let harness = ui::chat::demo_quote_composer();
+                let window = adw::Window::builder()
+                    .title("quote composer test")
+                    .default_width(720)
+                    .default_height(420)
+                    .content(&harness)
+                    .build();
+                window.present();
+                return;
+            }
             Ok("settings") => {
                 ui::settings::present(&app);
                 return;

@@ -585,15 +585,22 @@ passwordentry:focus-within, searchentry:focus-within {{
     background-color: @m3_surface_container;
 }}
 
-/* Reply "island" (see `ChatView::reply_island`): while quoting, the quote and
-   the composer bar sit on one tinted rounded surface. Only the colour
-   changes, never the padding, so the composer keeps its size. */
-.reply-island {{
-    border-radius: 30px;
-    transition: background-color 150ms ease-out;
+/* Inline quote chips in the composer (see `ChatView::quote_chips`): the same
+   shape as Android's `Quote.Box` -- a rounded box tinted from the text colour,
+   the quoted preview ellipsized inside, an X on the right. Several can stack. */
+.quote-chip {{
+    border-radius: 8px;
+    background-color: alpha(@m3_on_surface, 0.14);
+    padding: 2px 4px 2px 10px;
+    margin: 2px 0;
 }}
-.reply-island.active {{
-    background-color: @m3_outline_variant;
+.quote-chip label {{
+    color: alpha(@m3_on_surface, 0.7);
+}}
+.quote-chip button {{
+    min-width: 22px;
+    min-height: 22px;
+    padding: 2px;
 }}
 
 /* Containers: corner-large, no hairlines. Material 3 separates them tonally. */

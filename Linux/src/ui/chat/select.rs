@@ -175,10 +175,9 @@ impl ChatView {
         );
     }
 
-    /// Multi-reply: quote every selected message in one reply. The protocol
-    /// carries one reply id + preview, so the id is the newest selected
-    /// message and the preview joins one "Name: text" line per message
-    /// (oldest first) — receivers render the preview as-is.
+    /// Multi-reply: quote every selected message. Each quote is its own inline
+    /// chip in the composer (Android `Quote` supports several per message),
+    /// oldest first, so they are sent together with whatever is typed below.
     fn reply_selected(self: &Rc<Self>) {
         let entries: Vec<Entry> = self
             .selected_entries()
@@ -186,41 +185,31 @@ impl ChatView {
             .filter(replyable)
             .collect();
         self.end_selection();
-        let Some(newest) = entries.last() else { return };
-        let app = self.app();
-        let lines: Vec<String> = entries
-            .iter()
-            .map(|e| {
-                let body = if e.text.trim().is_empty() {
-                    match &e.attachment {
-                        Some(att) => util::attachment_label(&att.mime, &att.file_name, att.sticker),
-                        None => String::new(),
-                    }
-                } else {
-                    util::preview_text(&e.text, 80)
-                };
-                if self.is_group() {
-                    let who = if e.mine {
-                        t("You").to_string()
-                    } else {
-                        app.identity_name(&e.sender_identity)
-                    };
-                    format!("{who}: {body}")
-                } else {
-                    body
-                }
-            })
-            .collect();
-        let mut preview = lines.join("\n");
-        if preview.chars().count() > 500 {
-            preview = preview.chars().take(500).collect();
+        if entries.is_empty() {
+            return;
         }
-        let sender = if self.is_group() {
-            Some(newest.sender_identity.clone()).filter(|s| !s.is_empty())
-        } else {
-            None
-        };
-        self.set_reply(newest.id.clone(), preview, sender);
+        let app = self.app();
+        for e in entries {
+            let body = if e.text.trim().is_empty() {
+                match &e.attachment {
+                    Some(att) => util::attachment_label(&att.mime, &att.file_name, att.sticker),
+                    None => String::new(),
+                }
+            } else {
+                let own = util::without_quotes(&e.text);
+                let own = if own.trim().is_empty() { &e.text } else { &own };
+                util::preview_text(own, 120)
+            };
+            if body.trim().is_empty() {
+                continue;
+            }
+            let _ = &app;
+            let sender = self
+                .is_group()
+                .then(|| e.sender_identity.clone())
+                .filter(|s| !s.is_empty());
+            self.quote_message(e.id.clone(), body, sender);
+        }
         self.composer.grab_focus();
     }
 

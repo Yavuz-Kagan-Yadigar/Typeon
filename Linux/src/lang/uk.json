@@ -127,6 +127,7 @@
   "It is removed for everyone in this conversation.": "Його буде видалено для всіх у цій розмові.",
   "Delete failed: {}": "Не вдалося видалити: {}",
   "Replying to: {}": "Відповідь на: {}",
+  "Remove this quote": "Видалити цю цитату",
   "Could not open the file: {}": "Не вдалося відкрити файл: {}",
   "Downloading…": "Завантаження…",
   "Download failed: {}": "Не вдалося завантажити: {}",

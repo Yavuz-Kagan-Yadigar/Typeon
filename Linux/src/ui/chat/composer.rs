@@ -661,20 +661,15 @@ impl ChatView {
             return;
         }
         let buffer = self.composer.buffer();
-        let (start, end) = buffer.bounds();
-        let text = buffer.text(&start, &end, false).to_string();
-        let text = text.trim().to_string();
+        // Quote chips serialize back to their markers: several quotes per
+        // message travel inside the text, exactly like on Android.
+        let text = self.quote_input.text().trim().to_string();
         if text.is_empty() {
             return;
         }
 
-        let reply = self.reply_to.borrow().clone();
-        // Put back with the text if the send fails.
-        let reply_restore = reply.clone();
-        let (reply_id, reply_preview, reply_sender) = match reply {
-            Some((id, preview, sender)) => (Some(id), Some(preview), sender),
-            None => (None, None, None),
-        };
+        // Text carries its quotes inline, so the single reply fields stay empty.
+        let (reply_id, reply_preview, reply_sender) = (None::<String>, None::<String>, None::<String>);
 
         let own_identity = self.app().own_identity_id.borrow().clone();
         let now = util::now_ms();
@@ -688,9 +683,9 @@ impl ChatView {
 
         // Composer clears first; the core call runs off the GTK thread and the
         // bubble appears on its result. A failed send puts the text back.
+        self.quote_input.clear();
         buffer.set_text("");
         self.save_draft();
-        self.clear_reply();
         self.set_typing(false);
 
         let view = self.clone();
@@ -735,12 +730,9 @@ impl ChatView {
                 let buffer = view.composer.buffer();
                 let (start, end) = buffer.bounds();
                 if buffer.text(&start, &end, false).is_empty() {
-                    buffer.set_text(&text);
-                    if view.reply_to.borrow().is_none() {
-                        if let Some((id, preview, sender)) = reply_restore.clone() {
-                            view.set_reply(id, preview, sender);
-                        }
-                    }
+                    // Chips come back from the markers in the text.
+                    view.quote_input.set_text(&text);
+                    view.note_draft(&buffer);
                 }
             }
         };
@@ -770,7 +762,7 @@ impl ChatView {
             Conversation::Group { group_id, .. } => {
                 // @mentions: members (not me) whose "@Name" is in the text.
                 let candidates = self.mention_candidates();
-                let mentions = mentioned_ids(&text, &candidates);
+                let mentions = mentioned_ids(&util::without_quotes(&text), &candidates);
                 let group_id = group_id.clone();
                 let sent_text = text.clone();
                 serial_in_background(
@@ -898,8 +890,9 @@ impl ChatView {
         // GTK thread; the caption is asked once the file is final.
         // A voice message goes through the same flow as photos and files: an
         // optional caption, plus the active reply if there is one.
-        let reply = self.reply_to.borrow().clone();
-        let (reply_id, reply_preview, reply_sender) = match reply {
+        // A voice message answers through the reply field, which holds one
+        // quote: the first chip (Android `takeFirst`).
+        let (reply_id, reply_preview, reply_sender) = match self.first_quote() {
             Some((id, preview, sender)) => (Some(id), Some(preview), sender),
             None => (None, None, None),
         };
@@ -976,7 +969,7 @@ impl ChatView {
                             },
                             move |result| match result {
                                 Ok(entry) => {
-                                    view.clear_reply();
+                                    view.quote_input.remove_first();
                                     view.show_sent_attachment(entry);
                                 }
                                 Err(error) => app.toast(&tf!("Voice message failed: {}", error)),
@@ -992,7 +985,7 @@ impl ChatView {
     }
 
     /// Asks for an optional caption right before a voice message is sent (same design as Android
-    /// `ChatActivity.promptAttachmentCaption`). If the screen holds an active reply (see `reply_to`), the attachment is sent with it. This dialog asks only for the caption. "Skip" sends
+    /// `ChatActivity.promptAttachmentCaption`). If the composer holds quotes (see `quote_chips`), the first one goes with the attachment. This dialog asks only for the caption. "Skip" sends
     /// with an empty caption; "Cancel", Escape and closing the dialog do not send and run `on_cancel` (the caller
     /// deletes its temporary voice/paste file there).
     pub(super) fn prompt_attachment_caption(
@@ -1537,10 +1530,37 @@ impl ChatView {
         dialog.present();
     }
 
+    /// The first quote with a sender the reply field can use: a chip
+    /// restored from a draft has no sender stored, so it is looked up among
+    /// the loaded bubbles (Android `takeQuote` does the same).
+    fn first_quote(&self) -> Option<(String, String, Option<String>)> {
+        let (id, preview, sender) = self.quote_input.first()?;
+        let sender = sender.or_else(|| {
+            self.bubbles
+                .borrow()
+                .get(&id)
+                .map(|bubble| bubble.entry.borrow().sender_identity.clone())
+                .filter(|s| !s.is_empty())
+        });
+        Some((id, preview, sender))
+    }
+
+    /// Inserts a quote chip at the composer cursor (see `QuoteInput`).
+    pub(super) fn quote_message(
+        self: &Rc<Self>,
+        id: String,
+        preview: String,
+        sender: Option<String>,
+    ) {
+        self.quote_input.quote(id, preview, sender);
+        // The buffer's `changed` fired before the chip was in the list, so
+        // refresh the draft (it serializes the markers) here.
+        self.note_draft(&self.composer.buffer());
+    }
+
     /// Remembers the composer text; it is stored as the draft once typing pauses for a second.
-    fn note_draft(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
-        let (start, end) = buffer.bounds();
-        *self.draft_dirty.borrow_mut() = Some(buffer.text(&start, &end, false).to_string());
+    fn note_draft(self: &Rc<Self>, _buffer: &gtk::TextBuffer) {
+        *self.draft_dirty.borrow_mut() = Some(self.quote_input.text());
         let generation = self.draft_gen.get() + 1;
         self.draft_gen.set(generation);
         let view = Rc::downgrade(self);
@@ -1589,7 +1609,7 @@ impl ChatView {
                 if text.is_empty() || buffer.char_count() > 0 {
                     return;
                 }
-                buffer.set_text(&text);
+                view.quote_input.set_text(&text);
                 view.draft_dirty.borrow_mut().take();
             },
         );
@@ -1676,11 +1696,7 @@ impl ChatView {
         let mime = util::guess_mime(&file_name);
         let source = path.to_path_buf();
         let want_preview = util::is_image(&mime);
-        let reply = if quote {
-            self.reply_to.borrow().clone()
-        } else {
-            None
-        };
+        let reply = if quote { self.first_quote() } else { None };
         let (reply_id, reply_preview, reply_sender) = match reply {
             Some((id, preview, sender)) => (Some(id), Some(preview), sender),
             None => (None, None, None),
@@ -1788,7 +1804,7 @@ impl ChatView {
                                 // restart would show it; no full reload.
                                 Ok(entry) => {
                                     if quote {
-                                        view.clear_reply();
+                                        view.quote_input.remove_first();
                                     }
                                     view.show_sent_attachment(entry);
                                 }
@@ -2527,7 +2543,7 @@ impl ChatView {
             Conversation::Direct { fingerprint, .. } => (fingerprint.clone(), false),
             Conversation::Group { group_id, .. } => (group_id.clone(), true),
         };
-        let reply = self.reply_to.borrow().clone();
+        let reply = self.first_quote();
         let id = sticker_id.to_string();
         let view = self.clone();
         let conversation = self.conversation.clone();
@@ -2538,7 +2554,7 @@ impl ChatView {
             },
             move |result| match result {
                 Ok(entry) => {
-                    view.clear_reply();
+                    view.quote_input.remove_first();
                     view.show_sent_attachment(entry);
                 }
                 Err(error) => view

@@ -39,6 +39,7 @@ mod header;
 mod history;
 mod message_list;
 mod outbox;
+mod quote_input;
 mod reactions;
 mod search;
 use attachments::*;
@@ -49,6 +50,7 @@ use group::*;
 use header::*;
 use message_list::*;
 use search::*;
+use quote_input::QuoteInput;
 use select::*;
 
 /// How many messages (texts and files together) a page of history holds,
@@ -325,13 +327,9 @@ struct ChatView {
     /// in transit (the app closing mid-conversation, say) and leave the
     /// indicator stuck on forever without this backstop.
     typing_clear_source: RefCell<Option<glib::SourceId>>,
-    reply_bar: gtk::Revealer,
-    /// Wraps the reply bar and the composer bar; tinted only while a reply is
-    /// active, so the quote and the bar read as one "island". Its paddings are
-    /// constant, so the composer never changes size when a reply opens.
-    reply_island: gtk::Box,
-    reply_label: gtk::Label,
-    reply_to: RefCell<Option<(String, String, Option<String>)>>,
+    /// Inline quotes in the composer (Reply, or multi-select Reply): mirrors
+    /// Android's `Quote` boxes, several per message, each on its own line.
+    quote_input: Rc<QuoteInput>,
     /// Oldest local receive timestamp on screen — the pagination cursor. The
     /// core paginates on receive time, so this must not use `order_key`.
     oldest_timestamp: Cell<u64>,
@@ -551,19 +549,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         .right_margin(8)
         .build();
 
-    let reply_label = gtk::Label::builder()
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    let reply_bar = gtk::Revealer::builder().reveal_child(false).build();
-    let reply_island = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_start(4)
-        .margin_end(4)
-        .margin_bottom(4)
-        .build();
-    reply_island.add_css_class("reply-island");
+    let quote_input = QuoteInput::new(&composer);
 
     let typing_indicator_label = gtk::Label::new(None);
     let typing_indicator = gtk::Revealer::builder().reveal_child(false).build();
@@ -603,10 +589,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         typing_indicator: typing_indicator.clone(),
         typing_indicator_label: typing_indicator_label.clone(),
         typing_clear_source: RefCell::new(None),
-        reply_bar: reply_bar.clone(),
-        reply_island: reply_island.clone(),
-        reply_label: reply_label.clone(),
-        reply_to: RefCell::new(None),
+        quote_input,
         oldest_timestamp: Cell::new(0),
         oldest_attachment_timestamp: Cell::new(0),
         load_gen: Cell::new(0),
@@ -660,36 +643,6 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
         },
     });
 
-    // reply bar content
-    {
-        let box_ = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        let icon = gtk::Image::from_icon_name("mail-reply-sender-symbolic");
-        let cancel = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .valign(gtk::Align::Center)
-            .build();
-        cancel.add_css_class("flat");
-        {
-            let view = Rc::downgrade(&view);
-            cancel.connect_clicked(move |_| {
-                if let Some(view) = view.upgrade() {
-                    view.clear_reply();
-                }
-            });
-        }
-        box_.append(&icon);
-        box_.append(&reply_label);
-        box_.append(&cancel);
-        reply_bar.set_child(Some(&box_));
-    }
-
     // typing indicator content — a left-aligned bubble, same skin a
     // received message uses, so it reads as "someone is about to say
     // something here" rather than a status line.
@@ -725,9 +678,7 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     page_content.append(&scroller_overlay);
     page_content.append(&typing_indicator);
     page_content.append(&outbox::outbox_tab(&view));
-    reply_island.append(&reply_bar);
-    reply_island.append(&composer_bar(&view));
-    page_content.append(&reply_island);
+    page_content.append(&composer_bar(&view));
     if let Conversation::Direct { identity_id, .. } = &view.conversation {
         if view
             .app()
@@ -940,6 +891,110 @@ pub fn build(main: &Rc<MainUi>, conversation: &Conversation) -> adw::NavigationP
     }
 
     page
+}
+
+/// Visual harness for the inline quote composer — see
+/// `TYPEON_UI_TEST=quote`. Exercises the real `QuoteInput`: several quotes in
+/// one message, their X buttons, and the marker text a send would carry.
+#[cfg(debug_assertions)]
+pub fn demo_quote_composer() -> gtk::Widget {
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let composer = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .accepts_tab(false)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(8)
+        .right_margin(8)
+        .build();
+    let input = QuoteInput::new(&composer);
+
+    // What `send` would transmit: markers made visible, so a screenshot shows
+    // both the chips and their serialization.
+    let status = gtk::Label::builder().xalign(0.0).wrap(true).selectable(true).build();
+    let show = {
+        let input = input.clone();
+        let status = status.clone();
+        move || {
+            let text = input.text();
+            let shown = text
+                .replace("\u{2062}\u{2064}", "⟦")
+                .replace('\u{2063}', "|")
+                .replace("\u{2064}\u{2062}", "⟧");
+            status.set_label(&format!("wire: {shown}"));
+        }
+    };
+    show();
+    {
+        let show = show.clone();
+        composer.buffer().connect_changed(move |_| show());
+    }
+
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    for (label, id, preview) in [
+        ("Quote 1", "msg-1", "First quoted message"),
+        ("Quote 2", "msg-2", "Second quoted message"),
+        ("Quote 3", "msg-3", "Third quoted message"),
+    ] {
+        let button = gtk::Button::with_label(label);
+        let input = input.clone();
+        let show = show.clone();
+        button.connect_clicked(move |_| {
+            input.quote(id.to_string(), preview.to_string(), None);
+            // Quote insertion fires `changed` before the chip is registered.
+            show();
+        });
+        buttons.append(&button);
+    }
+    let clear = gtk::Button::with_label("Clear");
+    {
+        let input = input.clone();
+        let composer = composer.clone();
+        let show = show.clone();
+        clear.connect_clicked(move |_| {
+            input.clear();
+            composer.buffer().set_text("");
+            show();
+        });
+    }
+    buttons.append(&clear);
+    // Draft load / failed-send restore: rebuild the chips from the markers.
+    let roundtrip = gtk::Button::with_label("Round-trip");
+    {
+        let input = input.clone();
+        let show = show.clone();
+        roundtrip.connect_clicked(move |_| {
+            let text = input.text();
+            input.set_text(&text);
+            show();
+        });
+    }
+    buttons.append(&roundtrip);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .min_content_height(140)
+        .max_content_height(220)
+        .propagate_natural_height(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&composer)
+        .build();
+    scroller.add_css_class("composer-input");
+
+    page.append(&buttons);
+    page.append(&scroller);
+    page.append(&status);
+    page.upcast()
 }
 
 /// Visual harness for bubble layout — see `TYPEON_UI_TEST=bubbles`. Exercises

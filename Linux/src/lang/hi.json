@@ -127,6 +127,7 @@
   "It is removed for everyone in this conversation.": "इस बातचीत में सभी के लिए हटा दिया जाएगा।",
   "Delete failed: {}": "हटाना विफल: {}",
   "Replying to: {}": "जवाब दिया जा रहा है: {}",
+  "Remove this quote": "यह उद्धरण हटाएँ",
   "Could not open the file: {}": "फ़ाइल नहीं खुल सकी: {}",
   "Downloading…": "डाउनलोड हो रहा है…",
   "Download failed: {}": "डाउनलोड विफल: {}",

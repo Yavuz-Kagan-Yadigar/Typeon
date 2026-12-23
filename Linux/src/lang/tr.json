@@ -126,6 +126,7 @@
   "It is removed for everyone in this conversation.": "Bu sohbetteki herkes için kaldırılır.",
   "Delete failed: {}": "Silme başarısız: {}",
   "Replying to: {}": "Yanıtlanan: {}",
+  "Remove this quote": "Bu alıntıyı kaldır",
   "Could not open the file: {}": "Dosya açılamadı: {}",
   "Downloading…": "İndiriliyor…",
   "Download failed: {}": "İndirme başarısız: {}",

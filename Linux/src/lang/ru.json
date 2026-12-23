@@ -127,6 +127,7 @@
   "It is removed for everyone in this conversation.": "Оно будет удалено для всех в этом чате.",
   "Delete failed: {}": "Не удалось удалить: {}",
   "Replying to: {}": "Ответ на: {}",
+  "Remove this quote": "Удалить эту цитату",
   "Could not open the file: {}": "Не удалось открыть файл: {}",
   "Downloading…": "Загрузка…",
   "Download failed: {}": "Загрузка не удалась: {}",

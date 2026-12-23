@@ -126,6 +126,7 @@
   "It is removed for everyone in this conversation.": "Se quita para todos en esta conversación.",
   "Delete failed: {}": "Error al eliminar: {}",
   "Replying to: {}": "Respondiendo a: {}",
+  "Remove this quote": "Quitar esta cita",
   "Could not open the file: {}": "No se pudo abrir el archivo: {}",
   "Downloading…": "Descargando…",
   "Download failed: {}": "Error de descarga: {}",

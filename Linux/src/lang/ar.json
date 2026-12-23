@@ -127,6 +127,7 @@
   "It is removed for everyone in this conversation.": "ستُحذف لجميع المشاركين في هذه المحادثة.",
   "Delete failed: {}": "فشل الحذف: {}",
   "Replying to: {}": "الرد على: {}",
+  "Remove this quote": "إزالة هذا الاقتباس",
   "Could not open the file: {}": "تعذّر فتح الملف: {}",
   "Downloading…": "جارٍ التنزيل…",
   "Download failed: {}": "فشل التنزيل: {}",
