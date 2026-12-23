@@ -791,12 +791,12 @@
     <string name="clock_style">Вигляд</string>
     <string name="clock_style_analog">Аналоговий</string>
     <string name="clock_style_digital">Цифровий</string>
-    <string name="clock_style_stock">Класичний</string>
     <string name="clock_style_stacked">Стовпчиком</string>
     <string name="clock_opacity">Прозорість фону</string>
     <string name="clock_color">Тема</string>
     <string name="clock_color_light">Світлий</string>
     <string name="clock_color_dark">Темний</string>
+    <string name="clock_hour24">24-годинний формат</string>
     <string name="clock_seconds">Показувати секунди (аналоговий, витрачає більше заряду)</string>
     <string name="clock_done">Готово</string>
     <string name="lan_only_title">Лише локальна мережа</string>

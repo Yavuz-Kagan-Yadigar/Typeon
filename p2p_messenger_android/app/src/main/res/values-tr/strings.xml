@@ -750,12 +750,12 @@
     <string name="clock_style">Görünüm</string>
     <string name="clock_style_analog">Analog</string>
     <string name="clock_style_digital">Dijital</string>
-    <string name="clock_style_stock">Klasik</string>
     <string name="clock_style_stacked">Üst üste</string>
     <string name="clock_opacity">Arka plan opaklığı</string>
     <string name="clock_color">Tema</string>
     <string name="clock_color_light">Açık</string>
     <string name="clock_color_dark">Koyu</string>
+    <string name="clock_hour24">24 saat biçimi</string>
     <string name="clock_seconds">Saniyeleri göster (analog, daha çok pil harcar)</string>
     <string name="clock_done">Tamam</string>
     <string name="lan_only_title">Yalnızca yerel ağ modu</string>

@@ -787,12 +787,12 @@
     <string name="clock_style">Style</string>
     <string name="clock_style_analog">Analog</string>
     <string name="clock_style_digital">Digital</string>
-    <string name="clock_style_stock">Classic</string>
     <string name="clock_style_stacked">Stacked</string>
     <string name="clock_opacity">Background opacity</string>
     <string name="clock_color">Theme</string>
     <string name="clock_color_light">Light</string>
     <string name="clock_color_dark">Dark</string>
+    <string name="clock_hour24">24-hour clock</string>
     <string name="clock_seconds">Show seconds (analog, uses more battery)</string>
     <string name="clock_done">Done</string>
     <string name="lan_only_title">LAN only mode</string>

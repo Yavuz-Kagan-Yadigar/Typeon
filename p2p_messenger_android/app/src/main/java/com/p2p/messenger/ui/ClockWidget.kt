@@ -8,6 +8,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -32,8 +34,13 @@ import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
+import com.p2p.messenger.util.ThemePrefs
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.hypot
 
 /**
@@ -48,16 +55,26 @@ interface OutsideApp
 private const val PREFS = "clock_widget"
 private const val STYLE_ANALOG = 0
 private const val STYLE_DIGITAL = 1
+/** The old "Classic" style: no longer offered. A widget that still stores it shows Digital. */
 private const val STYLE_STOCK = 2
 private const val STYLE_STACKED = 3
 private const val DEFAULT_ALPHA = 96
+/** Space kept free around the text, in dp: inside the rounded corners the text never touches a wall. */
+private const val MARGIN = 10f
+/** The date's own format on every style. */
+private const val DATE_FORMAT = "d MMM, EEE"
 
 /** Text styles: time width and total height (time + date), both in units of the time's text size, and date size / time size. */
 private val FIT = mapOf(
     STYLE_DIGITAL to floatArrayOf(2.9f, 1.6f, 0.28f),
-    STYLE_STOCK to floatArrayOf(2.9f, 1.6f, 0.26f),
     STYLE_STACKED to floatArrayOf(1.75f, 2.75f, 0.24f),
 )
+
+/** The widest text line, as a multiple of its text size, for the format that will actually be shown. */
+private fun widthFactor(style: Int, hour24: Boolean): Float = when (style) {
+    STYLE_STACKED -> 1.3f
+    else -> if (hour24) 2.8f else 4.0f
+}
 
 class ClockWidget : AppWidgetProvider() {
 
@@ -72,19 +89,20 @@ class ClockWidget : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, ids: IntArray) {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        for (id in ids) edit.remove("style_$id").remove("alpha_$id").remove("dark_$id").remove("seconds_$id")
+        for (id in ids) edit.remove("style_$id").remove("alpha_$id").remove("dark_$id").remove("seconds_$id").remove("hour24_$id")
         edit.apply()
     }
 
     companion object {
         fun views(context: Context, id: Int): RemoteViews {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val style = prefs.getInt("style_$id", STYLE_DIGITAL)
+            // Classic is gone from the picker; a widget placed with it keeps working as Digital.
+            val style = prefs.getInt("style_$id", STYLE_DIGITAL).let { if (it == STYLE_STOCK) STYLE_DIGITAL else it }
             val alpha = prefs.getInt("alpha_$id", DEFAULT_ALPHA)
             val dark = prefs.getBoolean("dark_$id", false)
+            val hour24 = prefs.getBoolean("hour24_$id", DateFormat.is24HourFormat(context))
             val rv = RemoteViews(context.packageName, when (style) {
                 STYLE_ANALOG -> R.layout.widget_clock_analog
-                STYLE_STOCK -> R.layout.widget_clock_stock
                 STYLE_STACKED -> R.layout.widget_clock_stacked
                 else -> R.layout.widget_clock_digital
             })
@@ -114,9 +132,14 @@ class ClockWidget : AppWidgetProvider() {
             rv.setInt(R.id.clock_bg, "setImageAlpha", alpha)
             if (style != STYLE_ANALOG) {
                 rv.setTextColor(R.id.clock_time, fg)
-                rv.setTextColor(R.id.clock_date, fg)
+                // The date sits in the accent colour, as a light tint on the dark plate and a readable tone on the
+                // light one. The accent is the one picked in Settings, else the app's purple.
+                val accent = ThemePrefs.getAccentColor(context) ?: 0xFF6750A4.toInt()
+                rv.setTextColor(R.id.clock_date, if (dark) ColorUtils.blendARGB(accent, Color.WHITE, 0.55f)
+                    else ColorUtils.blendARGB(accent, Color.BLACK, 0.15f))
                 if (style == STYLE_STACKED) rv.setTextColor(R.id.clock_minutes, fg)
-                fitText(context, rv, style, id)
+                applyFormats(rv, style, hour24)
+                fitText(context, rv, style, id, hour24)
             }
             val tap = Intent(context, PanicActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
@@ -128,20 +151,44 @@ class ClockWidget : AppWidgetProvider() {
         }
 
         /**
-         * Text sizes from the widget size (portrait cell: min width x max height, in dp), so the text grows and shrinks
-         * with the widget and the date keeps its ratio to the time. No size known yet: the layout's sizes stay.
+         * The 12/24-hour choice of the settings, applied to every TextClock: both format fields get the chosen
+         * pattern, so it wins over the system setting. [DATE_FORMAT] stays ours whatever the image or locale shows.
          */
-        private fun fitText(context: Context, rv: RemoteViews, style: Int, id: Int) {
+        private fun applyFormats(rv: RemoteViews, style: Int, hour24: Boolean) {
+            fun set(id: Int, f12: String, f24: String) {
+                rv.setCharSequence(id, "setFormat12Hour", if (hour24) f24 else f12)
+                rv.setCharSequence(id, "setFormat24Hour", if (hour24) f24 else f12)
+            }
+            when (style) {
+                STYLE_STACKED -> { set(R.id.clock_time, "hh", "HH"); set(R.id.clock_minutes, "mm", "mm") }
+                else -> set(R.id.clock_time, "h:mm a", "HH:mm")
+            }
+            set(R.id.clock_date, DATE_FORMAT, DATE_FORMAT)
+        }
+
+        /**
+         * Text sizes from the widget size, so the text grows and shrinks with the widget and the date keeps its
+         * ratio to the time. The size the host gives for the other orientation is ignored (portrait: min width and
+         * max height, landscape: max width and min height), and [MARGIN] is kept free on every side, so no line
+         * reaches a wall. No size known yet: the layout's sizes stay.
+         */
+        private fun fitText(context: Context, rv: RemoteViews, style: Int, id: Int, hour24: Boolean) {
             val o = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
-            val w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).toFloat()
-            val h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).toFloat()
+            val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val w = o.getInt(if (landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).toFloat()
+            val h = o.getInt(if (landscape) AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT else AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).toFloat()
             if (w <= 0f || h <= 0f) return
             val dip = TypedValue.COMPLEX_UNIT_DIP
             val fit = FIT[style] ?: return
-            val time = minOf((w - 16f) / fit[0], (h - 16f) / fit[1]).coerceAtLeast(8f)
+            val innerW = (w - 2 * MARGIN).coerceAtLeast(1f)
+            val innerH = (h - 2 * MARGIN).coerceAtLeast(1f)
+            val time = minOf(innerW / widthFactor(style, hour24), innerH / fit[1]).coerceAtLeast(6f)
             rv.setTextViewTextSize(R.id.clock_time, dip, time)
             if (style == STYLE_STACKED) rv.setTextViewTextSize(R.id.clock_minutes, dip, time)
-            rv.setTextViewTextSize(R.id.clock_date, dip, time * fit[2])
+            // The date must fit the width too, however long the month name is in this locale.
+            val chars = SimpleDateFormat(DATE_FORMAT, Locale.getDefault()).format(Date()).length
+            val date = minOf(time * fit[2], innerW / (chars * 0.62f))
+            rv.setTextViewTextSize(R.id.clock_date, dip, date)
         }
     }
 }
@@ -158,14 +205,23 @@ class ClockConfigActivity : Activity(), OutsideApp {
         val pad = (20 * resources.displayMetrics.density).toInt()
 
         fun heading(res: Int) = TextView(this).apply { setText(res); setPadding(0, pad / 2, 0, pad / 4); textSize = 15f }
-        fun radios(vararg labels: Int) = RadioGroup(this).apply {
-            labels.forEachIndexed { i, l -> addView(RadioButton(context).apply { this.id = 1000 + i; setText(l) }) }
+        fun radios(choices: List<Pair<Int, Int>>) = RadioGroup(this).apply {
+            choices.forEach { (value, label) -> addView(RadioButton(context).apply { this.id = 1000 + value; setText(label) }) }
         }
-        val style = radios(R.string.clock_style_analog, R.string.clock_style_digital, R.string.clock_style_stock, R.string.clock_style_stacked)
-        style.check(1000 + prefs.getInt("style_$id", STYLE_DIGITAL))
+        // Classic is no longer offered; a widget that stored it opens as Digital.
+        val style = radios(listOf(
+            STYLE_ANALOG to R.string.clock_style_analog,
+            STYLE_DIGITAL to R.string.clock_style_digital,
+            STYLE_STACKED to R.string.clock_style_stacked,
+        ))
+        style.check(1000 + prefs.getInt("style_$id", STYLE_DIGITAL).let { if (it == STYLE_STOCK) STYLE_DIGITAL else it })
         val opacity = SeekBar(this).apply { max = 255; progress = prefs.getInt("alpha_$id", DEFAULT_ALPHA) }
-        val color = radios(R.string.clock_color_light, R.string.clock_color_dark)
+        val color = radios(listOf(0 to R.string.clock_color_light, 1 to R.string.clock_color_dark))
         color.check(if (prefs.getBoolean("dark_$id", false)) 1001 else 1000)
+        val hour24 = CheckBox(this).apply {
+            setText(R.string.clock_hour24)
+            isChecked = prefs.getBoolean("hour24_$id", DateFormat.is24HourFormat(this@ClockConfigActivity))
+        }
         val seconds = CheckBox(this).apply { setText(R.string.clock_seconds); isChecked = prefs.getBoolean("seconds_$id", false) }
         val done = Button(this).apply {
             setText(R.string.clock_done)
@@ -174,6 +230,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
                     .putInt("style_$id", style.checkedRadioButtonId - 1000)
                     .putInt("alpha_$id", opacity.progress)
                     .putBoolean("dark_$id", color.checkedRadioButtonId == 1001)
+                    .putBoolean("hour24_$id", hour24.isChecked)
                     .putBoolean("seconds_$id", seconds.isChecked)
                     .commit()
                 AppWidgetManager.getInstance(this@ClockConfigActivity).updateAppWidget(id, ClockWidget.views(this@ClockConfigActivity, id))
@@ -191,6 +248,7 @@ class ClockConfigActivity : Activity(), OutsideApp {
                 addView(opacity)
                 addView(heading(R.string.clock_color))
                 addView(color)
+                addView(hour24)
                 addView(seconds)
                 addView(done)
             })

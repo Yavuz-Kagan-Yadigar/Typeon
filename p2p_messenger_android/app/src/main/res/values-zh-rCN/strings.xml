@@ -730,12 +730,12 @@
     <string name="clock_style">样式</string>
     <string name="clock_style_analog">指针</string>
     <string name="clock_style_digital">数字</string>
-    <string name="clock_style_stock">经典</string>
     <string name="clock_style_stacked">上下排列</string>
     <string name="clock_opacity">背景不透明度</string>
     <string name="clock_color">主题</string>
     <string name="clock_color_light">浅色</string>
     <string name="clock_color_dark">深色</string>
+    <string name="clock_hour24">24 小时制</string>
     <string name="clock_seconds">显示秒（指针式，更耗电）</string>
     <string name="clock_done">完成</string>
     <string name="lan_only_title">仅局域网模式</string>

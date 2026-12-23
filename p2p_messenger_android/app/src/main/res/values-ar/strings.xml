@@ -754,12 +754,12 @@
     <string name="clock_style">النمط</string>
     <string name="clock_style_analog">عقارب</string>
     <string name="clock_style_digital">رقمية</string>
-    <string name="clock_style_stock">كلاسيكية</string>
     <string name="clock_style_stacked">مكدّسة</string>
     <string name="clock_opacity">شفافية الخلفية</string>
     <string name="clock_color">المظهر</string>
     <string name="clock_color_light">فاتح</string>
     <string name="clock_color_dark">داكن</string>
+    <string name="clock_hour24">تنسيق 24 ساعة</string>
     <string name="clock_seconds">إظهار الثواني (تناظرية، تستهلك بطارية أكثر)</string>
     <string name="clock_done">تم</string>
     <string name="lan_only_title">وضع الشبكة المحلية فقط</string>

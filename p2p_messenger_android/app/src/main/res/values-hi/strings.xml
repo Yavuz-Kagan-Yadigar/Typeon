@@ -711,12 +711,12 @@
     <string name="clock_style">शैली</string>
     <string name="clock_style_analog">एनालॉग</string>
     <string name="clock_style_digital">डिजिटल</string>
-    <string name="clock_style_stock">क्लासिक</string>
     <string name="clock_style_stacked">ऊपर-नीचे</string>
     <string name="clock_opacity">बैकग्राउंड की अपारदर्शिता</string>
     <string name="clock_color">थीम</string>
     <string name="clock_color_light">हल्का</string>
     <string name="clock_color_dark">गहरा</string>
+    <string name="clock_hour24">24-घंटे का प्रारूप</string>
     <string name="clock_seconds">सेकंड दिखाएँ (एनालॉग, ज़्यादा बैटरी खर्च होती है)</string>
     <string name="clock_done">हो गया</string>
     <string name="lan_only_title">सिर्फ़ LAN मोड</string>
