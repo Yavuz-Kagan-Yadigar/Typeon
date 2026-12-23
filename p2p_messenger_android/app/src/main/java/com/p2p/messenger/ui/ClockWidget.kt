@@ -39,6 +39,7 @@ import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import com.p2p.messenger.util.ThemePrefs
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.hypot
@@ -70,11 +71,31 @@ private val FIT = mapOf(
     STYLE_STACKED to floatArrayOf(1.75f, 2.75f, 0.24f),
 )
 
-/** The widest text line, as a multiple of its text size, for the format that will actually be shown. */
-private fun widthFactor(style: Int, hour24: Boolean): Float = when (style) {
-    STYLE_STACKED -> 1.3f
-    // "12:59 PM" is the widest digital time; "23:59" the widest 24-hour one.
-    else -> if (hour24) 2.8f else 4.4f
+/** Width of one character, in units of the text size, with headroom: the UI fonts are near-mono
+ *  but a decorative one (the dotted MIUI font on the Note 9S) draws wider than Roboto, and a
+ *  hand-tuned factor clipped the last digit there. */
+private const val CHAR_WIDTH = 0.8f
+
+/** The widest text line, as a multiple of its text size, for the format that will actually be
+ *  shown: its length in characters times [CHAR_WIDTH]. */
+private fun widthFactor(style: Int, hour24: Boolean): Float {
+    val chars = if (style == STYLE_STACKED) {
+        // Hour and minutes are two digits each, on their own lines.
+        2
+    } else {
+        // The real pattern, every hour and both a wide minute pair: the
+        // AM/PM text and the digits come from the locale.
+        val format = SimpleDateFormat(if (hour24) "HH:mm" else "h:mm a", Locale.getDefault())
+        val calendar = Calendar.getInstance()
+        (0..23).flatMap { hour ->
+            listOf(58, 59).map { minute ->
+                calendar.set(Calendar.HOUR_OF_DAY, hour)
+                calendar.set(Calendar.MINUTE, minute)
+                format.format(calendar.time)
+            }
+        }.maxOf { it.length }
+    }
+    return chars * CHAR_WIDTH
 }
 
 class ClockWidget : AppWidgetProvider() {
@@ -188,7 +209,7 @@ class ClockWidget : AppWidgetProvider() {
             if (style == STYLE_STACKED) rv.setTextViewTextSize(R.id.clock_minutes, dip, time)
             // The date must fit the width too, however long the month name is in this locale.
             val chars = SimpleDateFormat(DATE_FORMAT, Locale.getDefault()).format(Date()).length
-            val date = minOf(time * fit[2], innerW / (chars * 0.62f))
+            val date = minOf(time * fit[2], innerW / (chars * CHAR_WIDTH))
             rv.setTextViewTextSize(R.id.clock_date, dip, date)
         }
     }
