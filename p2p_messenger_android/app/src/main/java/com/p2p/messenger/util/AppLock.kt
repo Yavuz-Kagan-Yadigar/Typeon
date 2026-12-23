@@ -35,6 +35,11 @@ object AppLock {
      *  background and `lock()` is called, the password is asked again. */
     @Volatile private var unlocked = false
 
+    /** Screens whose content is hidden under the password prompt, shown again by [markUnlocked]. Weak keys:
+     *  a destroyed activity drops out on its own. */
+    private val hiddenContent =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<Activity, Boolean>())
+
     /** See `beginTrustedExcursion`. The first background transition after this time (elapsedRealtime) passes without
      *  locking. The timestamp is used, not a plain flag. See `TRUSTED_EXCURSION_WINDOW_MS`. */
     @Volatile private var excursionValidUntil = 0L
@@ -148,6 +153,26 @@ object AppLock {
 
     fun markUnlocked() {
         unlocked = true
+        // A screen that was hidden under the prompt is shown again here, not
+        // only on its next resume: in two-pane embedding the left activity can
+        // stay RESUMED while the lock screen is up, so it never gets another
+        // resume and stayed blank after unlocking.
+        val hidden = synchronized(hiddenContent) {
+            hiddenContent.toList().also { hiddenContent.clear() }
+        }
+        if (hidden.isEmpty()) return
+        // Called from the password check on a worker thread: views belong to
+        // the main thread.
+        val show = {
+            hidden.forEach { activity ->
+                activity.findViewById<View>(android.R.id.content)?.visibility = View.VISIBLE
+            }
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            show()
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post(show)
+        }
     }
 
     /** Failed attempts are stored, so a force stop does not reset them. The wait is measured with elapsed time since boot.
@@ -349,9 +374,16 @@ object AppLock {
         if (activity is com.p2p.messenger.ui.CallActivity) return
         // The screen under the prompt is drawn for a moment before the prompt covers it. Its content stays hidden until the
         // password is entered.
-        activity.findViewById<android.view.View>(android.R.id.content)?.visibility =
-            if (unlocked) android.view.View.VISIBLE else android.view.View.INVISIBLE
-        if (unlocked) return
+        val content = activity.findViewById<View>(android.R.id.content)
+        if (unlocked) {
+            content?.visibility = View.VISIBLE
+            synchronized(hiddenContent) { hiddenContent.remove(activity) }
+            return
+        }
+        // Hidden until the password is entered; `markUnlocked` shows it again
+        // even when this activity never resumes (two-pane embedding).
+        content?.visibility = View.INVISIBLE
+        synchronized(hiddenContent) { hiddenContent.add(activity) }
         // No "already showing" short-circuit: an activity started over the prompt (a notification with CLEAR_TOP) would finish
         // it and stay open unlocked. SINGLE_TOP keeps a prompt that is already on top from stacking.
         activity.startActivity(

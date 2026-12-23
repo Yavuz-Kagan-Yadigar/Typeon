@@ -278,6 +278,10 @@ object Vault {
     fun showUnlockPrompt(context: Context) {
         val app = context.applicationContext
         if (isOpen() || !exists(app)) return
+        // A screen is already up: AppLock.guard has the password prompt on it. Launching
+        // MainActivity from here added a second instance to the task (two panes of chat
+        // list in two-pane mode) instead of opening anything new.
+        if (com.p2p.messenger.P2PApplication.inForeground()) return
         val nm = app.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(
             UNLOCK_CHANNEL_ID, LanguagePicker.localized(app).getString(R.string.channel_unlock), NotificationManager.IMPORTANCE_HIGH))

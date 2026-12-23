@@ -287,6 +287,11 @@ object TwoPane {
         var dragging = false
         var startRawX = 0f
         var startWidthPx = 0
+        // Where the pane's border edge actually is on screen: decor.width is
+        // the content width, which misses the window's own left inset (76 px
+        // in landscape on the Note 8 Pro). Without it the applied ratio was
+        // off by that inset, so the split landed away from the handle.
+        var startBorderX = 0
         var previewDx = 0f
         val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
 
@@ -314,9 +319,12 @@ object TwoPane {
                     // bounds on some backends).
                     startWidthPx = decor.width
                     if (startWidthPx <= 0) return@setOnTouchListener false
+                    val location = IntArray(2)
+                    decor.getLocationOnScreen(location)
+                    startBorderX = location[0] + startWidthPx
                     previewDx = 0f
                     dragging = true
-                    publishPreview(startWidthPx.toFloat(), startWidthPx.toFloat())
+                    publishPreview(startBorderX.toFloat(), startBorderX.toFloat())
                     strip.parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
@@ -325,20 +333,20 @@ object TwoPane {
                     var dx = event.rawX - startRawX
                     if (rtl) dx = -dx
                     // Clamp the preview to the ratio range.
-                    val min = MIN_RATIO * parentWidth - startWidthPx
-                    val max = MAX_RATIO * parentWidth - startWidthPx
+                    val min = MIN_RATIO * parentWidth - startBorderX
+                    val max = MAX_RATIO * parentWidth - startBorderX
                     previewDx = dx.coerceIn(min, max)
                     // Preview only: the separator follows the finger, the
                     // split is applied once on release (live resizes made the
                     // chat redraw under the finger and flash).
-                    val target = startWidthPx + previewDx
+                    val target = startBorderX + previewDx
                     strip.translationX =
-                        (target - startWidthPx).coerceIn(-(decor.width - strip.width).toFloat(), 0f)
+                        (target - startBorderX).coerceIn(-(decor.width - strip.width).toFloat(), 0f)
                     // The chat pane draws the handle once the target crosses
                     // the border; fade this one instead of showing two (alpha
                     // keeps it touchable, so the gesture is not lost).
-                    strip.alpha = if (target > startWidthPx) 0f else 1f
-                    publishPreview(startWidthPx.toFloat(), target)
+                    strip.alpha = if (target > startBorderX) 0f else 1f
+                    publishPreview(startBorderX.toFloat(), target)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -349,7 +357,7 @@ object TwoPane {
                     publishPreview(0f, null)
                     val info = latestInfo
                     if (info != null && previewDx != 0f) {
-                        val ratio = ((startWidthPx + previewDx) / parentWidth.toFloat())
+                        val ratio = ((startBorderX + previewDx) / parentWidth.toFloat())
                             .coerceIn(MIN_RATIO, MAX_RATIO)
                         saveRatio(activity, ratio)
                         try {
