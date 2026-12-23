@@ -73,7 +73,8 @@ private val FIT = mapOf(
 /** The widest text line, as a multiple of its text size, for the format that will actually be shown. */
 private fun widthFactor(style: Int, hour24: Boolean): Float = when (style) {
     STYLE_STACKED -> 1.3f
-    else -> if (hour24) 2.8f else 4.0f
+    // "12:59 PM" is the widest digital time; "23:59" the widest 24-hour one.
+    else -> if (hour24) 2.8f else 4.4f
 }
 
 class ClockWidget : AppWidgetProvider() {
