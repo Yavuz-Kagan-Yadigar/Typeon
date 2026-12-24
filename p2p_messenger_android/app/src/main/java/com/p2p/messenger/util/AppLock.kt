@@ -173,7 +173,10 @@ object AppLock {
             } else {
                 // Still locked: keep them tracked, or the next unlock finds an
                 // empty set and a pane that never resumes stays invisible.
-                synchronized(hiddenContent) { hiddenContent.addAll(hidden) }
+                synchronized(hiddenContent) {
+                    hiddenContent.addAll(hidden)
+                    Unit
+                }
             }
         }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
