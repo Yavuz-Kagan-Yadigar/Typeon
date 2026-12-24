@@ -164,8 +164,16 @@ object AppLock {
         // Called from the password check on a worker thread: views belong to
         // the main thread.
         val show = {
-            hidden.forEach { activity ->
-                activity.findViewById<View>(android.R.id.content)?.visibility = View.VISIBLE
+            // Re-checked here: the app may have been locked again between the
+            // post and this run, and showing then would expose the content.
+            if (unlocked) {
+                hidden.forEach { activity ->
+                    activity.findViewById<View>(android.R.id.content)?.visibility = View.VISIBLE
+                }
+            } else {
+                // Still locked: keep them tracked, or the next unlock finds an
+                // empty set and a pane that never resumes stays invisible.
+                synchronized(hiddenContent) { hiddenContent.addAll(hidden) }
             }
         }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {

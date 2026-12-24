@@ -797,11 +797,6 @@ fn menu_button(main: &Rc<MainUi>) -> gtk::MenuButton {
             Box::new(|main: &Rc<MainUi>| dialogs::pending_messages(&main.app)),
         ),
         (
-            "network-wireless-symbolic",
-            t("Connection doctor"),
-            Box::new(|main: &Rc<MainUi>| dialogs::connection_doctor(&main.app)),
-        ),
-        (
             "input-keyboard-symbolic",
             t("Keyboard shortcuts"),
             Box::new(|main: &Rc<MainUi>| dialogs::keyboard_shortcuts(&main.app)),

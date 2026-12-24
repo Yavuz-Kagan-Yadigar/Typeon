@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "同一 Wi-Fi 下直连",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "当你们在同一个局域网时，消息和通话会直接传输，而不经过 Tor。你的局域网 IP 会告知此联系人。需要你们双方都开启。",
   "Updates": "更新",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "已通过 Tor 连接 · 节点",
   "Connected via Tor": "已通过 Tor 连接",
   "Tor failed": "Tor 连接失败",
-  "Tor is off": "Tor 已关闭",
   "Update via your system package manager": "通过系统包管理器更新",
   "Starting Tor…": "正在启动 Tor…",
   "Settings": "设置",
@@ -706,13 +706,6 @@
   "Archive chat": "归档对话",
   "Mark as read": "标记为已读",
   "Mark as unread": "标记为未读",
-  "Connection doctor": "连接诊断",
-  "What this device's network is doing right now.": "此设备的网络当前正在做什么。",
-  "Tor status": "Tor 状态",
-  "Connected peers": "已连接对等节点",
-  "Listening": "正在监听",
-  "Yes": "是",
-  "No": "否",
   "Keyboard shortcuts": "键盘快捷键",
   "The shortcuts this client actually has.": "此客户端实际拥有的快捷键。",
   "Send the message.": "发送消息。",
@@ -834,12 +827,8 @@
   "Unmute chat": "取消静音",
   "Forever": "永久",
   "Picture-in-picture": "画中画",
-  "Crop": "裁剪",
-  "Rotate left": "向左旋转",
-  "Rotate right": "向右旋转",
-  "Blur": "模糊",
-  "Edit image": "编辑图片",
   "Trim": "修剪",
   "Trim start": "开始",
-  "Trim end": "结束"
+  "Trim end": "结束",
+  "Filters: from: has: in: before: after:": "筛选条件：from: has: in: before: after:"
 }

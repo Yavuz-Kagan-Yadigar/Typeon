@@ -269,28 +269,66 @@ class SimpleChatAdapter(private val items: MutableList<Item>) : RecyclerView.Ada
     /** Group chats: member names that are shown bold ("@Name") in bubbles. */
     var mentionNames: List<String> = emptyList()
 
-    /** Bolds "@Name" for known members. A message that mentions me also bolds every "@word". */
+    /** Bolds "@Name" for known members. "@everyone" is always a tag (accent pill, on-accent text);
+     *  a message that mentions me also bolds every "@word". */
     private fun markMentions(view: View, text: android.text.Spannable, mentionsMe: Boolean): Boolean {
         var any = false
         // High contrast: the accent as background, colorOnPrimary (black) text. Otherwise a translucent yellow.
+        // Resolved lazily: most bubbles have no @mention and never need them.
         val hc = com.p2p.messenger.util.ThemePrefs.isHighContrast(view.context)
-        val bg = if (hc) MaterialColors.getColor(view, androidx.appcompat.R.attr.colorPrimary) else 0x55FFC107
-        fun mark(start: Int, end: Int, highlight: Boolean) {
+        val accent by lazy { MaterialColors.getColor(view, androidx.appcompat.R.attr.colorPrimary) }
+        val onAccent by lazy { MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary) }
+        val bg by lazy { if (hc) accent else 0x55FFC107 }
+        // Ranges already carrying the accent pill, so the mentions-me pass never adds a second pill on top.
+        val tagged = mutableListOf<IntRange>()
+        fun mark(start: Int, end: Int, highlight: Boolean, tag: Boolean = false) {
             text.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (highlight) text.setSpan(
-                MentionPill(bg, if (hc) MaterialColors.getColor(view, com.google.android.material.R.attr.colorOnPrimary) else null),
-                start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
+            when {
+                tag -> {
+                    text.setSpan(MentionPill(accent, onAccent), start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    tagged += start until end
+                }
+                highlight -> text.setSpan(
+                    MentionPill(bg, if (hc) onAccent else null),
+                    start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
             any = true
         }
         for (name in mentionNames) {
+            // @everyone is handled by the dedicated boundary-checked pass below;
+            // tagging it here too would accent "@everyoneish" prefixes.
+            if (name.equals("everyone", ignoreCase = true)) continue
             var i = text.indexOf("@$name")
             while (i >= 0) {
                 mark(i, i + name.length + 1, false)
                 i = text.indexOf("@$name", i + 1)
             }
         }
-        if (mentionsMe) MENTION_RE.findAll(text).forEach { mark(it.range.first, it.range.last + 1, true) }
+        // @everyone is a fixed keyword, so it is tagged even before the member
+        // list has loaded. Same boundary rule as the send side (isLetterOrDigit)
+        // and locale-safe (regionMatches, not lowercase()).
+        val everyone = "@everyone"
+        var at = text.indexOf('@')
+        while (at >= 0) {
+            val end = at + everyone.length
+            if (end <= text.length
+                && text.regionMatches(at, everyone, 0, everyone.length, ignoreCase = true)
+                && (end == text.length || !text[end].isLetterOrDigit())
+                && tagged.none { tag -> tag.first <= at && end - 1 <= tag.last }
+            ) {
+                mark(at, end, false, tag = true)
+            }
+            at = text.indexOf('@', at + 1)
+        }
+        if (mentionsMe) MENTION_RE.findAll(text).forEach {
+            val range = it.range
+            // Overlap, not just containment: "@everyone," matches past the
+            // tagged range (trailing comma), and a second pill must not cover it.
+            if (tagged.none { tag -> range.first <= tag.last && range.last >= tag.first }) {
+                mark(range.first, range.last + 1, true)
+            }
+        }
         return any
     }
 

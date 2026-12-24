@@ -201,12 +201,7 @@ fn mute_duration_dialog(app: &Rc<App>, keys: Vec<String>, on_done: Rc<dyn Fn()>)
             "forever" => u64::MAX,
             _ => return,
         };
-        {
-            let mut prefs = app.prefs.borrow_mut();
-            for key in &keys {
-                prefs.set_muted(key, until);
-            }
-        }
+        app.prefs.borrow_mut().set_muted_all(&keys, until);
         on_done();
     });
     dialog.present();
@@ -331,10 +326,10 @@ pub fn chat_context_menu(
             false,
             Box::new(move || {
                 if muted {
-                    let mut prefs = main.app.prefs.borrow_mut();
-                    prefs.set_muted(&pin_key, 0);
-                    prefs.set_muted(&conv_key, 0);
-                    drop(prefs);
+                    main.app
+                        .prefs
+                        .borrow_mut()
+                        .set_muted_all(&[pin_key.clone(), conv_key.clone()], 0);
                     on_pin_toggled();
                 } else {
                     let mut keys = vec![pin_key.clone(), conv_key.clone()];
@@ -814,106 +809,7 @@ pub fn linked_devices(app: &Rc<App>) {
     dialog.present();
 }
 
-// --- connection doctor & keyboard shortcuts ---
-
-/// What this device's network is doing right now, from
-/// `core::own_status`, plus the same immediate reconnect Settings offers.
-/// Read-only apart from that button.
-pub fn connection_doctor(app: &Rc<App>) {
-    let Some(window) = app.window() else { return };
-
-    let group = adw::PreferencesGroup::builder()
-        .title(t("Connection doctor"))
-        .description(t("What this device's network is doing right now."))
-        .build();
-
-    let tor = adw::ActionRow::builder()
-        .title(t("Tor status"))
-        .subtitle("…")
-        .build();
-    let peers = adw::ActionRow::builder()
-        .title(t("Connected peers"))
-        .subtitle("…")
-        .build();
-    let listening = adw::ActionRow::builder()
-        .title(t("Listening"))
-        .subtitle("…")
-        .build();
-    group.add(&tor);
-    group.add(&peers);
-    group.add(&listening);
-
-    let reconnect = gtk::Button::builder()
-        .label(t("Reconnect"))
-        .valign(gtk::Align::Center)
-        .build();
-    {
-        let app = app.clone();
-        reconnect.connect_clicked(move |_| {
-            crate::app::network_changed(true);
-            app.toast(t("Reconnecting."));
-        });
-    }
-    let reconnect_row = adw::ActionRow::builder()
-        .title(t("Reconnect now"))
-        .subtitle(t(
-            "Retries every known device immediately, ignoring the backoff.",
-        ))
-        .build();
-    reconnect_row.add_suffix(&reconnect);
-    group.add(&reconnect_row);
-
-    let page = adw::PreferencesPage::new();
-    page.add(&group);
-    let header = adw::HeaderBar::new();
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&page));
-    let dialog = adw::Window::builder()
-        .modal(true)
-        .transient_for(&window)
-        .application(&app.application)
-        .title(t("Connection doctor"))
-        .default_width(480)
-        .default_height(360)
-        .content(&toolbar)
-        .build();
-
-    let refresh = {
-        let (tor, peers, listening) = (tor.clone(), peers.clone(), listening.clone());
-        move || {
-            let (tor, peers, listening) = (tor.clone(), peers.clone(), listening.clone());
-            crate::app::run_in_background(core::own_status, move |status| {
-                tor.set_subtitle(match status.tor_status.as_str() {
-                    // The same words the header status indicator uses.
-                    "ready" if status.node_mode => t("Connected via Tor · node"),
-                    "ready" => t("Connected via Tor"),
-                    "failed" => t("Tor failed"),
-                    "disabled" => t("Tor is off"),
-                    _ => t("Starting Tor…"),
-                });
-                peers.set_subtitle(&status.connected_peers.to_string());
-                listening.set_subtitle(if status.listening { t("Yes") } else { t("No") });
-            });
-        }
-    };
-    refresh();
-    {
-        let refresh = refresh.clone();
-        let dialog = dialog.clone();
-        glib::timeout_add_seconds_local(5, move || {
-            if !dialog.is_visible() {
-                return glib::ControlFlow::Break;
-            }
-            if dialog.is_active() {
-                refresh();
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-
-    dialog.present();
-}
+// --- keyboard shortcuts ---
 
 /// Every recorded call, newest first (core `call_history_all`): the desktop
 /// side of the phone's Calls tab. A row of a chat that still exists opens it.

@@ -104,6 +104,9 @@ if command -v git >/dev/null 2>&1 && [ -z "${TYPEON_STAGE_NO_GIT:-}" ] \
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     excluded "$f" && continue
+    # Still in the index but already deleted from the worktree (a removal
+    # not yet committed): nothing to stage for it.
+    [ -e "$REPO/$f" ] || continue
     mkdir -p -- "$OUT/$(dirname -- "$f")"
     cp -a -- "$REPO/$f" "$OUT/$f"
     count=$((count + 1))

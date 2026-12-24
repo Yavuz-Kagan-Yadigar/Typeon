@@ -240,28 +240,58 @@ pub(crate) fn sanitize_display_name(name: &str) -> Option<String> {
     if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
-/// The `@all` mention: not an identity id (those are 64 hex chars), so it can
-/// never collide with a real member id. It rides in the mentions list as-is
+/// The `@everyone` mention: not an identity id (those are 64 hex chars), so it
+/// can never collide with a real member id. It rides in the mentions list as-is
 /// and every receiving member reads it as "mentions me" (see
 /// `group_mentions_me`); the sender is excluded there. Kept through
 /// `filter_mentions` instead of being expanded to member ids, so a group of
 /// any size works despite the 32-id cap below.
-pub(crate) const MENTION_ALL: &str = "@all";
+pub(crate) const MENTION_EVERYONE: &str = "@everyone";
+
+/// The 32-id cap, with the `@everyone` sentinel always kept: it takes one of
+/// the slots instead of being dropped when 32 explicit ids come before it.
+/// The input order is preserved.
+pub(crate) fn cap_mentions(ids: Vec<String>) -> Vec<String> {
+    // Normalise and dedup here too, so the sentinel invariant holds for any
+    // caller (filter_mentions already does both).
+    let mut seen = std::collections::HashSet::new();
+    let mut ids: Vec<String> = ids
+        .into_iter()
+        .map(|id| {
+            if id.eq_ignore_ascii_case(MENTION_EVERYONE) {
+                MENTION_EVERYONE.to_string()
+            } else {
+                id
+            }
+        })
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    let mut explicit_left = if ids.iter().any(|id| id == MENTION_EVERYONE) { 31 } else { 32 };
+    let mut kept = Vec::with_capacity(ids.len().min(32));
+    for id in ids.drain(..) {
+        if id == MENTION_EVERYONE || explicit_left > 0 {
+            if id != MENTION_EVERYONE {
+                explicit_left -= 1;
+            }
+            kept.push(id);
+        }
+    }
+    kept
+}
 
 /// @mention ids of a group text: current members only (minus `skip`, the
-/// sender), deduplicated, at most 32. The `@all` sentinel passes through
+/// sender), deduplicated, at most 32. The `@everyone` sentinel passes through
 /// (normalised to lowercase) for the receiver to expand.
 pub(crate) fn filter_mentions(group: &Group, skip: Option<&str>, mut ids: Vec<String>) -> Vec<String> {
     for id in &mut ids {
-        if id.eq_ignore_ascii_case(MENTION_ALL) {
-            *id = MENTION_ALL.to_string();
+        if id.eq_ignore_ascii_case(MENTION_EVERYONE) {
+            *id = MENTION_EVERYONE.to_string();
         }
     }
-    ids.retain(|id| id == MENTION_ALL || (Some(id.as_str()) != skip && group.is_member(id)));
+    ids.retain(|id| id == MENTION_EVERYONE || (Some(id.as_str()) != skip && group.is_member(id)));
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(id.clone()));
-    ids.truncate(32);
-    ids
+    cap_mentions(ids)
 }
 
 /// `group_id_for_founder` makes `group-<nonce><16 bytes of hash>`, both as hex; 16..=48 hex accepted.

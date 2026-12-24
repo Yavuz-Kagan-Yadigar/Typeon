@@ -750,11 +750,11 @@ mod link_tests {
 
     #[test]
     fn mentions() {
-        let names = vec!["Alice".to_string(), "all".to_string()];
-        // Known names bold; "@all" included via the names list.
+        let names = vec!["Alice".to_string(), "everyone".to_string()];
+        // Known names bold; "@everyone" included via the names list.
         assert_eq!(
-            super::link_markup("hi @Alice and @all", &names, false),
-            "hi <b>@Alice</b> and <b>@all</b>"
+            super::link_markup("hi @Alice and @everyone", &names, false),
+            "hi <b>@Alice</b> and <b>@everyone</b>"
         );
         // Mentions-me marks every @word, amber, even an unknown name.
         assert_eq!(

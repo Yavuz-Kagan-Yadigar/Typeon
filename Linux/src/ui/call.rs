@@ -244,7 +244,7 @@ impl CallUi {
         // Text label, not an icon name: picture-in-picture-symbolic is not in
         // every icon theme, and a blank button would be worse than words.
         let pip_button = gtk::Button::builder()
-            .label("PiP")
+            .label(t("PiP"))
             .tooltip_text(t("Picture-in-picture"))
             .visible(false)
             .build();
@@ -640,10 +640,13 @@ impl CallUi {
                         if let Some(tile) = ui.tiles.borrow().get(&slot) {
                             tile.picture.set_paintable(Some(&texture));
                         }
-                        // PiP mirrors the remote side (in a group call the
-                        // tiles take turns as frames arrive).
-                        if let Some((_, picture)) = ui.pip.borrow().as_ref() {
-                            picture.set_paintable(Some(&texture));
+                        // PiP mirrors what the main grid spotlights (1:1: the
+                        // only remote side), not every arriving frame.
+                        let spot = ui.spotlight.get();
+                        if spot.is_none() || spot == Some(slot) {
+                            if let Some((_, picture)) = ui.pip.borrow().as_ref() {
+                                picture.set_paintable(Some(&texture));
+                            }
                         }
                     }
                 }

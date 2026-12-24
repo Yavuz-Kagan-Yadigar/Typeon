@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "Напрямую в одной Wi-Fi",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "Когда вы оба в одной локальной сети, сообщения и звонки идут напрямую, а не через Tor. Ваш локальный IP-адрес становится известен этому контакту. Включить это должны вы оба.",
   "Updates": "Обновления",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "Подключено через Tor · узел",
   "Connected via Tor": "Подключено через Tor",
   "Tor failed": "Ошибка Tor",
-  "Tor is off": "Tor отключён",
   "Update via your system package manager": "Обновите через системный менеджер пакетов",
   "Starting Tor…": "Запуск Tor…",
   "Settings": "Настройки",
@@ -706,13 +706,6 @@
   "Archive chat": "Архивировать чат",
   "Mark as read": "Отметить как прочитанное",
   "Mark as unread": "Отметить как непрочитанное",
-  "Connection doctor": "Диагностика соединения",
-  "What this device's network is doing right now.": "Что сеть этого устройства делает прямо сейчас.",
-  "Tor status": "Статус Tor",
-  "Connected peers": "Подключённые пиры",
-  "Listening": "Слушает",
-  "Yes": "Да",
-  "No": "Нет",
   "Keyboard shortcuts": "Сочетания клавиш",
   "The shortcuts this client actually has.": "Сочетания клавиш, которые у этого клиента действительно есть.",
   "Send the message.": "Отправить сообщение.",
@@ -834,12 +827,8 @@
   "Unmute chat": "Включить звук чата",
   "Forever": "Навсегда",
   "Picture-in-picture": "Картинка в картинке",
-  "Crop": "Обрезать",
-  "Rotate left": "Повернуть влево",
-  "Rotate right": "Повернуть вправо",
-  "Blur": "Размыть",
-  "Edit image": "Редактировать изображение",
   "Trim": "Обрезать",
   "Trim start": "Начало",
-  "Trim end": "Конец"
+  "Trim end": "Конец",
+  "Filters: from: has: in: before: after:": "Фильтры: from: has: in: before: after:"
 }

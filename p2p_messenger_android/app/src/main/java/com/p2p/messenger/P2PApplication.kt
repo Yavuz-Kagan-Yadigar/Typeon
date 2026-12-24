@@ -115,7 +115,11 @@ class P2PApplication : Application() {
             ExistingPeriodicWorkPolicy.KEEP,
             retryWork
         )
-        com.p2p.messenger.service.SelfUpdate.schedule(this)
+        if (BuildConfig.SELF_UPDATE) {
+            com.p2p.messenger.service.SelfUpdate.schedule(this)
+        } else {
+            com.p2p.messenger.service.SelfUpdate.cancelQueued(this)
+        }
 
         // Wallpaper-derived (dynamic) colours on Android 12 and later are applied per activity by
         // ThemePrefs.applyAccentColor, see onActivityPreCreated. Older devices keep the static palette in themes.xml.

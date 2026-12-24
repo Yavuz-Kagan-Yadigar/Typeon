@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "Напряму в одній Wi-Fi",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "Коли ви обоє в одній локальній мережі, повідомлення й дзвінки йдуть напряму, а не через Tor. Ваша локальна IP-адреса стає відома цьому контакту. Увімкнути це мають ви обоє.",
   "Updates": "Оновлення",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "Підключено через Tor · вузол",
   "Connected via Tor": "Підключено через Tor",
   "Tor failed": "Помилка Tor",
-  "Tor is off": "Tor вимкнено",
   "Update via your system package manager": "Оновіть через системний менеджер пакунків",
   "Starting Tor…": "Запуск Tor…",
   "Settings": "Налаштування",
@@ -706,13 +706,6 @@
   "Archive chat": "Архівувати чат",
   "Mark as read": "Позначити як прочитане",
   "Mark as unread": "Позначити як непрочитане",
-  "Connection doctor": "Діагностика з'єднання",
-  "What this device's network is doing right now.": "Що мережа цього пристрою робить просто зараз.",
-  "Tor status": "Статус Tor",
-  "Connected peers": "Підключені піри",
-  "Listening": "Слухає",
-  "Yes": "Так",
-  "No": "Ні",
   "Keyboard shortcuts": "Сполучення клавіш",
   "The shortcuts this client actually has.": "Сполучення клавіш, які цей клієнт справді має.",
   "Send the message.": "Надіслати повідомлення.",
@@ -834,12 +827,8 @@
   "Unmute chat": "Увімкнути сповіщення чату",
   "Forever": "Назавжди",
   "Picture-in-picture": "Картинка в картинці",
-  "Crop": "Обрізати",
-  "Rotate left": "Повернути ліворуч",
-  "Rotate right": "Повернути праворуч",
-  "Blur": "Розмити",
-  "Edit image": "Редагувати зображення",
   "Trim": "Обрізати",
   "Trim start": "Початок",
-  "Trim end": "Кінець"
+  "Trim end": "Кінець",
+  "Filters: from: has: in: before: after:": "Фільтри: from: has: in: before: after:"
 }

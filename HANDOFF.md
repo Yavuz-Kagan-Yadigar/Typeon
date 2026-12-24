@@ -184,7 +184,7 @@ If you change a JNI function, `jni_exports/` and `P2PLib.kt` (and `api.rs` if ne
 - **Message requests and inbox.** A first contact started by the other side waits in the inbox until accepted, blocked or ignored (`api.rs list_message_requests` etc.). The inbox also lists introductions (sent, consent, incoming). Handled rows leave it.
 - **Introductions / share contact.** From the composer menu: introduce one contact to another (`pairing.rs send_introduction_request` … `accept_introduction_incoming`). Max 3 a day per introducer. State syncs to own devices (`SyncPayload.intro_meta`).
 - **Callsigns.** A local label per contact, shown as `{username}-{sign}` (Android `ChatListPrefs.callsign`, desktop too). This device only.
-- **Connection doctor.** Settings shows connection checks and own devices (Android and desktop `ui/dialogs.rs connection_doctor`).
+- **Connection doctor.** Android Settings shows connection checks and own devices. (The desktop copy was removed; desktop Tor status stays in Settings.)
 - **Offline voice transcription.** whisper.cpp on the device. Android: `util/Transcriber.kt` + native crate `cpp/stt` (`libtypeon_stt`); desktop: `Linux/src/stt.rs`. Models (base/small/large-v3-turbo, pinned SHA-256) download over Tor or are imported. Audio never leaves the device; transcripts are sealed locally.
 - **DB rekey.** `rekey_database` reseals every sealed table under a new key.
 - **Auto-download defaults.** Nothing on mobile data, 50 MB size limit.

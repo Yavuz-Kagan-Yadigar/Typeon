@@ -593,7 +593,7 @@ impl ChatView {
         if entry.attachment.is_none() {
             let target = target.clone();
             // A forwarded text mentions like a typed one (Android recomputes
-            // on its forward path too): "@Name"/"@all" in it count for the
+            // on its forward path too): "@Name"/"@everyone" in it count for the
             // target group, resolved against that group's members.
             let forward_mentions: Vec<String> = match &target {
                 Conversation::Group { group_id, .. } => {

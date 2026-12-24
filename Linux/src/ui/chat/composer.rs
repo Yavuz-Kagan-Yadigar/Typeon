@@ -4,11 +4,10 @@ use super::*;
 
 pub(super) fn composer_bar(view: &Rc<ChatView>) -> gtk::Box {
     view.mention_popover.set_child(Some(&view.mention_list));
-    view.mention_popover.set_parent(&view.composer);
-    view.mention_popover.connect_closed(|popover| {
-        let popover = popover.clone();
-        glib::idle_add_local_once(move || popover.unparent());
-    });
+    // The popover's parent is the composer's container, set in
+    // `update_mention_popup` once that is in the tree: parenting it to the
+    // GtkTextView itself makes the text view's own child handling warn
+    // ("GtkPopover is not a child of GtkTextView") and can crash on teardown.
 
     let bar = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -517,8 +516,8 @@ impl ChatView {
             .collect()
     }
 
-    /// Names bolded in bubbles: every other member's name, plus "all" so
-    /// `@all` bolds like a member name (Android's `mentionNames`).
+    /// Names bolded in bubbles: every other member's name, plus "everyone"
+    /// so `@everyone` bolds like a member name (Android's `mentionNames`).
     pub(super) fn mention_names(&self) -> Vec<String> {
         if !self.is_group() {
             return Vec::new();
@@ -528,7 +527,7 @@ impl ChatView {
             .into_iter()
             .map(|(_, name)| name)
             .collect();
-        names.push("all".to_string());
+        names.push("everyone".to_string());
         names
     }
 
@@ -572,13 +571,13 @@ impl ChatView {
             })
             .cloned()
             .collect();
-        // "@all" first when it matches, unless a member is named "all"
-        // (picking them still mentions everyone: `mentioned_ids`).
-        if "all".contains(query.to_lowercase().as_str())
-            && "all" != query.trim_end()
-            && !matches.iter().any(|(_, name)| name.eq_ignore_ascii_case("all"))
+        // "@everyone" first when it matches, unless a member is named
+        // "everyone" (picking them still mentions everyone: `mentioned_ids`).
+        if "everyone".contains(query.to_lowercase().as_str())
+            && "everyone" != query.trim_end()
+            && !matches.iter().any(|(_, name)| name.eq_ignore_ascii_case("everyone"))
         {
-            matches.insert(0, ("@all".to_string(), "all".to_string()));
+            matches.insert(0, ("@everyone".to_string(), "everyone".to_string()));
         }
         if matches.is_empty() {
             self.hide_mention_popup();
@@ -588,16 +587,21 @@ impl ChatView {
         self.mention_matches.replace(matches);
         self.mention_selected.set(0);
         self.refresh_mention_rows();
-        self.mention_open.set(true);
         if self.mention_popover.parent().is_none() {
-            self.mention_popover.set_parent(&self.composer);
+            // The composer's container (the scroller), never the text view
+            // itself: GtkTextView only accepts anchored children.
+            let Some(anchor) = self.composer.parent() else { return };
+            self.mention_popover.set_parent(&anchor);
         }
+        self.mention_open.set(true);
         self.mention_popover.popup();
     }
 
     fn hide_mention_popup(self: &Rc<Self>) {
         self.mention_open.set(false);
-        self.mention_popover.popdown();
+        if self.mention_popover.parent().is_some() {
+            self.mention_popover.popdown();
+        }
     }
 
     /// One flat button per match; the selected row carries the accent.
@@ -662,8 +666,10 @@ impl ChatView {
         }
         let buffer = self.composer.buffer();
         // Quote chips serialize back to their markers: several quotes per
-        // message travel inside the text, exactly like on Android.
-        let text = self.quote_input.text().trim().to_string();
+        // message travel inside the text, exactly like on Android. The
+        // untrimmed form is kept for the failed-send restore.
+        let raw_text = self.quote_input.text();
+        let text = raw_text.trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -720,7 +726,7 @@ impl ChatView {
                 mentions_me: false,
             }
         };
-        let done = move |view: Rc<Self>, result: Result<Entry, String>, text: String| match result {
+        let done = move |view: Rc<Self>, result: Result<Entry, String>| match result {
             Ok(entry) => {
                 view.insert_entry(entry, true);
                 view.refresh_outbox();
@@ -730,8 +736,9 @@ impl ChatView {
                 let buffer = view.composer.buffer();
                 let (start, end) = buffer.bounds();
                 if buffer.text(&start, &end, false).is_empty() {
-                    // Chips come back from the markers in the text.
-                    view.quote_input.set_text(&text);
+                    // Chips come back from the markers in the text, exactly as
+                    // they were before the trim.
+                    view.quote_input.set_text(&raw_text);
                     view.note_draft(&buffer);
                 }
             }
@@ -755,7 +762,7 @@ impl ChatView {
                     },
                     move |result| {
                         let result = result.map(|(id, status)| make_entry(id, status));
-                        done(view, result, text);
+                        done(view, result);
                     },
                 );
             }
@@ -782,7 +789,7 @@ impl ChatView {
                         // no single status, so it shows as sent and the pending
                         // queue owns the retries.
                         let result = result.map(|id| make_entry(id, "sent".to_string()));
-                        done(view, result, text);
+                        done(view, result);
                     },
                 );
             }
@@ -1109,8 +1116,7 @@ impl ChatView {
             return;
         };
         struct Pick {
-            /// Replaced by the image editor's output on Edit.
-            path: RefCell<std::path::PathBuf>,
+            path: std::path::PathBuf,
             hi_res: Cell<bool>,
             view_once: Cell<bool>,
             size: u64,
@@ -1195,8 +1201,7 @@ impl ChatView {
             }
         };
         let add: Rc<dyn Fn(Vec<std::path::PathBuf>)> = Rc::new({
-            let (list, picks, recount, window) =
-                (list.clone(), picks.clone(), recount.clone(), window.clone());
+            let (list, picks, recount) = (list.clone(), picks.clone(), recount.clone());
             move |paths| {
                 for path in paths.into_iter().filter(|path| path.is_file()) {
                     let name = path
@@ -1206,7 +1211,7 @@ impl ChatView {
                     let mime = util::guess_mime(&name);
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let pick = Rc::new(Pick {
-                        path: RefCell::new(path.clone()),
+                        path: path.clone(),
                         hi_res: Cell::new(false),
                         view_once: Cell::new(false),
                         size,
@@ -1215,11 +1220,36 @@ impl ChatView {
                         trim_start: Cell::new(0.0),
                         trim_end: Cell::new(0.0),
                     });
-                    let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&name).as_str())
-                        .subtitle(util::human_size(size).as_str())
-                        .title_lines(1)
+                    // Compact two-line row: icon, name and size on the top
+                    // line; the per-file options (trim, quality, toggles)
+                    // below, and only when there are any. An ActionRow with
+                    // every option as a suffix squeezed its subtitle into a
+                    // one-character-wide column.
+                    let row = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(4)
+                        .margin_top(6)
+                        .margin_bottom(6)
+                        .margin_start(8)
+                        .margin_end(8)
                         .build();
+                    let top = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(8)
+                        .build();
+                    let title = gtk::Label::builder()
+                        .label(&name)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                        .build();
+                    let size_label = gtk::Label::builder()
+                        .label(util::human_size(size))
+                        .xalign(1.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .build();
+                    size_label.add_css_class("dim-label");
+                    size_label.add_css_class("caption");
                     let icon = gtk::Image::from_icon_name(if util::is_video(&mime) {
                         "video-x-generic-symbolic"
                     } else if util::is_image(&mime) {
@@ -1229,10 +1259,19 @@ impl ChatView {
                     } else {
                         "text-x-generic-symbolic"
                     });
-                    icon.set_pixel_size(48);
-                    icon.set_size_request(48, 48);
+                    icon.set_pixel_size(32);
+                    icon.set_size_request(32, 32);
                     icon.set_valign(gtk::Align::Center);
-                    row.add_prefix(&icon);
+                    top.append(&icon);
+                    top.append(&title);
+                    top.append(&size_label);
+                    row.append(&top);
+                    let extras = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(6)
+                        .build();
+                    extras.set_visible(false);
+                    row.append(&extras);
                     if util::is_image(&mime) {
                         // Decoding a large photo takes a while: off the GTK thread.
                         let (icon, source) = (icon.clone(), path.to_string_lossy().to_string());
@@ -1288,8 +1327,13 @@ impl ChatView {
                             (start, end)
                         });
                     let refresh: Rc<dyn Fn()> = Rc::new({
-                        let (row, pick, quality, recount) =
-                            (row.clone(), pick.clone(), quality.clone(), recount.clone());
+                        let (size_label, extras, pick, quality, recount) = (
+                            size_label.clone(),
+                            extras.clone(),
+                            pick.clone(),
+                            quality.clone(),
+                            recount.clone(),
+                        );
                         move || {
                             let video = pick.video.get().filter(|_| !pick.hi_res.get());
                             if let Some(scale) = &quality {
@@ -1309,7 +1353,10 @@ impl ChatView {
                                 }
                                 None => util::human_size(pick.size),
                             };
-                            row.set_subtitle(&subtitle);
+                            size_label.set_label(&subtitle);
+                            size_label.set_tooltip_text(Some(&subtitle));
+                            // The options line exists only while something is on it.
+                            extras.set_visible(extras.first_child().is_some());
                             recount();
                         }
                     });
@@ -1375,7 +1422,7 @@ impl ChatView {
                         trim_box.append(&trim_label);
                         trim_box.append(trim_start_spin);
                         trim_box.append(trim_end_spin);
-                        row.add_suffix(&trim_box);
+                        extras.append(&trim_box);
                     }
                     let toggle = |label: &str, lossless: bool| {
                         let button = gtk::ToggleButton::builder()
@@ -1383,6 +1430,9 @@ impl ChatView {
                             .valign(gtk::Align::Center)
                             .build();
                         button.add_css_class("caption");
+                        // Flat: a raised button's tinted background sat too
+                        // close to its label colour on the dark theme.
+                        button.add_css_class("flat");
                         let (pick, refresh) = (pick.clone(), refresh.clone());
                         button.connect_toggled(move |b| {
                             let cell = if lossless {
@@ -1393,10 +1443,11 @@ impl ChatView {
                             cell.set(b.is_active());
                             refresh();
                         });
-                        row.add_suffix(&button);
+                        extras.append(&button);
                     };
                     if let Some(scale) = &quality {
-                        row.add_suffix(scale);
+                        scale.set_hexpand(false);
+                        extras.append(scale);
                     }
                     // A lossless video is not re-encoded, only stripped of metadata.
                     if util::is_image(&mime) || util::is_video(&mime) {
@@ -1405,52 +1456,10 @@ impl ChatView {
                     if util::is_image(&mime) || util::is_video(&mime) {
                         toggle(t("View once"), false);
                     }
-                    if util::is_image(&mime) {
-                        let edit = gtk::Button::builder()
-                            .label(t("Edit"))
-                            .valign(gtk::Align::Center)
-                            .build();
-                        edit.add_css_class("caption");
-                        let (epick, erefresh, ewindow, erow, eicon) = (
-                            pick.clone(),
-                            refresh.clone(),
-                            window.clone(),
-                            row.clone(),
-                            icon.clone(),
-                        );
-                        edit.connect_clicked(move |_| {
-                            let source = epick.path.borrow().clone();
-                            let (pick, refresh, row, icon) =
-                                (epick.clone(), erefresh.clone(), erow.clone(), eicon.clone());
-                            crate::ui::image_editor::open(&ewindow, &source, move |new_path| {
-                                let name = new_path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().to_string())
-                                    .unwrap_or_default();
-                                if !name.is_empty() {
-                                    row.set_title(&glib::markup_escape_text(&name));
-                                }
-                                *pick.path.borrow_mut() = new_path.clone();
-                                let source = new_path.to_string_lossy().to_string();
-                                app::run_in_background(
-                                    move || util::scaled_jpeg(&source, 96, 80),
-                                    move |jpeg| {
-                                        let texture = jpeg.and_then(|bytes| {
-                                            gtk::gdk::Texture::from_bytes(
-                                                &glib::Bytes::from_owned(bytes),
-                                            )
-                                            .ok()
-                                        });
-                                        if let Some(texture) = texture {
-                                            icon.set_paintable(Some(&texture));
-                                        }
-                                    },
-                                );
-                                refresh();
-                            });
-                        });
-                        row.add_suffix(&edit);
-                    }
+                    // Shown as soon as it holds anything: for an image there is no
+                    // video probe to call `refresh()`, so deciding here (not only
+                    // there) keeps Lossless and View once on screen.
+                    extras.set_visible(extras.first_child().is_some());
                     let remove = gtk::Button::builder()
                         .icon_name("user-trash-symbolic")
                         .tooltip_text(t("Remove"))
@@ -1467,12 +1476,17 @@ impl ChatView {
                         );
                         remove.connect_clicked(move |_| {
                             picks.borrow_mut().retain(|p| !Rc::ptr_eq(p, &pick));
-                            remove_plain_cache_temp(&pick.path.borrow());
-                            list.remove(&row);
+                            remove_plain_cache_temp(&pick.path);
+                            // The list box wraps the plain box in its own row;
+                            // remove that wrapper (the row itself when unwrapped).
+                            match row.parent() {
+                                Some(wrapper) => list.remove(&wrapper),
+                                None => list.remove(&row),
+                            }
                             recount();
                         });
                     }
-                    row.add_suffix(&remove);
+                    top.append(&remove);
                     list.append(&row);
                     picks.borrow_mut().push(pick);
                 }
@@ -1502,7 +1516,7 @@ impl ChatView {
             let picked = std::mem::take(&mut *picks.borrow_mut());
             if response != "send" {
                 for pick in &picked {
-                    remove_plain_cache_temp(&pick.path.borrow());
+                    remove_plain_cache_temp(&pick.path);
                 }
                 return;
             }
@@ -1512,7 +1526,7 @@ impl ChatView {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| QueuedFile {
-                    path: p.path.borrow().clone(),
+                    path: p.path.clone(),
                     caption: if i == last {
                         text.clone()
                     } else {
@@ -2665,21 +2679,22 @@ pub(super) fn serial_in_background<T: Send + 'static>(
 
 /// Ids of the members whose "@Name" is in `text`. The name must end at a
 /// non-letter/digit or the end of the text ("@Alice" does not mention "Al");
-/// at each '@' only the longest matching name counts. "@all" (same boundary
-/// rule, case-insensitive) adds the core's `@all` sentinel instead of every
-/// member id, so the receiver expands it to whoever is a member then.
+/// at each '@' only the longest matching name counts. "@everyone" (same
+/// boundary rule, case-insensitive) adds the core's `@everyone` sentinel
+/// instead of every member id, so the receiver expands it to whoever is a
+/// member then.
 pub(super) fn mentioned_ids(text: &str, candidates: &[(String, String)]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for (at, _) in text.match_indices('@') {
         let rest = &text[at + 1..];
-        if rest.to_lowercase().starts_with("all")
+        if rest.to_lowercase().starts_with("everyone")
             && !rest
-                .get(3..)
+                .get("everyone".len()..)
                 .and_then(|tail| tail.chars().next())
                 .is_some_and(char::is_alphanumeric)
-            && !ids.iter().any(|id| id == "@all")
+            && !ids.iter().any(|id| id == "@everyone")
         {
-            ids.push("@all".to_string());
+            ids.push("@everyone".to_string());
         }
         let hits: Vec<&(String, String)> = candidates
             .iter()

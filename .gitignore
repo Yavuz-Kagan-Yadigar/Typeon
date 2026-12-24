@@ -134,3 +134,7 @@ pt-bin/
 # Local review reports
 FULL-CODE-REVIEW-*.md
 review-*/
+REVIEW-*.md
+DESKTOP-PARITY-REVIEW-*.md
+Typeon-code-review.md
+HANDOFF-NEXT.md

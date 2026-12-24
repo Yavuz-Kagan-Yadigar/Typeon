@@ -192,17 +192,6 @@ fn network_page(app: &Rc<App>) -> adw::PreferencesPage {
     }
     connectivity.add(&minimize);
 
-    let doctor = adw::ActionRow::builder()
-        .title(t("Connection doctor"))
-        .subtitle(t("What this device's network is doing right now."))
-        .activatable(true)
-        .build();
-    {
-        let app = app.clone();
-        doctor.connect_activated(move |_| dialogs::connection_doctor(&app));
-    }
-    connectivity.add(&doctor);
-
     // Builds without an installer path (a plain cargo build) do not self-update; no group there.
     let updates = adw::PreferencesGroup::builder().title(t("Updates")).build();
     let self_updating = crate::update::supported();

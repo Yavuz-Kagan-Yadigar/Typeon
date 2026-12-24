@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "Directo en la misma Wi-Fi",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "Cuando los dos estáis en la misma red local, los mensajes y las llamadas van directos en lugar de por Tor. Tu IP local se comparte con este contacto. Los dos tenéis que activarlo.",
   "Checking…": "Comprobando…",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "Conectado mediante Tor · nodo",
   "Connected via Tor": "Conectado mediante Tor",
   "Tor failed": "Falló Tor",
-  "Tor is off": "Tor está desactivado",
   "Update via your system package manager": "Actualiza a través del gestor de paquetes de tu sistema",
   "Starting Tor…": "Iniciando Tor…",
   "Settings": "Ajustes",
@@ -706,13 +706,6 @@
   "Archive chat": "Archivar chat",
   "Mark as read": "Marcar como leído",
   "Mark as unread": "Marcar como no leído",
-  "Connection doctor": "Diagnóstico de conexión",
-  "What this device's network is doing right now.": "Qué está haciendo ahora la red de este dispositivo.",
-  "Tor status": "Estado de Tor",
-  "Connected peers": "Pares conectados",
-  "Listening": "Escuchando",
-  "Yes": "Sí",
-  "No": "No",
   "Keyboard shortcuts": "Atajos de teclado",
   "The shortcuts this client actually has.": "Los atajos que este cliente realmente tiene.",
   "Send the message.": "Enviar el mensaje.",
@@ -834,12 +827,8 @@
   "Unmute chat": "Activar sonido del chat",
   "Forever": "Para siempre",
   "Picture-in-picture": "Imagen en imagen",
-  "Crop": "Recortar",
-  "Rotate left": "Girar a la izquierda",
-  "Rotate right": "Girar a la derecha",
-  "Blur": "Desenfocar",
-  "Edit image": "Editar imagen",
   "Trim": "Recortar",
   "Trim start": "Inicio",
-  "Trim end": "Fin"
+  "Trim end": "Fin",
+  "Filters: from: has: in: before: after:": "Filtros: from: has: in: before: after:"
 }

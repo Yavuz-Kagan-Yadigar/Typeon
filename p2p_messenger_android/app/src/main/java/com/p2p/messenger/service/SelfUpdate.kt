@@ -19,6 +19,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import com.p2p.messenger.BuildConfig
 import com.p2p.messenger.P2PLib
 import com.p2p.messenger.R
 import java.io.File
@@ -45,8 +46,16 @@ object SelfUpdate {
         checkNow(context)
     }
 
+    /** F-Droid builds (`-Pfdroid`): queued work from a previous build must not run. */
+    fun cancelQueued(context: Context) {
+        val wm = WorkManager.getInstance(context)
+        wm.cancelUniqueWork("self_update")
+        wm.cancelUniqueWork("self_update_now")
+    }
+
     /** Check button and channel change: skip the day wait, run the worker now. */
     fun checkNow(context: Context) {
+        if (!BuildConfig.SELF_UPDATE) return
         File(dir(context), "last-check").delete()
         // Shown at once: the worker may wait for the network or the service before the core writes it.
         try {
@@ -79,6 +88,7 @@ object SelfUpdate {
 
     /** Every 3 h; the core skips a check younger than 170 min. */
     fun schedule(context: Context) {
+        if (!BuildConfig.SELF_UPDATE) return
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             // UPDATE, not KEEP: phones that queued the old metered constraint pick up the new one.
             "self_update", ExistingPeriodicWorkPolicy.UPDATE,
@@ -159,6 +169,7 @@ object SelfUpdate {
 
     /** Re-runs the verified install of the already-downloaded APK (see `pending`). False: nothing pending, or verification refused it. */
     fun installPending(context: Context): Boolean {
+        if (!BuildConfig.SELF_UPDATE) return false
         val (apk, digest) = pending(context) ?: return false
         val installed = install(context, apk, digest)
         // Refused by the full verification (incl. the SHA-256 re-hash): clear
@@ -321,6 +332,7 @@ class UpdateWorker(context: Context, params: WorkerParameters) : Worker(context,
     }
 
     override fun doWork(): Result {
+        if (!BuildConfig.SELF_UPDATE) return Result.success()
         // The check rides the core's Tor client, which only runs inside P2PService.
         // No account (logged out, wiped): nothing will start the service, so retrying only wakes the phone.
         if (!P2PService.alive) {

@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "एक ही Wi-Fi पर सीधे",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "जब आप दोनों एक ही लोकल नेटवर्क पर हों, तो मैसेज और कॉल Tor के बजाय सीधे जाते हैं। आपका लोकल IP इस संपर्क के साथ साझा होता है। आप दोनों को इसे चालू करना होगा।",
   "Updates": "अपडेट",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "Tor के ज़रिए कनेक्टेड · नोड",
   "Connected via Tor": "Tor के ज़रिए कनेक्टेड",
   "Tor failed": "Tor विफल",
-  "Tor is off": "Tor बंद है",
   "Update via your system package manager": "अपने सिस्टम पैकेज मैनेजर के ज़रिए अपडेट करें",
   "Starting Tor…": "Tor शुरू हो रहा है…",
   "Settings": "सेटिंग्स",
@@ -706,13 +706,6 @@
   "Archive chat": "चैट आर्काइव करें",
   "Mark as read": "पढ़ा हुआ चिह्नित करें",
   "Mark as unread": "अपठित चिह्नित करें",
-  "Connection doctor": "कनेक्शन जाँच",
-  "What this device's network is doing right now.": "यह डिवाइस का नेटवर्क अभी क्या कर रहा है।",
-  "Tor status": "Tor स्थिति",
-  "Connected peers": "जुड़े साथी",
-  "Listening": "सुन रहा है",
-  "Yes": "हाँ",
-  "No": "नहीं",
   "Keyboard shortcuts": "कीबोर्ड शॉर्टकट",
   "The shortcuts this client actually has.": "इस क्लाइंट में वास्तव में मौजूद शॉर्टकट।",
   "Send the message.": "संदेश भेजें।",
@@ -834,12 +827,8 @@
   "Unmute chat": "चैट का म्यूट हटाएं",
   "Forever": "हमेशा के लिए",
   "Picture-in-picture": "तस्वीर-में-तस्वीर",
-  "Crop": "काटें",
-  "Rotate left": "बाएँ घुमाएँ",
-  "Rotate right": "दाएँ घुमाएँ",
-  "Blur": "धुंधला करें",
-  "Edit image": "छवि संपादित करें",
   "Trim": "छोटा करें",
   "Trim start": "शुरुआत",
-  "Trim end": "अंत"
+  "Trim end": "अंत",
+  "Filters: from: has: in: before: after:": "फ़िल्टर: from: has: in: before: after:"
 }

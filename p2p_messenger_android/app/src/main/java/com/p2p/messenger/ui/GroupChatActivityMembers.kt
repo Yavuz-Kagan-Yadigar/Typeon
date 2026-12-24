@@ -122,8 +122,8 @@ internal fun GroupChatActivity.refreshGroupInfo() {
             obj.optString("name").takeIf { it.isNotBlank() }?.let { if (txtToolbarTitle.text.toString() != it) txtToolbarTitle.text = it }
             // Only rebind the bubbles when the mention names actually changed: an avatar-only
             // update renders into the toolbar ImageView below and needs no adapter notify.
-            // "all" so "@all" bolds like a member name (the pill on top comes from mentionsMe).
-            val newMentionNames = mentionCandidates().map { it.second } + "all"
+            // "everyone" so "@everyone" bolds like a member name (the pill on top comes from mentionsMe).
+            val newMentionNames = mentionCandidates().map { it.second } + "everyone"
             if (newMentionNames != adapter.mentionNames) {
                 adapter.mentionNames = newMentionNames
                 @Suppress("NotifyDataSetChanged") adapter.notifyDataSetChanged()
@@ -455,9 +455,10 @@ internal fun GroupChatActivity.mentionCandidates(): List<Pair<String, String>> {
 /** Ids of the members whose "@Name" is in [text], as a JSON array (null: none).
  *  The name must end at a non-letter/digit or the end of the text ("@Alice"
  *  does not mention "Al"); at each '@' only the longest matching name counts.
- *  "@all" (case-insensitive, same boundary rule) adds the core's `@all`
- *  sentinel instead of every member id: the receiver expands it to whoever
- *  is a member then, so groups past the core's 32-id cap still work. */
+ *  "@everyone" (case-insensitive, same boundary rule) adds the core's
+ *  `@everyone` sentinel instead of every member id: the receiver expands it
+ *  to whoever is a member then, so groups past the core's 32-id cap still
+ *  work. */
 internal fun GroupChatActivity.mentionIdsJson(fullText: String): String? {
     // A quoted message's @names are not mentions of this one.
     val text = com.p2p.messenger.util.Quote.withoutQuotes(fullText)
@@ -471,11 +472,11 @@ internal fun GroupChatActivity.mentionIdsJson(fullText: String): String? {
         }
         val longest = hits.maxOfOrNull { it.second.length }
         hits.filter { it.second.length == longest }.mapTo(ids) { it.first }
-        // "@all" mentions everyone: "@allie" (a member named Allie) must not.
-        val allEnd = at + 4
-        if (text.regionMatches(at + 1, "all", 0, 3, true) &&
-            (allEnd == text.length || !text[allEnd].isLetterOrDigit())) {
-            ids.add("@all")
+        // "@everyone" mentions everyone: "@everyoneish" (a member named that) must not.
+        val everyoneEnd = at + 1 + "everyone".length
+        if (text.regionMatches(at + 1, "everyone", 0, "everyone".length, true) &&
+            (everyoneEnd == text.length || !text[everyoneEnd].isLetterOrDigit())) {
+            ids.add("@everyone")
         }
         at = text.indexOf('@', at + 1)
     }
@@ -489,16 +490,17 @@ internal fun GroupChatActivity.updateMentionPopup(input: EditText) {
     val cursor = input.selectionStart
     val at = if (cursor > 0) text.lastIndexOf('@', cursor - 1) else -1
     val query = if (at >= 0 && (at == 0 || text[at - 1].isWhitespace())) text.substring(at + 1, cursor) else null
-    // "@all" first when it matches, unless a member is literally named "all"
-    // (picking them still mentions everyone: mentionIdsJson sees "@all").
+    // "@everyone" first when it matches, unless a member is literally named
+    // "everyone" (picking them still mentions everyone: mentionIdsJson sees
+    // "@everyone").
     val memberMatches = if (query == null || query.length > 32 || '\n' in query) emptyList()
         else mentionCandidates().filter { it.second.contains(query, ignoreCase = true) && it.second != query.trimEnd() }
-    val allEntry = if (query != null && query.length <= 32 && '\n' !in query &&
-        "all".contains(query, ignoreCase = true) && "all" != query.trimEnd() &&
-        memberMatches.none { it.second.equals("all", ignoreCase = true) }) {
-        listOf("@all" to "all")
+    val everyoneEntry = if (query != null && query.length <= 32 && '\n' !in query &&
+        "everyone".contains(query, ignoreCase = true) && "everyone" != query.trimEnd() &&
+        memberMatches.none { it.second.equals("everyone", ignoreCase = true) }) {
+        listOf("@everyone" to "everyone")
     } else emptyList()
-    val matches = allEntry + memberMatches
+    val matches = everyoneEntry + memberMatches
     if (matches.isEmpty()) { mentionPopup?.dismiss(); return }
     val popup = mentionPopup ?: ListPopupWindow(this).also {
         it.anchorView = input

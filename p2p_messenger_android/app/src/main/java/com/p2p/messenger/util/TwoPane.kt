@@ -62,14 +62,19 @@ object TwoPane {
     // when it crosses into the chat pane's window: each embedded pane can
     // only draw inside its own window, so both panes keep a strip and the
     // one whose window contains the target x draws it. `previewTargetX` is
-    // absolute (full window) x; null = no drag in progress.
+    // absolute (full window) x; null = no drag in progress. `previewMirrored`
+    // says the list pane sits on the right (RTL system layout): the panes
+    // mirror with the *system* locale, not with the app's own language, so
+    // this is measured from the window geometry, never from layoutDirection.
     private var previewBorderX = 0f
     private var previewTargetX: Float? = null
+    private var previewMirrored = false
     private val previewHooks = mutableListOf<() -> Unit>()
 
-    private fun publishPreview(borderX: Float, targetX: Float?) {
+    private fun publishPreview(borderX: Float, targetX: Float?, mirrored: Boolean = false) {
         previewBorderX = borderX
         previewTargetX = targetX
+        previewMirrored = mirrored
         previewHooks.toList().forEach { it() }
     }
 
@@ -216,9 +221,15 @@ object TwoPane {
         // affordances) so it stays visible on both light and dark surfaces.
         // Resolved from the activity theme, so dynamic colour and high
         // contrast apply too.
-        val handleColor = activity.theme
+        val attrs = activity.theme
             .obtainStyledAttributes(intArrayOf(com.google.android.material.R.attr.colorOnSurfaceVariant))
-            .use { it.getColor(0, Color.LTGRAY) }
+        // recycle() in a finally, not `use`: TypedArray.close() only exists
+        // from API 31 and minSdk is 29 (the AutoCloseable `use` would call it).
+        val handleColor = try {
+            attrs.getColor(0, Color.LTGRAY)
+        } finally {
+            attrs.recycle()
+        }
         // The border line itself, a touch softer than the grip.
         val lineColor = Color.argb(
             140,
@@ -258,11 +269,23 @@ object TwoPane {
         )
         val hook: () -> Unit = {
             val target = previewTargetX
-            if (target != null && target > previewBorderX && !activity.isDestroyed) {
+            // Mirrored: the chat sits left of the border, so the strip lives on
+            // its right edge and the preview grows leftwards.
+            val mirrored = previewMirrored
+            val delta = if (target != null) target - previewBorderX else 0f
+            val intoChat = if (mirrored) delta < 0f else delta > 0f
+            if (target != null && intoChat && !activity.isDestroyed) {
+                val gravity = if (mirrored) Gravity.RIGHT else Gravity.LEFT
+                (strip.layoutParams as? FrameLayout.LayoutParams)?.let {
+                    if (it.gravity != gravity) {
+                        it.gravity = gravity
+                        strip.layoutParams = it
+                    }
+                }
                 strip.visibility = View.VISIBLE
                 strip.bringToFront()
-                strip.translationX = (target - previewBorderX)
-                    .coerceIn(0f, (decor.width - strip.width).toFloat().coerceAtLeast(0f))
+                val room = (decor.width - strip.width).toFloat().coerceAtLeast(0f)
+                strip.translationX = if (mirrored) delta.coerceIn(-room, 0f) else delta.coerceIn(0f, room)
             } else {
                 strip.visibility = View.GONE
             }
@@ -286,27 +309,62 @@ object TwoPane {
         var latestInfo: androidx.window.embedding.SplitInfo? = null
         var dragging = false
         var startRawX = 0f
-        var startWidthPx = 0
-        // Where the pane's border edge actually is on screen: decor.width is
-        // the content width, which misses the window's own left inset (76 px
-        // in landscape on the Note 8 Pro). Without it the applied ratio was
-        // off by that inset, so the split landed away from the handle.
-        var startBorderX = 0
-        var previewDx = 0f
-        val rtl = activity.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        // Screen x of the pane's border edge (the strip sits on it) and whether
+        // the list pane is the right-hand one (mirrored RTL arrangement); both
+        // are taken from the window geometry at ACTION_DOWN.
+        var startBorderX = 0f
+        var targetX = 0f
+        var mirrored = false
 
         // Full window width. Inside an embedded pane the activity's
         // displayMetrics are already narrowed to the container (1152 of
         // 1920 on the Tab), which collapsed the drag clamp; the maximum
         // window metrics keep the real display bounds.
         fun fullWindowWidth(): Int {
-            val max = try {
-                activity.windowManager.maximumWindowMetrics.bounds.width()
-            } catch (e: Exception) {
+            // maximumWindowMetrics is API 30+; on API 29 (minSdk) the call throws
+            // NoSuchMethodError, an Error the catch(Exception) below would miss.
+            val max = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                try {
+                    activity.windowManager.maximumWindowMetrics.bounds.width()
+                } catch (e: Exception) {
+                    0
+                }
+            } else {
                 0
             }
             return max.takeIf { it > decor.width } ?: activity.resources.displayMetrics.widthPixels
         }
+
+        /** The list pane sits on the right (mirrored RTL layout), so the border is its left edge. Measured
+         *  from the pane's screen position: the embedding mirrors with the *system* locale, while the app's
+         *  own language (per-app locale) must not influence this. */
+        fun listIsMirrored(): Boolean {
+            if (decor.width <= 0) return false
+            val location = IntArray(2)
+            decor.getLocationOnScreen(location)
+            return location[0] > fullWindowWidth() / 4
+        }
+
+        /** Keeps the handle on the border edge: absolute gravity, because START/END follow the app
+         *  language while the panes follow the system's. */
+        fun placeStrip() {
+            val gravity = if (listIsMirrored()) Gravity.LEFT else Gravity.RIGHT
+            val params = strip.layoutParams as? FrameLayout.LayoutParams ?: return
+            if (params.gravity != gravity) {
+                params.gravity = gravity
+                strip.layoutParams = params
+            }
+        }
+        decor.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeStrip() }
+        placeStrip()
+
+        /** The list pane's share for a border at screen x [x]: the split ratio is the primary pane's share,
+         *  measured from the parent's start edge (right when mirrored). */
+        fun ratioAt(x: Float, parentWidth: Int): Float {
+            val share = x / parentWidth
+            return (if (mirrored) 1f - share else share).coerceIn(MIN_RATIO, MAX_RATIO)
+        }
+
         strip.setOnTouchListener { _, event ->
             val parentWidth = fullWindowWidth()
             if (parentWidth <= 0) return@setOnTouchListener false
@@ -317,36 +375,45 @@ object TwoPane {
                     // decor width is the real container width (window
                     // metrics of an embedded activity report the parent
                     // bounds on some backends).
-                    startWidthPx = decor.width
-                    if (startWidthPx <= 0) return@setOnTouchListener false
+                    if (decor.width <= 0) return@setOnTouchListener false
+                    mirrored = listIsMirrored()
                     val location = IntArray(2)
                     decor.getLocationOnScreen(location)
-                    startBorderX = location[0] + startWidthPx
-                    previewDx = 0f
+                    // Where the border edge actually is on screen: decor.width
+                    // is the content width, which misses the window's own left
+                    // inset (76 px in landscape on the Note 8 Pro), so the
+                    // applied ratio was off by that inset.
+                    startBorderX = if (mirrored) location[0].toFloat() else (location[0] + decor.width).toFloat()
+                    targetX = startBorderX
                     dragging = true
-                    publishPreview(startBorderX.toFloat(), startBorderX.toFloat())
+                    publishPreview(startBorderX, startBorderX, mirrored)
                     strip.parent?.requestDisallowInterceptTouchEvent(true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dragging) return@setOnTouchListener false
-                    var dx = event.rawX - startRawX
-                    if (rtl) dx = -dx
+                    // The separator follows the finger physically; only the
+                    // ratio derived from it is mirrored in RTL.
+                    val raw = startBorderX + (event.rawX - startRawX)
                     // Clamp the preview to the ratio range.
-                    val min = MIN_RATIO * parentWidth - startBorderX
-                    val max = MAX_RATIO * parentWidth - startBorderX
-                    previewDx = dx.coerceIn(min, max)
+                    targetX = if (mirrored) {
+                        raw.coerceIn((1f - MAX_RATIO) * parentWidth, (1f - MIN_RATIO) * parentWidth)
+                    } else {
+                        raw.coerceIn(MIN_RATIO * parentWidth, MAX_RATIO * parentWidth)
+                    }
                     // Preview only: the separator follows the finger, the
                     // split is applied once on release (live resizes made the
                     // chat redraw under the finger and flash).
-                    val target = startBorderX + previewDx
-                    strip.translationX =
-                        (target - startBorderX).coerceIn(-(decor.width - strip.width).toFloat(), 0f)
+                    val room = (decor.width - strip.width).toFloat().coerceAtLeast(0f)
+                    strip.translationX = (targetX - startBorderX).let {
+                        if (mirrored) it.coerceIn(0f, room) else it.coerceIn(-room, 0f)
+                    }
                     // The chat pane draws the handle once the target crosses
                     // the border; fade this one instead of showing two (alpha
                     // keeps it touchable, so the gesture is not lost).
-                    strip.alpha = if (target > startBorderX) 0f else 1f
-                    publishPreview(startBorderX.toFloat(), target)
+                    val intoChat = if (mirrored) targetX < startBorderX else targetX > startBorderX
+                    strip.alpha = if (intoChat) 0f else 1f
+                    publishPreview(startBorderX, targetX, mirrored)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -354,11 +421,11 @@ object TwoPane {
                     dragging = false
                     strip.translationX = 0f
                     strip.alpha = 1f
+                    val moved = targetX != startBorderX
                     publishPreview(0f, null)
                     val info = latestInfo
-                    if (info != null && previewDx != 0f) {
-                        val ratio = ((startBorderX + previewDx) / parentWidth.toFloat())
-                            .coerceIn(MIN_RATIO, MAX_RATIO)
+                    if (info != null && moved) {
+                        val ratio = ratioAt(targetX, parentWidth)
                         saveRatio(activity, ratio)
                         try {
                             SplitController.getInstance(activity)
@@ -383,7 +450,10 @@ object TwoPane {
                     val ours = infos.filter {
                         it.splitAttributes.splitType != SplitAttributes.SplitType.SPLIT_TYPE_EXPAND
                     }
-                    latestInfo = ours.firstOrNull()
+                    // Retained across transient emissions: a momentary EXPAND while
+                    // the split resizes used to null it, and the next drag then did
+                    // nothing without a word.
+                    ours.firstOrNull()?.let { latestInfo = it }
                     if (ours.isEmpty()) {
                         strip.visibility = View.GONE
                         return@collect

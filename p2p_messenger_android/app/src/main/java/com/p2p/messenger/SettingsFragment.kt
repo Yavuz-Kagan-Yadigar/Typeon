@@ -169,6 +169,7 @@ class SettingsFragment : Fragment() {
     /** Update card: status line, last check, spinner while a check runs. A file read: off the main thread. */
     private fun refreshUpdateStatus(force: Boolean = false) {
         val now = System.currentTimeMillis()
+        if (!BuildConfig.SELF_UPDATE) return
         if (!force && now - lastUpdateRefreshAt < 30_000L) return
         lastUpdateRefreshAt = now
         val ctx = context ?: return
@@ -349,6 +350,7 @@ class SettingsFragment : Fragment() {
         torStatusView = view.findViewById(R.id.tor_status)
         setupTorMode(view)
         setupLanMode(view)
+        if (!BuildConfig.SELF_UPDATE) view.findViewById<View>(R.id.card_updates).visibility = View.GONE
         val betaSwitch = view.findViewById<SwitchMaterial>(R.id.beta_updates_switch)
         updateStatusView = view.findViewById(R.id.update_status)
         updateLastCheckView = view.findViewById(R.id.update_last_check)

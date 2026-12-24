@@ -970,16 +970,22 @@ mod recovery_tests {
         assert!(core.group_mentions_me(&gid, "peer", vec!["peer".into(), me.clone()]));
         assert!(!core.group_mentions_me(&gid, "peer", vec!["peer".into(), "stranger".into()]));
         assert!(!core.group_mentions_me("group-ffffffffffffffff", "peer", vec![me.clone()]), "unknown group");
-        // @all: the sentinel passes the send-side filter (sender still dropped
-        // from an explicit list, the sentinel itself is kept) and mentions
-        // every member except the sender.
-        assert_eq!(filter_mentions(core.groups.get(&gid).unwrap(), Some("peer"), vec!["@all".into(), me.clone()]), vec!["@all".to_string(), me.clone()]);
-        assert!(core.group_mentions_me(&gid, "peer", vec!["@all".into()]));
-        assert!(core.group_mentions_me(&gid, "peer", vec!["@ALL".into()]), "case-insensitive sentinel");
-        assert!(!core.group_mentions_me(&gid, &me, vec!["@all".into()]), "own message never mentions me");
+        // @everyone: the sentinel passes the send-side filter (sender still
+        // dropped from an explicit list, the sentinel itself is kept) and
+        // mentions every member except the sender.
+        assert_eq!(filter_mentions(core.groups.get(&gid).unwrap(), Some("peer"), vec!["@everyone".into(), me.clone()]), vec!["@everyone".to_string(), me.clone()]);
+        assert!(core.group_mentions_me(&gid, "peer", vec!["@everyone".into()]));
+        assert!(core.group_mentions_me(&gid, "peer", vec!["@EVERYONE".into()]), "case-insensitive sentinel");
+        assert!(!core.group_mentions_me(&gid, &me, vec!["@everyone".into()]), "own message never mentions me");
         core.groups.get_mut(&gid).unwrap().members.retain(|m| m.identity_id != me);
         assert!(!core.group_mentions_me(&gid, "peer", vec![me.clone()]), "not a member any more");
-        assert!(!core.group_mentions_me(&gid, "peer", vec!["@all".into()]), "@all does not reach non-members");
+        assert!(!core.group_mentions_me(&gid, "peer", vec!["@everyone".into()]), "@everyone does not reach non-members");
+        // The sentinel survives the 32-id cap wherever it sits in the list.
+        let mut full: Vec<String> = (0..40).map(|i| format!("id-{i}")).collect();
+        full.push("@everyone".to_string());
+        let capped = cap_mentions(full);
+        assert_eq!(capped.len(), 32);
+        assert!(capped.iter().any(|id| id == "@everyone"), "sentinel kept at the end of a full list");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -188,7 +188,6 @@ impl ChatView {
         if entries.is_empty() {
             return;
         }
-        let app = self.app();
         for e in entries {
             let body = if e.text.trim().is_empty() {
                 match &e.attachment {
@@ -203,7 +202,6 @@ impl ChatView {
             if body.trim().is_empty() {
                 continue;
             }
-            let _ = &app;
             let sender = self
                 .is_group()
                 .then(|| e.sender_identity.clone())

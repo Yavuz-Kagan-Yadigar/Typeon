@@ -693,7 +693,7 @@
     </com.google.android.material.card.MaterialCardView>
 
     <!-- ===================== Updates ===================== -->
-    <com.google.android.material.card.MaterialCardView style="@style/Settings.Card">
+    <com.google.android.material.card.MaterialCardView android:id="@+id/card_updates" style="@style/Settings.Card">
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

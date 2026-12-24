@@ -6,14 +6,15 @@ impl ChatView {
     /// Recomputes the match set and jumps to the newest hit.
     pub(super) fn run_search(self: &Rc<Self>, needle: &str, count: &gtk::Label) {
         self.clear_search_highlight();
-        let needle = needle.trim().to_lowercase();
-        *self.search_query.borrow_mut() = needle.clone();
-        if needle.is_empty() {
+        let query = needle.trim().to_string();
+        *self.search_query.borrow_mut() = query.clone();
+        let (text, filters) = SearchFilters::parse(&query);
+        if text.is_empty() && filters.is_empty() {
             self.search_matches.borrow_mut().clear();
             count.set_label("");
             return;
         }
-        let matches = self.collect_matches(&needle);
+        let matches = self.collect_matches(&text.to_lowercase(), &filters);
 
         let found = matches.len();
         // Start at the most recent match: in a conversation the interesting hit
@@ -31,16 +32,17 @@ impl ChatView {
     /// After the timeline was rebuilt (`show_page`): the same query over the
     /// new bubbles, keeping the current match when it is still there. No scroll.
     pub(super) fn refresh_search(&self) {
-        let needle = self.search_query.borrow().clone();
-        if needle.is_empty() {
+        let query = self.search_query.borrow().clone();
+        if query.is_empty() {
             return;
         }
+        let (text, filters) = SearchFilters::parse(&query);
         let current = self
             .search_matches
             .borrow()
             .get(self.search_index.get())
             .cloned();
-        let matches = self.collect_matches(&needle);
+        let matches = self.collect_matches(&text.to_lowercase(), &filters);
         let index = current
             .and_then(|id| matches.iter().position(|m| *m == id))
             .unwrap_or(matches.len().saturating_sub(1));
@@ -57,9 +59,21 @@ impl ChatView {
         *self.search_matches.borrow_mut() = matches;
     }
 
-    fn collect_matches(&self, needle: &str) -> Vec<String> {
+    fn collect_matches(&self, needle: &str, filters: &SearchFilters) -> Vec<String> {
         let bubbles = self.bubbles.borrow();
         let mut cache = self.search_lower.borrow_mut();
+        let chat_keys = self.search_chat_keys();
+        let app = self.app();
+        // Both the nickname form and the display name, so from:<name> works
+        // whichever the user set.
+        let name_of = |id: &str| {
+            let mut names = app.identity_name(id);
+            if let Some(contact) = app.contacts.borrow().iter().find(|c| c.identity_id == id) {
+                names.push(' ');
+                names.push_str(&contact.display_name);
+            }
+            names
+        };
         let matches: Vec<String> = self
             .order
             .borrow()
@@ -68,14 +82,35 @@ impl ChatView {
                 let Some(bubble) = bubbles.get(id) else {
                     return false;
                 };
-                cache
-                    .entry(id.clone())
-                    .or_insert_with(|| bubble.text.text().to_lowercase())
-                    .contains(needle)
+                let entry = bubble.entry.borrow();
+                if !filters.matches(&entry, &chat_keys, &name_of) {
+                    return false;
+                }
+                needle.is_empty()
+                    || cache
+                        .entry(id.clone())
+                        .or_insert_with(|| bubble.text.text().to_lowercase())
+                        .contains(needle)
             })
             .map(|(_, id)| id.clone())
             .collect();
         matches
+    }
+
+    /// Id forms of this conversation, for `in:` (an `in:` naming another chat
+    /// matches nothing here).
+    fn search_chat_keys(&self) -> Vec<String> {
+        let conversation = &self.conversation;
+        let mut keys = vec![conversation.key(), conversation.chat_id(), conversation.title()];
+        match conversation {
+            Conversation::Direct { contact_id, identity_id, .. } => {
+                keys.push(contact_id.clone());
+                keys.push(identity_id.clone());
+            }
+            Conversation::Group { group_id, .. } => keys.push(group_id.clone()),
+        }
+        keys.retain(|key| !key.is_empty());
+        keys
     }
 
     /// Moves through the match set, wrapping at both ends.
@@ -167,6 +202,155 @@ impl ChatView {
     }
 }
 
+// --- query filters ---
+
+/// The `key:value` filters of a search query, the same syntax as the phone's
+/// shared search (`MessageSearchFilters`): `from:`, `has:`, `in:`, `before:`,
+/// `after:`. Values may be quoted to hold spaces. Applied to the bubbles that
+/// are loaded, like the text search itself.
+#[derive(Default)]
+struct SearchFilters {
+    from: Option<String>,
+    has: Option<String>,
+    in_chat: Option<String>,
+    before: Option<u64>,
+    after: Option<u64>,
+}
+
+impl SearchFilters {
+    /// Splits `query` into its free text and its filters.
+    fn parse(query: &str) -> (String, Self) {
+        let mut filters = Self::default();
+        let mut text = String::new();
+        let mut tokens = query.split_whitespace().peekable();
+        while let Some(token) = tokens.next() {
+            let Some((key, value)) = token.split_once(':') else {
+                text.push_str(token);
+                text.push(' ');
+                continue;
+            };
+            let key = key.to_lowercase();
+            if !matches!(key.as_str(), "from" | "has" | "in" | "before" | "after") {
+                text.push_str(token);
+                text.push(' ');
+                continue;
+            }
+            let mut value = value.to_string();
+            if let Some(rest) = value.strip_prefix('"') {
+                // Quoted value: ends at the first closing quote, even mid-token;
+                // the rest of that token is not part of the value.
+                if let Some(end) = rest.find('"') {
+                    value = rest[..end].to_string();
+                } else {
+                    value = rest.to_string();
+                    while let Some(next) = tokens.next() {
+                        let end = next.find('"');
+                        value.push(' ');
+                        value.push_str(end.map_or(next, |e| &next[..e]));
+                        if end.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if value.is_empty() {
+                continue;
+            }
+            match key.as_str() {
+                "from" => filters.from = Some(value.to_lowercase()),
+                "has" => filters.has = Some(value.to_lowercase()),
+                "in" => filters.in_chat = Some(value.to_lowercase()),
+                // before: is inclusive of the whole named day, as on the phone.
+                "before" => filters.before = day_end_ms(&value),
+                "after" => filters.after = day_ms(&value),
+                _ => {}
+            }
+        }
+        (text.trim().to_string(), filters)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.from.is_none()
+            && self.has.is_none()
+            && self.in_chat.is_none()
+            && self.before.is_none()
+            && self.after.is_none()
+    }
+
+    /// Whether `entry` passes every filter. [chat_keys] are this
+    /// conversation's id forms; [name_of] resolves a sender identity.
+    fn matches(&self, entry: &Entry, chat_keys: &[String], name_of: &dyn Fn(&str) -> String) -> bool {
+        if let Some(from) = &self.from {
+            // "me" is own messages only (as on the phone); a name substring
+            // check would also match e.g. "Ahmed" for from:me.
+            let ok = if from == "me" {
+                entry.mine
+            } else {
+                entry.sender_identity.to_lowercase() == *from
+                    || name_of(&entry.sender_identity).to_lowercase().contains(from.as_str())
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if let Some(has) = &self.has {
+            let mime = entry.attachment.as_ref().map(|a| a.mime.as_str()).unwrap_or("");
+            let ok = match has.as_str() {
+                "image" => mime.starts_with("image/"),
+                "video" => mime.starts_with("video/"),
+                "voice" => mime.starts_with("audio/"),
+                "file" => entry.attachment.is_some(),
+                "link" => {
+                    let lower = entry.text.to_lowercase();
+                    ["http://", "https://", "www."].iter().any(|p| lower.contains(p))
+                }
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if let Some(wanted) = &self.in_chat {
+            if !chat_keys.iter().any(|key| key.to_lowercase().contains(wanted.as_str())) {
+                return false;
+            }
+        }
+        if self.before.is_some_and(|before| entry.order_key > before) {
+            return false;
+        }
+        if self.after.is_some_and(|after| entry.order_key < after) {
+            return false;
+        }
+        true
+    }
+}
+
+/// Local midnight (epoch ms) of a `YYYY-MM-DD` date, or None.
+fn day_ms(text: &str) -> Option<u64> {
+    let mut parts = text.split('-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: i32 = parts.next()?.parse().ok()?;
+    let day: i32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let date = glib::DateTime::new(&glib::TimeZone::local(), year, month, day, 0, 0, 0.0).ok()?;
+    u64::try_from(date.to_unix()).ok().map(|seconds| seconds * 1000)
+}
+
+/// Last ms of the local day named by `YYYY-MM-DD`. Via `add_days(1)` so DST
+/// transition days (23h/25h) end at the right instant, like global search.
+fn day_end_ms(text: &str) -> Option<u64> {
+    let mut parts = text.split('-').map(|p| p.parse::<i32>().ok());
+    let (Some(Some(y)), Some(Some(m)), Some(Some(d)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let next = glib::DateTime::from_local(y, m, d, 0, 0, 0.0).ok()?.add_days(1).ok()?;
+    u64::try_from(next.to_unix()).ok().map(|seconds| seconds * 1_000 - 1)
+}
+
 // --- small helpers ---
 
 /// The in-chat search strip: an entry plus previous/next and a match counter.
@@ -177,6 +361,7 @@ impl ChatView {
 pub(super) fn build_search_bar(view: &Rc<ChatView>) -> (gtk::Revealer, gtk::SearchEntry) {
     let entry = gtk::SearchEntry::builder()
         .placeholder_text(t("Search in this conversation"))
+        .tooltip_text(t("Filters: from: has: in: before: after:"))
         .hexpand(true)
         .build();
 

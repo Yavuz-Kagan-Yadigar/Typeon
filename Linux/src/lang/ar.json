@@ -1,4 +1,5 @@
 {
+  "PiP": "PiP",
   "Direct on same Wi-Fi": "اتصال مباشر على نفس شبكة Wi-Fi",
   "When you are both on the same local network, messages and calls go directly instead of over Tor. Your local IP is shared with this contact. Both of you must turn this on.": "عندما تكونان على نفس الشبكة المحلية، تنتقل الرسائل والمكالمات مباشرة بدلًا من المرور عبر Tor. يُشارَك عنوان IP المحلي الخاص بك مع جهة الاتصال هذه. يجب أن يفعّل كلاكما هذا الخيار.",
   "Updates": "التحديثات",
@@ -585,7 +586,6 @@
   "Connected via Tor · node": "متصل عبر Tor · عقدة",
   "Connected via Tor": "متصل عبر Tor",
   "Tor failed": "فشل Tor",
-  "Tor is off": "Tor متوقف",
   "Update via your system package manager": "حدّث عبر مدير حزم النظام",
   "Starting Tor…": "جارٍ تشغيل Tor…",
   "Settings": "الإعدادات",
@@ -706,13 +706,6 @@
   "Archive chat": "أرشفة المحادثة",
   "Mark as read": "وضع علامة كمقروءة",
   "Mark as unread": "وضع علامة كغير مقروءة",
-  "Connection doctor": "تشخيص الاتصال",
-  "What this device's network is doing right now.": "ما تفعله شبكة هذا الجهاز الآن.",
-  "Tor status": "حالة Tor",
-  "Connected peers": "الأقران المتصلون",
-  "Listening": "يستمع",
-  "Yes": "نعم",
-  "No": "لا",
   "Keyboard shortcuts": "اختصارات لوحة المفاتيح",
   "The shortcuts this client actually has.": "الاختصارات الموجودة فعليًا في هذا العميل.",
   "Send the message.": "إرسال الرسالة.",
@@ -834,12 +827,8 @@
   "Unmute chat": "إلغاء كتم صوت المحادثة",
   "Forever": "إلى الأبد",
   "Picture-in-picture": "صورة داخل صورة",
-  "Crop": "قصّ",
-  "Rotate left": "تدوير لليسار",
-  "Rotate right": "تدوير لليمين",
-  "Blur": "تمويه",
-  "Edit image": "تحرير الصورة",
   "Trim": "قصّ",
   "Trim start": "البداية",
-  "Trim end": "النهاية"
+  "Trim end": "النهاية",
+  "Filters: from: has: in: before: after:": "عوامل التصفية: from: has: in: before: after:"
 }

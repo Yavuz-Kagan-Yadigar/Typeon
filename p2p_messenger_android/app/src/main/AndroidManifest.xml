@@ -101,6 +101,10 @@
              must not stack a second MainActivity. The same instance is brought forward through
              onNewIntent. This does not change the app's own navigation: MainActivity already
              sits as the single instance at the root of the stack. -->
+        <!-- configChanges: no recreate on rotation/unfold/fold so the two-pane
+             embedding (util.TwoPane) switches by itself from the split
+             calculator; the layouts have no orientation qualifiers, so
+             nothing one-time is left stale. -->
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"

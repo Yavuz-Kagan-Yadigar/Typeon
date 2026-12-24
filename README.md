@@ -1,123 +1,66 @@
 # Typeon
 
-Typeon is a private messenger that runs without a central server. Phones talk to
-each other directly over Tor, every message is end-to-end encrypted with keys that
-also hold up against a future quantum computer, and there is no phone number,
-email or account to sign up with. You add people by scanning a QR code.
+Typeon is a privacy and security first, feature rich peer-to-peer messenger. It does not require a central server: phones talk directly over Tor (by default; an optional LAN-only mode can be enabled in Settings), messages are end-to-end encrypted with hybrid post-quantum keys, and there is no phone number, email address, or account to sign up with. You add people by scanning a QR code or entering a pairing code. When Tor is blocked, Typeon falls back to Snowflake or obfs4 bridges.
 
-It runs on Android. Linux and Windows desktops can be linked to your phone as
-extra devices.
+Android is the primary client. Linux and Windows desktops can be linked to your phone as extra devices, up to five active devices per identity. The desktop client is experimental.
 
-<p>
-  <img src="docs/screenshots/chat-material-you.png" width="270" alt="A chat on Android using the system Material You colors">
-  <img src="docs/screenshots/quick-reactions.png" width="270" alt="Double-tap a message to react">
-  <img src="docs/screenshots/disappearing.png" width="270" alt="A disappearing message with its timer">
-</p>
+There is no web or iOS client: neither platform lets an app run the Tor onion service that Typeon relies on. Ideas for a workaround are welcomed.
+
+Download from the [releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/releases).
 
 ## What it does
 
-- **Text, photos, files, voice messages and stickers.** Reply to a message by
-  swiping it, react with a double tap, edit or delete what you sent. Select
-  any mix of messages to copy, forward or delete them; open a photo in a
-  zoomable preview. An unread divider and a jump button bring you back to
-  where you left off.
-- **Voice and video calls**, one to one or in a group, with screen sharing on
-  Android. Call several contacts at once from the Calls tab.
-- **Offline voice transcription** with Whisper, on your own device.
-- **Message requests and introductions.** New contacts wait in an inbox. Share
-  a contact to introduce two people you know. Give contacts a private callsign
-  that only you see.
-- **Groups** with their own encryption, and a shared whiteboard.
-- **Disappearing messages** per chat, and **view once** photos and videos.
-- **Scheduled messages.** Pick a time and the message is delivered then, even
-  if your phone is off by that time (with a store-and-forward server). An outbox
-  per chat lists what is scheduled or still on its way, to edit or cancel.
-- **Search** across all chats, with filters for sender, chat, date and
-  attachments, and a jump to the message.
-- **Saved messages** for notes to yourself, **drafts** kept per chat, and
-  pasting images and files from the clipboard (drag and drop on desktop).
-- **Delivery info** for each message: who has it, who has read it, and a resend
-  button for anyone it has not reached.
-- **Private notifications.** A notification never shows a name or message text,
-  only a count such as "3 new messages from 2 chats".
-- **Auto-download control** per network and file kind, with a size limit. By
-  default nothing downloads by itself on mobile data, and the limit is 50 MB.
-- **Connection doctor** in Settings checks Tor, your servers and your own
-  devices, and says what to fix.
-- **Several devices.** Link a tablet or a desktop to your phone with a QR code,
-  or with a text code when there is no camera. History, contacts and groups
-  stay in sync.
-- **Offline delivery.** When someone is offline, an optional store-and-forward
-  server (which you can run yourself) holds the sealed message until they come
-  back. The server cannot read it and does not learn who sent it.
-- **Themes.** Material You colors from your system, or your own background,
-  text and accent colors, a wallpaper with blur and dimming, custom fonts and
-  text size. Accessibility: a high-contrast mode (bold text, black background,
-  outlines in your accent color) and a switch that turns off all animations.
-- **Eight languages**: English, Turkish, Spanish, Russian, Ukrainian, Hindi,
-  Arabic and Simplified Chinese.
+- **Messaging.** Text, photos, files, voice messages and stickers. Sticker folders and WhatsApp import. Reply, react, edit, delete, forward, and select messages. Search across chats with filters for sender, chat, date and attachments. Saved messages, per-chat drafts, clipboard paste, and drag-and-drop on desktop.
+- **Calls.** Voice and video calls, one-to-one or in a group, with screen sharing on Android. Call several contacts from the Calls tab.
+- **Groups.** Separate group encryption and membership management.
+- **Whiteboard.** A shared whiteboard inside chats, with multiple pages, drawing and text.
+- **Image and video editors.** Built-in editing before sending. The video editor has a timeline with cut, delete, speed control, clip arrangement, and importing multiple files into one clip. The image editor has freehand drawing with colors and brush size, crop, rotate, and blur.
+- **Voice messages.** Offline transcription with Whisper. You can choose between three models, or import a model manually.
+- **Contacts.** Add by QR code or pairing code. Message requests, introductions, and private callsigns only you see. When you share a contact, the recipient sees a placeholder until they approve; after approval the shared contact appears and is added automatically.
+- **Privacy controls.** Disappearing messages per chat (off by default), view-once photos and videos, private notifications that show only counts, and an app lock with optional fingerprint unlock.
+- **Panic wipe.** An optional home-screen clock widget: three quick taps and a Z-shaped slide erase Typeon from the phone and linked devices.
+- **Scheduling and delivery.** Scheduled messages with a per-chat outbox. Per-message delivery and read state, plus resend for anyone a message has not reached.
+- **Devices and network.** Link a tablet or desktop by QR code or text code; history, contacts and groups stay in sync. A connection doctor checks Tor, your servers and your devices. Auto-download controls per network and file type. By default nothing downloads on mobile data, with adjustable size limit.
+- **Censorship resistance.** Snowflake and obfs4 bridges when Tor is blocked.
+- **Typeon server.** An optional self-hosted store-and-forward server that can run as an app on an old phone or as a Linux binary. It has its own settings screen, a join code and QR to enroll devices, a list of enrolled devices, and revoke and block controls.
+- **Updates.** The Android app checks for updates itself, over Tor by default, and verifies a signed checksum before offering an update.
+- **Recovery file.** Export an encrypted recovery file and import it on a new device to restore your identity, linked-device keys and history. The file is protected with a password using Argon2id.
+- **Look and accessibility.** Material You or custom colors, wallpaper blur and dimming, custom fonts and text size, high-contrast mode, reduced motion, and eight languages.
 
-<p>
-  <img src="docs/screenshots/tablet-wallpaper.png" width="420" alt="The same chat on a tablet with a custom wallpaper and accent color">
-  <img src="docs/screenshots/tablet-material-you.png" width="420" alt="The same chat on a tablet with Material You colors">
-</p>
+See the sections below for how it protects you and how to run your own optional server.
 
-## How it protects you
+## Gallery
 
-- **Encryption.** Each conversation uses a double ratchet with hybrid
-  post-quantum keys: X25519 together with ML-KEM-1024 for key exchange, and
-  Ed25519 together with ML-DSA-87 for identity signatures. Keys rotate every few
-  minutes, so a key stolen today does not open older or later messages.
-- **Network.** All traffic goes through Tor onion services, so the people you
-  talk to and the servers you use never see your IP address. If Tor is blocked
-  where you are, the app falls back to Snowflake or obfs4 bridges on its own.
-  Optionally, chats can run over your local network: a LAN-only mode without
-  Tor, or a per-contact "Direct on same Wi-Fi" switch that both sides must turn
-  on.
-- **Metadata.** Messages are padded to hide their length. The relay server sees
-  sealed envelopes addressed to random mailbox ids, not names or contacts.
-- **On the phone.** The database is encrypted with SQLCipher, and the key is
-  sealed by a password you choose plus the Android Keystore. There is an app
-  lock (fingerprint unlock optional once the password has opened the app), and
-  screenshots are blocked on the lock, QR and pairing screens.
-- **Panic wipe.** An optional home-screen clock widget: three quick taps and a
-  Z-shaped slide erase Typeon from the phone and its linked devices.
-- **Identity.** Each contact is verified once by QR code. After that, a changed
-  key cannot slip in unnoticed.
+<table>
+  <tr>
+    <td align="center"><img src="https://github.com/user-attachments/assets/51e350cf-6f88-4d42-9a36-3306261fd214" width="270" alt="Chat list"><br><sub>Chat list</sub></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/06cbbfef-2aae-48b5-b0b8-5014fc24b2d4" width="270" alt="Chat conversation"><br><sub>Chat conversation</sub></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/773ef3be-cf5b-45fa-b952-f7583a4c370f" width="270" alt="Sticker picker with folders and WhatsApp import"><br><sub>Sticker picker with folders and WhatsApp import</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="https://github.com/user-attachments/assets/4d144243-15f6-4936-bb67-4511e8628a7f" width="270" alt="In-chat whiteboard with multiple pages, drawing and text"><br><sub>In-chat whiteboard with multiple pages, drawing and text</sub></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/e7f942e1-e67b-4548-9f45-b9ce81bcde4d" width="270" alt="High-contrast theme with on-device voice transcription"><br><sub>High-contrast theme with on-device voice transcription</sub></td>
+    <td align="center"><img src="https://github.com/user-attachments/assets/9bc33795-f69d-4381-ae08-9d5897fbda5a" width="270" alt="Panic wipe widget disguised as a clock widget"><br><sub>Panic wipe widget disguised as a clock widget</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="middle"><img src="https://github.com/user-attachments/assets/6090c9ad-36a9-4597-b6ca-d4e5ff0b2064" width="560" alt="Experimental desktop client"><br><sub>Experimental desktop client</sub></td>
+    <td align="center" valign="middle"><img src="https://github.com/user-attachments/assets/72889bdf-60cb-4279-8ed9-e55ba7ebdca5" width="215" alt="Typeon server running on an old phone"><br><sub>Typeon server running on an old phone</sub></td>
+  </tr>
+</table>
 
-The full threat model, including what Typeon does not protect against, is in
-[SECURITY.md](SECURITY.md). The protocol is described in
-[Description.md](Description.md).
+## Security & Privacy
 
-<p>
-  <img src="docs/screenshots/delivery-info.png" width="270" alt="Delivery info for a message">
-  <img src="docs/screenshots/settings-network.png" width="540" alt="Tor bridge settings">
-</p>
+- **Encryption.** Each conversation uses a double ratchet with hybrid post-quantum keys: X25519 with ML-KEM-1024 for key exchange, and Ed25519 with ML-DSA-87 for identity signatures. Keys rotate every few minutes.
+- **Network.** Traffic goes through Tor onion services by default, so contacts and servers don't see your IP address. If Tor is blocked where you are, Typeon falls back to Snowflake or obfs4 bridges automatically. LAN-only mode and a per-contact "Direct on same Wi-Fi" switch are optional and off by default.
+- **Metadata.** Messages are padded to hide their length. The relay server sees sealed envelopes addressed to random mailbox IDs, not names or contacts.
+- **On the phone.** The database is encrypted with SQLCipher, and the key is sealed by a password you choose plus the Android Keystore. Screenshots are blocked on the lock, QR and pairing screens.
+- **Identity.** Each contact is verified once by QR code. After that, a changed key cannot slip in unnoticed.
 
-## Getting it
-
-Download the latest release from the
-[releases page](https://github.com/Yavuz-Kagan-Yadigar/Typeon/releases):
-
-- `typeon-client-<version>.apk` for Android 10 or newer
-- `typeon-linux-<version>.flatpak` for Linux
-- `typeon-windows-<version>.zip`, a portable build for 64-bit Windows
-- `typeon-server-<version>.apk` and `typeon-server-linux` for the optional server
-
-Every release ships a `SHA256SUMS` file signed with the project's update key.
-The Android app checks for updates itself, over Tor, and verifies that
-signature before it offers anything.
-
-The desktop apps cannot create an account. Install Typeon on your phone first,
-then choose "Link to my phone" on the desktop and scan the code it shows.
+The threat model, including what Typeon doesn't protect against, is in [SECURITY.md](SECURITY.md). The protocol is described in [Description.md](Description.md).
 
 ## Running your own server
 
-The store-and-forward server is optional. Without one, messages still arrive
-whenever both sides are online. To run one, use the Android server app
-(`p2p_messenger_android_server/`) on a spare phone, or the `typeon-server`
-binary on any Linux machine. It is reachable only as a Tor onion service, so it
-needs no open ports or static IP. See [typeon-server/README.md](typeon-server/README.md).
+The store-and-forward server is optional. Without one, messages still arrive whenever both sides are online. To run one, use the Android server app (`p2p_messenger_android_server/`) on an old phone you already have lying around, or the `typeon-server` binary on any Linux machine. It is reachable only as a Tor onion service, so it doesn't need open ports or a static IP. See [typeon-server/README.md](typeon-server/README.md).
 
 ## Building from source
 
@@ -125,22 +68,17 @@ needs no open ports or static IP. See [typeon-server/README.md](typeon-server/RE
 | --- | --- | --- |
 | Protocol core (Rust) | `p2p_messenger_android/app/src/main/cpp/rust/` | Shared by Android, Linux and Windows |
 | Android client | `p2p_messenger_android/` | Gradle, JDK 21, Android NDK, `cargo-ndk` |
-| Linux client | `Linux/` | GTK 4 and libadwaita; build in the GNOME SDK, see [Linux/packaging/README.md](Linux/packaging/README.md) |
-| Windows client | `Linux/` | Same crate, cross-compiled from Linux with llvm-mingw, see `Linux/packaging/windows/` |
+| Linux client | `Linux/` | GTK 4 and libadwaita; experimental; build in the GNOME SDK, see [Linux/packaging/README.md](Linux/packaging/README.md) |
+| Windows client | `Linux/` | Same crate, cross-compiled from Linux with llvm-mingw; experimental; see `Linux/packaging/windows/` |
 | Server | `typeon-server/`, `p2p_messenger_android_server/` | Rust crate and its Android wrapper |
 | Crypto primitives | `typeon-crypto/` | Ratchet, hybrid KEM and signatures |
 
 ## Status
 
-Typeon is a personal project developed and tested on a handful of real devices.
-It has had several rounds of code review but no independent security audit.
-Each new major version may break compatibility with older ones, so keep every
-device on the same version.
+Typeon is a personal project developed with ai and tested on a handful of real devices, and used by my friends while 4 months of development ongoing. It has been through dozens of code review rounds across 7 different LLM families, but no independent security audit.
+
+Ideas, bug reports and contributions are welcome.
 
 ## License
 
-Typeon is free software: you can redistribute it and/or modify it under the
-terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version (GPL-3.0-or-later). See [LICENSE](LICENSE). Vendored third-party code
-under `vendor/` and `Linux/patched/` keeps its own license.
+Typeon is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (GPL-3.0-or-later). See [LICENSE](LICENSE). Vendored third-party code under `vendor/` and `Linux/patched/` keeps its own license.

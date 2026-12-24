@@ -253,14 +253,22 @@ impl Prefs {
         self.muted_until.get(key).is_some_and(|until| *until > now_ms)
     }
 
-    /// Mute `key` until `until_ms` (epoch ms, `u64::MAX` = forever); 0 clears.
-    pub fn set_muted(&mut self, key: &str, until_ms: u64) {
+    /// Mute every key form of one chat (identity id, fingerprint, pin key)
+    /// until `until_ms` (epoch ms, `u64::MAX` = forever); 0 clears. One save
+    /// for the whole set.
+    pub fn set_muted_all(&mut self, keys: &[String], until_ms: u64) {
+        for key in keys {
+            self.mute(key, until_ms);
+        }
+        self.save();
+    }
+
+    fn mute(&mut self, key: &str, until_ms: u64) {
         if until_ms == 0 {
             self.muted_until.remove(key);
         } else {
             self.muted_until.insert(key.to_string(), until_ms);
         }
-        self.save();
     }
 
     pub fn nickname(&self, identity_id: &str) -> Option<&str> {
