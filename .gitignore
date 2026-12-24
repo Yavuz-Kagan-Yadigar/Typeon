@@ -138,3 +138,8 @@ REVIEW-*.md
 DESKTOP-PARITY-REVIEW-*.md
 Typeon-code-review.md
 HANDOFF-NEXT.md
+
+# F-Droid submission drafts (recipe, fastlane metadata, lyrebird build script): local only, see AGENTS.md.
+/fastlane/
+tools/fdroid/
+tools/build-lyrebird-android.sh

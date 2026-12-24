@@ -21,6 +21,7 @@ install, so this file is the shared copy for opencode, and for Claude on Windows
 - Never use `git checkout`/`git restore` to undo work. Back the files up first, then edit them back.
 - Code review: judge the code, not its comments. Comments are not evidence.
 - The GitHub remote (`origin`) is **public**. Never commit or push private paths: `.claude/`, `reviews/`, `trafficvis/`, `inspection-*/`, `HANDOFF.local.md`, the `Mesaj`/`Pil`/`Test-Bulgulari` notes (all gitignored). Commit or push only when the owner asks.
+- F-Droid submission drafts are **local only** (gitignored, do not commit): `tools/fdroid/` (recipe), `fastlane/` (metadata) and `tools/build-lyrebird-android.sh`. The committed side of F-Droid support is only the code/build flags in tracked files (e.g. `SELF_UPDATE` via `-Pfdroid`).
 - `FLAG_SECURE` is not set on ordinary client chat, list or settings screens (owner rule). It is set only on link/QR/camera/lock screens, below API 33, and while a disappearing message is shown (`P2PApplication.setSecure`, release builds only).
 - New Android text goes into `res/values/strings.xml` and every translation: `values-{tr,es,ru,uk,hi,ar,zh-rCN}/strings.xml` (both Android apps). Translate by context, not word for word. `typeon-server` stays English.
 - New desktop text (`Linux/`, also Windows) goes through `t("…")` or `tf!("… {}", x)` (`Linux/src/i18n.rs`; the English text is the key) with an entry in every `Linux/src/lang/*.json`. Use whole sentences; do not join translated fragments. A missing entry shows English.
