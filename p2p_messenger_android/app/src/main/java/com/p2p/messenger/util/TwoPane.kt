@@ -107,6 +107,10 @@ object TwoPane {
                 .setTag(TAG_PREFIX + secondary.simpleName)
                 .build()
         }
+        // Embedding needs a backend: platform embedding (API 31+) or an OEM
+        // vendor extension (e.g. Samsung on Android 10+). Plain AOSP API 29/30
+        // has neither and SplitController reports UNAVAILABLE there (verified
+        // on an API 29 emulator), so those builds simply stay one-pane.
         try {
             EmbeddingBackend.getInstance(app).setRules(rules.toSet())
         } catch (e: Exception) {
